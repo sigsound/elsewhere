@@ -602,6 +602,7 @@ private:
         bool allowed = false;
         juce::String lastTrackState;
         juce::Time lastFaderMove;
+        std::array<bool, 128> heldNotes {};     // notes this phone is holding down (let go if it drops)
         bool lastTransportPlaying = true;      // so the first tick always reports the transport
         juce::uint32 monitorToken = 0;
         double lastTransportBpm = -1;
@@ -705,6 +706,7 @@ private:
             endChaos (*c);
             endFx (*c);
             endKnob (*c);
+            releaseNotes (*c);
             monitor->close (id);
             connections.removeObject (c);
         }
@@ -747,6 +749,7 @@ private:
         else if (type == "patch")   stepPatch (msg);
         else if (type == "device")  setDeviceOn (msg);
         else if (type == "loop")    setLooping ((bool) msg["on"]);
+        else if (type == "note")    playNote (*c, (int) msg["pitch"], (float) (double) msg["velocity"]);
     }
 
     /** Phones you've allowed. ELSEWHERE_SOMEWHERE_TRUST=<tag> pre-allows one (for scripted tests). */
@@ -800,6 +803,7 @@ private:
     void welcome (Connection& c)
     {
         c.allowed = true;
+        phoneInput();       // made now, so the edit has it on a track by the first key the phone plays
         auto m = message ("welcome");
         m.getDynamicObject()->setProperty ("project", project.getName());
         c.send (encode (m));
@@ -843,7 +847,10 @@ private:
         o->setProperty ("mute", t->isMuted (false));
         o->setProperty ("solo", t->isSolo (false));
         if (auto* at = dynamic_cast<te::AudioTrack*> (t))
+        {
             o->setProperty ("armed", EngineHelpers::isTrackArmed (*at));
+            o->setProperty ("instrument", EngineHelpers::isInstrumentTrack (*at));   // takes the phone's keys and pads
+        }
         o->setProperty ("devices", deviceList (*t));
 
         auto chaos = findChaosTargets (*t);
@@ -1228,6 +1235,101 @@ private:
         if (! touching)
             endKnob (c);
     }
+
+    //==============================================================================
+    /** note { pitch, velocity 0..1 (0 lets go) }: a key or pad played on the phone. The phone is a MIDI input
+        named "Somewhere", so its notes go wherever a keyboard's would: the selected instrument track plays
+        them, and while Elsewhere records they're recorded there as notes. */
+    void playNote (Connection& c, int pitch, float velocity)
+    {
+        if (! juce::isPositiveAndBelow (pitch, 128))
+            return;
+
+        auto* device = phoneInput();
+        if (device == nullptr)
+            return;
+
+        if (velocity > 0.0f)
+        {
+            routePhoneInput (*device);
+            c.heldNotes[(size_t) pitch] = true;
+            device->handleIncomingMidiMessage (juce::MidiMessage::noteOn (1, pitch, juce::jlimit (0.01f, 1.0f, velocity)), phoneSource);
+        }
+        else if (c.heldNotes[(size_t) pitch])
+        {
+            c.heldNotes[(size_t) pitch] = false;
+            device->handleIncomingMidiMessage (juce::MidiMessage::noteOff (1, pitch), phoneSource);
+        }
+    }
+
+    void releaseNotes (Connection& c)
+    {
+        for (int n = 0; n < 128; ++n)
+            if (c.heldNotes[(size_t) n])
+                playNote (c, n, 0.0f);
+    }
+
+    /** The "Somewhere" MIDI input, made the first time a phone plays a note. It takes only what phones send. */
+    te::VirtualMidiInputDevice* phoneInput()
+    {
+        auto& dm = project.getEdit().engine.getDeviceManager();
+
+        auto findIt = [&dm]() -> te::VirtualMidiInputDevice*
+        {
+            for (auto& d : dm.getMidiInDevices())
+                if (d->getName() == phoneInputName)
+                    return dynamic_cast<te::VirtualMidiInputDevice*> (d.get());
+            return nullptr;
+        };
+
+        auto* device = findIt();
+        if (device == nullptr)
+        {
+            [[maybe_unused]] auto r = dm.createVirtualMidiDevice (phoneInputName);
+            dm.rescanMidiDeviceList();
+            dm.dispatchPendingUpdates();
+            device = findIt();
+        }
+
+        if (device != nullptr && ! device->isEnabled())
+        {
+            device->setEnabled (true);
+            device->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+        }
+
+        return device;
+    }
+
+    /** Puts the phone's input on the selected track, armed, so its notes are heard and recorded there. */
+    void routePhoneInput (te::VirtualMidiInputDevice& device)
+    {
+        auto* at = dynamic_cast<te::AudioTrack*> (target());
+        if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at))
+            return;
+
+        auto& edit = project.getEdit();
+        edit.getTransport().ensureContextAllocated();
+
+        for (auto* instance : edit.getAllInputDevices())
+        {
+            if (&instance->getInputDevice() != &device)
+                continue;
+
+            if (! instance->getTargets().contains (at->itemID))
+            {
+                for (auto id : instance->getTargets())
+                    [[maybe_unused]] auto r = instance->removeTarget (id, nullptr);
+
+                [[maybe_unused]] auto res = instance->setTarget (at->itemID, false, nullptr);
+            }
+
+            if (! instance->isRecordingEnabled (at->itemID))
+                instance->setRecordingEnabled (at->itemID, true);
+        }
+    }
+
+    static constexpr const char* phoneInputName = "Somewhere";
+    te::MPESourceID phoneSource = te::createUniqueMPESourceID();
 
     void endKnob (Connection& c)
     {
