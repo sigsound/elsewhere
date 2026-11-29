@@ -3,6 +3,8 @@
 
 #include "MidiLanesTests.h"
 #include "MidiLanes.h"
+#include "DetailView.h"
+#include "PianoRollLayers.h"
 #include "Project.h"
 
 namespace elsewhere::MidiLanesTests
@@ -35,10 +37,10 @@ namespace
     }
 
     /** Sends a press, drags and a release to a component, as the mouse would. */
-    void gesture (juce::Component& c, std::initializer_list<juce::Point<float>> points, bool rightButton = false)
+    void gesture (juce::Component& c, std::initializer_list<juce::Point<float>> points, bool rightButton = false, juce::ModifierKeys extra = {})
     {
         auto source = juce::Desktop::getInstance().getMainMouseSource();
-        auto mods = rightButton ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier;
+        auto mods = juce::ModifierKeys (rightButton ? juce::ModifierKeys::rightButtonModifier : juce::ModifierKeys::leftButtonModifier).withFlags (extra.getRawFlags());
         auto first = *points.begin();
         auto now = juce::Time::getCurrentTime();
         auto event = [&] (juce::Point<float> p, juce::ModifierKeys m)
@@ -50,6 +52,129 @@ namespace
         for (auto p : points)
             c.mouseDrag (event (p, mods));
         c.mouseUp (event (*std::prev (points.end()), {}));
+    }
+
+    /** "start:pitch" for each ghost, beats in the target's sequence. */
+    juce::String ghostText (const std::vector<PianoRollLayers::Ghost>& ghosts)
+    {
+        juce::StringArray v;
+        for (auto& g : ghosts)
+            v.add (juce::String (g.start, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ":" + juce::String (g.pitch));
+        return v.joinIntoString (" ");
+    }
+
+    /** Several tracks' notes in one piano roll: lining clips up, the faint notes of other tracks,
+        and editing clips opened together. 120 bpm, so a beat is half a second. */
+    void pianoRollLayers (te::Engine& engine, const juce::File& outDir, Log& log)
+    {
+        auto edit = te::Edit::createSingleTrackEdit (engine);
+        edit->ensureNumberOfAudioTracks (3);
+        auto tracks = te::getAudioTracks (*edit);
+        auto beats = [] (double b) { return te::TimePosition::fromSeconds (b * 0.5); };
+        auto midiClip = [&] (te::AudioTrack& t, double from, double to)
+        {
+            return dynamic_cast<te::MidiClip*> (t.insertNewClip (te::TrackItem::Type::midi, "Notes", { beats (from), beats (to) }, nullptr));
+        };
+
+        auto a = midiClip (*tracks[0], 0.0, 16.0);   // the target, bars 1-4
+        auto b = midiClip (*tracks[1], 4.0, 8.0);    // bar 2 of another track
+        auto c = midiClip (*tracks[2], 8.0, 14.0);   // a two-beat loop, three times
+        log.check (a != nullptr && b != nullptr && c != nullptr, "three MIDI clips on three tracks");
+
+        if (a == nullptr || b == nullptr || c == nullptr)
+            return;
+
+        a->getSequence().addNote (60, te::BeatPosition::fromBeats (0.0), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+        b->getSequence().addNote (64, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+        b->getSequence().addNote (65, te::BeatPosition::fromBeats (3.5), te::BeatDuration::fromBeats (2.0), 100, 0, nullptr);  // runs past the clip's end
+        b->getSequence().addNote (66, te::BeatPosition::fromBeats (6.0), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);  // after it: never plays
+        c->setLoopRangeBeats ({ te::BeatPosition(), te::BeatPosition::fromBeats (2.0) });
+        c->getSequence().addNote (67, te::BeatPosition::fromBeats (0.5), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+
+        using namespace PianoRollLayers;
+        log.check (std::abs (beatShift (*b, *a) - 4.0) < 1e-6 && std::abs (beatShift (*a, *b) + 4.0) < 1e-6,
+                   "a clip starting on beat 4 is 4 beats on from the target (" + juce::String (beatShift (*b, *a)) + ")");
+
+        auto all = getGhosts (*a, { a }, {}, 0.0, 16.0);
+        log.check (ghostText (all) == "5:64 7.5:65 8.5:67 10.5:67 12.5:67",
+                   "other tracks' notes land where they play: cut at the clip's end, a loop repeated each pass (" + ghostText (all) + ")");
+
+        if (all.size() > 1)
+            log.check (std::abs (all[1].length - 0.5) < 1e-6, "a note running past its clip's end is cut there");
+
+        log.check (ghostText (getGhosts (*a, { a }, {}, 9.0, 11.0)) == "8.5:67 10.5:67", "only the notes in view are found");
+        log.check (ghostText (getGhosts (*a, { a }, { tracks[2]->itemID }, 0.0, 16.0)) == "5:64 7.5:65", "a track turned off doesn't show");
+        log.check (ghostText (getGhosts (*a, { a, b }, {}, 0.0, 16.0)) == "8.5:67 10.5:67 12.5:67", "a clip open for editing isn't also a ghost");
+
+        auto withMidi = getTracksWithMidi (*edit);
+        log.check (withMidi.size() == 3, "the tracks to choose from are the ones with MIDI clips");
+
+        // The piano roll: 100 px a beat from beat 0, and note 60 at y = 60 (12 px a row, so 64 is at y = 12)
+        te::SelectionManager sm (engine);
+        EditViewState evs (*edit, sm);
+        PianoRoll roll (evs, *a);
+        roll.setSize (1000, 500);
+        roll.setView ({ 100.0, 0.0, 744.0f });
+        auto x = [] (double beat) { return 56.0f + (float) beat * 100.0f; };
+        auto y = [] (int pitch) { return 60.0f + (float) (60 - pitch) * 12.0f + 6.0f; };
+
+        log.check (roll.getVisibleGhosts().empty(), "other tracks are hidden until turned on");
+        evs.showOtherTrackNotes = true;
+        log.check (ghostText (roll.getVisibleGhosts()) == "5:64 7.5:65 8.5:67", "turned on, the ones in view show (" + ghostText (roll.getVisibleGhosts()) + ")");
+
+        te::MidiClip* opened = nullptr;
+        bool openedAlongside = false;
+        roll.onOpenClip = [&] (te::MidiClip& clicked, bool add) { opened = &clicked; openedAlongside = add; };
+        auto notesInA = a->getSequence().getNumNotes();
+        gesture (roll, { { x (5.5), y (64) } });
+        log.check (opened == b && ! openedAlongside && a->getSequence().getNumNotes() == notesInA,
+                   "clicking another track's note asks to edit its clip, and draws nothing");
+        gesture (roll, { { x (5.5), y (64) } }, false, juce::ModifierKeys::shiftModifier);
+        log.check (opened == b && openedAlongside, "Shift-clicking it asks to open its clip alongside");
+
+        // Open b with a: its notes are edited in place, in song time
+        roll.setOtherEditedClips ({ b });
+        log.check (ghostText (roll.getVisibleGhosts()) == "8.5:67", "once open with the target, its notes aren't ghosts");
+
+        auto* b64 = b->getSequence().getNotes()[0];
+        log.check (std::abs (roll.getNoteBounds (*b64).getX() - x (5.0)) < 0.01f, "an opened clip's note is drawn in song time");
+
+        gesture (roll, { { x (5.5), y (64) }, { x (6.0), y (64) }, { x (6.5), y (62) } });
+        log.check (std::abs (b64->getStartBeat().inBeats() - 2.0) < 1e-6 && b64->getNoteNumber() == 62,
+                   "dragging it moves the note in its own clip (beat " + juce::String (b64->getStartBeat().inBeats()) + ", note " + juce::String (b64->getNoteNumber()) + ")");
+
+        gesture (roll, { { x (2.1), y (72) } });
+        log.check (a->getSequence().getNumNotes() == notesInA + 1 && b->getSequence().getNumNotes() == 3, "new notes go into the target");
+
+        roll.setSelectedNotes ({ a->getSequence().getNotes()[0], b64 });
+        juce::KeyPress up (juce::KeyPress::upKey);
+        roll.keyPressed (up);
+        log.check (a->getSequence().getNotes()[0]->getNoteNumber() == 61 && b64->getNoteNumber() == 63, "notes selected in both clips transpose together");
+
+        roll.keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+        log.check (a->getSequence().getNumNotes() == notesInA && b->getSequence().getNumNotes() == 2, "and delete together, each from its own clip");
+
+        // Quantising lines up on the target's grid, even when the other clip starts off it
+        b->setStart (beats (4.1), false, true);
+        auto* b65 = b->getSequence().getNotes()[0];
+        roll.setSelectedNotes ({ b65 });
+        roll.gridOverride = 1.0;
+        roll.quantise();
+        auto songBeat = b65->getStartBeat().inBeats() + beatShift (*b, *a);
+        log.check (std::abs (songBeat - 8.0) < 1e-6, "quantising snaps to the target's beats (song beat " + juce::String (songBeat, 3) + ")");
+
+        // A picture of the target, the clip opened with it and a ghost loop, to look at
+        roll.setView ({ 60.0, 0.0, 700.0f });
+        if (auto png = juce::PNGImageFormat(); true)
+            if (auto out = outDir.getChildFile ("piano-roll-layers.png").createOutputStream())
+                png.writeImageToStream (roll.createComponentSnapshot (roll.getLocalBounds()), *out);
+
+        roll.setView ({ 100.0, 6.0, 744.0f });
+        auto view = roll.getView();
+        PianoRoll other (evs, *b);
+        other.setSize (1000, 500);
+        other.setView (view);
+        log.check (std::abs (other.getView().songBeat - view.songBeat) < 1e-6, "switching clips keeps the view where it was in the song");
     }
 }
 
@@ -161,6 +286,8 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     gesture (lane, { { 256.0f, 80.0f }, { 356.0f, 10.0f } });
     log.check (MidiLanes::getEvents (seq, 11).size() > 3, "dragging across empty space draws (" + juce::String (MidiLanes::getEvents (seq, 11).size()) + " points)");
+
+    pianoRollLayers (engine, outDir, log);
 
     std::cout << "MIDI lanes tests\n" << log.text << (log.failures == 0 ? "All passed\n" : juce::String (log.failures) + " failed\n");
     return log.failures;

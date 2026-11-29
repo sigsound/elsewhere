@@ -184,6 +184,11 @@ public:
     // Group tracks whose children are hidden
     std::set<te::EditItemID> collapsedGroups;
 
+    /** The piano roll shows other tracks' notes faintly behind the clip being edited, apart from
+        the tracks turned off here. */
+    bool showOtherTrackNotes = false;
+    std::set<te::EditItemID> hiddenNoteTracks;
+
     // Tracks showing an automation lane, and which parameter it shows
     std::map<te::EditItemID, te::AutomatableParameter::Ptr> automationLanes;
     static constexpr int automationLaneHeight = 70;
