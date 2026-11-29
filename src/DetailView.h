@@ -629,6 +629,9 @@ public:
 
     ~PianoRoll() override
     {
+        if (viewState.localPointer.where == EditViewState::Pointer::Where::pianoRoll && viewState.localPointer.clip == clip->itemID)
+            viewState.localPointer = {};
+
         clip->state.removeListener (this);
         for (auto& o : others)
             o->state.removeListener (this);
@@ -1259,8 +1262,73 @@ private:
 
     void timerCallback() override
     {
-        if (clip->edit.getTransport().isPlaying() || clip->getClipSlot() != nullptr)
+        trackLocalPointer();
+
+        bool others = false;
+        for (auto& c : viewState.collaborators)
+            others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == clip->itemID);
+
+        if (clip->edit.getTransport().isPlaying() || clip->getClipSlot() != nullptr || others || others != drewOthers
+             || CollabPresence::hasLivePings (viewState))
             repaint();
+
+        drewOthers = others;
+    }
+
+    //==============================================================================
+    // Collaborators: their pointers and pings over this clip's notes. Positions travel as song
+    // beats and fractional note numbers, so they land in the same spot at any scroll or zoom.
+    bool drewOthers = false;
+
+    float pitchToY (float p) const  { return (128.0f - p) * keyH - scrollY; }
+    float yToPitch (float y) const  { return 128.0f - (y + scrollY) / keyH; }
+
+    std::optional<juce::Point<float>> positionOf (const EditViewState::Pointer& p) const
+    {
+        if (p.where != EditViewState::Pointer::Where::pianoRoll || p.clip != clip->itemID)
+            return {};
+
+        return juce::Point<float> (beatToX (p.beat - songOrigin()), pitchToY (p.pitch));
+    }
+
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        g.reduceClipRegion (getLocalBounds().withTrimmedLeft (keyboardW).withBottom (getNotesHeight()));
+
+        for (auto& ping : viewState.pings)
+            if (ping.age() < 1.0f)
+                if (auto p = positionOf (ping.at))
+                    CollabPresence::drawPing (g, *p, ping);
+
+        for (auto& c : viewState.collaborators)
+            if (auto p = positionOf (c.pointer))
+                CollabPresence::drawPointer (g, *p, c.colour, c.name);
+    }
+
+    void trackLocalPointer()
+    {
+        if (viewState.holdLocalPointer)
+            return;
+
+        auto& local = viewState.localPointer;
+        auto mouse = getMouseXYRelative().toFloat();
+        auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
+        bool over = isShowing() && under != nullptr && (under == this || isParentOf (under))
+                     && mouse.x >= (float) keyboardW && mouse.y >= 0.0f && mouse.y < (float) getNotesHeight();
+
+        if (over)
+        {
+            local.where = EditViewState::Pointer::Where::pianoRoll;
+            local.beat = xToBeat (mouse.x) + songOrigin();
+            local.pitch = yToPitch (mouse.y);
+            local.clip = clip->itemID;
+            local.track = clip->getTrack() != nullptr ? clip->getTrack()->itemID : te::EditItemID();
+            local.yInTrack = 0.0f;
+        }
+        else if (local.where == EditViewState::Pointer::Where::pianoRoll && local.clip == clip->itemID)
+        {
+            local = {};
+        }
     }
 
     void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override

@@ -8,6 +8,7 @@
 #include "EditModes.h"
 #include "Markers.h"
 #include "Comments.h"
+#include "CollabPresence.h"
 #include "drums/DrumTrack.h"
 
 namespace elsewhere
@@ -1510,7 +1511,7 @@ public:
 
     void setTitle (const juce::String& t)   { title = t; repaint(); }
 
-    ArrangementView (EditViewState& evs) : viewState (evs), markers (evs), ruler (evs), playhead (evs), commentMarks (evs)
+    ArrangementView (EditViewState& evs) : viewState (evs), markers (evs), ruler (evs), playhead (evs), commentMarks (evs), presence (evs)
     {
         addAndMakeVisible (markers);
         addAndMakeVisible (ruler);
@@ -1530,6 +1531,7 @@ public:
 
         content.addAndMakeVisible (commentMarks);
         content.addAndMakeVisible (playhead);
+        content.addAndMakeVisible (presence);
 
         playhead.onPlayheadMoved = [this] (float x) { followPlayhead (x); };
 
@@ -1715,6 +1717,7 @@ private:
     Content content;
     PlayheadOverlay playhead;
     Comments::Overlay commentMarks;     // the notes along each track, and marking out a new one
+    CollabPresence::ArrangementOverlay presence;    // collaborators' pointers
     juce::ScrollBar hScroll { false };
     ScrollListener scrollListener;
     std::vector<Row> rows;
@@ -1762,6 +1765,7 @@ private:
 
         commentMarks.toFront (false);
         playhead.toFront (false);
+        presence.toFront (false);
         layoutContent();
     }
 
@@ -1881,6 +1885,8 @@ private:
         content.repaint();
         playhead.setBounds (headerWidth, 0, width - headerWidth, totalH);
         commentMarks.setBounds (playhead.getBounds());
+        presence.setBounds (playhead.getBounds());
+        presence.setLanes (lanes);
         commentMarks.setLanes (std::move (lanes));
         updateScrollBar();
         ruler.repaint();

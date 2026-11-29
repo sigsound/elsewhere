@@ -215,7 +215,7 @@ public:
         // Plug-in scan helpers run alongside the main app
         // (dev snapshot runs too, so they work while you have Elsewhere open)
         auto args = getCommandLineParameterArray();
-        return args.contains (PluginScanner::scanArg) || args.contains ("--snapshot") || args.contains ("--collab-test")
+        return args.contains (PluginScanner::scanArg) || args.contains ("--snapshot") || args.contains ("--collab-test") || args.contains ("--net-test")
                 || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test")
                 || args.contains ("--somewhere-test") || args.contains ("--render-kits")
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
@@ -246,7 +246,7 @@ public:
 
         // Automated test runs get their own settings (~/Library/Elsewhere Test), so they can never
         // touch your recent projects, audio setup or plug-in list
-        isTestRun = commandLine.contains ("--snapshot") || commandLine.contains ("--showcase") || commandLine.contains ("--collab-test")
+        isTestRun = commandLine.contains ("--snapshot") || commandLine.contains ("--showcase") || commandLine.contains ("--collab-test") || commandLine.contains ("--net-test")
                      || commandLine.contains ("--live-test") || commandLine.contains ("--device-test") || commandLine.contains ("--plugin-test")
                      || commandLine.contains ("--somewhere-test") || commandLine.contains ("--render-kits")
                      || commandLine.contains ("--dawproject-test") || commandLine.contains ("--aaf-test")
@@ -639,6 +639,16 @@ public:
             auto args = getCommandLineParameterArray();
             auto i = args.indexOf ("--live-test");
             runLiveTest (args[i + 1], juce::File (args[i + 2]));
+            return;
+        }
+
+        // Dev aid: --net-test <A|B> <outDir>: editing together over the live connection alone
+        // (scripts/tests/collab-network.sh syncs only the connection handshake between the two)
+        if (commandLine.contains ("--net-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            auto i = args.indexOf ("--net-test");
+            runNetTest (args[i + 1], juce::File (args[i + 2]));
             return;
         }
 
@@ -2369,6 +2379,219 @@ private:
     }
 
     /** Dev-only: two instances (ELSEWHERE_USER_ID=A / B) edit the same shared project at once. */
+    /** Two people editing together with nothing but the live connection between them. Each step
+        waits for the connection, then: an edit and how long it takes to arrive; undo that leaves
+        the other person's later change alone; pointers, a ping, Follow and Bring Everyone Here;
+        and both copies written out to compare. Prints NET lines (and NET-FAIL for failures). */
+    void runNetTest (const juce::String& role, juce::File outDir)
+    {
+        outDir.createDirectory();
+        auto start = juce::Time::getMillisecondCounter();
+        auto fail = [role] (const juce::String& what) { std::cout << "NET-FAIL " << role << " " << what << std::endl; };
+
+        // Steps on a shared clock: seconds after both are connected
+        auto connectedAt = std::make_shared<juce::uint32> (0);
+        auto at = [this, connectedAt] (double seconds, std::function<void()> fn)
+        {
+            auto ms = (int) (*connectedAt + seconds * 1000.0) - (int) juce::Time::getMillisecondCounter();
+            juce::Timer::callAfterDelay (juce::jmax (1, ms), [fn, this] { if (mainComponent != nullptr) fn(); });
+        };
+
+        auto findTrack = [this] (const juce::String& prefix) -> te::AudioTrack*
+        {
+            for (auto t : te::getAudioTracks (mainComponent->getProject().getEdit()))
+                if (t->getName().startsWith (prefix))
+                    return t;
+            return nullptr;
+        };
+
+        auto script = [=, this]
+        {
+            auto& edit = mainComponent->getProject().getEdit();
+            auto& vs = mainComponent->getViewState();
+            auto* presence = mainComponent->getPresence();
+
+            // 1. A new track, timed from the moment Alice makes it to the moment Bob has it
+            at (1.0, [=, this]
+            {
+                if (role != "A") return;
+                auto t = mainComponent->addTrack (false);
+                t->setName ("net " + juce::String ((juce::int64) juce::Time::currentTimeMillis()));
+            });
+
+            if (role == "B")
+            {
+                auto poll = std::make_shared<std::function<void (int)>>();
+                *poll = [=] (int tries)
+                {
+                    if (auto t = findTrack ("net "))
+                    {
+                        auto sent = t->getName().fromFirstOccurrenceOf ("net ", false, false).getLargeIntValue();
+                        std::cout << "NET B edit arrived in " << (juce::Time::currentTimeMillis() - sent) << " ms" << std::endl;
+                        return;
+                    }
+                    if (tries > 1000) return fail ("the new track never arrived");
+                    juce::Timer::callAfterDelay (5, [poll, tries] { (*poll) (tries + 1); });
+                };
+                at (1.0, [poll] { (*poll) (0); });
+            }
+
+            // 2. Undo only takes back your own change: Alice sets the track to -6 dB, Bob then
+            //    sets it to -12 dB, Alice undoes. Bob's -12 dB should stay, on both copies
+            at (3.0, [=, &edit] { if (role == "A") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); t->getVolumePlugin()->setVolumeDb (-6.0f); edit.getUndoManager().beginNewTransaction(); } });
+            at (4.5, [=, &edit] { if (role == "B") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); t->getVolumePlugin()->setVolumeDb (-12.0f); } });
+            at (5.8, [=]
+            {
+                if (role == "A")
+                    if (auto t = findTrack ("net "))
+                    {
+                        auto db = t->getVolumePlugin()->getVolumeDb();
+                        std::cout << "NET A volume once Bob's change is in: " << juce::String (db, 1) << " dB" << std::endl;
+                        if (std::abs (db + 12.0f) > 0.2f) fail ("Bob's fader change didn't reach Alice's fader");
+                    }
+            });
+            at (6.0, [=, &edit] { if (role == "A") edit.getUndoManager().undo(); });
+            at (7.5, [=]
+            {
+                if (auto t = findTrack ("net "))
+                {
+                    auto db = t->getVolumePlugin()->getVolumeDb();
+                    std::cout << "NET " << role << " volume after Alice's undo: " << juce::String (db, 1) << " dB" << std::endl;
+                    if (std::abs (db + 12.0f) > 0.2f) fail ("undo took back Bob's change (expected -12 dB)");
+                }
+            });
+
+            // 3. Alice's pointer over the new track, seen by Bob; then she points there (P)
+            at (8.0, [=, &vs]
+            {
+                if (role != "A") return;
+                if (auto t = findTrack ("net "))
+                {
+                    vs.holdLocalPointer = true;
+                    vs.localPointer.where = EditViewState::Pointer::Where::arrangement;
+                    vs.localPointer.track = t->itemID;
+                    vs.localPointer.beat = 13.5;
+                    vs.localPointer.yInTrack = 0.5f;
+                    presence->point();
+                }
+            });
+            at (9.5, [=, &vs]
+            {
+                if (role != "B") return;
+                bool seen = false, pinged = ! vs.pings.empty();
+                for (auto& c : vs.collaborators)
+                    seen = seen || (c.pointer.where == EditViewState::Pointer::Where::arrangement && std::abs (c.pointer.beat - 13.5) < 1.0e-6);
+                std::cout << "NET B sees Alice's pointer: " << (seen ? "yes" : "no") << ", her ping: " << (pinged ? "yes" : "no") << std::endl;
+                if (! seen) fail ("Alice's pointer didn't arrive");
+                if (! pinged) fail ("Alice's ping didn't arrive");
+            });
+
+            // 4. Bob follows Alice; Alice scrolls and zooms; Bob's view goes there too
+            at (10.0, [=, &vs]
+            {
+                if (role == "B")
+                    for (auto& c : vs.collaborators)
+                        presence->follow (c.userId);
+            });
+            at (11.0, [=, &vs] { if (role == "A") { vs.viewStartBeat = 37.0; vs.pixelsPerBeat = 48.0; vs.sendChangeMessage(); } });
+            at (12.5, [=, &vs]
+            {
+                if (role != "B") return;
+                std::cout << "NET B following: view at beat " << vs.viewStartBeat << ", " << vs.pixelsPerBeat << " px per beat" << std::endl;
+                if (vs.viewStartBeat != 37.0 || vs.pixelsPerBeat != 48.0) fail ("following didn't take Bob's view to Alice's");
+                presence->stopFollowing();
+            });
+
+            // 5. Alice brings everyone to her
+            at (13.0, [=] { if (role == "A") presence->bringEveryoneHere(); });
+            at (14.5, [=, &vs]
+            {
+                if (role != "B") return;
+                std::cout << "NET B after Bring Everyone Here: " << (vs.followingUserId.isNotEmpty() ? "following Alice" : "not following") << std::endl;
+                if (vs.followingUserId.isEmpty()) fail ("Bring Everyone Here didn't start Bob following");
+            });
+
+            // 6. Both edit at once for a bit (notes, a rename, a mute), then compare
+            at (15.0, [=, &edit]
+            {
+                if (auto t = findTrack ("net "))
+                {
+                    if (role == "A")
+                    {
+                        if (auto mc = t->insertMIDIClip ("A riff", te::TimeRange (0s, te::TimePosition (4s)), nullptr))
+                            for (int n : { 60, 64, 67 })
+                                mc->getSequence().addNote (n, te::BeatPosition::fromBeats (n - 60), 1_bd, 100, 0, &edit.getUndoManager());
+                    }
+                    else
+                    {
+                        t->setMute (true);
+                        mainComponent->addTrack (false)->setName ("B track");
+                    }
+                }
+            });
+
+            // 7. Bob talks (a tone in place of his microphone); Alice hears him, then he stops
+            at (16.0, [=, this]
+            {
+                if (role != "B") return;
+                mainComponent->getLive()->setTalkTestTone (true);
+                mainComponent->getLive()->setTalking (true);
+            });
+            at (17.5, [=, this]
+            {
+                if (role != "A") return;
+                auto* live = mainComponent->getLive();
+                auto talking = live->getTalkingUserIds().contains ("bbbbbbbbbbbbbbbb");
+                auto level = live->getTalkLevel ("bbbbbbbbbbbbbbbb");
+                std::cout << "NET A hears Bob talking: " << (talking ? "yes" : "no") << ", level " << juce::String (level, 2) << std::endl;
+                if (! talking || level < 0.1f) fail ("Bob's voice didn't reach Alice");
+            });
+            at (18.0, [=, this] { if (role == "B") mainComponent->getLive()->setTalking (false); });
+            at (18.8, [=, this]
+            {
+                if (role != "A") return;
+                if (mainComponent->getLive()->getTalkingUserIds().contains ("bbbbbbbbbbbbbbbb")) fail ("Bob still sounds like he's talking after he stopped");
+            });
+
+            at (19.0, [=, &edit]
+            {
+                outDir.getChildFile (role + ".xml").replaceWithText (canonicalState (edit));
+                std::cout << "NET " << role << " done, tracks=" << te::getAudioTracks (edit).size() << std::endl;
+                quit();
+            });
+        };
+
+        // Wait for the connection (the handshake goes through the shared folder)
+        auto waitForConnection = std::make_shared<std::function<void()>>();
+        *waitForConnection = [=, this]
+        {
+            if (mainComponent == nullptr)
+                return;
+
+            auto* live = mainComponent->getLive();
+
+            if (live->getNumConnected() > 0)
+            {
+                // Both start the script together: the second to connect waits a moment for the first
+                *connectedAt = juce::Time::getMillisecondCounter() + 1500;
+                std::cout << "NET " << role << " connected after " << (juce::Time::getMillisecondCounter() - start) / 1000.0 << " s" << std::endl;
+                juce::Timer::callAfterDelay (1500, script);
+                return;
+            }
+
+            if (juce::Time::getMillisecondCounter() - start > 90000)
+            {
+                fail ("never connected");
+                quit();
+                return;
+            }
+
+            juce::Timer::callAfterDelay (100, *waitForConnection);
+        };
+
+        juce::Timer::callAfterDelay (500, *waitForConnection);
+    }
+
     void runCollabTest (const juce::String& role, juce::File outDir)
     {
         outDir.createDirectory();
@@ -3055,6 +3278,9 @@ private:
             m.addCommandItem (cm, cmdExportDawProject);
             m.addSeparator();
             m.addCommandItem (cm, cmdShareProject);
+            m.addCommandItem (cm, cmdPointHere);
+            m.addCommandItem (cm, cmdBringEveryoneHere);
+            m.addCommandItem (cm, cmdTalk);
             m.addCommandItem (cm, cmdVersionHistory);
             m.addSeparator();
             m.addItem (6002, "Save as Template...");

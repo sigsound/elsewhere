@@ -51,6 +51,7 @@ namespace Live
         bool muted = false;
         double theirBpm = 0.0;
         juce::String theirMode;
+        bool playingAlong = false;  // they've gone live too (otherwise they're connected for edits only)
 
         // Real-time mode
         double jitterBufferMs = 0.0, estimatedLatencyMs = 0.0;
@@ -74,9 +75,38 @@ namespace Live
         Session (Project&, Collab::Session&);
         ~Session();
 
+        /** Playing along: start() connects (if it isn't already) and sends your output to the
+            others who are playing along; stop() ends that, and the connection stays up while the
+            project is shared. isActive() says whether you're playing along. */
         void start();
         void stop();
         bool isActive() const;
+
+        /** The connection without playing along. A shared project is linked whenever it's open:
+            everyone who has it open connects, and edits and presence go straight to each other
+            (see Collab::Session::onLocalOps) as well as through the shared folder. */
+        void setLinked (bool);
+        bool isLinked() const;
+        int getNumConnected() const;
+
+        /** The talk mic: while it's on, our microphone goes to everyone connected, and their voices
+            come straight to the speakers (outside the song: never recorded or bounced). */
+        void setTalking (bool);
+        bool isTalking() const;
+        bool hasMicrophone() const;                 // the audio device has an input turned on
+        float getMicLevel() const;                  // 0..1, while talking
+        juce::StringArray getTalkingUserIds() const;   // whose voices are coming in right now
+        float getTalkLevel (const juce::String& userId);   // the loudest their voice has been since last asked
+        void setTalkTestTone (bool);                // (self-tests) talk with a tone, no device needed
+
+        /** Our presence (Collab::Session::makePresence), many times a second. */
+        void sendPresence (const juce::var&);
+
+        /** A moment for everyone connected: a pointer ping, "bring everyone here"... */
+        void sendEvent (const juce::var&);
+
+        /** Called on the message thread with an event from someone (their user ID). */
+        std::function<void (const juce::String& fromUserId, const juce::var&)> onEvent;
 
         /** Real-time (low latency) streaming instead of intervals. Stored in the project. */
         bool isRealtime() const;

@@ -66,15 +66,57 @@ public:
     // Which bottom panel is showing
     enum class DetailMode { devices, clip, comments, live };
 
+    /** Where someone's mouse pointer is in the song, so the others can see it: over a track in
+        the arrangement, or over a note row in a clip's piano roll. */
+    struct Pointer
+    {
+        enum class Where { none, arrangement, pianoRoll };
+        Where where = Where::none;
+        double beat = 0.0;              // song beats (piano roll: song beats too, not the clip's)
+        te::EditItemID track;           // arrangement: the track it's over
+        float yInTrack = 0.0f;          // arrangement: 0..1 down that track
+        float pitch = 0.0f;             // piano roll: note number, fractional (60.5 is halfway up middle C's row)
+        te::EditItemID clip;            // piano roll: the clip open in it
+
+        bool operator== (const Pointer& o) const
+        {
+            return where == o.where && beat == o.beat && track == o.track && yInTrack == o.yInTrack
+                    && pitch == o.pitch && clip == o.clip;
+        }
+    };
+
+    /** Our own pointer (set by the arrangement and the piano roll as the mouse moves). */
+    Pointer localPointer;
+    bool holdLocalPointer = false;      // (self-tests) set localPointer themselves: the views leave it alone
+
     // Collaborators currently in the project (from the collaboration session)
     struct Collaborator
     {
         juce::String name;
         juce::Colour colour;
         te::EditItemID focusedTrack;
+        juce::String userId;
+        Pointer pointer;                // where their mouse is, while it's somewhere we can show
     };
 
     std::vector<Collaborator> collaborators;
+
+    /** A moment someone pointed at something (pressed P), shown as a ring on everyone's screen. */
+    struct Ping
+    {
+        juce::String name;
+        juce::Colour colour;
+        Pointer at;
+        juce::uint32 startMs = 0;
+
+        static constexpr juce::uint32 durationMs = 2200;
+        float age() const   { return (float) (juce::Time::getMillisecondCounter() - startMs) / (float) durationMs; }   // 0..1
+    };
+
+    std::vector<Ping> pings;
+
+    /** The collaborator whose view we're following (their scroll, zoom, view and open clip), or empty. */
+    juce::String followingUserId;
 
     /** Adds a comment on a stretch of a clip or track (set by MainComponent when comments are available). */
     std::function<void (te::EditItemID target, te::TimeRange range, const juce::String& targetName)> addComment;

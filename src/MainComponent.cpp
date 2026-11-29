@@ -82,6 +82,34 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 
     live = std::make_unique<Live::Session> (*project, *collab);
 
+    // Being in a shared project together: pointers, Follow and pings over the live connection
+    {
+        PresenceSync::Hooks hooks;
+        hooks.getView = [this] { return layout.view; };
+        hooks.setView = [this] (ViewLayout::MainView v) { setMainView (v); };
+        hooks.showStatus = [this] (const juce::String& text) { transportBar->setStatusText (text.isNotEmpty() ? text : juce::String ("Shared")); };
+        hooks.root = this;
+        hooks.except = transportBar.get();
+        presence = std::make_unique<PresenceSync> (*viewState, *collab, *live, std::move (hooks));
+    }
+
+    presence->onPeopleChanged = [this] (const std::vector<EditViewState::Collaborator>& people, const juce::String& following)
+    {
+        std::vector<TransportBar::Chip> chips;
+        for (auto& p : people)
+            chips.push_back ({ p.userId, p.name, p.colour, p.userId == following });
+        transportBar->setCollaborators (chips);
+    };
+
+    live->onEvent = [this] (const juce::String& from, const juce::var& event) { presence->handleEvent (from, event); };
+    transportBar->onCollaboratorClicked = [this] (const juce::String& userId, juce::Rectangle<int> r) { showCollaboratorMenu (userId, r); };
+    transportBar->onTalkClicked = [this] { toggleTalking(); };
+    transportBar->getTalkingUserIds = [this] { return live->getTalkingUserIds(); };
+    transportBar->getMicLevel = [this] { return live->getMicLevel(); };
+
+    if (collab->isActive())
+        live->setLinked (true);
+
     somewhereLink = std::make_unique<SomewhereLink> (*project, *viewState, engine.getPropertyStorage().getPropertiesFile());
     somewhereLink->onSampleDropped = [this] (const juce::File& f)
     {
@@ -289,6 +317,7 @@ MainComponent::~MainComponent()
     mastering.reset();
     detail.reset();   // the live panel refers to the live session
     somewhereLink.reset();
+    presence.reset();
     live.reset();
     collab.reset();
     detail.reset();
@@ -1138,6 +1167,24 @@ namespace
     }
 }
 
+void MainComponent::showCollaboratorMenu (const juce::String& userId, juce::Rectangle<int> chipOnScreen)
+{
+    juce::String name;
+    for (auto& c : viewState->collaborators)
+        if (c.userId == userId)
+            name = c.name;
+
+    juce::PopupMenu m;
+    bool following = viewState->followingUserId == userId;
+    m.addItem (following ? "Stop Following " + name : "Follow " + name, [this, userId, following]
+    {
+        if (following) presence->stopFollowing();
+        else           presence->follow (userId);
+    });
+    m.addItem ("Bring Everyone Here", live->getNumConnected() > 0, false, [this] { presence->bringEveryoneHere(); });
+    m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (chipOnScreen));
+}
+
 void MainComponent::toggleLive()
 {
     viewState->detailMode = EditViewState::DetailMode::live;
@@ -1515,6 +1562,26 @@ void MainComponent::listLiveMidiInputs()
         LiveMidi::add (midiIn->getMPESourceID());
 }
 
+void MainComponent::toggleTalking()
+{
+    if (live->isTalking())
+    {
+        live->setTalking (false);
+    }
+    else if (! live->hasMicrophone())
+    {
+        transportBar->setStatusText ("No microphone: turn on an input in Settings, Audio");
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Talk",
+            "There's no microphone to talk with. Turn on an input in Settings, under Audio, then try again.");
+    }
+    else
+    {
+        live->setTalking (true);
+    }
+
+    transportBar->setTalking (live->isTalking());
+}
+
 void MainComponent::timerCallback()
 {
     listLiveMidiInputs();
@@ -1527,29 +1594,13 @@ void MainComponent::timerCallback()
 
     if (collab->isActive())
     {
-        // Publish what we're doing, show what the others are doing
-        collab->focusedTrack = viewState->focusedTrack != nullptr ? viewState->focusedTrack->itemID : te::EditItemID();
+        // Who's here and where they are is kept up by PresenceSync. Shared projects stay
+        // connected to whoever else has them open (sharing may just have been turned on)
+        if (! live->isLinked())
+            live->setLinked (true);
 
-        std::vector<EditViewState::Collaborator> people;
-        std::vector<std::pair<juce::String, juce::Colour>> chips;
-
-        for (auto& p : collab->getOthersOnline())
-        {
-            people.push_back ({ p.name, p.colour, p.focusedTrack });
-            chips.push_back ({ p.name, p.colour });
-        }
-
-        auto changed = people.size() != viewState->collaborators.size();
-        for (size_t i = 0; ! changed && i < people.size(); ++i)
-            changed = people[i].focusedTrack != viewState->collaborators[i].focusedTrack || people[i].name != viewState->collaborators[i].name;
-
-        viewState->collaborators = people;
-        transportBar->setCollaborators (chips);
-
-        if (changed)
-            viewState->sendChangeMessage();
-
-        transportBar->setStatusText ("Shared");
+        if (! presence->isFollowing())
+            transportBar->setStatusText ("Shared");
 
         // Shared projects save themselves regularly (the op logs already hold every change)
         if (autosaveCounter % 60 == 0 && project->hasChangedSinceSaved())
@@ -1602,7 +1653,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& commands)
                          cmdEditShuffle, cmdEditSlip, cmdEditSpot, cmdEditGrid,
                          cmdSelectPrevTrack, cmdSelectNextTrack, cmdMuteTrack, cmdSoloTrack, cmdArmTrack, cmdNextArea, cmdPrevArea,
                          cmdListenReference, cmdChooseReference, cmdCaptureMidi, cmdExportSeveral,
-                         cmdNewMasteringProject, cmdAddSong, cmdBackToAlbum });
+                         cmdNewMasteringProject, cmdAddSong, cmdBackToAlbum, cmdPointHere, cmdBringEveryoneHere, cmdTalk });
 
     for (int i = cmdGoToMarker1; i <= cmdGoToMarkerLast; ++i)
         commands.add (i);
@@ -1802,6 +1853,21 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.addDefaultKeypress ('c', cmd | shift);
             break;
         case cmdChooseReference: info.setInfo ("Compare with Reference...", "Choose a finished song to compare your mix with, at matched loudness", "Transport", 0); break;
+        case cmdPointHere:
+            info.setInfo ("Point Here", "Show everyone in the project where your pointer is", "File", 0);
+            info.setActive (collab->isActive());
+            info.addDefaultKeypress ('p', 0);
+            break;
+        case cmdBringEveryoneHere:
+            info.setInfo ("Bring Everyone Here", "Everyone in the project follows your view, until they click", "File", 0);
+            info.setActive (collab->isActive() && live->getNumConnected() > 0);
+            break;
+        case cmdTalk:
+            info.setInfo ("Talk", "Talk to everyone in the project, through your microphone", "File", 0);
+            info.setActive (collab->isActive() && live->getNumConnected() > 0);
+            info.setTicked (live->isTalking());
+            info.addDefaultKeypress ('t', 0);
+            break;
         case cmdGoLive:
             info.setInfo ("Go Live", "Play together over the internet", "Transport", 0);
             info.setTicked (live != nullptr && live->isActive());
@@ -2019,6 +2085,9 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         }
         case cmdGoLive:         toggleLive(); break;
+        case cmdPointHere:      presence->point(); break;
+        case cmdBringEveryoneHere: presence->bringEveryoneHere(); break;
+        case cmdTalk:           toggleTalking(); break;
         case cmdMidiLearn:      engine.getMidiLearnState().setActive (! engine.getMidiLearnState().isActive()); break;
         case cmdNewReturnTrack:
             edit.getUndoManager().beginNewTransaction ("Insert Return Track");

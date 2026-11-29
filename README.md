@@ -90,6 +90,7 @@ Dev flags:
 - `--snapshot <dir>` renders the main views to PNGs and then quits.
 - `--showcase <dir>` builds a demo song and saves each main view, dark and light, for the README (`scripts/make-screenshots.py` runs it).
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
+- `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
 - `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala).
 
 ## Features
@@ -129,6 +130,7 @@ Dev flags:
 - **Projects**: each project is a self-contained folder with relative paths. Imported audio is copied in, and every save is kept, compressed, in one hidden history file beside the project (`.My Song.history`). **File → Version History…** goes back to any of them, or opens one as a separate copy.
 - **Export**: the mix, stems or both, as WAV, AIFF, FLAC, MP3 or Ogg Vorbis, at a chosen loudness. **File → Export Several Projects…** exports a batch with the same settings, each into its own project's Exports folder.
 - **Mastering projects**: **File → New Mastering Project…** makes a project that holds the songs of an EP or album, each one an ordinary Elsewhere project. Drag song projects in (or **Add Song…**) and they play one after another on one timeline, each a render of its mix, with a gap you set before each one (below zero, it starts under the end of the one before) and fades on its edges. Drag a song to change the gap before it, or past another song to reorder. Each song has its own mastering chain (Elsewhere Master to start with), and the album's chain comes after them all (**Album Chain**). **Measure** shows each mastered song's loudness (LUFS) and true peak, in a list and side by side; **Match Loudness** sets every song's chain to reach the album's target. Double-click a song to open its project; **File → Back to** the album (⇧⌘↑) when you're done, and the song is rendered again in the background if it changed. **Export Album…** writes each song as its own numbered file and the whole album as one, into the album's Exports folder. Songs are found beside the album when the folders move together, or where they were; a missing song shows clearly and can be found again from its menu.
+- **Sessions from other DAWs**: **File → Import Session…** makes an Elsewhere project from a Pro Tools session, an Ableton Live Set, a Cubase project, AAF, or a DAWproject file. **File → Export DAWproject…** saves the arrangement as a `.dawproject` to open in Bitwig, Studio One or Cubase.
 - **Sharing via Dropbox/iCloud**: a lock file warns you when your collaborator has the project open, and Elsewhere detects Dropbox "conflicted copies".
 
 ## Keyboard shortcuts
@@ -143,6 +145,8 @@ Dev flags:
 | Cmd+G | Group selected tracks |
 | Cmd+I | Import audio / stems |
 | A | Show / hide automation lane |
+| P | Point here (in a shared project: a ring where your pointer is, on everyone's screen) |
+| T | Talk to everyone in a shared project (on / off) |
 | Cmd+J | Go live (play together over the internet) |
 | Cmd+M | MIDI Map mode (click a control, then move a knob on your controller) |
 | Cmd+D, Cmd+E, Delete | Duplicate, split, delete |
@@ -174,11 +178,16 @@ Put the project folder in Dropbox (or iCloud Drive / Google Drive), turn on **Fi
 - **Syncing:** every change you make is appended to your own change log in `Collab/ops/`, and Elsewhere applies your collaborator's changes as they sync in, usually within a few seconds.
 - **No conflicted copies:** each person only ever writes their own files.
 - **Merging:** simultaneous edits are merged automatically. For the same setting, the latest change wins; simultaneously added items keep a consistent order on both machines.
-- **Presence:** collaborators appear as coloured chips in the top bar, with a dot on the track they're working on.
+- **Editing together, live:** while you both have the project open, your computers connect directly (the same connection as playing along, below), and every change reaches the other person in a few hundredths of a second instead of waiting for the cloud to sync. The change logs still sync through the folder as well, so nothing is lost if the connection drops, and whoever opens the project later catches up from them.
+- **Presence:** collaborators appear as coloured chips in the top bar, with a dot on the track they're working on. Their mouse pointers show over the arrangement and the piano roll, in their colour with their name.
+- **Undo is yours:** undo and redo take back only your own changes. If someone has changed the same thing since you did, their change stays.
+- **Follow:** click someone's chip and choose Follow to see what they see: their scroll, zoom, view and the clip they have open. Scrolling, zooming or clicking yourself stops following. **File → Bring Everyone Here** has everyone follow you, which is handy for showing someone around.
+- **Point Here (P):** a ring appears where your pointer is, on everyone's screen, with your name.
+- **Talk (T):** the **talk** button by the chips puts your microphone through to everyone in the project, and their voices come straight to your speakers. It's outside the song, so it's never recorded or exported. Wear headphones, or the others will hear themselves back.
 - **Comments:** notes about a stretch of a track. Click **Add Comment** in the Comments tab and drag across a track to mark what it's about (or right-click a clip → Add Comment…, or comment on a selection in the clip editor). The Comments tab reads like a book: the contents list every note in song order, the open one shows as a page, and turning pages moves the playhead to it (while playing, it turns to the note under the playhead). Notes show as numbered marks along their tracks; click one to open it. Comments sync like everything else.
 - **Version History:** File → Version History… opens any earlier save as a separate copy (in a shared project it doesn't wind everyone back).
 - **Audio files:** imported audio is named by content, so two people importing different files with the same name never clash. Recordings are tagged with who made them. If audio arrives after the edit that uses it, Elsewhere picks it up as soon as it lands.
-- **Tested:** `scripts/tests/collab-sync.sh <project folder>` runs two instances editing at once through a simulated, laggy cloud sync and checks that they end up identical.
+- **Tested:** `scripts/tests/collab-sync.sh <project folder>` runs two instances editing at once through a simulated, laggy cloud sync and checks that they end up identical. `scripts/tests/collab-network.sh <project folder>` syncs only the connection handshake, so everything else has to go over the connection: an edit (timed), undo that leaves the other person's later change alone, pointers, a ping, Follow, Bring Everyone Here, talking, then both editing at once.
 
 **Phase 3: live jamming, the Extended Present ✅**
 

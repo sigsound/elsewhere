@@ -404,6 +404,13 @@ public:
         collaboratorInfo.setInterceptsMouseClicks (false, false);
         addChildComponent (collaboratorInfo);
 
+        // The talk mic, beside the people it talks to
+        talkButton.setToggleable (true);
+        talkButton.setTooltip ("Talk to everyone in the project (T). Wear headphones, or they'll hear themselves back");
+        talkButton.setColour (juce::TextButton::buttonOnColourId, Colours::accent);
+        talkButton.onClick = [this] { if (onTalkClicked) onTalkClicked(); };
+        addChildComponent (talkButton);
+
         for (auto* b : { &automationArm, &midiLearn, &liveButton, &punchButton, &viewToggle })
             b->setToggleable (true);
 
@@ -452,22 +459,66 @@ public:
 
     std::function<void()> onBackToAlbum;
 
-    /** Coloured name chips for collaborators who are in the project right now. */
-    void setCollaborators (std::vector<std::pair<juce::String, juce::Colour>> people)
+    /** A collaborator who's in the project right now, shown as a coloured name chip. */
+    struct Chip
+    {
+        juce::String userId, name;
+        juce::Colour colour;
+        bool following = false;     // we're following their view
+        bool talking = false;       // their voice is coming in (kept up by the transport bar itself)
+
+        bool operator== (const Chip& o) const { return userId == o.userId && name == o.name && colour == o.colour && following == o.following; }
+        bool operator!= (const Chip& o) const { return ! operator== (o); }
+    };
+
+    void setCollaborators (std::vector<Chip> people)
     {
         if (people != collaborators)
         {
             collaborators = std::move (people);
+            updateTalking();
             updateSideButtons();
+            talkButton.setVisible (! collaborators.empty());
+            layOutChips();
 
             juce::StringArray names;
             for (auto& p : collaborators)
-                names.add (p.first);
+                names.add (p.name + (p.following ? " (following)" : ""));
 
             collaboratorInfo.text = "In the project now: " + names.joinIntoString (", ");
             collaboratorInfo.setVisible (! collaborators.empty());
             repaint();
         }
+    }
+
+    /** The talk mic: the button, whether it's on, who's talking and how loud our mic is. */
+    std::function<void()> onTalkClicked;
+    std::function<juce::StringArray()> getTalkingUserIds;
+    std::function<float()> getMicLevel;
+
+    void setTalking (bool on)
+    {
+        talkButton.setToggleState (on, juce::dontSendNotification);
+        talkButton.setTitle (on ? "Talk (on)" : "Talk");
+    }
+
+    /** A chip was clicked (its bounds on screen, to put a menu by it). */
+    std::function<void (const juce::String& userId, juce::Rectangle<int> screenBounds)> onCollaboratorClicked;
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        for (auto& [userId, r] : chipAreas)
+            if (r.contains (e.getPosition()) && onCollaboratorClicked)
+                return onCollaboratorClicked (userId, localAreaToGlobal (r));
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        bool overChip = false;
+        for (auto& [userId, r] : chipAreas)
+            overChip = overChip || r.contains (e.getPosition());
+
+        setMouseCursor (overChip ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
     }
 
     void paint (juce::Graphics& g) override
@@ -479,26 +530,51 @@ public:
                         juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
 
         // Collaborator chips replace the status text while someone else is in the project
-        auto area = status.getBounds();
-        int x = area.getRight();
-
-        for (auto it = collaborators.rbegin(); it != collaborators.rend(); ++it)
+        for (auto& [userId, chipBounds] : chipAreas)
         {
-            auto w = juce::jmin (100, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (11.0f), it->first) + 24);
-            x -= w + 4;
+            auto it = std::find_if (collaborators.begin(), collaborators.end(), [&] (const Chip& c) { return c.userId == userId; });
 
-            if (x < area.getX())
-                break;
+            if (it == collaborators.end())
+                continue;
 
-            auto chip = juce::Rectangle<int> (x, area.getCentreY() - 10, w, 20).toFloat();
-            g.setColour (it->second.withAlpha (0.2f));
+            auto chip = chipBounds.toFloat();
+            g.setColour (it->colour.withAlpha (it->following ? 0.35f : 0.2f));
             g.fillRoundedRectangle (chip, 10.0f);
-            g.setColour (it->second);
-            g.fillEllipse (chip.withWidth (12.0f).withHeight (12.0f).translated (5.0f, 4.0f));
+
+            if (it->following)
+            {
+                g.setColour (it->colour);
+                g.drawRoundedRectangle (chip.reduced (0.75f), 9.25f, 1.5f);
+            }
+
+            auto dot = chip.withWidth (12.0f).withHeight (12.0f).translated (5.0f, 4.0f);
+            g.setColour (it->colour);
+            g.fillEllipse (dot);
+
+            if (it->talking)
+            {
+                // Talking: rings around their dot, like sound coming off it
+                auto t = (float) (juce::Time::getMillisecondCounter() % 900) / 900.0f;
+                g.setColour (it->colour.withAlpha (1.0f - t));
+                g.drawEllipse (dot.expanded (1.0f + 3.0f * t), 1.2f);
+            }
             g.setColour (Colours::text);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText (it->first, chip.withTrimmedLeft (21.0f).toNearestInt(), juce::Justification::centredLeft);
+            g.drawText (it->name, chip.withTrimmedLeft (21.0f).toNearestInt(), juce::Justification::centredLeft);
         }
+    }
+
+    /** Our mic level, along the bottom of the Talk button while it's on. */
+    void paintOverChildren (juce::Graphics& g) override
+    {
+        if (! talkButton.isVisible() || ! talkButton.getToggleState())
+            return;
+
+        auto b = talkButton.getBounds().toFloat().reduced (5.0f, 0.0f).removeFromBottom (3.0f).translated (0.0f, -2.0f);
+        g.setColour (Colours::text.withAlpha (0.25f));
+        g.fillRoundedRectangle (b, 1.5f);
+        g.setColour (Colours::text);
+        g.fillRoundedRectangle (b.withWidth (b.getWidth() * juce::jlimit (0.0f, 1.0f, std::sqrt (micLevel))), 1.5f);
     }
 
     void resized() override
@@ -534,6 +610,7 @@ public:
                                          : sideW);
         status.setBounds (side.getWidth() >= 70 ? side : juce::Rectangle<int>());
         collaboratorInfo.setBounds (side);
+        layOutChips();
         backToArrangement.setBounds (side.withSizeKeepingCentre (juce::jmin (side.getWidth(), 160), h));
         layOutBackToAlbum (side.withTrimmedLeft (8));
 
@@ -626,7 +703,58 @@ private:
         status.setVisible (collaborators.empty() && ! backToArrangement.isVisible() && ! backToAlbum.isVisible());
     }
     juce::Array<double> tapTimes;
-    std::vector<std::pair<juce::String, juce::Colour>> collaborators;
+    std::vector<Chip> collaborators;
+    std::vector<std::pair<juce::String, juce::Rectangle<int>>> chipAreas;   // as laid out
+    juce::TextButton talkButton { "talk" };
+    float micLevel = 0.0f;
+
+    /** The chips, from the right of the status's place, as many as fit; the Talk button left of them. */
+    void layOutChips()
+    {
+        auto area = collaboratorInfo.getBounds();
+        int x = area.getRight();
+        chipAreas.clear();
+
+        for (auto it = collaborators.rbegin(); it != collaborators.rend(); ++it)
+        {
+            auto w = juce::jmin (100, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (11.0f), it->name) + 24);
+
+            if (x - w - 4 < area.getX())
+                break;
+
+            x -= w + 4;
+            chipAreas.push_back ({ it->userId, juce::Rectangle<int> (x, area.getCentreY() - 10, w, 20) });
+        }
+
+        talkButton.setBounds (x - 48 >= area.getX() ? juce::Rectangle<int> (x - 48, area.getCentreY() - 13, 44, 26) : juce::Rectangle<int>());
+        repaint();
+    }
+
+    /** Who's talking (on the transport's timer, while anyone's here). */
+    void updateTalking()
+    {
+        auto talking = getTalkingUserIds ? getTalkingUserIds() : juce::StringArray();
+        bool changed = false;
+
+        for (auto& c : collaborators)
+        {
+            auto now = talking.contains (c.userId);
+            changed = changed || now != c.talking || now;    // talking chips animate
+            c.talking = now;
+        }
+
+        auto level = talkButton.getToggleState() && getMicLevel ? getMicLevel() : 0.0f;
+
+        if (changed)
+            for (auto& [id, r] : chipAreas)
+                repaint (r.expanded (4));
+
+        if (! juce::approximatelyEqual (level, micLevel))
+        {
+            micLevel = level;
+            repaint (talkButton.getBounds());
+        }
+    }
 
     /** Paints nothing: it tells screen readers what the collaborator chips show. */
     struct InfoText : public juce::Component
@@ -766,6 +894,9 @@ private:
 
     void timerCallback() override
     {
+        if (! collaborators.empty())
+            updateTalking();
+
         // The count-in counts down in the position display, in red, as it does on a tape machine's remote
         if (auto left = getCountInBeatsLeft(); left > 0)
         {

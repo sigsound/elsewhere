@@ -18,6 +18,7 @@
 #include "SomewhereLink.h"
 #include "Comments.h"
 #include "LivePanel.h"
+#include "PresenceSync.h"
 #include "SessionRecorder.h"
 #include "Takes.h"
 #include "ControlSurfaces.h"
@@ -104,7 +105,10 @@ enum CommandIDs
     cmdExportSeveral,
     cmdNewMasteringProject,
     cmdAddSong,
-    cmdBackToAlbum
+    cmdBackToAlbum,
+    cmdPointHere,
+    cmdBringEveryoneHere,
+    cmdTalk
 };
 
 //==============================================================================
@@ -147,6 +151,7 @@ public:
 
     Collab::Session* getCollab()    { return collab.get(); }
     Live::Session* getLive()        { return live.get(); }
+    PresenceSync* getPresence()     { return presence.get(); }
     void toggleLive();
 
     void showShareDialog();
@@ -168,9 +173,9 @@ public:
         project, and a view picked directly. */
     void showPresence (std::vector<EditViewState::Collaborator> people, const juce::String& status)
     {
-        std::vector<std::pair<juce::String, juce::Colour>> chips;
+        std::vector<TransportBar::Chip> chips;
         for (auto& p : people)
-            chips.push_back ({ p.name, p.colour });
+            chips.push_back ({ p.userId, p.name, p.colour, false });
 
         viewState->collaborators = std::move (people);
         transportBar->setCollaborators (chips);
@@ -217,6 +222,9 @@ private:
     std::unique_ptr<MasteringView> mastering;
     std::unique_ptr<Collab::Session> collab;
     std::unique_ptr<Live::Session> live;
+    std::unique_ptr<PresenceSync> presence;     // pointers, Follow, pings (while the project's shared)
+    void showCollaboratorMenu (const juce::String& userId, juce::Rectangle<int> chipOnScreen);
+    void toggleTalking();
     std::unique_ptr<SomewhereLink> somewhereLink;   // Somewhere (iPhone) on the same Wi-Fi
     std::unique_ptr<SessionRecorder> sessionRecorder;
     std::unique_ptr<Takes::Recorder> takeRecorder;      // keeps each recording (and loop pass) as a take

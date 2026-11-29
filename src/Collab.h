@@ -69,7 +69,8 @@ namespace Collab
     inline bool isEnabled (const te::Edit& edit)    { return (bool) edit.state[collabEnabledProp]; }
 
     //==============================================================================
-    /** What another collaborator is doing, read from their presence file. */
+    /** What another collaborator is doing: from their presence file, or many times a second
+        over the live connection when there is one. */
     struct Presence
     {
         juce::String userId, name;
@@ -78,6 +79,11 @@ namespace Collab
         double playheadSeconds = 0.0;
         bool playing = false;
         juce::Time lastSeen;
+        juce::int64 sentAt = 0;     // their clock: newer presence replaces older, whichever way it came
+
+        /** Where they are and what they're pointing at (view, scroll, pointer, open clip): filled in
+            and read by the UI (see MainComponent), so Collab doesn't need to know its shape. */
+        juce::var activity;
 
         bool isOnline() const   { return juce::Time::getCurrentTime() - lastSeen < juce::RelativeTime::seconds (30.0); }
     };
@@ -95,6 +101,7 @@ namespace Collab
 
         ~Session() override
         {
+            *aliveToken = false;
             stop();
         }
 
@@ -130,6 +137,105 @@ namespace Collab
 
         /** Our own presence details, published to the others. */
         te::EditItemID focusedTrack;
+        juce::var activity;
+
+        //==============================================================================
+        // The live connection (Live.cpp). While someone is connected, every change goes straight
+        // to them as well as into the log: it arrives in well under a second instead of whenever
+        // the cloud service syncs. The logs stay the record; the same ops never apply twice.
+
+        /** Called with each batch of our own newly stamped ops (log lines), to send to whoever's connected. */
+        std::function<void (const juce::String& lines)> onLocalOps;
+
+        /** How many collaborators are connected: while there are any, changes go out every 50 ms. */
+        void setNumConnected (int n)                { numConnected = n; }
+
+        /** Ops another collaborator sent over the connection. Each person's ops apply in order:
+            one that comes before an earlier one has arrived waits for it. */
+        void receiveOps (const juce::String& lines)
+        {
+            if (! active)
+                return;
+
+            flush();    // ours are stamped first, as when reading the logs
+            std::vector<Op> ready;
+
+            for (auto& line : juce::StringArray::fromLines (lines))
+            {
+                auto json = juce::JSON::parse (line);
+
+                if (! json.isObject())
+                    continue;
+
+                Op op { json["u"].toString(), (juce::int64) json["s"], (juce::int64) json["t"], json["o"] };
+                lamport = std::max (lamport, op.lamport);
+
+                if (op.user.isEmpty() || op.user == identity.userId || op.seq <= processedSeq[op.user])
+                    continue;
+
+                waiting[op.user][op.seq] = std::move (op);
+            }
+
+            takeContiguous (ready);
+            applyIncoming (ready);
+        }
+
+        /** How far we've got with each person's changes (sent when a connection opens). */
+        juce::var getProgress() const
+        {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+
+            for (auto& [user, seq] : processedSeq)
+                o->setProperty (juce::Identifier (user), (juce::int64) seq);
+
+            o->setProperty (juce::Identifier (identity.userId), (juce::int64) mySeq);
+            return juce::var (o.get());
+        }
+
+        /** Our own ops the other side hasn't had yet, given its progress: they may have been
+            made before it connected, while its cloud copy of our log is behind. */
+        juce::String getOwnOpsAfter (const juce::var& theirProgress)
+        {
+            flush();
+            auto have = (juce::int64) theirProgress.getProperty (juce::Identifier (identity.userId), 0);
+
+            if (have >= mySeq)
+                return {};
+
+            juce::String result;
+
+            for (auto& line : juce::StringArray::fromLines (getMyLog().loadFileAsString()))
+                if (auto json = juce::JSON::parse (line); json.isObject() && (juce::int64) json["s"] > have)
+                    result << line << "\n";
+
+            return result;
+        }
+
+        /** Presence sent over the connection (it replaces what the presence file said, if newer). */
+        void receivePresence (const juce::String& userId, const juce::var& json)
+        {
+            if (userId.isEmpty() || userId == identity.userId)
+                return;
+
+            updatePresence (userId, json, juce::Time::getCurrentTime());
+        }
+
+        /** Our presence, as sent to others. */
+        juce::var makePresence() const
+        {
+            juce::DynamicObject::Ptr o = new juce::DynamicObject();
+            o->setProperty ("name", identity.name);
+            o->setProperty ("colour", identity.colour.toString());
+            o->setProperty ("track", focusedTrack.toVar());
+            o->setProperty ("playhead", edit.getTransport().getPosition().inSeconds());
+            o->setProperty ("playing", edit.getTransport().isPlaying());
+            o->setProperty ("time", juce::Time::currentTimeMillis());
+
+            if (! activity.isVoid())
+                o->setProperty ("activity", activity);
+
+            return juce::var (o.get());
+        }
 
         /** Called on the message thread after remote changes were applied. */
         std::function<void()> onRemoteChanges;
@@ -188,6 +294,7 @@ namespace Collab
         te::Edit& edit;
         Identity identity;
         bool active = false, applyingRemote = false;
+        std::shared_ptr<bool> aliveToken = std::make_shared<bool> (true);   // for callbacks that outlive us
 
         juce::int64 lamport = 0, mySeq = 0;
         std::map<juce::String, juce::int64> appliedSeq;       // highest seq applied per user
@@ -200,7 +307,79 @@ namespace Collab
         juce::Array<juce::var> pendingLocal;
         std::map<int, juce::ValueTree> pendingSubtrees;   // index in pendingLocal -> added subtree
         std::vector<Op> pendingRemote;
-        int tick = 0;
+        int tick = 0, numConnected = 0;
+
+        // Every op is taken in exactly once and, per person, in order, whether it came from their
+        // log or over the connection: processedSeq is how far each person's ops have been taken in
+        // (applied, or waiting in pendingRemote for something they refer to); `waiting` holds ops
+        // that arrived ahead of an earlier one.
+        std::map<juce::String, juce::int64> processedSeq;
+        std::map<juce::String, std::map<juce::int64, Op>> waiting;
+
+        /** Moves ops that are next in line (per person) from `waiting` into `ready`. */
+
+        void takeContiguous (std::vector<Op>& ready)
+        {
+            for (auto& [user, ops] : waiting)
+            {
+                auto& done = processedSeq[user];
+
+                for (auto it = ops.begin(); it != ops.end();)
+                {
+                    if (it->first <= done)
+                    {
+                        it = ops.erase (it);
+                    }
+                    else if (it->first == done + 1)
+                    {
+                        done = it->first;
+                        ready.push_back (std::move (it->second));
+                        it = ops.erase (it);
+                    }
+                    else
+                    {
+                        break;   // a gap: the op before it hasn't arrived yet
+                    }
+                }
+            }
+        }
+
+        /** Applies ops in causal order across people; any that refer to something that hasn't
+            arrived yet wait in pendingRemote. */
+        void applyIncoming (std::vector<Op>& incoming)
+        {
+            if (incoming.empty())
+                return;
+
+            std::sort (incoming.begin(), incoming.end(), [] (const Op& a, const Op& b)
+            {
+                return a.lamport != b.lamport ? a.lamport < b.lamport : a.user < b.user;
+            });
+
+            bool anyApplied = false;
+
+            {
+                juce::ScopedValueSetter<bool> svs (applyingRemote, true);
+
+                for (auto& op : incoming)
+                {
+                    if (apply (op))
+                    {
+                        anyApplied = true;
+                        appliedSeq[op.user] = std::max (appliedSeq[op.user], op.seq);
+                    }
+                    else
+                    {
+                        // Something it refers to hasn't arrived yet (different files sync at different times)
+                        op.firstTried = juce::Time::currentTimeMillis();
+                        pendingRemote.push_back (op);
+                    }
+                }
+            }
+
+            if (anyApplied && onRemoteChanges)
+                onRemoteChanges();
+        }
 
         //==============================================================================
         juce::File getOpsFolder() const             { return getFolder().getChildFile ("ops"); }
@@ -220,14 +399,16 @@ namespace Collab
                 for (auto& prop : obj->getProperties())
                     appliedSeq[prop.name.toString()] = (juce::int64) prop.value;
 
+            processedSeq = appliedSeq;
+
             // Replay everything newer than the saved file, including our own unsaved changes
             readRemoteOps (true);
             retryPending();
 
-            mySeq = appliedSeq[identity.userId];
+            mySeq = std::max (appliedSeq[identity.userId], processedSeq[identity.userId]);
 
             edit.state.addListener (this);
-            startTimer (250);
+            startTimer (50);
             writePresence();
         }
 
@@ -394,9 +575,35 @@ namespace Collab
             return v.toXmlString (juce::XmlElement::TextFormat().singleLine());
         }
 
+        /** Names a property of a node the same way on every machine. IDs are written as text:
+            the same item can hold its ID as a number on the machine that made it and as text on
+            one that read it from another's log, and the two must still be the same property for
+            last-writer-wins (and undo) to compare them. Worked out from the path, so ops from
+            any version name things alike. */
         static juce::String keyFor (const juce::var& path, const juce::String& prop)
         {
-            return juce::JSON::toString (path, true) + "#" + prop;
+            juce::String key;
+
+            if (auto* steps = path.getArray())
+            {
+                for (auto& step : *steps)
+                {
+                    key << step["t"].toString();
+
+                    if (step.hasProperty ("id"))        key << "#" << step["id"].toString();
+                    else if (step.hasProperty ("cid"))  key << "@" << step["cid"].toString();
+                    else                                key << "[" << (int) step["n"] << "]";
+
+                    key << "/";
+                }
+            }
+
+            return key + prop;
+        }
+
+        static juce::String keyOf (const juce::var& opData)
+        {
+            return keyFor (opData["p"], opData["prop"].toString());
         }
 
         //==============================================================================
@@ -437,6 +644,23 @@ namespace Collab
 
         //==============================================================================
         // Capturing local changes
+
+        /** True if the last change to this property came from someone else (and we haven't
+            changed it since, even in a change not yet stamped). */
+        bool changedByOtherSinceUs (const juce::String& key) const
+        {
+            auto it = lastWrites.find (key);
+
+            if (it == lastWrites.end() || it->second.user.isEmpty() || it->second.user == identity.userId)
+                return false;
+
+            for (auto& op : pendingLocal)
+                if (op["k"] == "set" && op["key"].toString() == key)
+                    return false;
+
+            return true;
+        }
+
         void addLocal (juce::DynamicObject::Ptr op)
         {
             // Coalesce rapid changes to the same property (e.g. dragging a fader)
@@ -465,6 +689,35 @@ namespace Collab
 
             auto key = keyFor (path, prop.toString());
             auto value = v.getProperty (prop);
+
+            // Undo and redo only take back your own changes. The undo history only ever holds
+            // yours (other people's are applied without it), but undoing a change of yours that
+            // someone has changed again since would put back what was there before you, over
+            // theirs. So theirs stays.
+            // (Theirs goes back once the undo is over: the engine's parameters don't take a change
+            // made while they're still being told about the undo's own)
+            if (edit.getUndoManager().isPerformingUndoRedo() && changedByOtherSinceUs (key))
+            {
+                auto theirs = lastRemoteValues.find (key);
+                auto theirValue = theirs != lastRemoteValues.end() ? theirs->second : juce::var();
+
+                juce::MessageManager::callAsync ([node = v, prop, theirValue, alive = aliveToken, this] () mutable
+                {
+                    if (! *alive)
+                        return;
+
+                    juce::ScopedValueSetter<bool> svs (applyingRemote, true);
+
+                    if (theirValue.isVoid())
+                        node.removeProperty (prop, nullptr);
+                    else
+                        node.setProperty (prop, theirValue, nullptr);
+
+                    updatePluginParameters (node);
+                });
+
+                return;
+            }
 
             // Don't bounce back a value we just received from someone else
             if (auto it = lastRemoteValues.find (key); it != lastRemoteValues.end() && it->second == value)
@@ -582,6 +835,8 @@ namespace Collab
             if (! out.openedOk())
                 return;
 
+            juce::String sent;
+
             for (int opIndex = 0; opIndex < pendingLocal.size(); ++opIndex)
             {
                 auto& opData = pendingLocal.getReference (opIndex);
@@ -616,17 +871,23 @@ namespace Collab
                 line->setProperty ("o", opData);
 
                 if (opData["k"] == "set")
-                    lastWrites[opData["key"].toString()] = { lamport, identity.userId };
+                    lastWrites[keyOf (opData)] = { lamport, identity.userId };
                 else if (opData["k"] == "add" && opData["item"].toString().isNotEmpty())
                     insertStamps[opData["item"].toString()] = { lamport, identity.userId };
 
-                out << juce::JSON::toString (juce::var (line.get()), true) << "\n";
+                auto text = juce::JSON::toString (juce::var (line.get()), true);
+                out << text << "\n";
+                sent << text << "\n";
             }
 
             out.flush();
             appliedSeq[identity.userId] = mySeq;
+            processedSeq[identity.userId] = mySeq;
             pendingLocal.clear();
             pendingSubtrees.clear();
+
+            if (onLocalOps)
+                onLocalOps (sent);
         }
 
         //==============================================================================
@@ -675,46 +936,16 @@ namespace Collab
                         continue;
 
                     Op op { json["u"].toString(), (juce::int64) json["s"], (juce::int64) json["t"], json["o"] };
-
-                    if (op.seq > appliedSeq[op.user])
-                        incoming.push_back (std::move (op));
-
                     lamport = std::max (lamport, (juce::int64) json["t"]);
+
+                    // (Ops that came over the connection first are already in)
+                    if (op.seq > processedSeq[op.user])
+                        waiting[op.user][op.seq] = std::move (op);
                 }
             }
 
-            // Apply in causal order across users
-            std::sort (incoming.begin(), incoming.end(), [] (const Op& a, const Op& b)
-            {
-                return a.lamport != b.lamport ? a.lamport < b.lamport : a.user < b.user;
-            });
-
-            if (incoming.empty())
-                return;
-
-            bool anyApplied = false;
-
-            {
-                juce::ScopedValueSetter<bool> svs (applyingRemote, true);
-
-                for (auto& op : incoming)
-                {
-                    if (apply (op))
-                    {
-                        anyApplied = true;
-                        appliedSeq[op.user] = std::max (appliedSeq[op.user], op.seq);
-                    }
-                    else
-                    {
-                        // Something it refers to hasn't arrived yet (different files sync at different times)
-                        op.firstTried = juce::Time::currentTimeMillis();
-                        pendingRemote.push_back (op);
-                    }
-                }
-            }
-
-            if (anyApplied && onRemoteChanges)
-                onRemoteChanges();
+            takeContiguous (incoming);
+            applyIncoming (incoming);
         }
 
         void retryPending()
@@ -754,6 +985,24 @@ namespace Collab
                 onRemoteChanges();
         }
 
+        /** A plug-in's parameters read their values from its state only when the plug-in asks, so
+            a change from someone else (a fader, a knob) would be saved but not heard. After setting
+            a property on a plug-in, or inside one, this has its parameters pick the new values up. */
+        void updatePluginParameters (juce::ValueTree v)
+        {
+            for (; v.isValid(); v = v.getParent())
+            {
+                if (v.hasType (te::IDs::PLUGIN))
+                {
+                    if (auto plugin = edit.getPluginCache().getPluginFor (v))
+                        for (auto p : plugin->getAutomatableParameters())
+                            p->updateFromAttachedValue();
+
+                    return;
+                }
+            }
+        }
+
         /** Returns false if the op can't be applied yet (its target doesn't exist). */
         bool apply (const Op& op)
         {
@@ -766,7 +1015,7 @@ namespace Collab
 
             if (kind == "set")
             {
-                auto key = d["key"].toString();
+                auto key = keyOf (d);
                 auto& lw = lastWrites[key];
 
                 // Last writer wins: ignore changes older than what we already have
@@ -778,6 +1027,7 @@ namespace Collab
 
                 if (d["del"])
                 {
+                    lastRemoteValues[key] = juce::var();
                     target.removeProperty (prop, nullptr);
                 }
                 else
@@ -787,6 +1037,7 @@ namespace Collab
                     target.setProperty (prop, value, nullptr);
                 }
 
+                updatePluginParameters (target);
                 return true;
             }
 
@@ -905,14 +1156,26 @@ namespace Collab
         // Presence
         void writePresence()
         {
-            juce::DynamicObject::Ptr o = new juce::DynamicObject();
-            o->setProperty ("name", identity.name);
-            o->setProperty ("colour", identity.colour.toString());
-            o->setProperty ("track", focusedTrack.toVar());
-            o->setProperty ("playhead", edit.getTransport().getPosition().inSeconds());
-            o->setProperty ("playing", edit.getTransport().isPlaying());
-            o->setProperty ("time", juce::Time::currentTimeMillis());
-            getPresenceFolder().getChildFile (identity.userId + ".json").replaceWithText (juce::JSON::toString (juce::var (o.get())));
+            getPresenceFolder().getChildFile (identity.userId + ".json").replaceWithText (juce::JSON::toString (makePresence()));
+        }
+
+        void updatePresence (const juce::String& uid, const juce::var& json, juce::Time seen)
+        {
+            auto sentAt = (juce::int64) json["time"];
+            auto& p = others[uid];
+
+            if (sentAt < p.sentAt)
+                return;     // the presence file is behind what came over the connection
+
+            p.userId = uid;
+            p.name = json["name"].toString();
+            p.colour = juce::Colour::fromString (json["colour"].toString());
+            p.focusedTrack = te::EditItemID::fromVar (json["track"]);
+            p.playheadSeconds = (double) json["playhead"];
+            p.playing = (bool) json["playing"];
+            p.activity = json["activity"];
+            p.sentAt = sentAt;
+            p.lastSeen = std::max (p.lastSeen, seen);
         }
 
         void readPresence()
@@ -929,15 +1192,7 @@ namespace Collab
                 if (! json.isObject())
                     continue;
 
-                Presence p;
-                p.userId = uid;
-                p.name = json["name"].toString();
-                p.colour = juce::Colour::fromString (json["colour"].toString());
-                p.focusedTrack = te::EditItemID::fromVar (json["track"]);
-                p.playheadSeconds = (double) json["playhead"];
-                p.playing = (bool) json["playing"];
-                p.lastSeen = juce::Time ((juce::int64) json["time"]);
-                others[uid] = p;
+                updatePresence (uid, json, juce::Time ((juce::int64) json["time"]));
             }
         }
 
@@ -998,15 +1253,17 @@ namespace Collab
         void timerCallback() override
         {
             ++tick;
-            flush();                            // every 250 ms
 
-            if (tick % 4 == 0)                  // every second
+            if (numConnected > 0 || tick % 5 == 0)  // every 50 ms while someone's connected, else 250 ms
+                flush();
+
+            if (tick % 20 == 0)                 // every second
             {
                 readRemoteOps();
                 retryPending();
             }
 
-            if (tick % 12 == 0)                 // every 3 seconds
+            if (tick % 60 == 0)                 // every 3 seconds
             {
                 writePresence();
                 readPresence();

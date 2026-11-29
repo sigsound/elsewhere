@@ -277,8 +277,29 @@ namespace DrumTrack
                     regenerateState (c);
         }
 
+        /** Sections are placed in seconds and filled in beats: a tempo or time signature change
+            changes how many beats each one holds. Every copy of a shared project regenerates its
+            own notes, so they must follow the tempo whenever it changes, or two copies end up
+            with notes made at different tempos. */
+        void regenerateAll()
+        {
+            if (shouldIgnore())
+                return;
+
+            for (auto t : te::getAudioTracks (edit))
+                regenerateTrack (t->state);
+        }
+
+        static bool isTempoMap (const juce::ValueTree& v)
+        {
+            return v.hasType (te::IDs::TEMPO) || v.hasType (te::IDs::TIMESIG);
+        }
+
         void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& prop) override
         {
+            if (isTempoMap (v))
+                return regenerateAll();
+
             // A different kit note layout for the whole track
             if (prop == noteMapProp && v.hasType (te::IDs::TRACK))
                 return regenerateTrack (v);
@@ -293,6 +314,9 @@ namespace DrumTrack
 
         void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child) override
         {
+            if (isTempoMap (child))
+                return regenerateAll();
+
             // A new instrument on a drum track: its note layout may differ
             if (child.hasType (te::IDs::PLUGIN) && parent.hasType (te::IDs::TRACK))
                 regenerateTrack (parent);
@@ -300,6 +324,9 @@ namespace DrumTrack
 
         void valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int) override
         {
+            if (isTempoMap (child))
+                return regenerateAll();
+
             if (child.hasType (te::IDs::PLUGIN) && parent.hasType (te::IDs::TRACK))
                 regenerateTrack (parent);
         }

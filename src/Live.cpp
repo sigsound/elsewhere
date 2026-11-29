@@ -3,6 +3,7 @@
 
 #include "Live.h"
 #include "RealtimeAudio.h"
+#include "TalkMic.h"
 
 // libdatachannel's headers don't build cleanly with JUCE's strict warning set
 #pragma clang diagnostic push
@@ -547,7 +548,12 @@ void removeTapPlugins (te::Edit& edit)
 
 //==============================================================================
 // Wire format (binary data-channel messages; first byte is the type)
-enum MessageType : uint8_t { helloMsg = 1, chunkMsg = 2, pingMsg = 3, pongMsg = 4, audioPacketMsg = 5, launcherMsg = 6 };
+enum MessageType : uint8_t { helloMsg = 1, chunkMsg = 2, pingMsg = 3, pongMsg = 4, audioPacketMsg = 5, launcherMsg = 6,
+                             opsMsg = 7,          // project edits (Collab ops, as log lines), sent in parts
+                             presenceMsg = 8,     // where someone is and what they're pointing at
+                             eventMsg = 9,        // a moment: a pointer ping, "bring everyone here"
+                             statusMsg = 10,      // whether they're playing along (live audio) right now
+                             talkPacketMsg = 11 };  // talk mic audio (real-time channel)
 
 inline const juce::Identifier liveModeProp { "elsewhereLiveMode" };
 static constexpr int opusRate = 48000, opusFrame = 240;   // 5 ms frames
@@ -647,7 +653,17 @@ struct ChunkHeader
     int32_t sampleRate;
     uint16_t index, count;
 };
+
+/** A text message too big for one data-channel message (a big edit, or catching up), in parts.
+    The reliable channel keeps them in order. */
+struct PartHeader
+{
+    uint32_t id;
+    uint32_t index, count;
+};
 #pragma pack (pop)
+
+static constexpr size_t partSize = 48 * 1024;
 
 //==============================================================================
 struct Session::Impl : private juce::Timer
@@ -656,7 +672,7 @@ struct Session::Impl : private juce::Timer
 
     ~Impl() override
     {
-        stop();
+        stopLink();
     }
 
     //==============================================================================
@@ -679,6 +695,18 @@ struct Session::Impl : private juce::Timer
         };
 
         std::shared_ptr<RxSlot> rxSlot = std::make_shared<RxSlot>();
+
+        /** Their voice, when they talk (the talk mic): handed packets by the network thread too. */
+        struct TalkSlot
+        {
+            juce::SpinLock lock;
+            std::shared_ptr<TalkMic::Voice> voice;
+
+            void set (std::shared_ptr<TalkMic::Voice> v)    { const juce::SpinLock::ScopedLockType sl (lock); voice = std::move (v); }
+            std::shared_ptr<TalkMic::Voice> get()           { const juce::SpinLock::ScopedLockType sl (lock); return voice; }
+        };
+
+        std::shared_ptr<TalkSlot> talkSlot = std::make_shared<TalkSlot>();
         int lastUnderruns = 0, stableSeconds = 0;
         juce::String theirMode;
         juce::String nonce, handledNonce;
@@ -689,6 +717,9 @@ struct Session::Impl : private juce::Timer
         juce::int64 lastInterval = -1;
         float gain = 1.0f;
         bool muted = false;
+        bool theirAudio = false;            // they're playing along (gone live), so they want our audio
+        juce::String partsText;             // a text message arriving in parts
+        uint32_t partsId = 0;
 
         struct Incoming { std::vector<juce::MemoryBlock> chunks; int received = 0; int32_t startOffset = 0, sampleRate = 0; };
         std::map<juce::int64, Incoming> incoming;
@@ -697,7 +728,9 @@ struct Session::Impl : private juce::Timer
     Project& project;
     te::Edit& edit;
     Collab::Session& collab;
-    bool active = false;
+    bool active = false;        // playing along: our audio goes out and theirs comes in
+    bool linked = false;        // connected, for edits and presence (also while not playing)
+    uint32_t nextPartsId = 1;
     LiveTapPlugin* tap = nullptr;
     te::Plugin::Ptr tapRef;
     std::map<juce::String, std::shared_ptr<Peer>> peers;
@@ -707,6 +740,7 @@ struct Session::Impl : private juce::Timer
     double configuredBpm = 0.0, configuredBeats = 0.0, configuredRate = 0.0, modeRate = 0.0;
     std::function<void()> onPeersChanged;
     std::function<void (const juce::String&, const juce::var&)> onLauncherAction;
+    std::function<void (const juce::String&, const juce::var&)> onEvent;
 
     //==============================================================================
     // Recording the session: while you record, each player's audio (as you hear it) goes
@@ -904,12 +938,52 @@ struct Session::Impl : private juce::Timer
     {
         std::vector<std::shared_ptr<rtc::DataChannel>> channels;
 
+        // Only while we're playing along, and to people who are too
+        for (auto& [id, p] : peers)
+            if (active && p->connected && p->theirAudio && p->rtDc != nullptr)
+                channels.push_back (p->rtDc);
+
+        // Talking goes to everyone connected, playing along or not
+        std::vector<std::shared_ptr<rtc::DataChannel>> talk;
+
         for (auto& [id, p] : peers)
             if (p->connected && p->rtDc != nullptr)
-                channels.push_back (p->rtDc);
+                talk.push_back (p->rtDc);
 
         const juce::ScopedLock sl (rtChannelsLock);
         rtChannels = std::move (channels);
+        talkChannels = std::move (talk);
+    }
+
+    //==============================================================================
+    // The talk mic
+    std::unique_ptr<TalkMic> talkMic;
+    std::vector<std::shared_ptr<rtc::DataChannel>> talkChannels;     // under rtChannelsLock
+
+    void sendTalkPacket (const unsigned char* packet, size_t size)
+    {
+        auto msg = makeMessage (talkPacketMsg, packet, size);
+        std::vector<std::shared_ptr<rtc::DataChannel>> channels;
+
+        {
+            const juce::ScopedLock sl (rtChannelsLock);
+            channels = talkChannels;
+        }
+
+        for (auto& c : channels)
+            if (c->isOpen())
+                try { c->send (msg); } catch (...) {}
+    }
+
+    juce::StringArray getTalkingUserIds()
+    {
+        juce::StringArray ids;
+
+        for (auto& [id, p] : peers)
+            if (auto v = p->talkSlot->get(); v != nullptr && v->isTalking())
+                ids.add (id);
+
+        return ids;
     }
 
     /** A mixer slot nobody present is using (each has its own jitter buffer, gain and meter), with
@@ -990,15 +1064,60 @@ struct Session::Impl : private juce::Timer
     juce::String myId() const       { return collab.getIdentity().userId; }
 
     //==============================================================================
-    void start()
+    /** Connects to whoever else has the project open (for edits and presence). */
+    void startLink()
     {
-        if (active)
+        if (linked)
             return;
 
         static bool loggerStarted = false;
         if (! loggerStarted) { rtc::InitLogger (rtc::LogLevel::Warning); loggerStarted = true; }
 
         getFolder().createDirectory();
+        linked = true;
+        collab.onLocalOps = [this] (const juce::String& lines) { sendText (opsMsg, lines); };
+        talkMic = std::make_unique<TalkMic> (edit.engine.getDeviceManager().deviceManager,
+                                             [this] (const unsigned char* packet, size_t size) { sendTalkPacket (packet, size); });
+        writePresence();
+        startTimer (50);
+    }
+
+    void stopLink()
+    {
+        if (! linked)
+            return;
+
+        stop();
+        stopTimer();
+        collab.onLocalOps = nullptr;
+        collab.setNumConnected (0);
+        *alive = false;
+        alive = std::make_shared<std::atomic<bool>> (true);
+
+        for (auto& [id, peer] : peers)
+            closePeer (*peer);
+
+        peers.clear();
+        updateRealtimeChannels();
+        talkMic.reset();
+        pool.removeAllJobs (true, 2000);
+
+        // Tidy our signalling files
+        for (auto f : getFolder().findChildFiles (juce::File::findFiles, false, "*.json"))
+            if (f.getFileName().contains (myId()))
+                f.deleteFile();
+
+        linked = false;
+        notifyPeersChanged();
+    }
+
+    /** Starts playing along: our output goes to the others, theirs comes in. */
+    void start()
+    {
+        if (active)
+            return;
+
+        startLink();
         removeTapPlugins (edit);
 
         // (Custom plugin types have to be created from a state tree: creating by type name
@@ -1023,27 +1142,32 @@ struct Session::Impl : private juce::Timer
 
         active = true;
         reconfigureIfNeeded();
+
+        for (auto& [id, p] : peers)
+            if (p->connected)
+                startReceiver (*p);
+
         applyMode();
-        writePresence();
-        startTimer (50);
+        updateRealtimeChannels();
+        sendStatus();
     }
 
+    /** Stops playing along. The connection stays up for edits while the project's shared. */
     void stop()
     {
         if (! active)
             return;
 
         finishTakes();
-        stopTimer();
         sender.reset();
-        *alive = false;
-        alive = std::make_shared<std::atomic<bool>> (true);
 
-        for (auto& [id, peer] : peers)
-            closePeer (*peer);
+        for (auto& [id, p] : peers)
+        {
+            p->rxSlot->set (nullptr);
+            p->incoming.clear();
+        }
 
-        peers.clear();
-        updateRealtimeChannels();
+        // Decoding jobs still running hold `this` and check the tap, which is going
         pool.removeAllJobs (true, 2000);
 
         if (tapRef != nullptr)
@@ -1051,13 +1175,67 @@ struct Session::Impl : private juce::Timer
 
         tap = nullptr;
         tapRef = nullptr;
-
-        // Tidy our signalling files
-        for (auto f : getFolder().findChildFiles (juce::File::findFiles, false, "*.json"))
-            if (f.getFileName().contains (myId()))
-                f.deleteFile();
-
         active = false;
+        updateRealtimeChannels();
+        sendStatus();
+    }
+
+    //==============================================================================
+    // Edits, presence and events
+
+    /** Sends text to everyone connected, in parts if it's long. */
+    void sendText (MessageType type, const juce::String& text)
+    {
+        if (text.isEmpty())
+            return;
+
+        for (auto& [id, p] : peers)
+            sendText (*p, type, text);
+    }
+
+    void sendText (Peer& p, MessageType type, const juce::String& text)
+    {
+        if (! p.connected || p.dc == nullptr || ! p.dc->isOpen() || text.isEmpty())
+            return;
+
+        auto utf8 = text.toStdString();
+
+        try
+        {
+            if (type != opsMsg)
+            {
+                p.dc->send (makeMessage (type, utf8.data(), utf8.size()));
+                return;
+            }
+
+            auto count = (uint32_t) ((utf8.size() + partSize - 1) / partSize);
+            PartHeader h { nextPartsId++, 0, count };
+
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                h.index = i;
+                auto offset = (size_t) i * partSize;
+                p.dc->send (makeMessage (type, &h, sizeof (h), utf8.data() + offset, juce::jmin (partSize, utf8.size() - offset)));
+            }
+        }
+        catch (...) {}
+    }
+
+    void sendStatus()
+    {
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        o->setProperty ("audio", active);
+        sendText (statusMsg, juce::JSON::toString (juce::var (o.get()), true));
+    }
+
+    int getNumConnected() const
+    {
+        int n = 0;
+
+        for (auto& [id, p] : peers)
+            n += p->connected ? 1 : 0;
+
+        return n;
     }
 
     //==============================================================================
@@ -1100,6 +1278,7 @@ struct Session::Impl : private juce::Timer
     void timerCallback() override
     {
         ++tick;
+        collab.setNumConnected (getNumConnected());
         collectCaptures();
         updateRecording();
 
@@ -1177,7 +1356,7 @@ struct Session::Impl : private juce::Timer
 
         for (auto& [id, peer] : peers)
         {
-            if (! peer->connected || peer->dc == nullptr || ! peer->dc->isOpen())
+            if (! peer->connected || ! peer->theirAudio || peer->dc == nullptr || ! peer->dc->isOpen())
                 continue;
 
             for (uint16_t i = 0; i < count; ++i)
@@ -1197,7 +1376,7 @@ struct Session::Impl : private juce::Timer
     bool hasConnectedPeer() const
     {
         for (auto& [id, p] : peers)
-            if (p->connected)
+            if (p->connected && p->theirAudio)
                 return true;
 
         return false;
@@ -1221,7 +1400,58 @@ struct Session::Impl : private juce::Timer
             peer.colour = juce::Colour::fromString (json["colour"].toString());
             peer.theirBpm = (double) json["bpm"];
             peer.theirMode = json["mode"].toString();
+
+            // (Versions before edits went over the connection were only ever connected while live)
+            peer.theirAudio = json.hasProperty ("audio") ? (bool) json["audio"] : true;
+            updateRealtimeChannels();
+
+            // Catch them up on our changes they haven't had (made before they connected, say)
+            if (json.hasProperty ("progress"))
+                sendText (peer, opsMsg, collab.getOwnOpsAfter (json["progress"]));
+
+            sendText (peer, presenceMsg, juce::JSON::toString (collab.makePresence(), true));
             notifyPeersChanged();
+        }
+        else if (type == statusMsg)
+        {
+            auto json = juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize));
+            peer.theirAudio = (bool) json["audio"];
+
+            if (! peer.theirAudio)
+                peer.incoming.clear();
+
+            updateRealtimeChannels();
+            notifyPeersChanged();
+        }
+        else if (type == opsMsg && bodySize >= sizeof (PartHeader))
+        {
+            PartHeader h;
+            std::memcpy (&h, body, sizeof (h));
+
+            if (h.index == 0 || h.id != peer.partsId)
+            {
+                peer.partsId = h.id;
+                peer.partsText.clear();
+            }
+
+            peer.partsText += juce::String::fromUTF8 (body + sizeof (h), (int) (bodySize - sizeof (h)));
+
+            if (h.index + 1 == h.count)
+            {
+                auto text = std::move (peer.partsText);
+                peer.partsText.clear();
+                collab.receiveOps (text);
+            }
+        }
+        else if (type == presenceMsg)
+        {
+            collab.receivePresence (peer.userId, juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize)));
+        }
+        else if (type == eventMsg)
+        {
+            auto json = juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize));
+            if (onEvent && json.isObject())
+                onEvent (peer.userId, json);
         }
         else if (type == launcherMsg)
         {
@@ -1627,13 +1857,25 @@ struct Session::Impl : private juce::Timer
     void attachRealtimeChannel (Peer& peer, std::shared_ptr<rtc::DataChannel> dc)
     {
         auto slot = peer.rxSlot;
+        auto talkSlot = peer.talkSlot;
 
-        dc->onMessage ([slot] (rtc::message_variant data)
+        dc->onMessage ([slot, talkSlot] (rtc::message_variant data)
         {
-            if (auto* bytes = std::get_if<rtc::binary> (&data); bytes != nullptr && bytes->size() > 1
-                                                                 && (*bytes)[0] == (std::byte) audioPacketMsg)
+            auto* bytes = std::get_if<rtc::binary> (&data);
+
+            if (bytes == nullptr || bytes->size() <= 1)
+                return;
+
+            if ((*bytes)[0] == (std::byte) audioPacketMsg)
+            {
                 if (auto rx = slot->get())
                     rx->handlePacket (bytes->data() + 1, bytes->size() - 1);
+            }
+            else if ((*bytes)[0] == (std::byte) talkPacketMsg)
+            {
+                if (auto voice = talkSlot->get())
+                    voice->handlePacket (bytes->data() + 1, bytes->size() - 1);
+            }
         });
 
         auto aliveToken = alive;
@@ -1654,6 +1896,9 @@ struct Session::Impl : private juce::Timer
         p.connected = true;
         p.state = "Connected";
         startReceiver (p);
+
+        if (talkMic != nullptr)
+            p.talkSlot->set (talkMic->createVoice());
         updateRealtimeChannels();
 
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
@@ -1662,7 +1907,9 @@ struct Session::Impl : private juce::Timer
         o->setProperty ("bpm", getBpm());
         o->setProperty ("bars", getBarsPerInterval());
         o->setProperty ("mode", isRealtime() ? "realtime" : "interval");
-        auto text = juce::JSON::toString (juce::var (o.get())).toStdString();
+        o->setProperty ("audio", active);
+        o->setProperty ("progress", collab.getProgress());
+        auto text = juce::JSON::toString (juce::var (o.get()), true).toStdString();
 
         try { p.dc->send (makeMessage (helloMsg, text.data(), text.size())); } catch (...) {}
         notifyPeersChanged();
@@ -1680,6 +1927,7 @@ struct Session::Impl : private juce::Timer
     void closePeer (Peer& peer)
     {
         peer.rxSlot->set (nullptr);
+        peer.talkSlot->set (nullptr);
         if (peer.rtDc) { peer.rtDc->resetCallbacks(); try { peer.rtDc->close(); } catch (...) {} }
         peer.rtDc = nullptr;
         if (peer.dc) { peer.dc->resetCallbacks(); try { peer.dc->close(); } catch (...) {} }
@@ -1727,13 +1975,58 @@ Session::Session (Project& p, Collab::Session& c) : impl (std::make_unique<Impl>
     removeTapPlugins (p.getEdit());
     impl->onPeersChanged = [this] { if (onPeersChanged) onPeersChanged(); };
     impl->onLauncherAction = [this] (const juce::String& from, const juce::var& v) { if (onLauncherAction) onLauncherAction (from, v); };
+    impl->onEvent = [this] (const juce::String& from, const juce::var& v) { if (onEvent) onEvent (from, v); };
 }
 
 Session::~Session() = default;
 
 void Session::start()            { impl->start(); }
-void Session::stop()             { impl->stop(); }
 bool Session::isActive() const   { return impl->active; }
+
+void Session::stop()
+{
+    impl->stop();
+
+    if (! impl->collab.isActive())
+        impl->stopLink();
+}
+
+void Session::setLinked (bool shouldBeLinked)
+{
+    if (shouldBeLinked)
+        impl->startLink();
+    else
+        impl->stopLink();
+}
+
+bool Session::isLinked() const               { return impl->linked; }
+int Session::getNumConnected() const         { return impl->getNumConnected(); }
+
+void Session::setTalking (bool b)            { if (impl->talkMic != nullptr) impl->talkMic->setTalking (b); }
+bool Session::isTalking() const              { return impl->talkMic != nullptr && impl->talkMic->isTalking(); }
+bool Session::hasMicrophone() const          { return impl->talkMic != nullptr && impl->talkMic->hasMicrophone(); }
+float Session::getMicLevel() const           { return impl->talkMic != nullptr ? impl->talkMic->getMicLevel() : 0.0f; }
+juce::StringArray Session::getTalkingUserIds() const { return impl->getTalkingUserIds(); }
+
+float Session::getTalkLevel (const juce::String& userId)
+{
+    if (auto it = impl->peers.find (userId); it != impl->peers.end())
+        if (auto v = it->second->talkSlot->get())
+            return v->takePeak();
+
+    return 0.0f;
+}
+void Session::setTalkTestTone (bool b)       { if (impl->talkMic != nullptr) impl->talkMic->setTestTone (b); }
+
+void Session::sendPresence (const juce::var& presence)
+{
+    impl->sendText (presenceMsg, juce::JSON::toString (presence, true));
+}
+
+void Session::sendEvent (const juce::var& event)
+{
+    impl->sendText (eventMsg, juce::JSON::toString (event, true));
+}
 
 int Session::getBarsPerInterval() const  { return impl->getBarsPerInterval(); }
 
@@ -1762,6 +2055,7 @@ std::vector<PeerStatus> Session::getPeers() const
         s.muted = p->muted;
         s.theirBpm = p->theirBpm;
         s.theirMode = p->theirMode;
+        s.playingAlong = p->theirAudio;
 
         if (impl->tap != nullptr && impl->tap->realtime)
         {
