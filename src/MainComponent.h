@@ -151,6 +151,7 @@ public:
 
     Collab::Session* getCollab()    { return collab.get(); }
     Live::Session* getLive()        { return live.get(); }
+    TransportBar& getTransportBar() { return *transportBar; }     // (screenshots)
     PresenceSync* getPresence()     { return presence.get(); }
     void toggleLive();
 

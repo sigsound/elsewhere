@@ -89,6 +89,7 @@ Dev flags:
 - `--no-audio` skips opening the audio device.
 - `--snapshot <dir>` renders the main views to PNGs and then quits.
 - `--showcase <dir>` builds a demo song and saves each main view, dark and light, for the README (`scripts/make-screenshots.py` runs it).
+  Add `--collab-shots` for pictures of editing together (pointers, a ping, talking, Follow, someone who can't connect) for release notes.
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
 - `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
 - `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala).

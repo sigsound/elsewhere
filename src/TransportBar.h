@@ -480,7 +480,7 @@ public:
             updateTalking();
             updateSideButtons();
             talkButton.setVisible (! collaborators.empty());
-            layOutChips();
+            resized();      // the side's room depends on whether anyone's here
 
             updateCollaboratorInfo();
             collaboratorInfo.setVisible (! collaborators.empty());
@@ -518,8 +518,13 @@ public:
         for (auto& [userId, r] : chipAreas)
             if (r.contains (mouse))
                 for (auto& c : collaborators)
-                    if (c.userId == userId && c.cantConnect)
-                        return cantConnectText (c.name);
+                    if (c.userId == userId)
+                    {
+                        if (c.cantConnect)
+                            return cantConnectText (c.name);
+                        if (compactChips)
+                            return c.name + (c.following ? " (following)" : c.talking ? " (talking)" : "");
+                    }
 
         return {};
     }
@@ -565,7 +570,7 @@ public:
                 g.drawRoundedRectangle (chip.reduced (0.75f), 9.25f, 1.5f);
             }
 
-            auto dot = chip.withWidth (12.0f).withHeight (12.0f).translated (5.0f, 4.0f);
+            auto dot = compactChips ? chip.reduced (it->following ? 4.5f : 3.0f) : chip.withWidth (12.0f).withHeight (12.0f).translated (5.0f, 4.0f);
             g.setColour (it->colour);
 
             if (it->cantConnect)
@@ -591,6 +596,14 @@ public:
                 g.setColour (it->colour.withAlpha (1.0f - t));
                 g.drawEllipse (dot.expanded (1.0f + 3.0f * t), 1.2f);
             }
+            if (compactChips)
+            {
+                g.setColour (it->cantConnect ? it->colour : (it->colour.getPerceivedBrightness() > 0.6f ? juce::Colours::black : juce::Colours::white));
+                g.setFont (juce::FontOptions (9.5f, juce::Font::bold));
+                g.drawText (it->name.substring (0, 1).toUpperCase(), dot, juce::Justification::centred);
+                continue;
+            }
+
             g.setColour (it->cantConnect ? Colours::textDim : Colours::text);
             g.setFont (juce::FontOptions (11.0f));
             g.drawText (it->name, chip.withTrimmedLeft (21.0f).toNearestInt(), juce::Justification::centredLeft);
@@ -603,10 +616,12 @@ public:
         if (! talkButton.isVisible() || ! talkButton.getToggleState())
             return;
 
-        auto b = talkButton.getBounds().toFloat().reduced (5.0f, 0.0f).removeFromBottom (3.0f).translated (0.0f, -2.0f);
-        g.setColour (Colours::text.withAlpha (0.25f));
+        auto b = talkButton.getBounds().toFloat().reduced (10.0f, 0.0f).removeFromBottom (2.0f).translated (0.0f, -3.0f);
+        // On the lit button, so in the colour of its text
+        auto ink = talkButton.findColour (juce::TextButton::textColourOnId);
+        g.setColour (ink.withAlpha (0.25f));
         g.fillRoundedRectangle (b, 1.5f);
-        g.setColour (Colours::text);
+        g.setColour (ink);
         g.fillRoundedRectangle (b.withWidth (b.getWidth() * juce::jlimit (0.0f, 1.0f, std::sqrt (micLevel))), 1.5f);
     }
 
@@ -637,7 +652,8 @@ public:
             cpuW = 0;
         cpu.setBounds (cpuW > 0 ? r.removeFromRight (cpuW) : juce::Rectangle<int>());
 
-        const int sideW = juce::jlimit (0, 180, r.getWidth() - centreW);
+        // With people here it holds the talk button too
+        const int sideW = juce::jlimit (0, collaborators.empty() ? 180 : 240, r.getWidth() - centreW);
         auto side = r.removeFromRight (backToAlbum.isVisible() && cpuW == 0
                                          ? juce::jlimit (0, r.getWidth(), juce::jmax (sideW, backToAlbumMinWidth() + 8))
                                          : sideW);
@@ -740,6 +756,7 @@ private:
     std::vector<std::pair<juce::String, juce::Rectangle<int>>> chipAreas;   // as laid out
     juce::TextButton talkButton { "talk" };
     float micLevel = 0.0f;
+    bool compactChips = false;      // too little room for names: initials only
 
     /** The chips, from the right of the status's place, as many as fit; the Talk button left of them. */
     void layOutChips()
@@ -748,18 +765,31 @@ private:
         int x = area.getRight();
         chipAreas.clear();
 
+        // The talk button's room comes first: chips that don't fit beside it are left out
+        constexpr int talkW = 48;
+        const bool roomToTalk = area.getWidth() >= talkW + 40;
+        const int chipsLeft = area.getX() + (roomToTalk ? talkW : 0);
+
+        // Names if they all fit; otherwise everyone as a round chip with their initial (the
+        // tooltip names them), so nobody drops off
+        auto fullWidth = [] (const Chip& c) { return juce::jmin (100, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (11.0f), c.name) + 24); };
+        int allFull = 0;
+        for (auto& c : collaborators)
+            allFull += fullWidth (c) + 4;
+        compactChips = x - allFull < chipsLeft;
+
         for (auto it = collaborators.rbegin(); it != collaborators.rend(); ++it)
         {
-            auto w = juce::jmin (100, juce::GlyphArrangement::getStringWidthInt (juce::FontOptions (11.0f), it->name) + 24);
+            auto w = compactChips ? 20 : fullWidth (*it);
 
-            if (x - w - 4 < area.getX())
+            if (x - w - 4 < chipsLeft)
                 break;
 
             x -= w + 4;
             chipAreas.push_back ({ it->userId, juce::Rectangle<int> (x, area.getCentreY() - 10, w, 20) });
         }
 
-        talkButton.setBounds (x - 48 >= area.getX() ? juce::Rectangle<int> (x - 48, area.getCentreY() - 13, 44, 26) : juce::Rectangle<int>());
+        talkButton.setBounds (roomToTalk ? juce::Rectangle<int> (x - talkW, area.getCentreY() - 13, talkW - 4, 26) : juce::Rectangle<int>());
         repaint();
     }
 

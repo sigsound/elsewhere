@@ -80,6 +80,9 @@ public:
 
     bool isFollowing() const    { return viewState.followingUserId.isNotEmpty(); }
 
+    /** (Screenshots) leave the collaborators, pings and following as they've been set up by hand. */
+    bool staged = false;
+
     /** Brings everyone to where you are: they all start following you. */
     void bringEveryoneHere()
     {
@@ -234,6 +237,9 @@ private:
 
     void timerCallback() override
     {
+        if (staged)
+            return;
+
         sendPresence (false);
         readOthers();
         applyFollowing();

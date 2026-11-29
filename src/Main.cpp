@@ -667,6 +667,8 @@ public:
         {
             if (commandLine.contains ("--device-shots"))
                 juce::Timer::callAfterDelay (2500, [this] { takeDeviceShots (showcaseDir()); });
+            else if (commandLine.contains ("--collab-shots"))
+                juce::Timer::callAfterDelay (2500, [this] { takeCollabShots (showcaseDir()); });
             else if (commandLine.contains ("--release-shots"))
                 juce::Timer::callAfterDelay (2500, [this] { takeReleaseShots (showcaseDir()); });
             else
@@ -1502,6 +1504,115 @@ private:
             juce::Timer::callAfterDelay (900, [run, i] { (*run) (i + 1); });
         };
         (*run) (0);
+    }
+
+    /** Pictures of editing together, for release notes, in the dark theme: two people in the demo
+        song, one pointing in the arrangement (with a ping) while talking, the other's pointer in the
+        piano roll; then the top bar following someone, and with someone we can't connect to.
+        Run with --showcase <dir> --collab-shots --no-audio. */
+    void takeCollabShots (juce::File dir)
+    {
+        dir.createDirectory();
+        auto* mc = mainComponent;
+        if (mc == nullptr)
+            return quit();
+
+        switchTheme (Themes::dark, true);
+        auto tracks = std::make_shared<Showcase::Tracks> (Showcase::build (*mc));
+        auto& vs = mc->getViewState();
+        auto& bar = mc->getTransportBar();
+        mc->getPresence()->staged = true;
+
+        auto saveOf = [dir] (juce::Component& c, const juce::String& name)
+        {
+            auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
+            juce::FileOutputStream out (dir.getChildFile (name + ".png"));
+            out.setPosition (0); out.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, out);
+        };
+
+        Collab::Identity jun { "jun00000showcase", "Jun", Collab::Identity::colourFor ("jun00000showcase") };
+        Collab::Identity ada { "ada00000showcase", "Ada", Collab::Identity::colourFor ("ada00000showcase") };
+        auto& edit = mc->getProject().getEdit();
+
+        // Jun points at the vocal in bar 13 as he talks; Ada's pointer is on a note in the keys clip
+        EditViewState::Pointer junAt;
+        junAt.where = EditViewState::Pointer::Where::arrangement;
+        junAt.track = tracks->vocal->itemID;
+        junAt.beat = vs.timeToBeat (edit.tempoSequence.toTime (te::BeatPosition::fromBeats (12 * vs.getBeatsPerBar())));
+        junAt.yInTrack = 0.45f;
+
+        EditViewState::Pointer adaAt;
+        adaAt.where = EditViewState::Pointer::Where::pianoRoll;
+        adaAt.clip = tracks->keysClip->itemID;
+        auto& notes = tracks->keysClip->getSequence().getNotes();
+        auto* note = notes.size() > 3 ? notes[3] : notes.getFirst();
+        adaAt.beat = tracks->keysClip->getStartBeat().inBeats() - tracks->keysClip->getOffsetInBeats().inBeats()
+                       + (note != nullptr ? note->getStartBeat().inBeats() + 0.3 : 2.0);
+        adaAt.pitch = note != nullptr ? (float) note->getNoteNumber() + 0.5f : 60.5f;
+
+        auto people = std::make_shared<std::vector<EditViewState::Collaborator>> (std::vector<EditViewState::Collaborator> {
+            { jun.name, jun.colour, tracks->vocal->itemID, jun.userId, junAt },
+            { ada.name, ada.colour, tracks->keys->itemID, ada.userId, adaAt } });
+
+        auto setPeople = [mc, &vs, &bar, people] (const juce::String& following)
+        {
+            std::vector<TransportBar::Chip> chips;
+            for (auto& p : *people)
+                chips.push_back ({ p.userId, p.name, p.colour, p.userId == following });
+            vs.collaborators = *people;
+            vs.followingUserId = following;
+            bar.setCollaborators (chips);
+            vs.sendChangeMessage();
+            juce::ignoreUnused (mc);
+        };
+
+        bar.getTalkingUserIds = [id = jun.userId] { return juce::StringArray (id); };
+        bar.getMicLevel = [] { return 0.45f; };
+        bar.getUnreachableUserIds = [] { return juce::StringArray(); };
+        bar.setTalking (true);
+
+        Showcase::clearInputs (edit);
+        vs.selectionManager.deselectAll();
+        vs.selectionManager.selectOnly (tracks->keysClip);
+        vs.focusTrack (tracks->keys);
+        vs.detailMode = EditViewState::DetailMode::clip;
+        mc->showView (ViewLayout::MainView::arrangement, true);
+        mc->showWholeArrangement();
+        setPeople ({});
+
+        juce::Timer::callAfterDelay (1500, [=, this, &vs, &bar]
+        {
+            // The ping a moment after Jun pressed P, while its rings are wide
+            vs.pings.clear();
+            vs.pings.push_back ({ jun.name, jun.colour, junAt, juce::Time::getMillisecondCounter() - 500 });
+
+            juce::Timer::callAfterDelay (150, [=, this, &vs, &bar]
+            {
+                saveOf (*window->getContentComponent(), "editing-together");
+                vs.pings.clear();
+
+                // Following Jun
+                setPeople (jun.userId);
+
+                juce::Timer::callAfterDelay (700, [=, this, &bar]
+                {
+                    saveOf (bar, "following-and-talking");
+
+                    // Ada on a network that won't connect
+                    bar.setTalking (false);
+                    bar.getTalkingUserIds = [] { return juce::StringArray(); };
+                    bar.getUnreachableUserIds = [id = ada.userId] { return juce::StringArray (id); };
+                    setPeople ({});
+
+                    juce::Timer::callAfterDelay (700, [=, &bar]
+                    {
+                        saveOf (bar, "cant-connect");
+                        quit();
+                    });
+                });
+            });
+        });
     }
 
     /** Pictures of newer features for release notes, in the dark theme: Somewhere Control in the
@@ -2512,7 +2623,7 @@ private:
             });
 
             // 6. Both edit at once for a bit (notes, a rename, a mute), then compare
-            at (15.0, [=, &edit]
+            at (15.0, [=, this, &edit]
             {
                 if (auto t = findTrack ("net "))
                 {
