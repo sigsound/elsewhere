@@ -9,6 +9,7 @@
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
 #include "MidiLanes.h"
+#include "PianoRollLayers.h"
 #include "Routing.h"
 #include "drums/DrumSectionEditor.h"
 
@@ -576,7 +577,13 @@ private:
 };
 
 //==============================================================================
-/** Piano-roll editor for a MIDI clip. */
+/** Piano-roll editor for a MIDI clip, the target, and any others opened with it.
+
+    Clips selected together in the arrangement open together: all their notes can be selected,
+    moved, resized and deleted, each drawn in its own track's colour, and new notes go into the
+    target (the clip selected first). With other tracks shown, the notes of every other MIDI clip
+    on the timeline sit faintly behind; clicking one edits its clip instead, and Shift-clicking
+    one opens its clip alongside. Everything is lined up in song time (see PianoRollLayers). */
 class PianoRoll : public juce::Component, private juce::ValueTree::Listener, private juce::Timer
 {
 public:
@@ -596,7 +603,16 @@ public:
         host.xToBeat = [this] (float x) { return xToBeat (x); };
         host.snap = [this] (double b) { return snap (b, false); };
         host.getGrid = [this] { return getGrid(); };
-        host.getSelection = [this] { return selectedNotes; };
+        host.getSelection = [this]
+        {
+            // The lane edits the target clip, so it only sees the target's notes
+            auto notes = clip->getSequence().getNotes();
+            juce::Array<te::MidiNote*> sel;
+            for (auto n : selectedNotes)
+                if (notes.contains (n))
+                    sel.add (n);
+            return sel;
+        };
         host.getColour = [this] { return getClipColour (*clip); };
         host.wheel = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
         {
@@ -611,11 +627,74 @@ public:
         addAndMakeVisible (*lane);
     }
 
-    ~PianoRoll() override { clip->state.removeListener (this); }
+    ~PianoRoll() override
+    {
+        clip->state.removeListener (this);
+        for (auto& o : others)
+            o->state.removeListener (this);
+    }
 
     te::MidiClip& getClip() { return *clip; }
     MidiLanes::Lane& getLane() { return *lane; }
     void setSelectedNotes (juce::Array<te::MidiNote*> notes) { selectedNotes = std::move (notes); repaint(); }
+    const juce::Array<te::MidiNote*>& getSelectedNotes() const { return selectedNotes; }
+
+    /** The clips edited alongside the target. The target itself is ignored if it's in the list. */
+    void setOtherEditedClips (const juce::Array<te::MidiClip*>& clips)
+    {
+        juce::Array<te::MidiClip::Ptr> next;
+        for (auto c : clips)
+            if (c != nullptr && c != clip.get())
+                next.addIfNotAlreadyThere (c);
+
+        if (next == others)
+            return;
+
+        for (auto& o : others)
+            o->state.removeListener (this);
+
+        others = std::move (next);
+
+        for (auto& o : others)
+            o->state.addListener (this);
+
+        pruneSelection();
+        repaint();
+    }
+
+    /** The target first, then the clips edited with it. */
+    juce::Array<te::MidiClip*> getEditedClips() const
+    {
+        juce::Array<te::MidiClip*> result { clip.get() };
+        for (auto& o : others)
+            result.add (o.get());
+        return result;
+    }
+
+    /** Asked to edit another clip: its ghost note was clicked (with Shift, to add it to the clips open). */
+    std::function<void (te::MidiClip&, bool add)> onOpenClip;
+
+    /** Where the view is, in song beats, so a piano roll for another clip can open at the same place. */
+    struct View { double pixelsPerBeat, songBeat; float scrollY; };
+    View getView() const          { return { pixelsPerBeat, scrollBeat + songOrigin(), scrollY }; }
+
+    void setView (View v)
+    {
+        pixelsPerBeat = juce::jlimit (8.0, 600.0, v.pixelsPerBeat);
+        scrollBeat = juce::jmax (0.0, v.songBeat - songOrigin());
+        scrollY = juce::jlimit (0.0f, juce::jmax (0.0f, 128.0f * keyH - (float) getNotesHeight()), v.scrollY);
+        repaint();
+    }
+
+    /** The other tracks' notes in view, as drawn. */
+    std::vector<PianoRollLayers::Ghost> getVisibleGhosts() const
+    {
+        if (! viewState.showOtherTrackNotes)
+            return {};
+
+        return PianoRollLayers::getGhosts (*clip, getEditedClips(), viewState.hiddenNoteTracks,
+                                           xToBeat ((float) keyboardW), xToBeat ((float) getWidth()));
+    }
 
     void resized() override
     {
@@ -667,20 +746,50 @@ public:
         g.drawVerticalLine (juce::roundToInt (beatToX (regionStart)), 0.0f, (float) getHeight());
         g.drawVerticalLine (juce::roundToInt (beatToX (regionEnd)), 0.0f, (float) getHeight());
 
-        // Notes
-        auto colour = getClipColour (*clip);
-
-        for (auto n : clip->getSequence().getNotes())
+        // Other tracks' notes, faint and behind
+        for (auto& gh : getVisibleGhosts())
         {
-            auto nr = getNoteBounds (*n);
-            if (nr.getRight() < (float) keyboardW || nr.getX() > (float) getWidth()) continue;
-            bool sel = selectedNotes.contains (n);
-            auto velAlpha = 0.45f + 0.55f * (float) n->getVelocity() / 127.0f;
-            g.setColour ((sel ? colour.brighter (0.5f) : colour).withAlpha (velAlpha));
+            auto nr = getBounds (gh.start, gh.length, gh.pitch);
+            auto colour = getClipColour (*gh.clip);
+            g.setColour (colour.withAlpha (0.2f));
             g.fillRect (nr);
-            g.setColour (sel ? Colours::text : Colours::panelDark);
+            g.setColour (colour.withAlpha (0.4f));
             g.drawRect (nr, 1.0f);
         }
+
+        // The clips opened with this one: their edges in their colour, then their notes
+        for (auto& o : others)
+        {
+            auto shift = shiftOf (*o);
+            auto colour = getClipColour (*o);
+            auto s = o->getStartBeat().inBeats() - o->getContentStartBeat().inBeats() + shift;
+            auto e = o->getEndBeat().inBeats() - o->getContentStartBeat().inBeats() + shift;
+            g.setColour (colour.withAlpha (0.5f));
+            g.drawVerticalLine (juce::roundToInt (beatToX (s)), 0.0f, (float) getHeight());
+            g.drawVerticalLine (juce::roundToInt (beatToX (e)), 0.0f, (float) getHeight());
+        }
+
+        for (auto c : { false, true })
+            for (auto ec : getEditedClips())
+            {
+                if ((ec == clip.get()) != c)
+                    continue;   // the target's notes go on top
+
+                auto colour = getClipColour (*ec);
+                auto shift = shiftOf (*ec);
+
+                for (auto n : ec->getSequence().getNotes())
+                {
+                    auto nr = getNoteBounds (*n, shift);
+                    if (nr.getRight() < (float) keyboardW || nr.getX() > (float) getWidth()) continue;
+                    bool sel = selectedNotes.contains (n);
+                    auto velAlpha = 0.45f + 0.55f * (float) n->getVelocity() / 127.0f;
+                    g.setColour ((sel ? colour.brighter (0.5f) : colour).withAlpha (velAlpha));
+                    g.fillRect (nr);
+                    g.setColour (sel ? Colours::text : Colours::panelDark);
+                    g.drawRect (nr, 1.0f);
+                }
+            }
 
         // Playhead inside the clip
         if (auto pos = getPlayheadBeat())
@@ -724,10 +833,12 @@ public:
         }
 
         auto* um = &clip->edit.getUndoManager();
-        um->beginNewTransaction ("Edit notes");
 
-        if (auto n = getNoteAt (e.position))
+        if (auto hit = getNoteAt (e.position))
         {
+            um->beginNewTransaction ("Edit notes");
+            auto* n = hit->note;
+
             if (e.mods.isShiftDown())
             {
                 if (selectedNotes.contains (n)) selectedNotes.removeFirstMatchingValue (n);
@@ -738,13 +849,20 @@ public:
                 selectedNotes = { n };
             }
 
-            dragMode = getDragModeAt (*n, e.position);
+            dragMode = getDragModeAt (*n, shiftOf (*hit->clip), e.position);
             captureDragStart();
-            previewNote (n->getNoteNumber());
+            previewNote (n->getNoteNumber(), hit->clip);
+        }
+        else if (auto ghost = getGhostAt (e.position))
+        {
+            // Another track's note: edit its clip instead (or with this one, with Shift)
+            if (onOpenClip)
+                onOpenClip (*ghost->clip, e.mods.isShiftDown());
         }
         else
         {
             // Draw a new note, one grid step long
+            um->beginNewTransaction ("Edit notes");
             auto beat = snap (xToBeat ((float) e.x), true);
             auto noteNum = yToNote ((float) e.y);
             auto len = lastNoteLength > 0.0 ? lastNoteLength : getGrid();
@@ -771,7 +889,7 @@ public:
         auto deltaNotes = -juce::roundToInt ((float) e.getDistanceFromDragStartY() / keyH);
         auto bypass = e.mods.isCommandDown();
 
-        for (int i = 0; i < selectedNotes.size(); ++i)
+        for (int i = 0; i < selectedNotes.size() && i < (int) dragStarts.size(); ++i)
         {
             auto* n = selectedNotes[i];
             auto& start = dragStarts[(size_t) i];
@@ -785,7 +903,7 @@ public:
                 if (newNote != n->getNoteNumber())
                 {
                     n->setNoteNumber (newNote, um);
-                    if (i == 0) previewNote (newNote);
+                    if (i == 0) previewNote (newNote, ownerOf (n));
                 }
             }
             else if (dragMode == DragMode::resizeStart)
@@ -814,25 +932,32 @@ public:
         mouseMove (e);
     }
 
-    /** The pointer shows what a drag will do: a note's ends resize it, its middle moves it. */
+    /** The pointer shows what a click will do: a note's ends resize it, its middle moves it, and
+        another track's note can be opened. */
     void mouseMove (const juce::MouseEvent& e) override
     {
         auto mode = DragMode::none;
+        auto overGhost = false;
 
         if (e.x >= keyboardW)
-            if (auto n = getNoteAt (e.position))
-                mode = getDragModeAt (*n, e.position);
+        {
+            if (auto hit = getNoteAt (e.position))
+                mode = getDragModeAt (*hit->note, shiftOf (*hit->clip), e.position);
+            else
+                overGhost = getGhostAt (e.position).has_value();
+        }
 
         setMouseCursor (mode == DragMode::resize || mode == DragMode::resizeStart ? juce::MouseCursor::LeftRightResizeCursor
-                                                                                   : juce::MouseCursor::NormalCursor);
+                        : overGhost ? juce::MouseCursor::PointingHandCursor
+                                    : juce::MouseCursor::NormalCursor);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (auto n = getNoteAt (e.position))
+        if (auto hit = getNoteAt (e.position))
         {
-            selectedNotes.removeFirstMatchingValue (n);
-            clip->getSequence().removeNote (*n, &clip->edit.getUndoManager());
+            selectedNotes.removeFirstMatchingValue (hit->note);
+            hit->clip->getSequence().removeNote (*hit->note, &clip->edit.getUndoManager());
             repaint();
         }
     }
@@ -866,7 +991,8 @@ public:
         {
             um->beginNewTransaction ("Delete notes");
             for (auto n : selectedNotes)
-                clip->getSequence().removeNote (*n, um);
+                if (auto owner = ownerOf (n))
+                    owner->getSequence().removeNote (*n, um);
             selectedNotes.clear();
             repaint();
             return true;
@@ -874,7 +1000,7 @@ public:
 
         if (k == juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0))
         {
-            selectedNotes = clip->getSequence().getNotes();
+            selectedNotes = getAllNotes();
             repaint();
             return true;
         }
@@ -898,17 +1024,21 @@ public:
         return false;
     }
 
-    /** Quantises selected notes (or all notes if none are selected) to the grid. */
+    /** Quantises selected notes (or all notes if none are selected) to the grid. The grid is the
+        target's, so the notes of clips opened with it land on the same lines. */
     void quantise()
     {
         auto* um = &clip->edit.getUndoManager();
         um->beginNewTransaction ("Quantise");
-        auto notes = selectedNotes.isEmpty() ? clip->getSequence().getNotes() : selectedNotes;
+        auto notes = selectedNotes.isEmpty() ? getAllNotes() : selectedNotes;
         auto grid = getGrid();
 
         for (auto n : notes)
         {
-            auto s = std::round (n->getStartBeat().inBeats() / grid) * grid;
+            auto owner = ownerOf (n);
+            if (owner == nullptr) continue;
+            auto shift = shiftOf (*owner);
+            auto s = juce::jmax (0.0, std::round ((n->getStartBeat().inBeats() + shift) / grid) * grid - shift);
             n->setStartAndLength (te::BeatPosition::fromBeats (s), n->getLengthBeats(), um);
         }
 
@@ -926,14 +1056,21 @@ public:
 
     double gridOverride = 0.25;
 
+    /** Where a note is drawn, for the tests. */
+    juce::Rectangle<float> getNoteBounds (te::MidiNote& n) const
+    {
+        auto owner = ownerOf (&n);
+        return getNoteBounds (n, owner != nullptr ? shiftOf (*owner) : 0.0);
+    }
+
 private:
     enum class DragMode { none, move, resize, resizeStart };
 
     /** Each end of a note is a handle, a third of its width and 3 to 8 pixels wide. A note narrower
         than 9 pixels only has the right-hand one, so it can still be moved. */
-    DragMode getDragModeAt (te::MidiNote& n, juce::Point<float> p) const
+    DragMode getDragModeAt (te::MidiNote& n, double shift, juce::Point<float> p) const
     {
-        auto nr = getNoteBounds (n);
+        auto nr = getNoteBounds (n, shift);
         auto handle = juce::jlimit (3.0f, 8.0f, nr.getWidth() / 3.0f);
 
         if (p.x >= nr.getRight() - handle)                       return DragMode::resize;
@@ -941,9 +1078,11 @@ private:
         return DragMode::move;
     }
     struct NoteStart { double start, length; int note; };
+    struct Hit { te::MidiClip* clip; te::MidiNote* note; };
 
     EditViewState& viewState;
     te::MidiClip::Ptr clip;
+    juce::Array<te::MidiClip::Ptr> others;
     double pixelsPerBeat = 60.0, scrollBeat = 0.0, lastNoteLength = 0.0;
     float scrollY = 0.0f;
     static constexpr float keyH = 12.0f;
@@ -951,6 +1090,7 @@ private:
     std::vector<NoteStart> dragStarts;
     DragMode dragMode = DragMode::none;
     int previewingNote = -1;
+    te::MidiClip::Ptr previewingClip;
     std::unique_ptr<MidiLanes::Lane> lane;
 
     int getNotesHeight() const      { return lane != nullptr ? lane->getY() : getHeight(); }
@@ -959,6 +1099,8 @@ private:
     double xToBeat (float x) const  { return scrollBeat + (x - keyboardW) / pixelsPerBeat; }
     float noteToY (int n) const     { return (float) (127 - n) * keyH - scrollY; }
     int yToNote (float y) const     { return juce::jlimit (0, 127, 127 - (int) std::floor ((y + scrollY) / keyH)); }
+    double shiftOf (te::MidiClip& c) const { return PianoRollLayers::beatShift (c, *clip); }
+    double songOrigin() const       { return PianoRollLayers::isOnTimeline (*clip) ? clip->getContentStartBeat().inBeats() : 0.0; }
 
     double snap (double beat, bool floorIt) const
     {
@@ -1021,22 +1163,68 @@ private:
         return beat;
     }
 
-    juce::Rectangle<float> getNoteBounds (te::MidiNote& n) const
+    juce::Rectangle<float> getBounds (double start, double length, int pitch) const
     {
-        auto x1 = beatToX (n.getStartBeat().inBeats());
-        auto x2 = beatToX (n.getEndBeat().inBeats());
-        return { x1, noteToY (n.getNoteNumber()) + 0.5f, juce::jmax (3.0f, x2 - x1), keyH - 1.0f };
+        auto x1 = beatToX (start);
+        auto x2 = beatToX (start + length);
+        return { x1, noteToY (pitch) + 0.5f, juce::jmax (3.0f, x2 - x1), keyH - 1.0f };
     }
 
-    te::MidiNote* getNoteAt (juce::Point<float> p) const
+    juce::Rectangle<float> getNoteBounds (te::MidiNote& n, double shift) const
     {
-        auto notes = clip->getSequence().getNotes();
+        return getBounds (n.getStartBeat().inBeats() + shift, n.getLengthBeats().inBeats(), n.getNoteNumber());
+    }
 
-        for (int i = notes.size(); --i >= 0;)
-            if (getNoteBounds (*notes[i]).contains (p))
-                return notes[i];
+    /** The editable note under a point: the target's first, as they're drawn on top. */
+    std::optional<Hit> getNoteAt (juce::Point<float> p) const
+    {
+        auto clips = getEditedClips();
+
+        for (auto ec : clips)
+        {
+            auto shift = shiftOf (*ec);
+            auto notes = ec->getSequence().getNotes();
+
+            for (int i = notes.size(); --i >= 0;)
+                if (getNoteBounds (*notes[i], shift).contains (p))
+                    return Hit { ec, notes[i] };
+        }
+
+        return std::nullopt;
+    }
+
+    std::optional<PianoRollLayers::Ghost> getGhostAt (juce::Point<float> p) const
+    {
+        auto ghosts = getVisibleGhosts();
+
+        for (auto it = ghosts.rbegin(); it != ghosts.rend(); ++it)
+            if (getBounds (it->start, it->length, it->pitch).contains (p))
+                return *it;
+
+        return std::nullopt;
+    }
+
+    te::MidiClip* ownerOf (te::MidiNote* n) const
+    {
+        for (auto ec : getEditedClips())
+            if (ec->getSequence().getNotes().contains (n))
+                return ec;
 
         return nullptr;
+    }
+
+    juce::Array<te::MidiNote*> getAllNotes() const
+    {
+        juce::Array<te::MidiNote*> notes;
+        for (auto ec : getEditedClips())
+            notes.addArray (ec->getSequence().getNotes());
+        return notes;
+    }
+
+    void pruneSelection()
+    {
+        auto notes = getAllNotes();
+        selectedNotes.removeIf ([&notes] (te::MidiNote* n) { return ! notes.contains (n); });
     }
 
     void captureDragStart()
@@ -1047,10 +1235,13 @@ private:
             dragStarts.push_back ({ n->getStartBeat().inBeats(), n->getLengthBeats().inBeats(), n->getNoteNumber() });
     }
 
-    void previewNote (int note)
+    /** Plays a note on the track of the clip it belongs to (the target's by default). */
+    void previewNote (int note, te::MidiClip* on = nullptr)
     {
         stopPreview();
-        if (auto at = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+        previewingClip = on != nullptr ? on : clip.get();
+
+        if (auto at = dynamic_cast<te::AudioTrack*> (previewingClip->getTrack()))
         {
             at->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), {});
             previewingNote = note;
@@ -1059,8 +1250,8 @@ private:
 
     void stopPreview()
     {
-        if (previewingNote >= 0)
-            if (auto at = dynamic_cast<te::AudioTrack*> (clip->getTrack()))
+        if (previewingNote >= 0 && previewingClip != nullptr)
+            if (auto at = dynamic_cast<te::AudioTrack*> (previewingClip->getTrack()))
                 at->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, previewingNote), {});
 
         previewingNote = -1;
@@ -1075,8 +1266,7 @@ private:
     void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override
     {
         // Notes might have been removed by undo: drop stale selection pointers
-        auto notes = clip->getSequence().getNotes();
-        selectedNotes.removeIf ([&notes] (te::MidiNote* n) { return ! notes.contains (n); });
+        pruneSelection();
         repaint();
     }
 
@@ -1468,6 +1658,11 @@ public:
         quantiseButton.onClick = [this] { if (pianoRoll) pianoRoll->quantise(); };
         addChildComponent (quantiseButton);
 
+        otherTracksButton.setClickingTogglesState (false);
+        otherTracksButton.setTooltip ("Show other tracks' notes behind the clip you're editing, and choose which tracks");
+        otherTracksButton.onClick = [this] { showOtherTracksMenu(); };
+        addChildComponent (otherTracksButton);
+
         viewState.addChangeListener (this);
         viewState.selectionManager.addChangeListener (this);
         refresh();
@@ -1481,7 +1676,7 @@ public:
 
     void lookAndFeelChanged() override
     {
-        for (auto* b : { &clipTab, &devicesTab, &commentsTab, &liveTab })
+        for (auto* b : { &clipTab, &devicesTab, &commentsTab, &liveTab, &otherTracksButton })
         {
             b->setColour (juce::TextButton::buttonOnColourId, Theme::lift (Colours::panelLight, 0.2f));
             b->setColour (juce::TextButton::textColourOnId, Colours::text);
@@ -1519,6 +1714,8 @@ public:
         quantiseButton.setBounds (tabs.removeFromRight (80));
         tabs.removeFromRight (4);
         gridBox.setBounds (tabs.removeFromRight (80));
+        tabs.removeFromRight (4);
+        otherTracksButton.setBounds (tabs.removeFromRight (96));
 
         devices.setBounds (r);
         if (commentsPanel) commentsPanel->setBounds (r);
@@ -1557,10 +1754,81 @@ private:
     std::unique_ptr<PianoRoll> pianoRoll;
     std::unique_ptr<AudioClipPanel> audioPanel;
     std::unique_ptr<DrumSectionEditor> drumEditor;
-    juce::TextButton clipTab { "Clip" }, devicesTab { "Devices" }, commentsTab { "Comments" }, liveTab { "Live" }, quantiseButton { "Quantise" };
+    juce::TextButton clipTab { "Clip" }, devicesTab { "Devices" }, commentsTab { "Comments" }, liveTab { "Live" }, quantiseButton { "Quantise" },
+                     otherTracksButton { "Other Tracks" };
     std::unique_ptr<juce::Component> commentsPanel, livePanel;
     juce::ComboBox gridBox;
     te::SafeSelectable<te::Clip> shownClip;
+    std::optional<PianoRoll::View> carriedView;   // where the next piano roll opens, when switching from a ghost note
+
+    /** The MIDI clips selected along with the one being edited, which open in the piano roll with it. */
+    juce::Array<te::MidiClip*> getOtherSelectedMidiClips (te::Clip& target) const
+    {
+        juce::Array<te::MidiClip*> result;
+
+        for (auto c : viewState.selectionManager.getItemsOfType<te::Clip>())
+            if (auto mc = dynamic_cast<te::MidiClip*> (c))
+                if (mc != &target && ! DrumTrack::isSection (*mc))
+                    result.add (mc);
+
+        return result;
+    }
+
+    void openClipFromPianoRoll (te::MidiClip& c, bool add)
+    {
+        // Asked from inside the piano roll's mouse handling, which this may delete
+        juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this), clipRef = te::MidiClip::Ptr (&c), add]
+        {
+            if (sp == nullptr) return;
+            auto& sm = sp->viewState.selectionManager;
+
+            if (add)
+            {
+                sm.select (clipRef.get(), true);
+            }
+            else
+            {
+                if (sp->pianoRoll)
+                    sp->carriedView = sp->pianoRoll->getView();
+                sm.selectOnly (clipRef.get());
+            }
+
+            sp->viewState.focusTrack (clipRef->getTrack());
+        });
+    }
+
+    void showOtherTracksMenu()
+    {
+        juce::PopupMenu m;
+        m.addItem ("Show Other Tracks' Notes", true, viewState.showOtherTrackNotes, [this]
+        {
+            viewState.showOtherTrackNotes = ! viewState.showOtherTrackNotes;
+            refresh();
+        });
+
+        auto tracks = PianoRollLayers::getTracksWithMidi (viewState.edit);
+        auto* editing = pianoRoll != nullptr ? pianoRoll->getClip().getTrack() : nullptr;
+
+        if (! tracks.isEmpty())
+        {
+            m.addSeparator();
+            m.addSectionHeader ("Tracks");
+        }
+
+        for (auto t : tracks)
+        {
+            auto id = t->itemID;
+            auto shown = viewState.hiddenNoteTracks.count (id) == 0;
+            m.addItem (t->getName() + (t == editing ? " (editing)" : ""), viewState.showOtherTrackNotes, shown, [this, id, shown]
+            {
+                if (shown) viewState.hiddenNoteTracks.insert (id);
+                else       viewState.hiddenNoteTracks.erase (id);
+                refresh();
+            });
+        }
+
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (otherTracksButton));
+    }
 
     void updateGrid()
     {
@@ -1626,7 +1894,27 @@ private:
             resized();
 
             if (pianoRoll)
-                juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this)] { if (sp && sp->pianoRoll) sp->pianoRoll->zoomToClip(); });
+            {
+                pianoRoll->onOpenClip = [this] (te::MidiClip& c, bool add) { openClipFromPianoRoll (c, add); };
+                auto view = std::exchange (carriedView, std::nullopt);
+
+                juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this), view]
+                {
+                    if (sp && sp->pianoRoll)
+                    {
+                        if (view) sp->pianoRoll->setView (*view);
+                        else      sp->pianoRoll->zoomToClip();
+                    }
+                });
+            }
+        }
+
+        carriedView.reset();
+
+        if (pianoRoll)
+        {
+            pianoRoll->setOtherEditedClips (getOtherSelectedMidiClips (pianoRoll->getClip()));
+            pianoRoll->repaint();
         }
 
         devices.setVisible (viewState.detailMode == EditViewState::DetailMode::devices);
@@ -1635,6 +1923,8 @@ private:
         if (drumEditor) drumEditor->setVisible (isClipMode);
         gridBox.setVisible (isClipMode && pianoRoll != nullptr);
         quantiseButton.setVisible (isClipMode && pianoRoll != nullptr);
+        otherTracksButton.setVisible (isClipMode && pianoRoll != nullptr);
+        otherTracksButton.setToggleState (viewState.showOtherTrackNotes, juce::dontSendNotification);
         repaint();
     }
 
