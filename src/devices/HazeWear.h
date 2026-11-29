@@ -24,7 +24,9 @@ namespace elsewhere
 
     Under each key:
     - **Oxide** sheds from the strip: the key goes dull, and its sound drops out now and then.
-    - The strip **stretches**: the key drifts out of tune, flat more often than sharp.
+    - The strip **stretches**: the key drifts out of tune, flat more often than sharp. tune()
+      brings every key back to pitch, near enough, the way tuning by hand does, and the strips
+      go on stretching from there, so it drifts again as it's played.
     - It **creases**: once in each pass of the strip, the note hiccups in pitch and level.
     - The key **sticks**: its note starts a little late.
     - Strips rub against their neighbours, so wear on one key sometimes spreads to the next.
@@ -71,7 +73,11 @@ public:
         double played = 0.0;        // seconds played, weighted by how hard
         double debt = 0.0, next = 1.0;
         float oxide = 0.0f, stretch = 0.0f, crease = 0.0f, creaseRate = 0.0f, sticky = 0.0f;
+        float tuning = 0.0f;        // cents the key was last tuned by, against its stretch
         int direction = 0;          // which way the strip stretches, once it has
+
+        /** Cents out of tune, as heard. */
+        float cents() const noexcept    { return std::clamp (stretch + tuning, -maxCents, maxCents); }
 
         bool isWorn() const noexcept    { return oxide > 0.0f || stretch != 0.0f || crease > 0.0f || sticky > 0.0f; }
     };
@@ -100,7 +106,7 @@ public:
     float amount (int k) const
     {
         auto& w = key (k);
-        return std::clamp ((w.oxide + std::abs (w.stretch) / maxCents + w.crease + w.sticky) / 2.2f, 0.0f, 1.0f);
+        return std::clamp ((w.oxide + std::min (1.0f, std::abs (w.stretch) / maxCents) + w.crease + w.sticky) / 2.2f, 0.0f, 1.0f);
     }
 
     bool isFresh() const
@@ -109,6 +115,24 @@ public:
             if (k.isWorn())
                 return false;
         return capstan <= 0.0f && head <= 0.0f;
+    }
+
+    /** Tunes every key back to pitch, near enough (within a cent or two, as by hand). Only the
+        tuning changes: the strips stay as worn as they are, and go on stretching. */
+    void tune()
+    {
+        for (auto& k : keys)
+            if (k.stretch != 0.0f || k.tuning != 0.0f)
+                k.tuning = -k.stretch + (rng.nextFloat() - 0.5f) * 3.0f;
+    }
+
+    /** True if no key is more than `cents` out of tune. */
+    bool isInTune (float cents = 2.0f) const
+    {
+        for (auto& k : keys)
+            if (std::abs (k.cents()) > cents)
+                return false;
+        return true;
     }
 
     //==============================================================================
@@ -163,7 +187,7 @@ public:
         {
             auto& w = keys[(size_t) k];
             auto& out = s.keys[(size_t) k];
-            out.cents = w.stretch;
+            out.cents = w.cents();
             out.dull = w.oxide * 0.8f;
             out.dropouts = w.oxide * w.oxide * 3.5f + w.crease * 0.4f;
             out.crease = w.crease;
@@ -181,14 +205,14 @@ public:
     {
         std::ostringstream o;
         o.precision (17);
-        o << "haze-wear 1 " << serial << " " << rng.seed << " " << capstan << " " << head << " " << totalPlayed << "\n";
+        o << "haze-wear 2 " << serial << " " << rng.seed << " " << capstan << " " << head << " " << totalPlayed << "\n";
         for (int k = 0; k < numKeys; ++k)
         {
             auto& w = keys[(size_t) k];
             if (w.played <= 0.0 && ! w.isWorn())
                 continue;
             o << k << " " << w.played << " " << w.debt << " " << w.next << " " << w.oxide << " " << w.stretch << " "
-              << w.crease << " " << w.creaseRate << " " << w.sticky << " " << w.direction << "\n";
+              << w.crease << " " << w.creaseRate << " " << w.sticky << " " << w.direction << " " << w.tuning << "\n";
         }
         return o.str();
     }
@@ -201,7 +225,7 @@ public:
         int version = 0;
         HazeWear w;
 
-        if (! (in >> tag >> version >> w.serial >> w.rng.seed >> w.capstan >> w.head >> w.totalPlayed) || tag != "haze-wear" || version != 1)
+        if (! (in >> tag >> version >> w.serial >> w.rng.seed >> w.capstan >> w.head >> w.totalPlayed) || tag != "haze-wear" || version < 1 || version > 2)
             return false;
 
         for (auto& k : w.keys)
@@ -215,8 +239,13 @@ public:
         int index = 0;
         Key k;
         while (in >> index >> k.played >> k.debt >> k.next >> k.oxide >> k.stretch >> k.crease >> k.creaseRate >> k.sticky >> k.direction)
+        {
+            k.tuning = 0.0f;
+            if (version >= 2 && ! (in >> k.tuning))     // (version 1, from before tuning, has none)
+                break;
             if (index >= 0 && index < numKeys)
                 w.keys[(size_t) index] = k;
+        }
 
         *this = w;
         return true;
@@ -226,7 +255,8 @@ private:
     static constexpr double eventsPerSecond = 1.0 / 150.0;      // fresh tape: about one event every two and a half minutes of playing a key
     static constexpr double capstanPerSecond = 1.0 / 14400.0;   // all keys together: worn through in four hours
     static constexpr double headPerSecond = 1.0 / 21600.0;      // six
-    static constexpr float maxCents = 45.0f;
+    static constexpr float maxCents = 35.0f;            // the furthest a key is heard out of tune
+    static constexpr float maxStretch = 400.0f;         // how far a strip can stretch (tuning takes up all but the last 35)
 
     std::int64_t serial = 1;
     SynthCore::Random rng { 1 };
@@ -251,10 +281,9 @@ private:
             if (w.direction == 0)
                 w.direction = rng.nextFloat() < 0.7f ? -1 : 1;
 
-            if (rng.nextFloat() < 0.12f)
-                w.stretch *= 0.6f;      // some of the stretch springs back
-            else
-                w.stretch = std::clamp (w.stretch + (float) w.direction * size * 28.0f, -maxCents, maxCents);
+            // (Now and then it springs back a little instead)
+            const float by = (rng.nextFloat() < 0.12f ? -0.7f : 1.0f) * (float) w.direction * size * 28.0f;
+            w.stretch = std::clamp (w.stretch + by, -maxStretch, maxStretch);
         }
         else if (kind < 0.78f)
         {

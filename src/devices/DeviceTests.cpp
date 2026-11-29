@@ -3182,6 +3182,37 @@ int run (te::Engine& engine, const juce::File& outDir)
                        "saved and loaded, it carries on wearing exactly where it left off (and isn't changed by text that isn't wear)");
             }
 
+            // Tuning: back to pitch, as by hand, with the rest of the wear left; then it drifts again
+            {
+                HazeWear t (31337);
+                playFor (t, 30.0);
+                const auto& k = t.key (60);
+                const float before = k.cents(), oxide = k.oxide, crease = k.crease;
+                t.tune();
+                const float after = t.key (60).cents();
+                check (r, std::abs (before) > 5.0f && std::abs (after) <= 1.5f && t.isInTune() && t.key (60).oxide == oxide && t.key (60).crease == crease,
+                       "Tune brings it back to pitch (" + juce::String (before, 1) + " to " + juce::String (after, 1) + " cents) and leaves the rest of the wear");
+                playFor (t, 60.0);
+                check (r, std::abs (t.key (60).cents()) > std::abs (after) + 3.0f, "and it drifts out of tune again as it's played (now "
+                         + juce::String (t.key (60).cents(), 1) + " cents)");
+
+                HazeWear back;
+                check (r, back.load (t.save()) && back.save() == t.save(), "the tuning is saved with the wear");
+
+                // Wear saved before tuning existed still loads, untuned
+                std::string v1 = "haze-wear 1 7 99 0.1 0.05 600\n60 600 0.2 0.9 0.4 -20 0.1 1.2 0.05 -1\n";
+                HazeWear old;
+                check (r, old.load (v1) && std::abs (old.key (60).cents() + 20.0f) < 1.0e-4f && old.key (60).oxide == 0.4f,
+                       "wear saved before tuning existed still loads");
+
+                // The furthest a key is heard out of tune
+                HazeWear far (8);
+                playFor (far, 600.0);
+                float worst = 0.0f;
+                for (int n = 0; n < HazeWear::numKeys; ++n) worst = juce::jmax (worst, std::abs (far.key (n).cents()));
+                check (r, worst <= 35.0f, "a key is never heard more than 35 cents out (" + juce::String (worst, 1) + " after ten hours on one key)");
+            }
+
             // What wear does to the sound: a stretched strip plays out of tune, shed oxide dulls it,
             // and a sticky key starts late
             {
@@ -3261,6 +3292,13 @@ int run (te::Engine& engine, const juce::File& outDir)
                 hz.restorePluginStateFromValueTree (hz.state);
                 check (r, undoneToNow && fresh && hz.state[HazeDevice::wearProp].toString() == before && hz.getWear().amount (60) == wornNow,
                        "Fresh Tape starts again on a new tape, and undo brings the worn one back");
+
+                hz.tune();
+                const bool tuned = hz.getWear().isInTune() && hz.getWear().amount (60) == wornNow;
+                edit->getUndoManager().undo();
+                hz.restorePluginStateFromValueTree (hz.state);
+                check (r, tuned && hz.state[HazeDevice::wearProp].toString() == before,
+                       "Tune on the device tunes it and keeps the wear, as one undo step");
 
                 hz.freshTape();
                 setParam (hz.wearRate, 50.0f);

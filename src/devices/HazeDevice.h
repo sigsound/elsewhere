@@ -25,7 +25,8 @@ namespace elsewhere
 
     Haze wears in as it's played (HazeWear): every key has a strip of tape of its own that
     sheds, stretches, creases and sticks, unpredictably, the more it's played live. Wear sets how
-    fast (0 keeps it as it is), and Fresh Tape starts again. The wear is saved with the device,
+    fast (0 keeps it as it is), Tune brings it back to pitch (the rest of the wear stays), and
+    Fresh Tape starts again. The wear is saved with the device,
     whatever patch it plays, and doesn't change from clips playing back or from a render, so an
     export sounds as the instrument does.
 */
@@ -100,6 +101,18 @@ public:
         wearModel.reset (newSerial());
         wearModel.publish (wornSound);
         edit.getUndoManager().beginNewTransaction ("Fresh tape");
+        writeWear (&edit.getUndoManager());
+    }
+
+    /** Tunes every key back to pitch, near enough, as by hand; the rest of the wear stays, and the
+        tape goes on stretching from here. One undo step. */
+    void tune()
+    {
+        takePlaying();
+        saveWear();     // so undo brings back the tuning as it is now
+        wearModel.tune();
+        wearModel.publish (wornSound);
+        edit.getUndoManager().beginNewTransaction ("Tune Haze");
         writeWear (&edit.getUndoManager());
     }
 
@@ -513,6 +526,9 @@ public:
         addAndMakeVisible (freshTapeButton);
         freshTapeButton.setTooltip ("Start again on fresh tape: no wear, and a tape that wears its own way. Undo brings the old one back.");
         freshTapeButton.onClick = [this] { dev.freshTape(); };
+        addAndMakeVisible (tuneButton);
+        tuneButton.setTooltip ("Bring every key back to pitch, as by hand. The rest of the wear stays, and it drifts again as it's played.");
+        tuneButton.onClick = [this] { dev.tune(); };
 
         timerCallback();
         startTimerHz (5);
@@ -584,6 +600,8 @@ public:
             auto c = content (wearArea);
             freshTapeButton.setBounds (c.removeFromBottom (22));
             c.removeFromBottom (4);
+            tuneButton.setBounds (c.removeFromBottom (22));
+            c.removeFromBottom (4);
             row (c, { wearKnob }, 1);
         }
     }
@@ -596,7 +614,7 @@ private:
     SynthPanel::Selector *waveSel = nullptr, *chromaSel = nullptr;
     std::vector<SynthPanel::Knob*> toneKnobs, filterKnobs, envKnobs, tapeKnobs, vhsKnobs, hazeKnobs;
     SynthPanel::Knob* wearKnob = nullptr;
-    juce::TextButton freshTapeButton { "Fresh Tape" };
+    juce::TextButton freshTapeButton { "Fresh Tape" }, tuneButton { "Tune" };
     juce::Rectangle<int> toneArea, filterArea, envArea, tapeArea, vhsArea, hazeArea, wearArea;
 
     void step (int delta)
