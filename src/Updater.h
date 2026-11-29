@@ -22,7 +22,8 @@ namespace elsewhere
       - the download's SHA-256 matches the one GitHub lists for the release's file;
       - Mac: the new Elsewhere.app is signed by the same developer as the running one, and
         Gatekeeper accepts it (signed and notarised);
-      - Windows: the installer's code signature is valid.
+      - Windows: the installer's code signature is valid, once Elsewhere itself is signed (until
+        Windows releases are code-signed, the checksum is the check).
 
     Mac: the new app is put beside the running one, and swapped in once Elsewhere quits (you're
     asked to save first; if you cancel, it's swapped in whenever you do quit). Windows: the
@@ -330,7 +331,9 @@ namespace Updater
 
         return staged;
        #elif JUCE_WINDOWS
-        if (! hasValidSignature (file))
+        // A signed Elsewhere only installs a signed update. (Windows releases aren't code-signed yet:
+        // until they are, the checksum from GitHub is the check.)
+        if (hasValidSignature (juce::File::getSpecialLocation (juce::File::currentExecutableFile)) && ! hasValidSignature (file))
         {
             file.deleteFile();
             error = "The installer's signature isn't valid, so it wasn't run.";

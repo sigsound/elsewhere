@@ -669,6 +669,8 @@ public:
         {
             if (commandLine.contains ("--device-shots"))
                 juce::Timer::callAfterDelay (2500, [this] { takeDeviceShots (showcaseDir()); });
+            else if (commandLine.contains ("--together-shots"))
+                juce::Timer::callAfterDelay (2500, [this] { takeTogetherShots (showcaseDir()); });
             else if (commandLine.contains ("--collab-shots"))
                 juce::Timer::callAfterDelay (2500, [this] { takeCollabShots (showcaseDir()); });
             else if (commandLine.contains ("--release-shots"))
@@ -1827,6 +1829,80 @@ private:
                         saveOf (bar, "cant-connect");
                         quit();
                     });
+                });
+            });
+        });
+    }
+
+    /** Pictures for release notes of working together (0.26): Jun's pointer over the top bar while
+        Ada records with you, then the update prompt. Run with --showcase <dir> --together-shots --no-audio. */
+    void takeTogetherShots (juce::File dir)
+    {
+        dir.createDirectory();
+        auto* mc = mainComponent;
+        if (mc == nullptr)
+            return quit();
+
+        switchTheme (Themes::dark, true);
+        auto tracks = std::make_shared<Showcase::Tracks> (Showcase::build (*mc));
+        auto& vs = mc->getViewState();
+        auto& bar = mc->getTransportBar();
+        mc->getPresence()->staged = true;
+
+        auto saveOf = [dir] (juce::Component& c, const juce::String& name)
+        {
+            auto img = c.createComponentSnapshot (c.getLocalBounds(), true, 2.0f);
+            juce::FileOutputStream out (dir.getChildFile (name + ".png"));
+            out.setPosition (0); out.truncate();
+            juce::PNGImageFormat().writeImageToStream (img, out);
+        };
+
+        Collab::Identity jun { "jun00000showcase", "Jun", Collab::Identity::colourFor ("jun00000showcase") };
+        Collab::Identity ada { "ada00000showcase", "Ada", Collab::Identity::colourFor ("ada00000showcase") };
+
+        // Jun's pointer on the loop controls in the top bar; Ada is recording
+        EditViewState::Pointer junAt;
+        junAt.where = EditViewState::Pointer::Where::window;
+        junAt.region = "transport";
+        junAt.fx = (float) juce::String (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_SHOT_X", "0.42")).getDoubleValue();
+        junAt.fy = 0.45f;
+
+        vs.collaborators = { { jun.name, jun.colour, tracks->vocal->itemID, jun.userId, junAt },
+                             { ada.name, ada.colour, tracks->keys->itemID, ada.userId, {} } };
+        bar.getTalkingUserIds = [] { return juce::StringArray(); };
+        bar.getUnreachableUserIds = [] { return juce::StringArray(); };
+        bar.getRecordingUserIds = [id = ada.userId] { return juce::StringArray (id); };
+        bar.setCollaborators ({ { jun.userId, jun.name, jun.colour, false }, { ada.userId, ada.name, ada.colour, false } });
+
+        Showcase::clearInputs (mc->getProject().getEdit());
+        vs.selectionManager.deselectAll();
+        vs.focusTrack (tracks->keys);
+        mc->showView (ViewLayout::MainView::arrangement, true);
+        mc->showWholeArrangement();
+        vs.sendChangeMessage();
+
+        juce::Timer::callAfterDelay (1500, [=, this, &bar]
+        {
+            bar.setStatusText ("Recording with Ada");
+            juce::Timer::callAfterDelay (500, [=, this]
+            {
+                saveOf (*window->getContentComponent(), "pointers-and-recording");
+
+                // The update prompt, as it looks when there's a newer version
+                auto prompt = std::make_shared<juce::AlertWindow> ("Elsewhere 0.26.1 is available",
+                                                                   "You have 0.26.0. Elsewhere can download and install it now, "
+                                                                   "then start again (you'll be asked to save first).",
+                                                                   juce::MessageBoxIconType::InfoIcon);
+                prompt->addButton ("Update Now", 1);
+                prompt->addButton ("What's New", 2);
+                prompt->addButton ("Skip This Version", 3);
+                prompt->addButton ("Later", 0);
+                prompt->setVisible (true);
+
+                juce::Timer::callAfterDelay (500, [=]
+                {
+                    saveOf (*prompt, "update-available");
+                    quit();
                 });
             });
         });

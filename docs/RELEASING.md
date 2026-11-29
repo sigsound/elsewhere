@@ -15,7 +15,7 @@ and run fine on your own Mac.
    `Elsewhere-<version>.dmg` and `Elsewhere-<version>-Windows-Setup.exe`. Installed copies of Elsewhere find
    the latest release through GitHub's releases API and update from those two files (`src/Updater.h`),
    checking each against the SHA-256 GitHub lists for it, and its signature: the Mac app has to be signed by
-   the same team and notarized, the Windows installer signed. A release missing either file, or with
+   the same team and notarized, the Windows installer signed (once Windows builds are signed: a signed Elsewhere only installs a signed update). A release missing either file, or with
    files under other names, is offered as a download from its page instead.
 
 ## Mac signing and notarization

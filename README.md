@@ -92,6 +92,7 @@ Dev flags:
 - `--snapshot <dir>` renders the main views to PNGs and then quits.
 - `--showcase <dir>` builds a demo song and saves each main view, dark and light, for the README (`scripts/make-screenshots.py` runs it).
   Add `--collab-shots` for pictures of editing together (pointers, a ping, talking, Follow, someone who can't connect) for release notes.
+  Add `--together-shots` for pictures of a pointer over the top bar, someone recording, and the update prompt.
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
 - `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
 - `--update-test <dir>` finds the latest release and downloads and checks it as an update would; on a Mac it also unpacks the new app into `<dir>` and swaps it in for a stand-in, without touching the running app.
