@@ -5,7 +5,8 @@
 
 #include "EditViewState.h"
 #include "Widgets.h"
-#include "Wordmark.h"
+#include "Mark.h"
+#include "Theme.h"
 
 namespace elsewhere
 {
@@ -550,9 +551,8 @@ public:
     {
         g.fillAll (Colours::background);
 
-        // The wordmark, in ink
-        Wordmark::draw (g, wordmark.toFloat().withSizeKeepingCentre ((float) wordmark.getWidth(), wordmarkHeight), Colours::text,
-                        juce::RectanglePlacement::xLeft | juce::RectanglePlacement::yMid);
+        // The mark, on the left: the transport and the rest get the room
+        Mark::draw (g, mark.toFloat().removeFromLeft (markSize).withSizeKeepingCentre (markSize, markSize), ! Theme::isLight());
 
         // Collaborator chips replace the status text while someone else is in the project
         for (auto& [userId, chipBounds] : chipAreas)
@@ -644,7 +644,7 @@ public:
         const int key = h, smallH = 26;
         auto small = [smallH] (juce::Rectangle<int> b) { return b.withSizeKeepingCentre (b.getWidth(), smallH); };
 
-        wordmark = r.removeFromLeft (juce::roundToInt (wordmarkHeight * Wordmark::aspect) + 20);
+        mark = r.removeFromLeft (juce::roundToInt (markSize) + 6);
         tempo.setBounds (r.removeFromLeft (84));
         r.removeFromLeft (4);
         timeSig.setBounds (r.removeFromLeft (34));
@@ -659,21 +659,41 @@ public:
         // in its place) has what's left, up to 180. A song from an album always keeps a way
         // back: when there's no room for it, it takes the CPU meter's place (not a dropout count)
         const int centreW = quantBox.isVisible() ? 800 : 710;
+        // With people here, Back shares the side with them: Talk and at least a round chip each
+        const int peopleW = collaborators.empty() ? 0 : 48 + juce::jmax (40, 24 * (int) collaborators.size());
         int cpuW = dropouts > 0 ? 150 : 64;
-        if (backToAlbum.isVisible() && dropouts == 0 && r.getWidth() - cpuW - centreW < backToAlbumMinWidth() + 8)
+        if (backToAlbum.isVisible() && dropouts == 0 && r.getWidth() - cpuW - centreW < backToAlbumMinWidth() + 8 + peopleW)
             cpuW = 0;
         cpu.setBounds (cpuW > 0 ? r.removeFromRight (cpuW) : juce::Rectangle<int>());
 
         // With people here it holds the talk button too
         const int sideW = juce::jlimit (0, collaborators.empty() ? 180 : 240, r.getWidth() - centreW);
         auto side = r.removeFromRight (backToAlbum.isVisible() && cpuW == 0
-                                         ? juce::jlimit (0, r.getWidth(), juce::jmax (sideW, backToAlbumMinWidth() + 8))
+                                         ? juce::jlimit (0, r.getWidth(), juce::jmax (sideW, backToAlbumMinWidth() + 8 + peopleW))
                                          : sideW);
         status.setBounds (side.getWidth() >= 70 ? side : juce::Rectangle<int>());
-        collaboratorInfo.setBounds (side);
+
+        // A Back button keeps its room on the left (at least the arrow), and the people have the rest
+        // on the right; Back then takes whatever they leave
+        const bool back = backToAlbum.isVisible() || backToArrangement.isVisible();
+        const int backRoom = ! back || collaborators.empty() ? 0
+                               : juce::jlimit (34, juce::jmax (34, side.getWidth()),
+                                               juce::jmin (side.getWidth() - peopleW, backToArrangement.isVisible() ? 168 : backToAlbumMinWidth() + 8));
+        collaboratorInfo.setBounds (side.withTrimmedLeft (backRoom));
         layOutChips();
-        backToArrangement.setBounds (side.withSizeKeepingCentre (juce::jmin (side.getWidth(), 160), h));
-        layOutBackToAlbum (side.withTrimmedLeft (8));
+
+        auto buttons = side;
+        if (! collaborators.empty())
+        {
+            int left = collaboratorInfo.getRight();
+            for (auto& [id, chip] : chipAreas)
+                left = juce::jmin (left, chip.getX());
+            if (! talkButton.getBounds().isEmpty())
+                left = juce::jmin (left, talkButton.getX());
+            buttons = side.withRight (left - 4);
+        }
+        backToArrangement.setBounds (buttons.withSizeKeepingCentre (juce::jmin (buttons.getWidth(), 160), h));
+        layOutBackToAlbum (buttons.withTrimmedLeft (collaborators.empty() ? 8 : 0), ! collaborators.empty());
 
         auto centre = r.withSizeKeepingCentre (juce::jmin (r.getWidth(), centreW), h);
 
@@ -710,8 +730,8 @@ private:
 
     DragNumberBox tempo { 20.0, 999.0, 2 };
     juce::TextButton tapButton { "tap" };
-    juce::Rectangle<int> wordmark;
-    static constexpr float wordmarkHeight = 12.5f;
+    juce::Rectangle<int> mark;
+    static constexpr float markSize = 24.0f;
     juce::Label timeSig;
     MetronomePill metronome;
     IconButton playButton { "Play", IconButton::play(), Colours::accent },
@@ -736,9 +756,9 @@ private:
         return w;
     }
 
-    /** The longest label that fits: "Back to <album>", then "Back", then the arrow alone.
-        The title and tooltip always name the album. */
-    void layOutBackToAlbum (juce::Rectangle<int> area)
+    /** The longest label that fits: "Back to <album>", then "Back", then the arrow alone, centred
+        or (beside the people here) on the right. The title and tooltip always name the album. */
+    void layOutBackToAlbum (juce::Rectangle<int> area, bool onRight = false)
     {
         const auto arrow = juce::String::fromUTF8 ("\xe2\x86\xa9");
         const juce::String labels[] { arrow + " Back to " + backToAlbumName, arrow + " Back", arrow };
@@ -751,7 +771,8 @@ private:
                 break;
         }
         w = juce::jmax (w, 26);
-        backToAlbum.setBounds (area.getWidth() >= w ? area.withSizeKeepingCentre (w, 26) : juce::Rectangle<int>());
+        auto at = area.withSizeKeepingCentre (w, 26);
+        backToAlbum.setBounds (area.getWidth() < w ? juce::Rectangle<int>() : onRight ? at.withX (area.getRight() - w) : at);
     }
 
     /** One thing has the space beside the transport: Back to Arrangement, then Back to Album, then the status. */
@@ -990,7 +1011,12 @@ private:
         metronome.setState (edit.clickTrackEnabled.get(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
         automationArm.setToggleState (edit.getAutomationRecordManager().isWritingAutomation(), juce::dontSendNotification);
         midiLearn.setToggleState (edit.engine.getMidiLearnState().isActive(), juce::dontSendNotification);
-        backToArrangement.setVisible (EngineHelpers::anyTrackPlayingSessionClips (edit));
+        const bool sessionClips = EngineHelpers::anyTrackPlayingSessionClips (edit);
+        if (sessionClips != backToArrangement.isVisible())
+        {
+            backToArrangement.setVisible (sessionClips);
+            resized();
+        }
         updateSideButtons();
 
         if (! tempo.isBeingEdited() && ! tempo.isMouseButtonDown())
