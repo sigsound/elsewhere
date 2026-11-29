@@ -152,7 +152,7 @@ juce_add_gui_app(Elsewhere
         com.apple.security.cs.allow-unsigned-executable-memory
     VERSION ${ELSEWHERE_VERSION}
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "Elsewhere needs audio input access to record from your audio interface."
+    MICROPHONE_PERMISSION_TEXT "Elsewhere uses audio input to record from your microphone or audio interface, and to talk with the people in a shared project."
     DOCUMENT_EXTENSIONS tracktionedit
     NEEDS_CURL FALSE
     NEEDS_WEB_BROWSER FALSE
