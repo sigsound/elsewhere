@@ -7,6 +7,7 @@
 #include "Live.h"
 #include "EditViewState.h"
 #include "ViewLayout.h"
+#include "CollabPresence.h"
 
 namespace elsewhere
 {
@@ -17,7 +18,7 @@ namespace elsewhere
     pointers on your screen (CollabPresence draws them).
 
     Follow someone and your view goes where theirs does: the same view, the same stretch of the
-    song, the same clip open. It's for showing someone around: the person learning follows the
+    song, the same clip open. Their playback too: when they play, so do you, from where they are. It's for showing someone around: the person learning follows the
     person showing, who can also bring everyone to where they are. Doing anything yourself (a
     click, a scroll) stops following.
 
@@ -35,6 +36,20 @@ public:
         juce::Component* root = nullptr;                                    // clicks in here stop following...
         juce::Component* except = nullptr;                                  // ...except in here (the chips)
     };
+
+    /** The parts of the window a pointer can be over, by name, for pointers that aren't over
+        the tracks or a piano roll. The same names on every computer. */
+    void setRegions (std::vector<std::pair<juce::String, juce::Component*>> r)   { regions = std::move (r); }
+
+    /** The component for a region name (see Hooks::regions), if it's showing. */
+    juce::Component* findRegion (const juce::String& name) const
+    {
+        for (auto& [n, c] : regions)
+            if (n == name && c != nullptr && c->isShowing())
+                return c;
+
+        return nullptr;
+    }
 
     PresenceSync (EditViewState& vs, Collab::Session& c, Live::Session& l, Hooks h)
         : viewState (vs), collab (c), live (l), hooks (std::move (h))
@@ -59,6 +74,8 @@ public:
     {
         viewState.followingUserId = userId;
         lastApplied = juce::var();
+        theyWerePlaying = false;        // if they're playing already, we join in
+        startedByFollowing = false;
         notifyPeople();
 
         if (auto* p = find (userId))
@@ -93,7 +110,7 @@ public:
     }
 
     /** P: a ring where your pointer is, on everyone's screen (yours too). False if it isn't over
-        the arrangement or a piano roll. */
+        the window. */
     bool point()
     {
         auto& p = viewState.localPointer;
@@ -134,6 +151,15 @@ public:
         if (p.where == EditViewState::Pointer::Where::none)
             return {};
 
+        if (p.where == EditViewState::Pointer::Where::window)
+        {
+            o->setProperty ("w", "win");
+            o->setProperty ("r", p.region);
+            o->setProperty ("x", p.fx);
+            o->setProperty ("y", p.fy);
+            return juce::var (o.get());
+        }
+
         o->setProperty ("w", p.where == EditViewState::Pointer::Where::arrangement ? "arr" : "piano");
         o->setProperty ("b", p.beat);
         o->setProperty ("t", p.track.toVar());
@@ -156,6 +182,14 @@ public:
 
         if (w == "arr")         p.where = EditViewState::Pointer::Where::arrangement;
         else if (w == "piano")  p.where = EditViewState::Pointer::Where::pianoRoll;
+        else if (w == "win")
+        {
+            p.where = EditViewState::Pointer::Where::window;
+            p.region = v["r"].toString();
+            p.fx = (float) (double) v["x"];
+            p.fy = (float) (double) v["y"];
+            return p;
+        }
         else                    return p;
 
         p.beat = (double) v["b"];
@@ -171,6 +205,7 @@ private:
     Collab::Session& collab;
     Live::Session& live;
     Hooks hooks;
+    std::vector<std::pair<juce::String, juce::Component*>> regions;
     juce::String lastSent, lastPeople;
     juce::uint32 lastSentMs = 0;
     juce::var lastApplied;
@@ -223,8 +258,12 @@ private:
             return;
 
         // Only when something changed, and once a second anyway (so they know we're here)
+        // (The playhead too while stopped, so moving it shows straight away; while playing it moves
+        // all the time, and the others work out where it's got to)
+        auto& transport = viewState.edit.getTransport();
         auto summary = juce::JSON::toString (collab.activity, true) + collab.focusedTrack.toString()
-                        + (viewState.edit.getTransport().isPlaying() ? "p" : "");
+                        + (transport.isPlaying() ? juce::String ("p") : juce::String (transport.getPosition().inSeconds(), 3))
+                        + (transport.isRecording() ? "r" : "");
         auto now = juce::Time::getMillisecondCounter();
 
         if (! force && summary == lastSent && now - lastSentMs < 1000)
@@ -240,9 +279,11 @@ private:
         if (staged)
             return;
 
+        trackWindowPointer();
         sendPresence (false);
         readOthers();
         applyFollowing();
+        followPlayback();
 
         // Pings that have faded out
         viewState.pings.erase (std::remove_if (viewState.pings.begin(), viewState.pings.end(),
@@ -348,6 +389,121 @@ private:
         if (changed)
             viewState.sendChangeMessage();
     }
+
+    /** Our pointer anywhere in the window the views don't place it themselves (they have it over
+        the tracks and a piano roll): by the part of the window it's in. */
+    void trackWindowPointer()
+    {
+        auto& local = viewState.localPointer;
+
+        if (viewState.holdLocalPointer || hooks.root == nullptr
+             || (local.where != EditViewState::Pointer::Where::none && local.where != EditViewState::Pointer::Where::window))
+            return;
+
+        if (! CollabPresence::mouseIsOver (*hooks.root))
+        {
+            if (local.where == EditViewState::Pointer::Where::window)
+                local = {};
+
+            return;
+        }
+
+        auto pos = hooks.root->getMouseXYRelative();
+        juce::String name = "window";
+        auto area = hooks.root->getLocalBounds();
+
+        for (auto& [n, c] : regions)
+        {
+            if (c != nullptr && c->isShowing())
+            {
+                auto r = hooks.root->getLocalArea (c->getParentComponent(), c->getBounds());
+
+                if (r.contains (pos))
+                {
+                    name = n;
+                    area = r;
+                    break;
+                }
+            }
+        }
+
+        local = {};
+        local.where = EditViewState::Pointer::Where::window;
+        local.region = name;
+        local.fx = (float) (pos.x - area.getX()) / (float) juce::jmax (1, area.getWidth());
+        local.fy = (float) (pos.y - area.getY()) / (float) juce::jmax (1, area.getHeight());
+    }
+
+    /** Plays and stops with them, from where they are. Stopping yourself while they play leaves
+        you stopped until they start again. */
+    void followPlayback()
+    {
+        auto& transport = viewState.edit.getTransport();
+
+        if (! isFollowing() || transport.isRecording())
+        {
+            startedByFollowing = false;
+            return;
+        }
+
+        auto now = juce::Time::getCurrentTime();
+
+        for (auto& p : collab.getOthersOnline())
+        {
+            if (p.userId != viewState.followingUserId || now - p.lastSeen > juce::RelativeTime::seconds (3.0))
+                continue;
+
+            // Where they are now: where they said, plus the time since (wrapped round the loop)
+            auto theirs = p.playheadSeconds;
+
+            if (p.playing)
+            {
+                theirs += juce::jlimit (0.0, 2.0, (now - p.lastSeen).inSeconds());
+                auto loop = transport.getLoopRange();
+
+                if (transport.looping && loop.getLength() > te::TimeDuration::fromSeconds (0.1) && theirs > loop.getEnd().inSeconds())
+                    theirs = loop.getStart().inSeconds() + std::fmod (theirs - loop.getStart().inSeconds(), loop.getLength().inSeconds());
+            }
+
+            auto ours = transport.getPosition().inSeconds();
+
+            if (p.playing && ! theyWerePlaying && ! transport.isPlaying())
+            {
+                transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+                transport.play (false);
+                startedByFollowing = true;
+            }
+            else if (p.playing && transport.isPlaying())
+            {
+                // Keep up with them (after a jump, or if we've drifted)
+                auto msNow = juce::Time::getMillisecondCounter();
+
+                if (std::abs (ours - theirs) > 0.5 && msNow - lastResyncMs > 1500)
+                {
+                    transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+                    lastResyncMs = msNow;
+                }
+            }
+            else if (! p.playing && theyWerePlaying && transport.isPlaying() && startedByFollowing)
+            {
+                transport.stop (false, false);
+                startedByFollowing = false;
+            }
+            else if (! p.playing && ! transport.isPlaying() && std::abs (ours - theirs) > 0.01)
+            {
+                transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+            }
+
+            if (! transport.isPlaying())
+                startedByFollowing = false;
+
+            theyWerePlaying = p.playing;
+            return;
+        }
+    }
+
+    bool theyWerePlaying = false, startedByFollowing = false;
+    juce::uint32 lastResyncMs = 0;
 
     //==============================================================================
     // Doing anything yourself stops following

@@ -77,7 +77,7 @@ namespace Collab
         juce::Colour colour;
         te::EditItemID focusedTrack;
         double playheadSeconds = 0.0;
-        bool playing = false;
+        bool playing = false, recording = false;
         juce::Time lastSeen;
         juce::int64 sentAt = 0;     // their clock: newer presence replaces older, whichever way it came
 
@@ -229,12 +229,28 @@ namespace Collab
             o->setProperty ("track", focusedTrack.toVar());
             o->setProperty ("playhead", edit.getTransport().getPosition().inSeconds());
             o->setProperty ("playing", edit.getTransport().isPlaying());
+            o->setProperty ("recording", edit.getTransport().isRecording());
             o->setProperty ("time", juce::Time::currentTimeMillis());
 
             if (! activity.isVoid())
                 o->setProperty ("activity", activity);
 
             return juce::var (o.get());
+        }
+
+        /** Whether we're the one who writes the project file (and its history) right now: of
+            everyone here, whoever's user ID sorts first. One writer means a sync service never
+            has two versions of it to keep (see Project::save). */
+        bool isKeeperOfProjectFile() const
+        {
+            if (! active)
+                return true;
+
+            for (auto& p : getOthersOnline())
+                if (p.userId < identity.userId)
+                    return false;
+
+            return true;
         }
 
         /** Called on the message thread after remote changes were applied. */
@@ -678,9 +694,17 @@ namespace Collab
             pendingLocal.add (juce::var (op.get()));
         }
 
+        /** The transport is per machine (where your playhead is, what you're recording), apart
+            from the loop: that's part of the song everyone's working on. */
+        static bool isSharedTransportProperty (const juce::ValueTree& v, const juce::Identifier& prop)
+        {
+            return v.hasType (te::IDs::TRANSPORT) && v.getParent().hasType (te::IDs::EDIT)
+                    && (prop == te::IDs::loopPoint1 || prop == te::IDs::loopPoint2 || prop == te::IDs::looping);
+        }
+
         void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& prop) override
         {
-            if (applyingRemote || isExcludedProperty (prop) || isExcludedTree (v))
+            if (applyingRemote || isExcludedProperty (prop) || (isExcludedTree (v) && ! isSharedTransportProperty (v, prop)))
                 return;
 
             auto path = pathTo (v);
@@ -1105,6 +1129,7 @@ namespace Collab
                 }
 
                 target.addChild (child, pos, nullptr);
+                noteArrivingClips (child);
                 return true;
             }
 
@@ -1173,6 +1198,7 @@ namespace Collab
             p.focusedTrack = te::EditItemID::fromVar (json["track"]);
             p.playheadSeconds = (double) json["playhead"];
             p.playing = (bool) json["playing"];
+            p.recording = (bool) json["recording"];
             p.activity = json["activity"];
             p.sentAt = sentAt;
             p.lastSeen = std::max (p.lastSeen, seen);
@@ -1197,13 +1223,50 @@ namespace Collab
         }
 
         //==============================================================================
-        /** Audio files can arrive (via the cloud service) after the operation that uses them.
-            Once a missing file shows up, tell the engine so the clip starts playing. */
-        std::set<te::EditItemID> clipsWaitingForMedia;
-
-        void refreshArrivedMedia()
+        /** Audio files arrive after the change that uses them: through the cloud service, maybe
+            minutes later, or over the connection (Live asks for them; see getWaitingMedia). A
+            file can also be there before it's whole: a placeholder, or still downloading. So a
+            clip waits until its file exists, has stopped changing and opens, and then the engine
+            reads it again, so it plays without opening the project again. Clips someone else
+            added are always read again once their file is ready: the engine may have tried it
+            while it was half there. */
+        struct MediaWait
         {
-            bool changed = false;
+            juce::int64 size = -1;
+            bool wasWaiting = false;    // seen missing, changing or unreadable
+        };
+
+        std::map<te::EditItemID, MediaWait> mediaWaits;      // clips not known to be playable yet
+        std::set<te::EditItemID> playableClips, arrivingClips;
+        juce::StringArray waitingMedia;                       // relative to the project folder
+
+        /** Clips in something someone else just added: read their audio again once it's ready. */
+        void noteArrivingClips (const juce::ValueTree& v)
+        {
+            if (v.hasProperty (te::IDs::source) && v.hasProperty (te::IDs::id))
+            {
+                auto id = te::EditItemID::fromID (v);
+                arrivingClips.insert (id);
+                playableClips.erase (id);
+            }
+
+            for (auto child : v)
+                noteArrivingClips (child);
+        }
+
+    public:
+        /** Audio files clips are waiting for, relative to the project folder ("Samples/..."). */
+        juce::StringArray getWaitingMedia() const   { return waitingMedia; }
+
+        /** Checks waiting clips now (a file just arrived over the connection). */
+        void checkMediaNow()                        { refreshArrivedMedia (true); }
+
+    private:
+        void refreshArrivedMedia (bool arrivedJustNow = false)
+        {
+            bool anyChanged = false;
+            juce::StringArray nowWaiting;
+            auto folder = project.getFolder();
 
             juce::Array<te::Clip*> clips;
 
@@ -1221,26 +1284,53 @@ namespace Collab
             {
                 auto ac = dynamic_cast<te::AudioClipBase*> (clip);
 
-                if (ac == nullptr)
+                if (ac == nullptr || playableClips.count (ac->itemID) > 0)
                     continue;
 
                 auto file = ac->getOriginalFile();
-                bool exists = file.existsAsFile();
+                auto& wait = mediaWaits[ac->itemID];
+                auto size = file.existsAsFile() ? file.getSize() : (juce::int64) -1;
 
-                if (! exists)
+                auto noteWaiting = [&]
                 {
-                    clipsWaitingForMedia.insert (ac->itemID);
+                    wait.wasWaiting = true;
+
+                    if (file.isAChildOf (folder))
+                        nowWaiting.addIfNotAlreadyThere (file.getRelativePathFrom (folder).replaceCharacter ('\\', '/'));
+                };
+
+                // Missing, or still growing (checked again next time; a file sent over the
+                // connection is whole when it appears, so it needn't wait)
+                if (size <= 0 || (size != wait.size && ! arrivedJustNow))
+                {
+                    wait.size = size;
+                    noteWaiting();
+                    continue;
                 }
-                else if (clipsWaitingForMedia.erase (ac->itemID) > 0)
+
+                te::AudioFile af (edit.engine, file);
+                edit.engine.getAudioFileManager().forceFileUpdate (af);
+
+                if (! af.isValid() || af.getLength() <= 0.0)
                 {
-                    te::AudioFile af (edit.engine, file);
-                    edit.engine.getAudioFileManager().checkFileForChanges (af);
+                    noteWaiting();
+                    continue;
+                }
+
+                if (wait.wasWaiting || arrivingClips.count (ac->itemID) > 0)
+                {
                     ac->sourceMediaChanged();
-                    changed = true;
+                    anyChanged = true;
                 }
+
+                playableClips.insert (ac->itemID);
+                arrivingClips.erase (ac->itemID);
+                mediaWaits.erase (ac->itemID);
             }
 
-            if (changed)
+            waitingMedia = nowWaiting;
+
+            if (anyChanged)
             {
                 edit.restartPlayback();
 
@@ -1263,11 +1353,13 @@ namespace Collab
                 retryPending();
             }
 
+            if (tick % 40 == 0)                 // every 2 seconds
+                refreshArrivedMedia();
+
             if (tick % 60 == 0)                 // every 3 seconds
             {
                 writePresence();
                 readPresence();
-                refreshArrivedMedia();
             }
         }
     };

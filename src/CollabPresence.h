@@ -11,7 +11,8 @@ namespace elsewhere
 /**
     Seeing each other in a shared project: everyone's mouse pointer, in their colour with their
     name, over the arrangement and the piano roll, and the rings left when someone points at
-    something (P). PresenceSync (MainComponent) sends and receives where everyone is; this draws it.
+    something (P), and anywhere else in the window too. PresenceSync (MainComponent) sends and
+    receives where everyone is; this draws it.
 */
 namespace CollabPresence
 {
@@ -71,6 +72,28 @@ namespace CollabPresence
             g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
             g.drawText (ping.name, juce::Rectangle<float> (centre.x - 60.0f, centre.y - 34.0f, 120.0f, 14.0f), juce::Justification::centred);
         }
+    }
+
+    /** True if the mouse is over `area` in its window: not over another window (a menu, a dialog)
+        or another part of the window on top of it. While a button's down (dragging a clip, say)
+        whatever's being dragged doesn't count as in the way. */
+    inline bool mouseIsOver (juce::Component& area)
+    {
+        if (! area.isShowing() || ! juce::Process::isForegroundProcess())
+            return false;
+
+        auto mouse = juce::Desktop::getInstance().getMainMouseSource();
+        auto screen = mouse.getScreenPosition();
+
+        if (! area.getScreenBounds().toFloat().contains (screen))
+            return false;
+
+        auto* hit = juce::Desktop::getInstance().findComponentAt (screen.roundToInt());
+
+        if (hit == nullptr || hit->getTopLevelComponent() != area.getTopLevelComponent())
+            return mouse.isDragging() && hit == nullptr;
+
+        return mouse.isDragging() || hit == &area || area.isParentOf (hit);
     }
 
     /** True while there's something moving to draw (a ping that hasn't faded out). */
@@ -166,9 +189,7 @@ namespace CollabPresence
 
             auto& local = viewState.localPointer;
             auto mouse = getMouseXYRelative().toFloat();
-            auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-            bool over = isShowing() && getLocalBounds().toFloat().contains (mouse)
-                         && under != nullptr && (under == getParentComponent() || getParentComponent()->isParentOf (under));
+            bool over = getParentComponent() != nullptr && getLocalBounds().toFloat().contains (mouse) && mouseIsOver (*getParentComponent());
 
             if (over)
             {
@@ -188,6 +209,81 @@ namespace CollabPresence
 
             if (local.where == EditViewState::Pointer::Where::arrangement)
                 local = {};
+        }
+    };
+
+    //==============================================================================
+    /** Over the whole window: everyone's pointer while it's anywhere other than over the tracks
+        or a piano roll (the transport bar, the mixer, the browser...), placed by the part of the
+        window it's in, so it lands in the same place whatever size each window is. */
+    class WindowOverlay : public juce::Component, private juce::Timer
+    {
+    public:
+        /** `findRegion` gives the component for a region name, or null if it isn't showing here. */
+        WindowOverlay (EditViewState& evs, std::function<juce::Component* (const juce::String&)> findRegion)
+            : viewState (evs), regionFor (std::move (findRegion))
+        {
+            setInterceptsMouseClicks (false, false);
+            setAlwaysOnTop (true);
+            startTimerHz (30);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            for (auto& ping : viewState.pings)
+                if (ping.age() < 1.0f)
+                    if (auto p = positionOf (ping.at))
+                        drawPing (g, *p, ping);
+
+            for (auto& c : viewState.collaborators)
+                if (auto p = positionOf (c.pointer))
+                    drawPointer (g, *p, c.colour, c.name);
+        }
+
+    private:
+        EditViewState& viewState;
+        std::function<juce::Component* (const juce::String&)> regionFor;
+        std::vector<juce::Rectangle<int>> drawnAreas;
+        bool pingsShowing = false;
+
+        std::optional<juce::Point<float>> positionOf (const EditViewState::Pointer& p) const
+        {
+            if (p.where != EditViewState::Pointer::Where::window || getParentComponent() == nullptr)
+                return {};
+
+            auto* region = p.region == "window" ? getParentComponent() : regionFor (p.region);
+
+            if (region == nullptr || ! region->isShowing())
+                return {};
+
+            auto r = getLocalArea (region->getParentComponent(), region->getBounds()).toFloat();
+            return juce::Point<float> (r.getX() + juce::jlimit (0.0f, 1.0f, p.fx) * r.getWidth(), r.getY() + juce::jlimit (0.0f, 1.0f, p.fy) * r.getHeight());
+        }
+
+        void timerCallback() override
+        {
+            std::vector<juce::Rectangle<int>> areas;
+            bool pings = false;
+
+            for (auto& c : viewState.collaborators)
+                if (auto p = positionOf (c.pointer))
+                    areas.push_back (juce::Rectangle<float> (p->x - 2.0f, p->y - 2.0f, 180.0f, 36.0f).getSmallestIntegerContainer());
+
+            for (auto& ping : viewState.pings)
+                if (ping.age() < 1.0f)
+                    if (auto p = positionOf (ping.at))
+                    {
+                        areas.push_back (juce::Rectangle<float> (130.0f, 110.0f).withCentre (*p).getSmallestIntegerContainer());
+                        pings = true;
+                    }
+
+            if (areas != drawnAreas || pings || pingsShowing)
+            {
+                for (auto& r : drawnAreas) repaint (r);
+                for (auto& r : areas)      repaint (r);
+                drawnAreas = std::move (areas);
+                pingsShowing = pings;
+            }
         }
     };
 }

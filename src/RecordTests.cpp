@@ -933,28 +933,59 @@ int run (const juce::StringArray& args)
         log.check (! backups.exists(), "and goes to the bin");
     }
 
-    // Two computers with a project open both stay in its lock file
+    // Two computers with a project open: each has a lock file of its own, and both show
     {
         log.title ("Open on another computer");
         Rig rig (outDir, "lock", 48000.0, 256, 1);
-        auto lockFile = rig.project->getFolder().getChildFile (Project::lockFileName);
+        auto folder = rig.project->getFolder();
+        auto legacyLock = folder.getChildFile (Project::lockFileName);
+        auto locks = folder.getChildFile (Project::lockFolderName);
         auto now = juce::String (juce::Time::currentTimeMillis());
         log.check (! rig.project->getForeignLock().has_value(), "nobody else to begin with");
 
-        // An earlier version on another computer writes the file with only itself in it
-        lockFile.replaceWithText ("{ \"user\": \"Sam\", \"machine\": \"Sams-Mac\", \"heartbeat\": " + now + ", \"app\": \"Elsewhere 0.19.1\" }");
+        // An earlier version on another computer writes the shared file with only itself in it
+        legacyLock.replaceWithText ("{ \"user\": \"Sam\", \"machine\": \"Sams-Mac\", \"heartbeat\": " + now + ", \"app\": \"Elsewhere 0.19.1\" }");
         auto other = rig.project->getForeignLock();
         log.check (other.has_value() && other->user == "Sam", "the other computer shows as having it open");
 
         rig.project->refreshLock();
         other = rig.project->getForeignLock();
         log.check (other.has_value() && other->machine == "Sams-Mac", "and still does after this one's heartbeat");
-        log.check (lockFile.loadFileAsString().contains (juce::SystemStats::getComputerName()), "which names this computer too");
+        log.check (! legacyLock.loadFileAsString().contains (juce::SystemStats::getComputerName()),
+                   "this computer leaves the shared file alone (two computers writing one file is what makes sync conflicts)");
+        log.check (locks.findChildFiles (juce::File::findFiles, false, "*.json").size() == 1, "and writes a file of its own instead");
+
+        // A newer version on another computer: a file of its own too
+        locks.getChildFile ("other.json").replaceWithText ("{ \"user\": \"Ada\", \"machine\": \"Adas-PC\", \"heartbeat\": " + now + " }");
+        log.check (Project::readForeignLocks (folder).size() == 2, "both other computers show");
 
         rig.project.reset();
-        log.check (lockFile.existsAsFile(), "closing here leaves the lock to the other computer");
-        lockFile.replaceWithText ("{ \"user\": \"Sam\", \"machine\": \"Sams-Mac\", \"heartbeat\": 1000 }");
-        log.check (! Project::readForeignLock (lockFile.getParentDirectory()).has_value(), "a lock not refreshed for minutes doesn't count");
+        log.check (locks.findChildFiles (juce::File::findFiles, false, "*.json").size() == 1 && locks.getChildFile ("other.json").existsAsFile(),
+                   "closing here removes only this computer's lock");
+        legacyLock.replaceWithText ("{ \"user\": \"Sam\", \"machine\": \"Sams-Mac\", \"heartbeat\": 1000 }");
+        locks.getChildFile ("other.json").deleteFile();
+        log.check (! Project::readForeignLock (folder).has_value(), "a lock not refreshed for minutes doesn't count");
+    }
+
+    // After a sync service has kept two versions of the same file
+    {
+        log.title ("Tidying after a sync service");
+        Rig rig (outDir, "tidy", 48000.0, 256, 1);
+        auto folder = rig.project->getFolder();
+        auto stem = rig.project->getEditFile().getFileNameWithoutExtension();
+        folder.getChildFile ("-DESKTOP-8UN7HPT-2.elsewhere-lock").replaceWithText ("{}");
+        folder.getChildFile (stem + "-Nicks iMac-2.elsewhere").replaceWithText ("<EDIT v=\"copy\"/>");
+        folder.getChildFile ("Notes.elsewhere").replaceWithText ("<EDIT v=\"other song\"/>");
+        auto before = History::read (rig.project->getEditFile()).size();
+
+        auto filed = rig.project->tidyAfterSync();
+        log.check (! folder.getChildFile ("-DESKTOP-8UN7HPT-2.elsewhere-lock").exists(), "copies of the lock file are deleted");
+        log.check (filed == 1 && ! folder.getChildFile (stem + "-Nicks iMac-2.elsewhere").exists(), "a copy of the project file leaves the folder");
+
+        auto list = History::read (rig.project->getEditFile());
+        log.check (list.size() == before + 1 && History::load (list.getLast()).toString().contains ("v=\"copy\""),
+                   "into Version History, so nothing in it is lost");
+        log.check (folder.getChildFile ("Notes.elsewhere").exists(), "another project file that isn't a copy stays");
     }
 
     log.text << "\n" << (log.failures == 0 ? "ALL RECORD TESTS PASSED" : juce::String (log.failures) + " failed") << "\n";

@@ -6,6 +6,7 @@
 #include "Common.h"
 #include "LegacyNames.h"
 #include "History.h"
+#include "HiddenFiles.h"
 
 namespace elsewhere
 {
@@ -19,7 +20,12 @@ namespace elsewhere
             Samples/Imported/       <- audio dragged in is copied here
             Samples/Recorded/       <- new recordings land here
             .My Song.history        <- every saved version, compressed (Version History)
-            .elsewhere-lock            <- who currently has the project open
+            .elsewhere-locks/       <- who currently has the project open (a file per computer)
+            Collab/                 <- a shared project's change logs and snapshots
+
+    Everything but the project file and Samples is hidden: it's bookkeeping. Each computer only
+    ever writes files of its own (or, for the project file and its history in a shared project,
+    one person at a time), so a sync service never has two versions of one file to keep.
 
     All audio references inside the .elsewhere file are relative, so the folder can be
     moved between machines without breaking.
@@ -28,7 +34,8 @@ class Project
 {
 public:
     static constexpr const char* fileExtension = ".elsewhere";
-    static constexpr const char* lockFileName  = ".elsewhere-lock";
+    static constexpr const char* lockFileName  = ".elsewhere-lock";      // versions before 0.25.2: one file for everyone
+    static constexpr const char* lockFolderName = ".elsewhere-locks";
     static constexpr int lockStaleMinutes = 3;
 
     //==============================================================================
@@ -329,12 +336,27 @@ public:
         return best;
     }
 
+    /** Audio someone sent straight over the connection (Live asks for what clips are waiting
+        for), kept here, outside the project folder, until the sync service brings the project's
+        own copy. In the project folder it could meet that copy halfway down and leave the sync
+        service two versions of one file. Only this computer reads it. */
+    static juce::File getArrivedFolder (const juce::File& editFile)
+    {
+        auto base = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory);
+       #if JUCE_MAC
+        base = base.getChildFile ("Application Support/Elsewhere/Arrived");
+       #else
+        base = base.getChildFile ("Elsewhere/Arrived");
+       #endif
+        return base.getChildFile (juce::String::toHexString (editFile.getParentDirectory().getFullPathName().hashCode64()));
+    }
+
     /** Points the edit's relative audio paths at the project folder `file` is in. */
     static void usePathsBeside (te::Edit& edit, const juce::File& file)
     {
         edit.alwaysUseRelativePaths = true;
         edit.editFileRetriever = [f = file] { return f; };
-        edit.filePathResolver = [f = file] (const juce::String& path) -> juce::File
+        edit.filePathResolver = [f = file, arrivedFolder = getArrivedFolder (file)] (const juce::String& path) -> juce::File
         {
             if (juce::File::isAbsolutePath (path))
                 return juce::File (path);
@@ -343,12 +365,21 @@ public:
             // which gives "Samples/x.wav" if the edit file exists on disk but "../Samples/x.wav"
             // if it doesn't yet. Accept both forms.
             auto fromFolder = f.getParentDirectory().getChildFile (path);
-
-            if (fromFolder.exists())
-                return fromFolder;
-
             auto fromFile = f.getChildFile (path);
-            return fromFile.exists() ? fromFile : fromFolder;
+            auto inProject = fromFolder.exists() || ! fromFile.exists() ? fromFolder : fromFile;
+
+            // A copy that came over the connection, while the project's own is missing or
+            // still arriving
+            auto relative = path.replaceCharacter ('\\', '/');
+            while (relative.startsWith ("../"))
+                relative = relative.substring (3);
+
+            auto arrived = arrivedFolder.getChildFile (relative);
+
+            if (arrived.existsAsFile() && (! inProject.existsAsFile() || inProject.getSize() != arrived.getSize()))
+                return arrived;
+
+            return inProject;
         };
     }
 
@@ -390,6 +421,10 @@ public:
 
     /** Returns whether the project was written. warnOfFailure shows the engine's own message
         when it wasn't; pass false to show your own. */
+    /** In a shared project, whether we're the one who writes the project file and its history
+        right now (see MainComponent). Everyone else's saves go to their own snapshot. */
+    std::function<bool()> mayWriteMainFile;
+
     bool save (bool warnOfFailure = true)
     {
         if (unreadable)
@@ -397,6 +432,25 @@ public:
 
         if (beforeSave)
             beforeSave();
+
+        if (mayWriteMainFile && ! mayWriteMainFile())
+        {
+            // Our snapshot (afterSave) and the change logs hold everything: someone else keeps
+            // the project file, so the sync service never sees two versions of it
+            if (afterSave)
+                afterSave();
+
+            edit->resetChangedStatus();
+
+            if (changes != nullptr)
+                changes->changed = false;
+
+            if (! recoveryPending)
+                getRecoveryFile (engine, editFile).deleteFile();
+
+            lastSaveTime = juce::Time::getCurrentTime();
+            return true;
+        }
 
         if (savedByName.isNotEmpty())
             edit->state.setProperty ("elsewhereSavedBy", savedByName, nullptr);
@@ -428,6 +482,7 @@ public:
                 changes->changed = false;
         }
 
+        hideBookkeeping();      // a new history file, or the Collab folder of a newly shared project
         lastSaveTime = juce::Time::getCurrentTime();
         return ok;
     }
@@ -503,6 +558,80 @@ public:
 
     std::optional<LockInfo> getForeignLock() const    { return readForeignLock (getFolder()); }
 
+    /** Clears up after a sync service. When two computers wrote the same file at once, it kept
+        both, the second under a new name ("New Song-Nick's iMac-2.elsewhere", "X (Someone's
+        conflicted copy).elsewhere"). Copies of the project file go into Version History, so
+        nothing in them is lost, and copies of the old lock file are deleted. Then the
+        bookkeeping is hidden. Returns how many project file copies went into the history. */
+    int tidyAfterSync()
+    {
+        auto folder = getFolder();
+        auto stem = editFile.getFileNameWithoutExtension();
+        int filed = 0;
+
+        for (auto& f : folder.findChildFiles (juce::File::findFiles, false, "*", juce::File::FollowSymlinks::no))
+        {
+            auto name = f.getFileName();
+
+            // The lock file's copies ("-DESKTOP-2.elsewhere-lock") and, once nobody's
+            // using it, the old shared lock itself
+            if (name.endsWith (".elsewhere-lock") && (name != lockFileName || readLegacyLockIsStale (folder)))
+            {
+                f.deleteFile();
+                continue;
+            }
+
+            if (f == editFile || ! f.hasFileExtension (fileExtension))
+                continue;
+
+            auto base = f.getFileNameWithoutExtension();
+            bool isCopy = base.startsWith (stem + "-") || base.startsWith (stem + " (") || base.containsIgnoreCase ("conflict");
+
+            if (! isCopy)
+                continue;
+
+            juce::MemoryBlock content;
+            auto xml = juce::XmlDocument::parse (f);
+
+            if (xml == nullptr || ! xml->hasTagName ("EDIT") || ! f.loadFileAsData (content))
+                continue;   // not a project file, or still arriving: leave it
+
+            if (History::add (editFile, content, History::Kind::saved, f.getLastModificationTime(), "Copy kept by the sync service"))
+            {
+                f.deleteFile();
+                ++filed;
+            }
+        }
+
+        // Audio that came over the connection, once the project's own copy is here (or after a
+        // month: it's only ever a stand-in)
+        auto arrived = getArrivedFolder (editFile);
+
+        for (auto& f : arrived.findChildFiles (juce::File::findFiles, true, "*", juce::File::FollowSymlinks::no))
+        {
+            auto own = folder.getChildFile (f.getRelativePathFrom (arrived));
+
+            if ((own.existsAsFile() && own.getSize() == f.getSize())
+                 || juce::Time::getCurrentTime() - f.getLastModificationTime() > juce::RelativeTime::days (30))
+                f.deleteFile();
+        }
+
+        hideBookkeeping();
+        return filed;
+    }
+
+    /** Hides what isn't the project file or its audio (see HiddenFiles). */
+    void hideBookkeeping()
+    {
+        auto folder = getFolder();
+
+        for (auto name : { "Collab", lockFolderName })
+            HiddenFiles::hide (folder.getChildFile (name));
+
+        for (auto& f : folder.findChildFiles (juce::File::findFiles | juce::File::findDirectories, false, ".*", juce::File::FollowSymlinks::no))
+            HiddenFiles::hide (f);
+    }
+
     /** Returns details of someone else's recent lock on a project folder, if there is one. */
     static std::optional<LockInfo> readForeignLock (const juce::File& folder)
     {
@@ -517,11 +646,7 @@ public:
     {
         std::vector<LockInfo> result;
         auto f = folder.getChildFile (lockFileName);
-
-        if (! f.existsAsFile())
-            return result;
-
-        auto json = juce::JSON::parse (f.loadFileAsString());
+        auto json = f.existsAsFile() ? juce::JSON::parse (f.loadFileAsString()) : juce::var();
 
         auto add = [&result] (const juce::var& entry)
         {
@@ -543,28 +668,29 @@ public:
             result.push_back (info);
         };
 
-        add (json);
+        if (json.isObject())
+            add (json);
 
         if (auto* others = json["others"].getArray())
             for (auto& o : *others)
                 add (o);
 
+        // A file per computer (0.25.2 and later)
+        for (auto& each : folder.getChildFile (lockFolderName).findChildFiles (juce::File::findFiles, false, "*.json", juce::File::FollowSymlinks::no))
+            if (auto entry = juce::JSON::parse (each.loadFileAsString()); entry.isObject())
+                add (entry);
+
         return result;
+    }
+
+    /** True if nobody has written the old shared lock file for a while (versions before 0.25.2). */
+    static bool readLegacyLockIsStale (const juce::File& folder)
+    {
+        auto json = juce::JSON::parse (folder.getChildFile (lockFileName).loadFileAsString());
+        return juce::Time::getCurrentTime() - juce::Time ((juce::int64) json["heartbeat"]) > juce::RelativeTime::minutes (lockStaleMinutes);
     }
 
     void refreshLock()          { writeLock(); }
-
-    /** Dropbox names conflicting edits "X (Someone's conflicted copy 2024-01-01).elsewhere". */
-    juce::Array<juce::File> findConflictedCopies() const
-    {
-        juce::Array<juce::File> result;
-
-        for (auto f : getFolder().findChildFiles (juce::File::findFiles, false, "*" + editFile.getFileExtension()))
-            if (f != editFile && f.getFileName().containsIgnoreCase ("conflict"))
-                result.add (f);
-
-        return result;
-    }
 
 private:
     te::Engine& engine;
@@ -625,37 +751,22 @@ private:
         o->setProperty ("heartbeat", juce::Time::getCurrentTime().toMilliseconds());
         o->setProperty ("app", juce::String ("Elsewhere ") + ELSEWHERE_VERSION);
 
-        // Keep everyone else who's here in the file, with the time they last said so
-        juce::Array<juce::var> others;
+        // Our own file: nobody else ever writes it, so a sync service has nothing to reconcile
+        auto lockFolder = getFolder().getChildFile (lockFolderName);
+        lockFolder.createDirectory();
+        HiddenFiles::hide (lockFolder);
+        ownLockFile().replaceWithText (juce::JSON::toString (juce::var (o.get())));
+    }
 
-        for (auto& other : readForeignLocks (getFolder()))
-        {
-            juce::DynamicObject::Ptr e = new juce::DynamicObject();
-            e->setProperty ("user", other.user);
-            e->setProperty ("machine", other.machine);
-            e->setProperty ("heartbeat", other.heartbeat.toMilliseconds());
-            others.add (juce::var (e.get()));
-        }
-
-        if (! others.isEmpty())
-            o->setProperty ("others", others);
-
-        getFolder().getChildFile (lockFileName).replaceWithText (juce::JSON::toString (juce::var (o.get())));
+    juce::File ownLockFile() const
+    {
+        auto who = juce::SystemStats::getComputerName() + "/" + juce::SystemStats::getFullUserName();
+        return getFolder().getChildFile (lockFolderName).getChildFile (juce::String::toHexString (who.hashCode64()) + ".json");
     }
 
     void acquireLock()      { writeLock(); }
 
-    void releaseLock()
-    {
-        auto f = getFolder().getChildFile (lockFileName);
-
-        if (! f.existsAsFile())
-            return;
-
-        // Someone else is still here: leave the file to them (their next heartbeat drops us)
-        if (readForeignLocks (getFolder()).empty())
-            f.deleteFile();
-    }
+    void releaseLock()      { ownLockFile().deleteFile(); }
 };
 
 //==============================================================================

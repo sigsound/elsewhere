@@ -4,6 +4,7 @@
 #include "Live.h"
 #include "RealtimeAudio.h"
 #include "TalkMic.h"
+#include "Common.h"
 
 // libdatachannel's headers don't build cleanly with JUCE's strict warning set
 #pragma clang diagnostic push
@@ -16,6 +17,8 @@
 #pragma clang diagnostic pop
 
 #include <opus.h>
+#include <deque>
+#include <map>
 
 namespace elsewhere
 {
@@ -553,7 +556,9 @@ enum MessageType : uint8_t { helloMsg = 1, chunkMsg = 2, pingMsg = 3, pongMsg = 
                              presenceMsg = 8,     // where someone is and what they're pointing at
                              eventMsg = 9,        // a moment: a pointer ping, "bring everyone here"
                              statusMsg = 10,      // whether they're playing along (live audio) right now
-                             talkPacketMsg = 11 };  // talk mic audio (real-time channel)
+                             talkPacketMsg = 11,  // talk mic audio (real-time channel)
+                             mediaWantMsg = 12,   // audio files our clips are waiting for
+                             mediaPartMsg = 13 }; // a piece of one of them
 
 inline const juce::Identifier liveModeProp { "elsewhereLiveMode" };
 static constexpr int opusRate = 48000, opusFrame = 240;   // 5 ms frames
@@ -661,6 +666,14 @@ struct PartHeader
     uint32_t id;
     uint32_t index, count;
 };
+
+/** A piece of an audio file someone asked for, followed by its path then its bytes. */
+struct MediaHeader
+{
+    uint32_t id;
+    uint64_t offset, total;
+    uint16_t pathLength;
+};
 #pragma pack (pop)
 
 static constexpr size_t partSize = 48 * 1024;
@@ -720,6 +733,7 @@ struct Session::Impl : private juce::Timer
         float gain = 1.0f;
         bool muted = false;
         bool theirAudio = false;            // they're playing along (gone live), so they want our audio
+        bool recordsTogether = false;       // they record their own takes when we do (older versions don't)
         juce::String partsText;             // a text message arriving in parts
         uint32_t partsId = 0;
 
@@ -745,8 +759,59 @@ struct Session::Impl : private juce::Timer
     std::function<void (const juce::String&, const juce::var&)> onEvent;
 
     //==============================================================================
-    // Recording the session: while you record, each player's audio (as you hear it) goes
-    // to its own file; when you stop, each becomes a track lined up on the timeline
+    // Recording together. Press Record while you're playing along and everyone else who's
+    // playing along starts recording too, each on their own computer, onto the tracks they have
+    // armed; Stop stops everyone. Each person's takes are their own clips, so they come to the
+    // others like any edit, and the audio files straight after (see the media transfer).
+    bool wasRecording = false;
+
+    void shareRecording()
+    {
+        auto recording = edit.getTransport().isRecording();
+
+        if (recording == wasRecording)
+            return;
+
+        wasRecording = recording;
+
+        if (! active)
+            return;
+
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        o->setProperty ("kind", "record");
+        o->setProperty ("on", recording);
+        o->setProperty ("at", edit.getTransport().getPosition().inSeconds());
+        auto text = juce::JSON::toString (juce::var (o.get()), true).toStdString();
+
+        for (auto& [id, p] : peers)
+            if (p->connected && p->theirAudio && p->recordsTogether && p->dc && p->dc->isOpen())
+                try { p->dc->send (makeMessage (eventMsg, text.data(), text.size())); } catch (...) {}
+    }
+
+    /** Someone playing along pressed Record or Stop. */
+    void recordWith (Peer& peer, const juce::var& e)
+    {
+        auto& transport = edit.getTransport();
+        bool on = (bool) e["on"];
+
+        if (! active || ! peer.theirAudio || on == transport.isRecording())
+            return;
+
+        if (on && ! transport.isPlaying())
+            transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, (double) e["at"])));
+
+        EngineHelpers::toggleRecord (edit);
+        wasRecording = transport.isRecording();     // theirs: not ours to pass on
+        std::cout << "LIVE-RECORD " << (on ? "started" : "stopped") << " with " << peer.name << std::endl;
+
+        if (onRecordingWith)
+            onRecordingWith (peer.name, on);
+    }
+
+    std::function<void (const juce::String&, bool)> onRecordingWith;
+
+    // Players on older versions don't record themselves: while you record, their audio (as you
+    // hear it) goes to its own file; when you stop, it becomes a track lined up on the timeline
     struct LiveTake { juce::String name; juce::Colour colour; juce::File file; };
     std::map<int, LiveTake> takes;
     juce::TimeSliceThread recordThread { "Elsewhere live recorder" };
@@ -758,7 +823,7 @@ struct Session::Impl : private juce::Timer
         if (shouldRecord)
         {
             for (auto& [id, p] : peers)
-                if (p->connected && takes.count (p->index) == 0)
+                if (p->connected && p->theirAudio && ! p->recordsTogether && takes.count (p->index) == 0)
                     startTake (*p);
         }
         else if (! takes.empty())
@@ -1308,12 +1373,259 @@ struct Session::Impl : private juce::Timer
             notifyPeersChanged();
     }
 
+    //==============================================================================
+    // Audio files, straight over the connection. A recording reaches the others in seconds
+    // rather than whenever the cloud service gets to it. Each side asks for what its clips are
+    // waiting for (Collab::getWaitingMedia); whoever has it sends it, a piece at a time, paced
+    // so edits never queue behind much of it. What arrives goes beside the project, not in it
+    // (Project::getArrivedFolder), so the sync service only ever sees one version of a file.
+    struct OutgoingMedia
+    {
+        juce::String peerId, path;
+        uint32_t id = 0;
+        juce::int64 total = 0;
+        std::unique_ptr<juce::FileInputStream> in;
+    };
+
+    struct IncomingMedia
+    {
+        juce::String path;
+        juce::File temp;
+        std::unique_ptr<juce::FileOutputStream> out;
+        juce::int64 total = 0, received = 0;
+    };
+
+    std::deque<OutgoingMedia> outgoingMedia;
+    std::map<std::pair<juce::String, uint32_t>, IncomingMedia> incomingMedia;
+    std::map<juce::String, juce::int64> mediaAskedAt;
+    uint32_t nextMediaId = 1;
+    static constexpr size_t mediaPieceSize = 48 * 1024, mediaQueueLimit = 512 * 1024;
+
+    static bool isSafeMediaPath (const juce::String& path)
+    {
+        return path.startsWith ("Samples/") && ! path.contains ("..") && ! path.containsAnyOf ("\\:") && path.length() < 1000;
+    }
+
+    void askForMedia()
+    {
+        if (getNumConnected() == 0)
+            return;
+
+        auto now = juce::Time::currentTimeMillis();
+        juce::Array<juce::var> paths;
+
+        for (auto& path : collab.getWaitingMedia())
+        {
+            bool arriving = false;
+            for (auto& [key, in] : incomingMedia)
+                arriving = arriving || in.path == path;
+
+            if (! isSafeMediaPath (path) || arriving || now - mediaAskedAt[path] < 20000)
+                continue;
+
+            mediaAskedAt[path] = now;
+            paths.add (path);
+        }
+
+        if (paths.isEmpty())
+            return;
+
+        juce::DynamicObject::Ptr o = new juce::DynamicObject();
+        o->setProperty ("paths", paths);
+        sendText (mediaWantMsg, juce::JSON::toString (juce::var (o.get()), true));
+    }
+
+    void sendWantedMedia (Peer& peer, const juce::var& request)
+    {
+        auto* paths = request["paths"].getArray();
+
+        if (paths == nullptr)
+            return;
+
+        for (auto& p : *paths)
+        {
+            auto path = p.toString();
+
+            if (! isSafeMediaPath (path))
+                continue;
+
+            bool queued = false;
+            for (auto& o : outgoingMedia)
+                queued = queued || (o.peerId == peer.userId && o.path == path);
+
+            auto file = edit.filePathResolver ? edit.filePathResolver (path) : project.getFolder().getChildFile (path);
+
+            // Only a whole file: not one still being recorded or still arriving here too
+            if (queued || ! file.existsAsFile() || file.getSize() <= 0
+                 || juce::Time::getCurrentTime() - file.getLastModificationTime() < juce::RelativeTime::seconds (2.0))
+                continue;
+
+            auto in = std::make_unique<juce::FileInputStream> (file);
+
+            if (! in->openedOk())
+                continue;
+
+            OutgoingMedia o;
+            o.peerId = peer.userId;
+            o.path = path;
+            o.id = nextMediaId++;
+            o.total = in->getTotalLength();
+            o.in = std::move (in);
+            outgoingMedia.push_back (std::move (o));
+        }
+    }
+
+    /** Sends the next pieces, while the channel isn't holding much already. */
+    void pumpMedia()
+    {
+        while (! outgoingMedia.empty())
+        {
+            auto& o = outgoingMedia.front();
+            auto it = peers.find (o.peerId);
+
+            if (it == peers.end() || ! it->second->connected || it->second->dc == nullptr || ! it->second->dc->isOpen())
+            {
+                outgoingMedia.pop_front();
+                continue;
+            }
+
+            auto& dc = *it->second->dc;
+            auto path = o.path.toStdString();
+            juce::HeapBlock<char> piece (mediaPieceSize);
+
+            while (dc.bufferedAmount() < mediaQueueLimit)
+            {
+                auto offset = o.in->getPosition();
+                auto got = o.in->read (piece.get(), (int) mediaPieceSize);
+
+                if (got <= 0)
+                    break;
+
+                MediaHeader h { o.id, (uint64_t) offset, (uint64_t) o.total, (uint16_t) path.size() };
+                rtc::binary msg (1 + sizeof (h) + path.size() + (size_t) got);
+                msg[0] = (std::byte) mediaPartMsg;
+                std::memcpy (msg.data() + 1, &h, sizeof (h));
+                std::memcpy (msg.data() + 1 + sizeof (h), path.data(), path.size());
+                std::memcpy (msg.data() + 1 + sizeof (h) + path.size(), piece.get(), (size_t) got);
+
+                try { dc.send (std::move (msg)); } catch (...) { break; }
+
+                if (o.in->isExhausted())
+                    break;
+            }
+
+            if (o.in->isExhausted())
+            {
+                std::cout << "MEDIA-SENT " << o.path << " " << o.total << " bytes" << std::endl;
+                outgoingMedia.pop_front();
+                continue;
+            }
+
+            return;   // the channel's full: more next time
+        }
+    }
+
+    void receiveMediaPiece (Peer& peer, const char* body, size_t size)
+    {
+        MediaHeader h;
+
+        if (size < sizeof (h))
+            return;
+
+        std::memcpy (&h, body, sizeof (h));
+
+        if (size < sizeof (h) + h.pathLength)
+            return;
+
+        auto path = juce::String::fromUTF8 (body + sizeof (h), h.pathLength);
+        auto* data = body + sizeof (h) + h.pathLength;
+        auto dataSize = size - sizeof (h) - h.pathLength;
+        auto key = std::make_pair (peer.userId, h.id);
+        auto it = incomingMedia.find (key);
+
+        if (it == incomingMedia.end())
+        {
+            // Only what we asked for, from the start, and only once
+            if (h.offset != 0 || ! isSafeMediaPath (path) || ! collab.getWaitingMedia().contains (path))
+                return;
+
+            for (auto& [k, in] : incomingMedia)
+                if (in.path == path)
+                    return;
+
+            IncomingMedia in;
+            in.path = path;
+            in.total = (juce::int64) h.total;
+            in.temp = Project::getArrivedFolder (project.getEditFile()).getChildFile (path + ".part");
+            in.temp.getParentDirectory().createDirectory();
+            in.temp.deleteFile();
+            in.out = std::make_unique<juce::FileOutputStream> (in.temp);
+
+            if (! in.out->openedOk())
+                return;
+
+            it = incomingMedia.emplace (key, std::move (in)).first;
+        }
+
+        auto& in = it->second;
+
+        if ((juce::int64) h.offset != in.received)
+        {
+            // A piece missing (the channel is reliable, so it shouldn't): start again
+            in.out.reset();
+            in.temp.deleteFile();
+            mediaAskedAt.erase (in.path);
+            incomingMedia.erase (it);
+            return;
+        }
+
+        in.out->write (data, dataSize);
+        in.received += (juce::int64) dataSize;
+
+        if (in.received < in.total)
+            return;
+
+        in.out.reset();
+        auto dest = in.temp.getSiblingFile (in.temp.getFileNameWithoutExtension());
+
+        if (in.temp.moveFileTo (dest))
+            std::cout << "MEDIA-ARRIVED " << in.path << " " << in.total << " bytes from " << peer.name << std::endl;
+
+        mediaAskedAt.erase (in.path);
+        incomingMedia.erase (it);
+        collab.checkMediaNow();
+    }
+
+    void forgetMediaFrom (const juce::String& peerId)
+    {
+        for (auto it = incomingMedia.begin(); it != incomingMedia.end();)
+        {
+            if (it->first.first == peerId)
+            {
+                it->second.out.reset();
+                it->second.temp.deleteFile();
+                mediaAskedAt.erase (it->second.path);
+                it = incomingMedia.erase (it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+    }
+
     void timerCallback() override
     {
         ++tick;
         collab.setNumConnected (getNumConnected());
         updateCantConnect();
+        pumpMedia();
+
+        if (tick % 40 == 0)     // every 2 seconds
+            askForMedia();
+
         collectCaptures();
+        shareRecording();
         updateRecording();
 
         if (tick % 20 == 0)     // every second
@@ -1437,6 +1749,7 @@ struct Session::Impl : private juce::Timer
 
             // (Versions before edits went over the connection were only ever connected while live)
             peer.theirAudio = json.hasProperty ("audio") ? (bool) json["audio"] : true;
+            peer.recordsTogether = (bool) json["recordsTogether"];
             updateRealtimeChannels();
 
             // Catch them up on our changes they haven't had (made before they connected, say)
@@ -1481,10 +1794,20 @@ struct Session::Impl : private juce::Timer
         {
             collab.receivePresence (peer.userId, juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize)));
         }
+        else if (type == mediaWantMsg)
+        {
+            sendWantedMedia (peer, juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize)));
+        }
+        else if (type == mediaPartMsg)
+        {
+            receiveMediaPiece (peer, body, bodySize);
+        }
         else if (type == eventMsg)
         {
             auto json = juce::JSON::parse (juce::String::fromUTF8 (body, (int) bodySize));
-            if (onEvent && json.isObject())
+            if (json["kind"] == "record")
+                recordWith (peer, json);
+            else if (onEvent && json.isObject())
                 onEvent (peer.userId, json);
         }
         else if (type == launcherMsg)
@@ -1946,6 +2269,7 @@ struct Session::Impl : private juce::Timer
         o->setProperty ("bars", getBarsPerInterval());
         o->setProperty ("mode", isRealtime() ? "realtime" : "interval");
         o->setProperty ("audio", active);
+        o->setProperty ("recordsTogether", true);
         o->setProperty ("progress", collab.getProgress());
         auto text = juce::JSON::toString (juce::var (o.get()), true).toStdString();
 
@@ -1966,6 +2290,7 @@ struct Session::Impl : private juce::Timer
     {
         peer.rxSlot->set (nullptr);
         peer.talkSlot->set (nullptr);
+        forgetMediaFrom (peer.userId);
         if (peer.rtDc) { peer.rtDc->resetCallbacks(); try { peer.rtDc->close(); } catch (...) {} }
         peer.rtDc = nullptr;
         if (peer.dc) { peer.dc->resetCallbacks(); try { peer.dc->close(); } catch (...) {} }
@@ -2014,6 +2339,7 @@ Session::Session (Project& p, Collab::Session& c) : impl (std::make_unique<Impl>
     impl->onPeersChanged = [this] { if (onPeersChanged) onPeersChanged(); };
     impl->onLauncherAction = [this] (const juce::String& from, const juce::var& v) { if (onLauncherAction) onLauncherAction (from, v); };
     impl->onEvent = [this] (const juce::String& from, const juce::var& v) { if (onEvent) onEvent (from, v); };
+    impl->onRecordingWith = [this] (const juce::String& from, bool on) { if (onRecordingWith) onRecordingWith (from, on); };
 }
 
 Session::~Session() = default;

@@ -1312,8 +1312,7 @@ private:
 
         auto& local = viewState.localPointer;
         auto mouse = getMouseXYRelative().toFloat();
-        auto* under = juce::Desktop::getInstance().getMainMouseSource().getComponentUnderMouse();
-        bool over = isShowing() && under != nullptr && (under == this || isParentOf (under))
+        bool over = CollabPresence::mouseIsOver (*this)
                      && mouse.x >= (float) keyboardW && mouse.y >= 0.0f && mouse.y < (float) getNotesHeight();
 
         if (over)

@@ -467,6 +467,7 @@ public:
         bool following = false;     // we're following their view
         bool talking = false;       // their voice is coming in (kept up by the transport bar itself)
         bool cantConnect = false;   // no direct connection to them: edits come the slow way (kept up here too)
+        bool recording = false;     // they're recording (kept up here too)
 
         bool operator== (const Chip& o) const { return userId == o.userId && name == o.name && colour == o.colour && following == o.following; }
         bool operator!= (const Chip& o) const { return ! operator== (o); }
@@ -492,6 +493,7 @@ public:
     std::function<void()> onTalkClicked;
     std::function<juce::StringArray()> getTalkingUserIds;
     std::function<juce::StringArray()> getUnreachableUserIds;
+    std::function<juce::StringArray()> getRecordingUserIds;
     std::function<float()> getMicLevel;
 
     void setTalking (bool on)
@@ -523,7 +525,7 @@ public:
                         if (c.cantConnect)
                             return cantConnectText (c.name);
                         if (compactChips)
-                            return c.name + (c.following ? " (following)" : c.talking ? " (talking)" : "");
+                            return c.name + (c.recording ? " (recording)" : c.following ? " (following)" : c.talking ? " (talking)" : "");
                     }
 
         return {};
@@ -596,6 +598,16 @@ public:
                 g.setColour (it->colour.withAlpha (1.0f - t));
                 g.drawEllipse (dot.expanded (1.0f + 3.0f * t), 1.2f);
             }
+            if (it->recording)
+            {
+                // Recording: a red dot on the chip's corner
+                auto rec = juce::Rectangle<float> (7.0f, 7.0f).withCentre ({ chip.getRight() - 3.5f, chip.getY() + 3.5f });
+                g.setColour (Colours::background);
+                g.fillEllipse (rec.expanded (1.5f));
+                g.setColour (Colours::record);
+                g.fillEllipse (rec);
+            }
+
             if (compactChips)
             {
                 g.setColour (it->cantConnect ? it->colour : (it->colour.getPerceivedBrightness() > 0.6f ? juce::Colours::black : juce::Colours::white));
@@ -815,6 +827,7 @@ private:
     {
         auto talking = getTalkingUserIds ? getTalkingUserIds() : juce::StringArray();
         auto unreachable = getUnreachableUserIds ? getUnreachableUserIds() : juce::StringArray();
+        auto recording = getRecordingUserIds ? getRecordingUserIds() : juce::StringArray();
         bool changed = false, reachChanged = false;
 
         for (auto& c : collaborators)
@@ -822,6 +835,10 @@ private:
             auto now = talking.contains (c.userId);
             changed = changed || now != c.talking || now;    // talking chips animate
             c.talking = now;
+
+            auto rec = recording.contains (c.userId);
+            reachChanged = reachChanged || rec != c.recording;
+            c.recording = rec;
 
             auto cant = unreachable.contains (c.userId);
             reachChanged = reachChanged || cant != c.cantConnect;

@@ -36,6 +36,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     drumWatcher = std::make_unique<DrumTrack::Watcher> (edit, [c = collab.get()] { return c->isApplyingRemote(); });
     project->beforeSave = [this] { collab->prepareForSave(); };
     project->afterSave = [this] { collab->writeSnapshot(); };
+    project->mayWriteMainFile = [this] { return collab->isKeeperOfProjectFile(); };
     project->savedByName = collab->getIdentity().name;
 
     if (collab->isActive())
@@ -102,10 +103,25 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     };
 
     live->onEvent = [this] (const juce::String& from, const juce::var& event) { presence->handleEvent (from, event); };
+    live->onRecordingWith = [this] (const juce::String& from, bool on)
+    {
+        transportBar->setStatusText (on ? "Recording with " + from : from + " stopped recording");
+    };
     transportBar->onCollaboratorClicked = [this] (const juce::String& userId, juce::Rectangle<int> r) { showCollaboratorMenu (userId, r); };
     transportBar->onTalkClicked = [this] { toggleTalking(); };
     transportBar->getTalkingUserIds = [this] { return live->getTalkingUserIds(); };
     transportBar->getUnreachableUserIds = [this] { return live->getUnreachableUserIds(); };
+    transportBar->getRecordingUserIds = [this]
+    {
+        juce::StringArray ids;
+        auto now = juce::Time::getCurrentTime();
+
+        for (auto& p : collab->getOthersOnline())
+            if (p.recording && now - p.lastSeen < juce::RelativeTime::seconds (5.0))
+                ids.add (p.userId);
+
+        return ids;
+    };
     transportBar->getMicLevel = [this] { return live->getMicLevel(); };
 
     if (collab->isActive())
@@ -276,17 +292,27 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     routeMidiToFocusedTrack();
     setWantsKeyboardFocus (true);
     addAndMakeVisible (focusRing);
+
+    // Others' pointers anywhere in the window, by the part of it they're over
+    presence->setRegions ({ { "transport", transportBar.get() }, { "browser", browser.get() }, { "arrangement", arrangement.get() },
+                            { "session", session.get() }, { "mixer", mixer.get() }, { "tracks", trackList.get() },
+                            { "clips", clipList.get() }, { "detail", detail.get() }, { "album", mastering.get() } });
+    windowPointers = std::make_unique<CollabPresence::WindowOverlay> (*viewState, [this] (const juce::String& name) { return presence->findRegion (name); });
+    addAndMakeVisible (*windowPointers);
     startTimer (1000);
 
-    // Warn about Dropbox conflicts (shared projects don't need to: every change is in the op logs)
-    auto conflicts = project->findConflictedCopies();
+    // Copies a sync service kept when two computers saved at once go into Version History, and
+    // the bookkeeping is hidden. A shared project needs no word about it (every change is in the
+    // change logs); otherwise a copy may hold work, so say where it went
+    auto filed = project->tidyAfterSync();
 
-    if (! conflicts.isEmpty() && ! collab->isActive())
-        juce::MessageManager::callAsync ([n = conflicts.size()]
+    if (filed > 0 && ! collab->isActive())
+        juce::MessageManager::callAsync ([filed]
         {
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Conflicted copies found",
-                juce::String (n) + " conflicted copy file(s) exist in this project folder. This happens when two people save "
-                "the same project at the same time. Open the conflicted copy separately to recover anything you need, then delete it.");
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Copies Moved to Version History",
+                juce::String (filed == 1 ? "A copy of this project" : juce::String (filed) + " copies of this project")
+                + " made when it was saved on two computers at once " + (filed == 1 ? "is" : "are")
+                + " now in File > Version History, so the folder only holds the project itself.");
         });
 }
 
@@ -315,6 +341,9 @@ MainComponent::~MainComponent()
     // Components must go before the edit they reference
     project->beforeSave = nullptr;
     project->afterSave = nullptr;
+    project->mayWriteMainFile = nullptr;
+    windowPointers.reset();
+    presence->setRegions ({});
     mastering.reset();
     detail.reset();   // the live panel refers to the live session
     somewhereLink.reset();
@@ -1378,6 +1407,9 @@ void MainComponent::paint (juce::Graphics& g)
 void MainComponent::resized()
 {
     focusRing.setBounds (getLocalBounds());
+
+    if (windowPointers != nullptr)
+        windowPointers->setBounds (getLocalBounds());
     auto r = getLocalBounds();
     transportBar->setBounds (r.removeFromTop (52));
 

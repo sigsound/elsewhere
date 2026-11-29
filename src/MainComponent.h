@@ -232,6 +232,7 @@ private:
     std::unique_ptr<DrumTrack::Watcher> drumWatcher;
     juce::TooltipWindow tooltips { this, 500 };
     A11y::FocusRing focusRing;   // shows which control has focus while navigating by keyboard
+    std::unique_ptr<CollabPresence::WindowOverlay> windowPointers;   // others' pointers anywhere in the window
 
     void startCollaboration();
 

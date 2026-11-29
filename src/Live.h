@@ -112,6 +112,10 @@ namespace Live
         /** Called on the message thread with an event from someone (their user ID). */
         std::function<void (const juce::String& fromUserId, const juce::var&)> onEvent;
 
+        /** Called on the message thread when someone playing along pressed Record (true) or Stop
+            (false), and so we did too. */
+        std::function<void (const juce::String& fromName, bool recording)> onRecordingWith;
+
         /** Real-time (low latency) streaming instead of intervals. Stored in the project. */
         bool isRealtime() const;
         void setRealtime (bool);

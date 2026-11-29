@@ -70,18 +70,20 @@ public:
         the arrangement, or over a note row in a clip's piano roll. */
     struct Pointer
     {
-        enum class Where { none, arrangement, pianoRoll };
+        enum class Where { none, arrangement, pianoRoll, window };
         Where where = Where::none;
         double beat = 0.0;              // song beats (piano roll: song beats too, not the clip's)
         te::EditItemID track;           // arrangement: the track it's over
         float yInTrack = 0.0f;          // arrangement: 0..1 down that track
         float pitch = 0.0f;             // piano roll: note number, fractional (60.5 is halfway up middle C's row)
         te::EditItemID clip;            // piano roll: the clip open in it
+        juce::String region;            // window: the part of the window it's over ("transport", "mixer"...)
+        float fx = 0.0f, fy = 0.0f;     // window: 0..1 across and down that part
 
         bool operator== (const Pointer& o) const
         {
             return where == o.where && beat == o.beat && track == o.track && yInTrack == o.yInTrack
-                    && pitch == o.pitch && clip == o.clip;
+                    && pitch == o.pitch && clip == o.clip && region == o.region && fx == o.fx && fy == o.fy;
         }
     };
 

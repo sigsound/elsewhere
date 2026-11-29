@@ -2664,9 +2664,140 @@ private:
                 if (mainComponent->getLive()->getTalkingUserIds().contains ("bbbbbbbbbbbbbbbb")) fail ("Bob still sounds like he's talking after he stopped");
             });
 
-            at (19.0, [=, &edit]
+            // 8. Alice records something (a second of tone written into her Samples/Recorded);
+            //    the file goes straight over the connection, and Bob's clip plays it
+            at (19.0, [=, this]
+            {
+                if (role != "A") return;
+                auto file = mainComponent->getProject().getFolder().getChildFile ("Samples/Recorded/net take.wav");
+                file.getParentDirectory().createDirectory();
+                file.deleteFile();
+                {
+                    juce::AudioBuffer<float> tone (1, 48000);
+                    for (int i = 0; i < tone.getNumSamples(); ++i)
+                        tone.setSample (0, i, 0.4f * (float) std::sin (juce::MathConstants<double>::twoPi * 330.0 * i / 48000.0));
+                    std::unique_ptr<juce::OutputStream> out (file.createOutputStream());
+                    juce::WavAudioFormat wav;
+                    if (auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (1).withBitsPerSample (24)))
+                        writer->writeFromAudioSampleBuffer (tone, 0, tone.getNumSamples());
+                }
+                if (auto t = findTrack ("B track"))
+                    t->insertWaveClip ("net take", file, { { 8s, te::TimePosition (9s) }, {} }, false);
+                else
+                    fail ("no track for the recording");
+            });
+            at (27.0, [=, this, &edit]
+            {
+                if (role != "B") return;
+                te::WaveAudioClip* clip = nullptr;
+                for (auto t : te::getAudioTracks (edit))
+                    for (auto c : t->getClips())
+                        if (c->getName() == "net take")
+                            clip = dynamic_cast<te::WaveAudioClip*> (c);
+                if (clip == nullptr) return fail ("Alice's recording never appeared");
+                auto f = clip->getOriginalFile();
+                auto arrived = Project::getArrivedFolder (mainComponent->getProject().getEditFile());
+                te::AudioFile af (edit.engine, f);
+                std::cout << "NET B recording: " << f.getFullPathName() << (af.isValid() ? ", playable" : ", not playable")
+                          << ", waiting for " << mainComponent->getCollab()->getWaitingMedia().size() << " file(s)" << std::endl;
+                if (! f.isAChildOf (arrived)) fail ("the recording didn't come over the connection");
+                if (! af.isValid() || af.getLength() < 0.9) fail ("the recording that arrived isn't playable");
+            });
+
+            // 9. Alice sets a loop; Bob's loop is the same
+            at (20.0, [=, &edit]
+            {
+                if (role != "A") return;
+                edit.getTransport().setLoopRange ({ te::TimePosition (2s), te::TimePosition (6s) });
+                edit.getTransport().looping = true;
+            });
+            at (21.5, [=, &edit]
+            {
+                if (role != "B") return;
+                auto& t = edit.getTransport();
+                std::cout << "NET B loop: " << (t.looping ? "on" : "off") << ", " << t.getLoopRange().getStart().inSeconds()
+                          << " to " << t.getLoopRange().getEnd().inSeconds() << " s" << std::endl;
+                if (! t.looping || std::abs (t.getLoopRange().getStart().inSeconds() - 2.0) > 1.0e-6
+                     || std::abs (t.getLoopRange().getEnd().inSeconds() - 6.0) > 1.0e-6)
+                    fail ("Alice's loop didn't reach Bob");
+            });
+
+            // 10. Alice's pointer over the transport bar (not the tracks): Bob sees it there
+            at (21.0, [=, &vs]
+            {
+                if (role != "A") return;
+                vs.localPointer = {};
+                vs.localPointer.where = EditViewState::Pointer::Where::window;
+                vs.localPointer.region = "transport";
+                vs.localPointer.fx = 0.3f;
+                vs.localPointer.fy = 0.5f;
+            });
+            at (22.5, [=, &vs]
+            {
+                if (role != "B") return;
+                bool seen = false;
+                for (auto& c : vs.collaborators)
+                    seen = seen || (c.pointer.where == EditViewState::Pointer::Where::window && c.pointer.region == "transport"
+                                     && std::abs (c.pointer.fx - 0.3f) < 1.0e-4f);
+                std::cout << "NET B sees Alice's pointer over the transport bar: " << (seen ? "yes" : "no") << std::endl;
+                if (! seen) fail ("Alice's pointer over the transport bar didn't arrive");
+            });
+
+            // 11. Bob follows Alice; she plays, and so does he, from where she is; she stops, he stops
+            at (22.6, [=, &vs, &edit]
+            {
+                if (role != "B") return;
+                edit.getTransport().looping = false;    // (only so the playhead check below is simple)
+                for (auto& c : vs.collaborators)
+                    presence->follow (c.userId);
+            });
+            // (Only that he plays and stops with her: the playhead only moves with an audio device,
+            // which the test runs without)
+            at (23.0, [=, &edit] { if (role == "A") { edit.getTransport().looping = false; edit.getTransport().play (false); } });
+            at (24.5, [=, &edit]
+            {
+                if (role != "B") return;
+                auto& t = edit.getTransport();
+                std::cout << "NET B following Alice's playback: " << (t.isPlaying() ? "playing" : "stopped") << std::endl;
+                if (! t.isPlaying()) fail ("Bob didn't start playing with Alice");
+            });
+            at (25.0, [=, &edit] { if (role == "A") edit.getTransport().stop (false, false); });
+            at (26.3, [=, &edit]
+            {
+                if (role != "B") return;
+                if (edit.getTransport().isPlaying()) fail ("Bob kept playing after Alice stopped");
+                presence->stopFollowing();
+            });
+
+            // 12. Both go live; Alice records, and Bob's computer records too; she stops, he stops
+            at (26.5, [=, this] { mainComponent->getLive()->start(); });
+            at (28.0, [=, &edit] { if (role == "A") EngineHelpers::toggleRecord (edit); });
+            at (29.5, [=, &edit]
+            {
+                if (role != "B") return;
+                std::cout << "NET B when Alice records: " << (edit.getTransport().isRecording() ? "recording" : "not recording") << std::endl;
+                if (! edit.getTransport().isRecording()) fail ("Bob didn't record with Alice");
+            });
+            at (29.6, [=, this]
+            {
+                if (role != "A") return;
+                bool shown = false;
+                for (auto& p : mainComponent->getCollab()->getOthersOnline())
+                    shown = shown || (p.userId == "bbbbbbbbbbbbbbbb" && p.recording);
+                std::cout << "NET A sees Bob recording: " << (shown ? "yes" : "no") << std::endl;
+                if (! shown) fail ("Alice can't see that Bob's recording");
+            });
+            at (30.0, [=, &edit] { if (role == "A") EngineHelpers::toggleRecord (edit); });
+            at (31.5, [=, this, &edit]
+            {
+                if (role == "B" && edit.getTransport().isRecording()) fail ("Bob kept recording after Alice stopped");
+                mainComponent->getLive()->stop();
+            });
+
+            at (32.5, [=, this, &edit]
             {
                 outDir.getChildFile (role + ".xml").replaceWithText (canonicalState (edit));
+                Project::getArrivedFolder (mainComponent->getProject().getEditFile()).deleteRecursively();
                 std::cout << "NET " << role << " done, tracks=" << te::getAudioTracks (edit).size() << std::endl;
                 quit();
             });
@@ -2925,35 +3056,16 @@ private:
         }
         else
         {
-            // Bob records the session from 10 s to 40 s: Alice should end up on her own track
-            juce::Timer::callAfterDelay (10000, [this] { mainComponent->getProject().getEdit().getTransport().record (false, true); });
-            juce::Timer::callAfterDelay (40000, [this] { mainComponent->getProject().getEdit().getTransport().stopRecording (false); });
+            // Bob records the session from 10 s to 40 s: Alice's computer records with him (her log
+            // says LIVE-RECORD), onto her own armed tracks, so there's no copy of her mix on his
+            juce::Timer::callAfterDelay (10000, [this] { EngineHelpers::toggleRecord (mainComponent->getProject().getEdit()); });
+            juce::Timer::callAfterDelay (40000, [this] { EngineHelpers::toggleRecord (mainComponent->getProject().getEdit()); });
             juce::Timer::callAfterDelay (43000, [this]
             {
+                int copies = 0;
                 for (auto t : te::getAudioTracks (mainComponent->getProject().getEdit()))
-                {
-                    if (! t->getName().endsWith ("(live)"))
-                        continue;
-
-                    for (auto c : t->getClips())
-                    {
-                        auto wc = dynamic_cast<te::WaveAudioClip*> (c);
-                        float peak = 0.0f;
-                        if (wc != nullptr)
-                        {
-                            juce::AudioFormatManager fm;
-                            fm.registerBasicFormats();
-                            if (std::unique_ptr<juce::AudioFormatReader> rd { fm.createReaderFor (wc->getOriginalFile()) })
-                            {
-                                juce::AudioBuffer<float> b ((int) rd->numChannels, (int) rd->lengthInSamples);
-                                rd->read (&b, 0, b.getNumSamples(), 0, true, true);
-                                peak = b.getMagnitude (0, b.getNumSamples());
-                            }
-                        }
-                        std::cout << "LIVE-REC-CHECK B track=\"" << t->getName() << "\" start=" << juce::String (c->getPosition().getStart().inSeconds(), 2)
-                                  << "s length=" << juce::String (c->getPosition().getLength().inSeconds(), 1) << "s peak=" << juce::String (peak, 3) << std::endl;
-                    }
-                }
+                    copies += t->getName().endsWith ("(live)") ? 1 : 0;
+                std::cout << "LIVE-REC-CHECK B copies of other players' mixes: " << copies << (copies == 0 ? " (right)" : " (wrong: they record their own)") << std::endl;
             });
 
             for (int t : { 26000, 36000 })

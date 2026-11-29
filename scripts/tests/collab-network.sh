@@ -5,7 +5,8 @@
 # own copy of a shared project. A fake cloud service copies only the connection handshake
 # (Collab/live) between them, never the change logs or presence files, so everything else has to go
 # over the connection: an edit (timed), undo that leaves the other person's later change alone,
-# pointers, a ping, Follow and Bring Everyone Here, then both editing at once. Passes if there are
+# pointers, a ping, Follow and Bring Everyone Here, both editing at once, talking, a recording (its audio
+# file sent over the connection), the loop, Follow playback and recording together in a live session. Passes if there are
 # no NET-FAIL lines and both end up with identical projects.
 #
 # With NO_DIRECT=1 it instead blocks direct connections (as some networks do) and checks that both
@@ -24,7 +25,7 @@ NAME=$(basename "$SRC"); cp -R "$SRC" "$T/a/" || { echo "Couldn't copy $SRC"; ex
 EDIT=$(ls "$PA"/*.elsewhere | head -1); grep -q 'elsewhereCollab="1"' "$EDIT" || sed -i '' 's/<EDIT /<EDIT elsewhereCollab="1" /' "$EDIT"
 cp -R "$PA" "$T/b/"; PB="$T/b/$NAME"; EDITB="$PB/$(basename "$EDIT")"
 mkdir -p "$PA/Collab/live" "$PB/Collab/live"
-( for i in $(seq 1 120); do sleep 0.5
+( for i in $(seq 1 200); do sleep 0.5
     rsync -a --update "$PA/Collab/live/" "$PB/Collab/live/"; rsync -a --update "$PB/Collab/live/" "$PA/Collab/live/"
   done ) 2>/dev/null &
 SYNC=$!
@@ -37,5 +38,5 @@ grep -h "^NET" "$T/A.log" "$T/B.log"
 grep -h "Assertion" "$T/A.log" "$T/B.log" | sort | uniq -c
 if grep -qh "^NET-FAIL" "$T/A.log" "$T/B.log"; then echo "FAIL (see $T)"; exit 1; fi
 if [ -n "${NO_DIRECT:-}" ] && [ -f "$T/out/A.xml" ] && [ -f "$T/out/B.xml" ]; then echo "PASS: both said they couldn't connect directly"; rm -rf "$T"; exit 0; fi
-if cmp -s "$T/out/A.xml" "$T/out/B.xml"; then echo "PASS: edits, undo, pointers, pings, following and talking all went over the connection"; rm -rf "$T"; exit 0
+if cmp -s "$T/out/A.xml" "$T/out/B.xml"; then echo "PASS: edits, undo, pointers, pings, following, talking, a recording, the loop and recording together all went over the connection"; rm -rf "$T"; exit 0
 else echo "FAIL: projects differ (see $T)"; diff <(xmllint --format "$T/out/A.xml") <(xmllint --format "$T/out/B.xml") | head -40; exit 1; fi
