@@ -16,7 +16,9 @@ or newer as a universal binary (Intel + Apple Silicon), and on 64-bit Windows wi
 (built by `.github/workflows/windows.yml`).
 
 **Download** the latest version from [the website](https://elsewhere.audio/) or from
-[GitHub Releases](https://github.com/sigsound/elsewhere/releases/latest).
+[GitHub Releases](https://github.com/sigsound/elsewhere/releases/latest). After that, Elsewhere updates itself:
+it looks for a new version once a day (**Options → Check for Updates Automatically**) or when you choose
+**Check for Updates…** (in the Elsewhere menu on a Mac, Help on Windows), and installs it when you say so.
 
 **Somewhere**, the companion sampler for iPhone and Android, sends what you record straight into Elsewhere
 and links with it over Wi-Fi. It's [sold separately](https://somewhere.audio/); the protocol it speaks is documented in
@@ -92,6 +94,7 @@ Dev flags:
   Add `--collab-shots` for pictures of editing together (pointers, a ping, talking, Follow, someone who can't connect) for release notes.
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
 - `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
+- `--update-test <dir>` finds the latest release and downloads and checks it as an update would; on a Mac it also unpacks the new app into `<dir>` and swaps it in for a stand-in, without touching the running app.
 - `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala).
 
 ## Features

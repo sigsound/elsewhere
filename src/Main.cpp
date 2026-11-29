@@ -25,6 +25,7 @@
 #include "PluginTests.h"
 #include "platform/MacDockIcon.h"
 #include "AboutWindow.h"
+#include "Updater.h"
 #include "DawProject.h"
 #include "DawProjectTests.h"
 #include "AafTests.h"
@@ -221,7 +222,7 @@ public:
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
                 || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
-                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase");
+                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -253,7 +254,7 @@ public:
                      || commandLine.contains ("--import-test") || commandLine.contains ("--ableton-test")
                      || commandLine.contains ("--cubase-test") || commandLine.contains ("--project-audio-test")
                      || commandLine.contains ("--takes-test") || commandLine.contains ("--midi-lanes-test") || commandLine.contains ("--routing-test") || commandLine.contains ("--surfaces-test") || commandLine.contains ("--export-test")
-                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test");   // a normal window for Somewhere tests: use with --open <copy>
+                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test");   // a normal window for Somewhere tests: use with --open <copy>
 
         // Dev aid: --perf-test <project.elsewhere> <outDir> [buffer] [seconds] times audio callbacks
         // on its own engine (no audio device) and quits
@@ -540,6 +541,7 @@ public:
        #if JUCE_MAC
         juce::PopupMenu appMenu;
         appMenu.addItem (6200, "About Elsewhere");
+        appMenu.addItem (6201, "Check for Updates...");
         juce::MenuBarModel::setMacMainMenu (this, &appMenu);
        #else
         window->setMenuBar (this);
@@ -694,16 +696,231 @@ public:
             return;
         }
 
+        // Dev aid: --update-test <dir>: finds the latest release, downloads and checks it as an
+        // update would (on a Mac, unpacking the new app into <dir>), without installing it
+        if (commandLine.contains ("--update-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            runUpdateTest (juce::File (args[args.indexOf ("--update-test") + 1]));
+            return;
+        }
+
         // First launch: help the user pick their interface
         if (! isTestRun && ! engine->getPropertyStorage().getPropertiesFile().containsKey ("hasShownAudioSetup"))
         {
             engine->getPropertyStorage().getPropertiesFile().setValue ("hasShownAudioSetup", true);
             juce::MessageManager::callAsync ([this] { showAudioSettings(); });
         }
+
+        // A newer Elsewhere: looked for a little after starting, at most once a day
+        auto& settings = engine->getPropertyStorage().getPropertiesFile();
+
+        if (! isTestRun && settings.getBoolValue ("updatesAutomatic", true)
+             && juce::Time::currentTimeMillis() - (juce::int64) settings.getValue ("updatesLastCheck", "0").getLargeIntValue() > 24 * 3600 * 1000LL)
+            juce::Timer::callAfterDelay (8000, [this] { checkForUpdates (false); });
+    }
+
+    //==============================================================================
+    // Updating from inside Elsewhere (Updater.h)
+    std::shared_ptr<std::atomic<bool>> appAlive = std::make_shared<std::atomic<bool>> (true);
+    bool checkingForUpdates = false;
+
+    juce::PropertiesFile& settingsFile()    { return engine->getPropertyStorage().getPropertiesFile(); }
+
+    /** Looks for a newer release. `userAsked`: from the menu, so say what was found either way. */
+    void checkForUpdates (bool userAsked)
+    {
+        if (checkingForUpdates || engine == nullptr)
+            return;
+
+        checkingForUpdates = true;
+
+        juce::Thread::launch ([this, userAsked, alive = appAlive]
+        {
+            juce::String error;
+            auto release = Updater::fetchLatest (error);
+
+            juce::MessageManager::callAsync ([this, userAsked, alive, release, error]
+            {
+                if (! *alive)
+                    return;
+
+                checkingForUpdates = false;
+                settingsFile().setValue ("updatesLastCheck", juce::String (juce::Time::currentTimeMillis()));
+
+                if (! release)
+                {
+                    if (userAsked)
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Couldn't check for updates", error);
+                    return;
+                }
+
+                if (Updater::compareVersions (release->version, ELSEWHERE_VERSION) <= 0)
+                {
+                    if (userAsked)
+                        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Elsewhere is up to date",
+                                                                "You have the latest version, " + juce::String (ELSEWHERE_VERSION) + ".");
+                    return;
+                }
+
+                if (! userAsked && settingsFile().getValue ("updatesSkipped") == release->version)
+                    return;
+
+                offerUpdate (*release, userAsked);
+            });
+        });
+    }
+
+    void offerUpdate (const Updater::Release& release, bool userAsked)
+    {
+        auto* w = new juce::AlertWindow ("Elsewhere " + release.version + " is available",
+                                         "You have " + juce::String (ELSEWHERE_VERSION) + ". Elsewhere can download and install it now, "
+                                         "then start again (you'll be asked to save first).",
+                                         juce::MessageBoxIconType::InfoIcon);
+        w->addButton ("Update Now", 1, juce::KeyPress (juce::KeyPress::returnKey));
+        w->addButton ("What's New", 2);
+        if (! userAsked)
+            w->addButton ("Skip This Version", 3);
+        w->addButton ("Later", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+        w->enterModalState (true, juce::ModalCallbackFunction::create ([this, release, alive = appAlive] (int result)
+        {
+            if (! *alive)
+                return;
+
+            if (result == 1)        installUpdate (release);
+            else if (result == 2)   juce::URL (release.pageUrl).launchInDefaultBrowser();
+            else if (result == 3)   settingsFile().setValue ("updatesSkipped", release.version);
+        }), true);
+    }
+
+    /** Downloads and checks the update with a progress bar, then installs it as Elsewhere quits. */
+    void installUpdate (const Updater::Release& release)
+    {
+        if (auto why = Updater::whyCantInstall(); why.isNotEmpty())
+        {
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::InfoIcon, "Elsewhere can't update itself here",
+                                                why + " Download Elsewhere " + release.version + " from its release page instead?",
+                                                "Open the Release Page", "Cancel", nullptr,
+                                                juce::ModalCallbackFunction::create ([url = release.pageUrl] (int r) { if (r == 1) juce::URL (url).launchInDefaultBrowser(); }));
+            return;
+        }
+
+        struct Job : public juce::ThreadWithProgressWindow
+        {
+            Job (Updater::Release r, std::function<void (juce::File, juce::String)> d)
+                : juce::ThreadWithProgressWindow ("Updating Elsewhere", true, true), release (std::move (r)), done (std::move (d)) {}
+
+            void run() override
+            {
+                file = Updater::download (release, error,
+                                          [this] (double p, const juce::String& text) { setProgress (p); setStatusMessage (text); },
+                                          [this] { return threadShouldExit(); });
+            }
+
+            void threadComplete (bool cancelled) override
+            {
+                done (cancelled ? juce::File() : file, cancelled ? juce::String() : error);
+                delete this;
+            }
+
+            Updater::Release release;
+            std::function<void (juce::File, juce::String)> done;
+            juce::File file;
+            juce::String error;
+        };
+
+        (new Job (release, [this, release, alive = appAlive] (juce::File file, juce::String error)
+        {
+            if (! *alive)
+                return;
+
+            if (file == juce::File())
+            {
+                if (error.isNotEmpty())
+                    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "Elsewhere wasn't updated", error + " You can download it from its release page instead.",
+                                                        "Open the Release Page", "Cancel", nullptr,
+                                                        juce::ModalCallbackFunction::create ([url = release.pageUrl] (int r) { if (r == 1) juce::URL (url).launchInDefaultBrowser(); }));
+                return;
+            }
+
+           #if JUCE_MAC
+            // The new app is swapped in once this one has quit (now, or whenever you do)
+            if (! Updater::installAfterQuitting (file))
+                return juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Elsewhere wasn't updated", "Couldn't start installing the update.");
+
+            systemRequestedQuit();
+           #else
+            confirmDiscardChanges ([file]
+            {
+                if (Updater::installAfterQuitting (file))
+                    quit();
+            });
+           #endif
+        }))->launchThread();
+    }
+
+    void runUpdateTest (juce::File dir)
+    {
+        auto fail = [] (const juce::String& what) { std::cout << "UPDATE-FAIL " << what << std::endl; };
+
+        if (Updater::compareVersions ("0.25.1", "0.26.0") >= 0 || Updater::compareVersions ("1.0", "0.99.9") <= 0
+             || Updater::compareVersions ("v0.26.0", "0.26") != 0)
+            fail ("version comparison");
+
+        dir.createDirectory();
+
+        juce::Thread::launch ([fail, dir]
+        {
+            juce::String error;
+            auto release = Updater::fetchLatest (error);
+
+            if (! release)
+                fail (error);
+            else
+            {
+                std::cout << "UPDATE-LATEST " << release->version << " " << release->assetName << " " << release->assetSize
+                          << " bytes sha256=" << release->sha256 << std::endl;
+                std::cout << "UPDATE-CAN-INSTALL " << (Updater::whyCantInstall().isEmpty() ? juce::String ("yes") : Updater::whyCantInstall()) << std::endl;
+
+                auto got = Updater::download (*release, error, {}, {}, dir);
+
+                if (got == juce::File())
+                    fail (error);
+                else
+                {
+                   #if JUCE_MAC
+                    std::cout << "UPDATE-STAGED " << got.getFullPathName() << " team=" << Updater::teamOf (got) << std::endl;
+
+                    // The swap, on a stand-in for the running app, once a stand-in for Elsewhere quits
+                    auto standIn = dir.getChildFile ("Elsewhere.app");
+                    standIn.deleteRecursively();
+                    standIn.getChildFile ("old version").create();
+                    juce::String pid;
+                    Updater::run ({ "/bin/sh", "-c", "sleep 2 >/dev/null 2>&1 & echo $!" }, &pid);
+                    std::cout << "UPDATE-WAITING " << (Updater::installAfterQuitting (got, standIn, pid.trim().getIntValue(), false) ? "yes" : "no") << std::endl;
+                    juce::Thread::sleep (800);
+                    if (standIn.getChildFile ("Contents/Info.plist").existsAsFile()) fail ("swapped in before the app quit");
+                    juce::Thread::sleep (3500);
+                    auto swapped = standIn.getChildFile ("Contents/Info.plist").existsAsFile() && ! got.exists()
+                                    && ! standIn.getSiblingFile (".Elsewhere old.app").exists();
+                    std::cout << "UPDATE-SWAPPED " << (swapped ? "yes" : "no") << std::endl;
+                    if (! swapped) fail ("the new app wasn't swapped in");
+                   #else
+                    std::cout << "UPDATE-STAGED " << got.getFullPathName() << std::endl;
+                   #endif
+                    std::cout << "UPDATE-DONE downloaded, checked, swapped in" << std::endl;
+                }
+            }
+
+            juce::MessageManager::callAsync ([] { quit(); });
+        });
     }
 
     void shutdown() override
     {
+        *appAlive = false;
+
         if (engine != nullptr)
             engine->getDeviceManager().deviceManager.removeChangeListener (this);
 
@@ -3625,9 +3842,13 @@ private:
             m.addSeparator();
             m.addCommandItem (cm, cmdMidiLearn);
             m.addCommandItem (cm, cmdSetName);
+            m.addSeparator();
+            m.addItem (6202, "Check for Updates Automatically", true, settingsFile().getBoolValue ("updatesAutomatic", true));
         }
         else if (index == 5)
         {
+            m.addItem (6201, "Check for Updates...");
+            m.addSeparator();
             m.addItem (6200, "About Elsewhere");
         }
 
@@ -3660,6 +3881,14 @@ private:
         else if (itemID == 6200)
         {
             AboutComponent::show();
+        }
+        else if (itemID == 6201)
+        {
+            checkForUpdates (true);
+        }
+        else if (itemID == 6202)
+        {
+            settingsFile().setValue ("updatesAutomatic", ! settingsFile().getBoolValue ("updatesAutomatic", true));
         }
         else if (itemID == 6002)
         {

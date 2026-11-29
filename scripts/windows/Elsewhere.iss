@@ -47,3 +47,5 @@ Name: "{autodesktop}\Elsewhere"; Filename: "{app}\Elsewhere.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\Elsewhere.exe"; Description: "{cm:LaunchProgram,Elsewhere}"; Flags: nowait postinstall skipifsilent
+; Updating from inside Elsewhere runs this silently: start it again afterwards
+Filename: "{app}\Elsewhere.exe"; Flags: nowait skipifnotsilent

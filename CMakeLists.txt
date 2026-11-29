@@ -260,6 +260,7 @@ target_link_libraries(Elsewhere PRIVATE
     tracktion::tracktion_engine
     tracktion::tracktion_graph
     juce::juce_audio_devices
+    juce::juce_cryptography
     juce::juce_audio_processors
     juce::juce_audio_utils
     juce::juce_recommended_config_flags
