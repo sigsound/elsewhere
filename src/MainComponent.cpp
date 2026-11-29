@@ -105,6 +105,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     transportBar->onCollaboratorClicked = [this] (const juce::String& userId, juce::Rectangle<int> r) { showCollaboratorMenu (userId, r); };
     transportBar->onTalkClicked = [this] { toggleTalking(); };
     transportBar->getTalkingUserIds = [this] { return live->getTalkingUserIds(); };
+    transportBar->getUnreachableUserIds = [this] { return live->getUnreachableUserIds(); };
     transportBar->getMicLevel = [this] { return live->getMicLevel(); };
 
     if (collab->isActive())
@@ -1175,6 +1176,15 @@ void MainComponent::showCollaboratorMenu (const juce::String& userId, juce::Rect
             name = c.name;
 
     juce::PopupMenu m;
+
+    if (live->getUnreachableUserIds().contains (userId))
+    {
+        m.addSectionHeader ("Can't connect directly to " + name);
+        m.addItem ("Edits still sync through the shared folder, more slowly", false, false, nullptr);
+        m.addItem ("Pointers, Follow and Talk need the connection. Still trying", false, false, nullptr);
+        m.addSeparator();
+    }
+
     bool following = viewState->followingUserId == userId;
     m.addItem (following ? "Stop Following " + name : "Follow " + name, [this, userId, following]
     {

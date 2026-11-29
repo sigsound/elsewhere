@@ -52,6 +52,7 @@ namespace Live
         double theirBpm = 0.0;
         juce::String theirMode;
         bool playingAlong = false;  // they've gone live too (otherwise they're connected for edits only)
+        bool cantConnect = false;   // they've been here a while and we still can't reach them directly
 
         // Real-time mode
         double jitterBufferMs = 0.0, estimatedLatencyMs = 0.0;
@@ -96,7 +97,10 @@ namespace Live
         bool hasMicrophone() const;                 // the audio device has an input turned on
         float getMicLevel() const;                  // 0..1, while talking
         juce::StringArray getTalkingUserIds() const;   // whose voices are coming in right now
-        float getTalkLevel (const juce::String& userId);   // the loudest their voice has been since last asked
+        float getTalkLevel (const juce::String& userId);
+
+        /** People in the project we still can't connect to directly (see PeerStatus::cantConnect). */
+        juce::StringArray getUnreachableUserIds() const;   // the loudest their voice has been since last asked
         void setTalkTestTone (bool);                // (self-tests) talk with a tone, no device needed
 
         /** Our presence (Collab::Session::makePresence), many times a second. */

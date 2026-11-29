@@ -220,7 +220,7 @@ private:
 };
 
 //==============================================================================
-class TransportBar : public juce::Component, private juce::Timer, private juce::ChangeListener
+class TransportBar : public juce::Component, public juce::TooltipClient, private juce::Timer, private juce::ChangeListener
 {
 public:
     TransportBar (EditViewState& evs) : viewState (evs), edit (evs.edit), transport (evs.edit.getTransport())
@@ -466,6 +466,7 @@ public:
         juce::Colour colour;
         bool following = false;     // we're following their view
         bool talking = false;       // their voice is coming in (kept up by the transport bar itself)
+        bool cantConnect = false;   // no direct connection to them: edits come the slow way (kept up here too)
 
         bool operator== (const Chip& o) const { return userId == o.userId && name == o.name && colour == o.colour && following == o.following; }
         bool operator!= (const Chip& o) const { return ! operator== (o); }
@@ -481,11 +482,7 @@ public:
             talkButton.setVisible (! collaborators.empty());
             layOutChips();
 
-            juce::StringArray names;
-            for (auto& p : collaborators)
-                names.add (p.name + (p.following ? " (following)" : ""));
-
-            collaboratorInfo.text = "In the project now: " + names.joinIntoString (", ");
+            updateCollaboratorInfo();
             collaboratorInfo.setVisible (! collaborators.empty());
             repaint();
         }
@@ -494,6 +491,7 @@ public:
     /** The talk mic: the button, whether it's on, who's talking and how loud our mic is. */
     std::function<void()> onTalkClicked;
     std::function<juce::StringArray()> getTalkingUserIds;
+    std::function<juce::StringArray()> getUnreachableUserIds;
     std::function<float()> getMicLevel;
 
     void setTalking (bool on)
@@ -510,6 +508,26 @@ public:
         for (auto& [userId, r] : chipAreas)
             if (r.contains (e.getPosition()) && onCollaboratorClicked)
                 return onCollaboratorClicked (userId, localAreaToGlobal (r));
+    }
+
+    /** Over a chip we can't connect to: why, and what still works. */
+    juce::String getTooltip() override
+    {
+        auto mouse = getMouseXYRelative();
+
+        for (auto& [userId, r] : chipAreas)
+            if (r.contains (mouse))
+                for (auto& c : collaborators)
+                    if (c.userId == userId && c.cantConnect)
+                        return cantConnectText (c.name);
+
+        return {};
+    }
+
+    static juce::String cantConnectText (const juce::String& name)
+    {
+        return "Can't connect directly to " + name + "'s computer, so edits still sync through the shared folder, "
+               "just more slowly. Pointers, Follow and Talk need the connection. Elsewhere keeps trying.";
     }
 
     void mouseMove (const juce::MouseEvent& e) override
@@ -549,7 +567,22 @@ public:
 
             auto dot = chip.withWidth (12.0f).withHeight (12.0f).translated (5.0f, 4.0f);
             g.setColour (it->colour);
-            g.fillEllipse (dot);
+
+            if (it->cantConnect)
+            {
+                // Not connected: a hollow dot and a dashed edge (the tooltip says why)
+                g.drawEllipse (dot.reduced (1.0f), 1.5f);
+                juce::Path edge, dashed;
+                edge.addRoundedRectangle (chip.reduced (0.75f), 9.25f);
+                const float dashes[] { 3.0f, 3.0f };
+                juce::PathStrokeType (1.0f).createDashedStroke (dashed, edge, dashes, 2);
+                g.setColour (Colours::textDim);
+                g.fillPath (dashed);
+            }
+            else
+            {
+                g.fillEllipse (dot);
+            }
 
             if (it->talking)
             {
@@ -558,7 +591,7 @@ public:
                 g.setColour (it->colour.withAlpha (1.0f - t));
                 g.drawEllipse (dot.expanded (1.0f + 3.0f * t), 1.2f);
             }
-            g.setColour (Colours::text);
+            g.setColour (it->cantConnect ? Colours::textDim : Colours::text);
             g.setFont (juce::FontOptions (11.0f));
             g.drawText (it->name, chip.withTrimmedLeft (21.0f).toNearestInt(), juce::Justification::centredLeft);
         }
@@ -730,17 +763,45 @@ private:
         repaint();
     }
 
-    /** Who's talking (on the transport's timer, while anyone's here). */
+    /** What the chips show, for screen readers. */
+    void updateCollaboratorInfo()
+    {
+        juce::StringArray names, unreachable;
+
+        for (auto& p : collaborators)
+        {
+            names.add (p.name + (p.following ? " (following)" : ""));
+            if (p.cantConnect) unreachable.add (p.name);
+        }
+
+        collaboratorInfo.text = "In the project now: " + names.joinIntoString (", ");
+
+        for (auto& n : unreachable)
+            collaboratorInfo.text << ". " << cantConnectText (n);
+    }
+
+    /** Who's talking and who we can't reach (on the transport's timer, while anyone's here). */
     void updateTalking()
     {
         auto talking = getTalkingUserIds ? getTalkingUserIds() : juce::StringArray();
-        bool changed = false;
+        auto unreachable = getUnreachableUserIds ? getUnreachableUserIds() : juce::StringArray();
+        bool changed = false, reachChanged = false;
 
         for (auto& c : collaborators)
         {
             auto now = talking.contains (c.userId);
             changed = changed || now != c.talking || now;    // talking chips animate
             c.talking = now;
+
+            auto cant = unreachable.contains (c.userId);
+            reachChanged = reachChanged || cant != c.cantConnect;
+            c.cantConnect = cant;
+        }
+
+        if (reachChanged)
+        {
+            updateCollaboratorInfo();
+            changed = true;
         }
 
         auto level = talkButton.getToggleState() && getMicLevel ? getMicLevel() : 0.0f;

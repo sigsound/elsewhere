@@ -2570,6 +2570,31 @@ private:
 
             auto* live = mainComponent->getLive();
 
+            // A network that never allows a direct connection: each should say it can't reach the other
+            if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NO_DIRECT", {}).isNotEmpty())
+            {
+                auto other = role == "A" ? juce::String ("bbbbbbbbbbbbbbbb") : juce::String ("aaaaaaaaaaaaaaaa");
+
+                if (live->getUnreachableUserIds().contains (other))
+                {
+                    std::cout << "NET " << role << " says it can't connect after " << (juce::Time::getMillisecondCounter() - start) / 1000.0 << " s" << std::endl;
+                    if (live->getNumConnected() > 0) fail ("connected although direct connections were blocked");
+                    outDir.getChildFile (role + ".xml").replaceWithText ("unreachable");
+                    quit();
+                    return;
+                }
+
+                if (juce::Time::getMillisecondCounter() - start > 40000)
+                {
+                    fail ("never said it couldn't connect");
+                    quit();
+                    return;
+                }
+
+                juce::Timer::callAfterDelay (100, *waitForConnection);
+                return;
+            }
+
             if (live->getNumConnected() > 0)
             {
                 // Both start the script together: the second to connect waits a moment for the first

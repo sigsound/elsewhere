@@ -711,6 +711,8 @@ struct Session::Impl : private juce::Timer
         juce::String theirMode;
         juce::String nonce, handledNonce;
         juce::int64 attemptStarted = 0;
+        juce::int64 unconnectedSince = juce::Time::currentTimeMillis();   // since we last had a connection to them
+        bool cantConnect = false;           // tried for a while and couldn't (see cantConnectMs)
         bool answerApplied = false, connected = false;
         juce::String state = "Waiting...";
         double rttMs = 0.0, theirBpm = 0.0;
@@ -1275,10 +1277,42 @@ struct Session::Impl : private juce::Timer
     }
 
     //==============================================================================
+    /** How long someone has to be here without a connection before we say we can't reach them.
+        A connection usually takes a few seconds; some networks never allow one (they'd need a relay). */
+    static juce::int64 cantConnectMs()
+    {
+        static auto ms = (juce::int64) juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_CANT_CONNECT_MS", "20000").getLargeIntValue();
+        return ms;
+    }
+
+    void updateCantConnect()
+    {
+        auto now = juce::Time::currentTimeMillis();
+        bool changed = false;
+
+        for (auto& [id, p] : peers)
+        {
+            if (p->connected)
+                p->unconnectedSince = now;
+
+            auto cant = ! p->connected && now - p->unconnectedSince > cantConnectMs();
+
+            if (cant != p->cantConnect)
+            {
+                p->cantConnect = cant;
+                changed = true;
+            }
+        }
+
+        if (changed)
+            notifyPeersChanged();
+    }
+
     void timerCallback() override
     {
         ++tick;
         collab.setNumConnected (getNumConnected());
+        updateCantConnect();
         collectCaptures();
         updateRecording();
 
@@ -1709,6 +1743,10 @@ struct Session::Impl : private juce::Timer
         config.iceServers.emplace_back ("stun:stun1.l.google.com:19302");
         config.maxMessageSize = 256 * 1024;
 
+        // (Self-tests) a network that never allows a direct connection: relays only, and there are none
+        if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NO_DIRECT", {}).isNotEmpty())
+            config.iceTransportPolicy = rtc::TransportPolicy::Relay;
+
         auto pc = std::make_shared<rtc::PeerConnection> (config);
         peer.pc = pc;
 
@@ -2008,6 +2046,17 @@ bool Session::hasMicrophone() const          { return impl->talkMic != nullptr &
 float Session::getMicLevel() const           { return impl->talkMic != nullptr ? impl->talkMic->getMicLevel() : 0.0f; }
 juce::StringArray Session::getTalkingUserIds() const { return impl->getTalkingUserIds(); }
 
+juce::StringArray Session::getUnreachableUserIds() const
+{
+    juce::StringArray ids;
+
+    for (auto& [id, p] : impl->peers)
+        if (p->cantConnect)
+            ids.add (id);
+
+    return ids;
+}
+
 float Session::getTalkLevel (const juce::String& userId)
 {
     if (auto it = impl->peers.find (userId); it != impl->peers.end())
@@ -2046,8 +2095,9 @@ std::vector<PeerStatus> Session::getPeers() const
         s.userId = p->userId;
         s.name = p->name;
         s.colour = p->colour;
-        s.state = p->state;
+        s.state = p->cantConnect ? juce::String ("Can't connect directly (still trying). Edits sync through the shared folder, more slowly") : p->state;
         s.connected = p->connected;
+        s.cantConnect = p->cantConnect;
         s.roundTripMs = p->rttMs;
         s.lastIntervalReceived = p->lastInterval;
         s.level = impl->getLevel (p->index);
