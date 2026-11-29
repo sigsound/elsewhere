@@ -142,6 +142,11 @@ public:
 
         setBoundsConstrained (getLocalBounds() + plugin.windowState->choosePositionForPluginWindow());
         updateStoredBounds = true;
+
+        // A plug-in's window floats above the project while Elsewhere is in front, so clicking
+        // the arrangement doesn't send it behind; it stops floating when another app is in front
+        keepInFront();
+        floatTimer.startTimer (250);
     }
 
     ~PluginWindow() override
@@ -222,9 +227,18 @@ private:
     void closeButtonPressed() override              { plugin.windowState->closeWindowExplicitly(); }
     float getDesktopScaleFactor() const override    { return 1.0f; }
 
+    void keepInFront()
+    {
+        auto front = juce::Process::isForegroundProcess();
+
+        if (isAlwaysOnTop() != front)
+            setAlwaysOnTop (front);
+    }
+
     te::Plugin& plugin;
     std::unique_ptr<te::Plugin::EditorComponent> editor;
     bool updateStoredBounds = false;
+    te::LambdaTimer floatTimer { [this] { keepInFront(); } };
 };
 
 //==============================================================================

@@ -288,6 +288,83 @@ int run (te::Engine& engine, const juce::File& outDir)
                    "undo takes them back out, sends and all");
     }
 
+    // Auto arm: the MIDI keyboard follows the selected instrument track, and stays on one armed by hand
+    {
+        auto& dm = engine.getDeviceManager();
+        const juce::String keysName ("Routing Test Keys");
+        auto findKeys = [&]() -> te::MidiInputDevice*
+        {
+            for (auto& d : dm.getMidiInDevices())
+                if (d->getName() == keysName)
+                    return d.get();
+            return nullptr;
+        };
+
+        if (findKeys() == nullptr)
+        {
+            [[maybe_unused]] auto r = dm.createVirtualMidiDevice (keysName);
+            dm.rescanMidiDeviceList();
+            dm.dispatchPendingUpdates();
+        }
+
+        if (auto keys = findKeys())
+            keys->setEnabled (true);
+
+
+        edit.getTransport().ensureContextAllocated();
+
+        juce::Array<te::AudioTrack*> synths;
+        for (int i = 0; i < 3; ++i)
+        {
+            auto t = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAudioTracks (edit).getLast()), nullptr);
+            EngineHelpers::insertBuiltInPlugin (*t, EngineHelpers::defaultInstrumentType, 0);
+            synths.add (t.get());
+        }
+
+        auto& a = *synths[0];
+        auto& b = *synths[1];
+        auto& c = *synths[2];
+        log.check (a.pluginList.size() > 0 && a.pluginList[0]->getPluginType() == juce::String ("elsewherePoly") && EngineHelpers::isInstrumentTrack (a),
+                   "a new MIDI track's instrument is Elsewhere Poly");
+
+        te::InputDeviceInstance* keys = nullptr;
+        for (auto instance : edit.getAllInputDevices())
+            if (instance->getInputDevice().getName() == keysName)
+                keys = instance;
+
+        // (With --no-audio the device manager isn't started, so there's no MIDI to route)
+        if (keys == nullptr && dm.getMidiInDevices().empty())
+            log.text << "  SKIP  the keyboard following the selection: no MIDI devices with --no-audio\n";
+        else
+            log.check (keys != nullptr, "a MIDI keyboard to follow the selection");
+
+        if (keys != nullptr)
+        {
+            auto on = [&] (te::AudioTrack& t) { return keys->getTargets().contains (t.itemID) && keys->isRecordingEnabled (t.itemID); };
+
+            EngineHelpers::routeMidiInputsTo (a);
+            log.check (on (a), "selecting a track puts the keyboard on it, armed");
+
+            EngineHelpers::routeMidiInputsTo (b);
+            log.check (on (b) && ! keys->getTargets().contains (a.itemID), "selecting the next moves the keyboard there");
+
+            EngineHelpers::routeMidiInputsTo (a);
+            log.check (on (a) && ! keys->getTargets().contains (b.itemID), "and back again, with nothing to undo first");
+
+            EngineHelpers::armTrack (a, true);
+            EngineHelpers::routeMidiInputsTo (c);
+            log.check (on (c) && on (a), "a track armed by hand keeps the keyboard when another is selected");
+
+            EngineHelpers::routeMidiInputsTo (b);
+            log.check (on (b) && on (a) && ! keys->getTargets().contains (c.itemID), "while the selected one moves on");
+
+            EngineHelpers::armTrack (a, false);
+            EngineHelpers::routeMidiInputsTo (c);
+            log.check (on (c) && ! keys->getTargets().contains (a.itemID) && ! keys->getTargets().contains (b.itemID),
+                       "disarmed, it lets the keyboard go");
+        }
+    }
+
     std::cout << "Routing tests\n" << log.text << (log.failures == 0 ? "All passed\n" : juce::String (log.failures) + " failed\n");
     return log.failures;
 }

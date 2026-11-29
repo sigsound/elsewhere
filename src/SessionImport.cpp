@@ -225,7 +225,7 @@ void finish (te::Edit& edit, const std::set<te::AudioTrack*>& midiTracks, const 
 
         // Instruments don't come across: give MIDI tracks Elsewhere's default synth so they make a sound
         if (! hasAudio)
-            EngineHelpers::insertBuiltInPlugin (*t, te::FourOscPlugin::xmlTypeName, 0);
+            EngineHelpers::insertBuiltInPlugin (*t, EngineHelpers::defaultInstrumentType, 0);
     }
 
     for (auto t : te::getAudioTracks (edit))

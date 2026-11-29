@@ -738,8 +738,7 @@ public:
                 selectedNotes = { n };
             }
 
-            auto nr = getNoteBounds (*n);
-            dragMode = (e.position.x > nr.getRight() - 5) ? DragMode::resize : DragMode::move;
+            dragMode = getDragModeAt (*n, e.position);
             captureDragStart();
             previewNote (n->getNoteNumber());
         }
@@ -789,6 +788,13 @@ public:
                     if (i == 0) previewNote (newNote);
                 }
             }
+            else if (dragMode == DragMode::resizeStart)
+            {
+                auto end = start.start + start.length;
+                auto newStart = juce::jlimit (0.0, end - 1.0 / 64.0, snapDelta (start.start, deltaBeats, bypass));
+                n->setStartAndLength (te::BeatPosition::fromBeats (newStart), te::BeatDuration::fromBeats (end - newStart), um);
+                lastNoteLength = end - newStart;
+            }
             else
             {
                 auto end = snapDelta (start.start + start.length, deltaBeats, bypass);
@@ -801,10 +807,24 @@ public:
         repaint();
     }
 
-    void mouseUp (const juce::MouseEvent&) override
+    void mouseUp (const juce::MouseEvent& e) override
     {
         dragMode = DragMode::none;
         stopPreview();
+        mouseMove (e);
+    }
+
+    /** The pointer shows what a drag will do: a note's ends resize it, its middle moves it. */
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        auto mode = DragMode::none;
+
+        if (e.x >= keyboardW)
+            if (auto n = getNoteAt (e.position))
+                mode = getDragModeAt (*n, e.position);
+
+        setMouseCursor (mode == DragMode::resize || mode == DragMode::resizeStart ? juce::MouseCursor::LeftRightResizeCursor
+                                                                                   : juce::MouseCursor::NormalCursor);
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -907,7 +927,19 @@ public:
     double gridOverride = 0.25;
 
 private:
-    enum class DragMode { none, move, resize };
+    enum class DragMode { none, move, resize, resizeStart };
+
+    /** Each end of a note is a handle, a third of its width and 3 to 8 pixels wide. A note narrower
+        than 9 pixels only has the right-hand one, so it can still be moved. */
+    DragMode getDragModeAt (te::MidiNote& n, juce::Point<float> p) const
+    {
+        auto nr = getNoteBounds (n);
+        auto handle = juce::jlimit (3.0f, 8.0f, nr.getWidth() / 3.0f);
+
+        if (p.x >= nr.getRight() - handle)                       return DragMode::resize;
+        if (nr.getWidth() >= 9.0f && p.x < nr.getX() + handle)   return DragMode::resizeStart;
+        return DragMode::move;
+    }
     struct NoteStart { double start, length; int note; };
 
     EditViewState& viewState;

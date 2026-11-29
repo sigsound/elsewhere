@@ -148,11 +148,48 @@ namespace EngineHelpers
         return false;
     }
 
+    /** Set on a track armed with its arm button (or from the phone), as opposed to one armed
+        because it's selected: the keyboard moves on from a selected track when another is
+        selected, and stays on a track armed by hand. */
+    inline const juce::Identifier& armedByHandProp()    { static const juce::Identifier id ("armedByHand"); return id; }
+
+    inline bool isArmedByHand (te::Track& t)            { return t.state.getProperty (armedByHandProp(), false); }
+
     inline void armTrack (te::AudioTrack& t, bool arm)
     {
         for (auto instance : t.edit.getAllInputDevices())
             if (te::isOnTargetTrack (*instance, t, 0))
                 instance->setRecordingEnabled (t.itemID, arm);
+
+        t.state.setProperty (armedByHandProp(), arm, nullptr);
+    }
+
+    /** Auto arm: every MIDI input goes to this track, armed, and leaves the other tracks it was
+        on, except those armed by hand (and targets that aren't tracks, such as a Session slot
+        being recorded into). */
+    inline void routeMidiInputsTo (te::AudioTrack& at)
+    {
+        auto& edit = at.edit;
+
+        for (auto instance : edit.getAllInputDevices())
+        {
+            auto type = instance->getInputDevice().getDeviceType();
+
+            if (type != te::InputDevice::physicalMidiDevice && type != te::InputDevice::virtualMidiDevice)
+                continue;
+
+            // Off every other track it was following, unless that track was armed by hand (a target
+            // that isn't a track, a Session slot recording, is left alone)
+            for (auto target : instance->getTargets())
+                if (target != at.itemID)
+                    if (auto t = te::findTrackForID (edit, target); t != nullptr && ! EngineHelpers::isArmedByHand (*t))
+                        [[maybe_unused]] auto r = instance->removeTarget (target, nullptr);
+
+            if (! instance->getTargets().contains (at.itemID))
+                [[maybe_unused]] auto res = instance->setTarget (at.itemID, false, nullptr);
+
+            instance->setRecordingEnabled (at.itemID, true);
+        }
     }
 
     inline te::InputDeviceInstance* getInputOnTrack (te::AudioTrack& t)
@@ -225,9 +262,22 @@ namespace EngineHelpers
                 p->removeFromParent();
     }
 
+    /** The instrument a new MIDI track (or an imported MIDI file) starts with: Elsewhere Poly. */
+    static constexpr const char* defaultInstrumentType = "elsewherePoly";
+
     inline te::Plugin::Ptr insertBuiltInPlugin (te::AudioTrack& track, const juce::String& xmlType, int index = -1)
     {
-        if (auto p = track.edit.getPluginCache().createNewPlugin (xmlType, {}))
+        auto p = track.edit.getPluginCache().createNewPlugin (xmlType, {});
+
+        if (p == nullptr)
+        {
+            // Elsewhere's own devices are made from a state tree, as the engine makes custom plug-ins
+            juce::ValueTree v (te::IDs::PLUGIN);
+            v.setProperty (te::IDs::type, xmlType, nullptr);
+            p = track.edit.getPluginCache().createNewPlugin (v);
+        }
+
+        if (p != nullptr)
         {
             track.pluginList.insertPlugin (p, index, nullptr);
             return p;

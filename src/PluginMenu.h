@@ -20,10 +20,11 @@ namespace PluginMenu
         bool isInstrument;
     };
 
+    /** The engine's own plug-ins offered beside Elsewhere's devices. (Its 4OSC synth isn't offered:
+        Elsewhere's synths replace it. Projects that already use it still open and play it.) */
     inline std::vector<BuiltIn> getBuiltIns()
     {
         return {
-            { "4OSC Synth",   te::FourOscPlugin::xmlTypeName,     true  },
             { "Sampler",      te::SamplerPlugin::xmlTypeName,     true  },
             { "Simple EQ (4 band)",   te::EqualiserPlugin::xmlTypeName,   false },
             { "Simple Compressor",    te::CompressorPlugin::xmlTypeName,  false },

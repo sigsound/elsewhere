@@ -321,7 +321,9 @@ void MainComponent::setupInputs()
     project->getEdit().getTransport().ensureContextAllocated();
 }
 
-/** "Auto arm": whichever instrument track is selected receives the MIDI keyboard. */
+/** "Auto arm": whichever instrument track is selected receives every MIDI input, armed, so
+    playing a keyboard plays it and recording records on it. Selecting another instrument track
+    moves the inputs there; tracks armed by hand keep theirs as well. */
 void MainComponent::routeMidiToFocusedTrack()
 {
     auto at = dynamic_cast<te::AudioTrack*> (viewState->focusedTrack.get());
@@ -329,31 +331,7 @@ void MainComponent::routeMidiToFocusedTrack()
     if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at) || lastMidiTarget == at)
         return;
 
-    auto& edit = project->getEdit();
-
-    for (auto instance : edit.getAllInputDevices())
-    {
-        auto type = instance->getInputDevice().getDeviceType();
-
-        if (type == te::InputDevice::physicalMidiDevice || type == te::InputDevice::virtualMidiDevice)
-        {
-            // Move MIDI inputs from the previous instrument track to the new one
-            if (lastMidiTarget != nullptr)
-            {
-                if (EngineHelpers::isTrackArmed (*dynamic_cast<te::AudioTrack*> (lastMidiTarget.get())))
-                    continue; // leave armed tracks alone
-
-                [[maybe_unused]] auto r = instance->removeTarget (lastMidiTarget->itemID, nullptr);
-            }
-
-            if (instance->getTargets().isEmpty())
-            {
-                [[maybe_unused]] auto res = instance->setTarget (at->itemID, false, nullptr);
-                instance->setRecordingEnabled (at->itemID, true);
-            }
-        }
-    }
-
+    EngineHelpers::routeMidiInputsTo (*at);
     lastMidiTarget = at;
 }
 
@@ -417,7 +395,7 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
     if (withInstrument)
     {
         track->setName ("MIDI " + juce::String (index + 1));
-        EngineHelpers::insertBuiltInPlugin (*track, te::FourOscPlugin::xmlTypeName, 0);
+        EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
     }
     else
     {
@@ -691,7 +669,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
 
         if (isMidi)
         {
-            EngineHelpers::insertBuiltInPlugin (*track, te::FourOscPlugin::xmlTypeName, 0);
+            EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
 
             if (auto clip = te::createClipFromFile (f, *track, te::MidiList::looksLikeMPEData (f)))
                 clip->setStart (start, false, true);

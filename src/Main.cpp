@@ -231,8 +231,13 @@ public:
            #if JUCE_MAC
             juce::Process::setDockIconVisible (false);
            #endif
-            setApplicationReturnValue (PluginScanner::runChildScan (getCommandLineParameterArray()));
-            quit();
+            // Scan once the message loop is running: some plug-ins wait for it while they start up,
+            // and fail to load in a helper that never runs it, though they load fine in Elsewhere
+            juce::MessageManager::callAsync ([this]
+            {
+                setApplicationReturnValue (PluginScanner::runChildScan (getCommandLineParameterArray()));
+                quit();
+            });
             return;
         }
 

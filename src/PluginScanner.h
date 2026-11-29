@@ -60,9 +60,29 @@ namespace PluginScanner
     class OutOfProcessScanner : public juce::KnownPluginList::CustomScanner
     {
     public:
+        /** A plug-in whose helper failed quickly (it didn't hang) gets a second try before it's
+            reported as failed: some fail only the first time they're loaded on a machine. */
         bool findPluginTypesFor (juce::AudioPluginFormat& format,
                                  juce::OwnedArray<juce::PluginDescription>& result,
                                  const juce::String& fileOrIdentifier) override
+        {
+            bool hung = false;
+
+            if (scanInHelper (format, result, fileOrIdentifier, hung))
+                return true;
+
+            if (hung)
+                return false;
+
+            juce::Logger::writeToLog ("Plug-in scan: trying " + fileOrIdentifier + " again");
+            result.clear();
+            return scanInHelper (format, result, fileOrIdentifier, hung);
+        }
+
+    private:
+        bool scanInHelper (juce::AudioPluginFormat& format,
+                           juce::OwnedArray<juce::PluginDescription>& result,
+                           const juce::String& fileOrIdentifier, bool& hung)
         {
             auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
             juce::TemporaryFile idFile (".txt"), resultFile (".xml");
@@ -91,6 +111,7 @@ namespace PluginScanner
             if (child.isRunning())
             {
                 child.kill();   // hung: treat as failed
+                hung = true;
                 return false;
             }
 
