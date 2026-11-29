@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "devices/LiveMidi.h"
 #include "Project.h"
 #include "EditViewState.h"
 #include "Mixing.h"
@@ -1329,7 +1330,7 @@ private:
     }
 
     static constexpr const char* phoneInputName = "Somewhere";
-    te::MPESourceID phoneSource = te::createUniqueMPESourceID();
+    te::MPESourceID phoneSource = [] { auto id = te::createUniqueMPESourceID(); LiveMidi::add (id); return id; }();   // notes from the phone are played live
 
     void endKnob (Connection& c)
     {

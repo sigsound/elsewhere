@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "devices/LiveMidi.h"
 #include "MainComponent.h"
 #include "Mixing.h"
 #include "PluginWindow.h"
@@ -314,6 +315,8 @@ void MainComponent::setupInputs()
         midiIn->setMonitorMode (te::InputDevice::MonitorMode::automatic);
         midiIn->setEnabled (true);
     }
+
+    listLiveMidiInputs();
 
     for (auto wip : dm.getWaveInputDevices())
         wip->setMonitorMode (te::InputDevice::MonitorMode::automatic);
@@ -1505,8 +1508,17 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
         onTitleChanged();
 }
 
+/** Tells devices which notes come from someone playing (a keyboard plugged in later included). */
+void MainComponent::listLiveMidiInputs()
+{
+    for (auto& midiIn : engine.getDeviceManager().getMidiInDevices())
+        LiveMidi::add (midiIn->getMPESourceID());
+}
+
 void MainComponent::timerCallback()
 {
+    listLiveMidiInputs();
+
     // Heartbeat for the collaboration lock
     if (++autosaveCounter % 30 == 0)
         project->refreshLock();

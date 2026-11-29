@@ -6,6 +6,8 @@
 #include "SynthPanel.h"
 #include "OrganicDsp.h"
 #include "HazeEngine.h"
+#include "HazeWear.h"
+#include "LiveMidi.h"
 
 namespace elsewhere
 {
@@ -20,6 +22,12 @@ namespace elsewhere
 
     Voices: two oscillators (saw, square, triangle or a soft wave) detuned from each other,
     a sub, noise, a 12 dB low-pass with its own envelope amount, and an amp envelope.
+
+    Haze wears in as it's played (HazeWear): every key has a strip of tape of its own that
+    sheds, stretches, creases and sticks, unpredictably, the more it's played live. Wear sets how
+    fast (0 keeps it as it is), and Fresh Tape starts again. The wear is saved with the device,
+    whatever patch it plays, and doesn't change from clips playing back or from a render, so an
+    export sounds as the instrument does.
 */
 class HazeDevice : public ElsewhereDevice
 {
@@ -66,18 +74,73 @@ public:
         spaceMix  = addParameter ("smix", "Space Mix", d.spaceMix, pct, percentText);
         drift     = addParameter ("drift", "Drift", d.drift, pct, percentText);
         volume    = addParameter ("volume", "Volume", d.volume, { -60.0f, 6.0f }, dbText);
+        wearRate  = addParameter (wearID, "Wear", 50.0f, pct, [] (float v) { return v < 0.5f ? juce::String ("Held") : percentText (v); });
 
         if (! state.hasProperty ("patch"))
             state.setProperty ("patch", 0, nullptr);
+
+        engine.wear = &wornSound;
+        loadWear();
+        wearTimer.startTimer (500);
+    }
+
+    //==============================================================================
+    // Wear
+
+    static constexpr const char* wearID = "wear";
+    static inline const juce::Identifier wearProp { "wear" };
+
+    const HazeWear& getWear() const     { return wearModel; }
+
+    /** A fresh tape: no wear, and a new one that wears its own way. One undo step. */
+    void freshTape()
+    {
+        takePlaying();
+        saveWear();     // so undo brings back the wear as it is now, not as it was last saved
+        wearModel.reset (newSerial());
+        wearModel.publish (wornSound);
+        edit.getUndoManager().beginNewTransaction ("Fresh tape");
+        writeWear (&edit.getUndoManager());
+    }
+
+    /** Wears the instrument with what's been played live since last time (the device does this
+        twice a second by itself). */
+    void takePlaying()
+    {
+        std::array<float, HazeWear::numKeys> secs {};
+        bool any = false;
+        for (int k = 0; k < HazeWear::numKeys; ++k)
+            if ((secs[(size_t) k] = engine.played[(size_t) k].exchange (0.0f)) > 0.0f)
+                any = true;
+
+        if (any && wearModel.play (secs, wearRate.get() / 50.0f))
+        {
+            wearModel.publish (wornSound);
+            wearChanged = true;
+        }
+    }
+
+    void flushPluginStateToValueTree() override
+    {
+        ElsewhereDevice::flushPluginStateToValueTree();
+        saveWear();
+    }
+
+    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
+    {
+        ElsewhereDevice::restorePluginStateFromValueTree (v);
+        if (v.hasProperty (wearProp))
+            state.setProperty (wearProp, v[wearProp], nullptr);
+        loadWear();
     }
 
     juce::String getName() const override              { return "Elsewhere Haze"; }
     juce::String getPluginType() override              { return xmlTypeName; }
     juce::String getSelectableDescription() override   { return "Elsewhere Haze"; }
-    int getDeviceViewWidth() const override            { return 1200; }
+    int getDeviceViewWidth() const override            { return 1340; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
-    juce::Point<int> getWindowViewSize() const override    { return { 1000, 700 }; }
+    juce::Point<int> getWindowViewSize() const override    { return { 1080, 700 }; }
 
     bool isSynth() override                             { return true; }
     bool takesMidiInput() override                      { return true; }
@@ -104,7 +167,8 @@ public:
         if (ownUndoStep)
             edit.getUndoManager().beginNewTransaction ("Load Haze patch");
         for (auto& p : params)
-            p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
+            if (! isWearRate (p->getParameter()))
+                p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
         state.setProperty ("patch", index, &edit.getUndoManager());
     }
 
@@ -135,6 +199,8 @@ public:
         for (auto& p : params)
         {
             auto& ap = p->getParameter();
+            if (isWearRate (ap))
+                continue;   // how fast it wears belongs to the instrument, not the patch
             const float v = patchValue (index, ap);
             if (std::abs (ap.getCurrentBaseValue() - v) > 1.0e-3f * juce::jmax (1.0f, std::abs (v)))
                 return true;
@@ -180,7 +246,7 @@ public:
             {
                 auto pos = juce::jlimit (0, fc.bufferNumSamples, juce::roundToInt (m.getTimeStamp() * rate));
                 if (pos > done) { render (buf, fc.bufferStartSample + done, pos - done); done = pos; }
-                handleMidi (m);
+                handleMidi (m, ! fc.isRendering && LiveMidi::isLive (m.mpeSourceID));
             }
         }
         if (done < fc.bufferNumSamples)
@@ -199,10 +265,59 @@ public:
 
     Param wave, detune, sub, noise, range, cutoff, resonance, envAmount, attack, decay, sustain, release;
     Param wow, flutter, age, speed, tracking, bandwidth, chroma, hiss, space, spaceMix, drift, volume;
+    Param wearRate;
 
 private:
     double rate = 48000.0;
     std::vector<float> right;       // for a mono buffer
+
+    HazeWear wearModel;
+    HazeWear::Sound wornSound;
+    bool wearChanged = false;
+    juce::String savedWear;          // what the state holds, as last written or read
+    int ticksSinceSave = 0;
+
+    te::LambdaTimer wearTimer { [this]
+    {
+        takePlaying();
+
+        // Undo, redo or another copy put different wear in the state: play that
+        if (state[wearProp].toString() != savedWear)
+            loadWear();
+        else if (wearChanged && ++ticksSinceSave >= 10)
+            saveWear();
+    } };
+
+    static bool isWearRate (te::AutomatableParameter& ap)   { return ap.paramID == wearID; }
+
+    static std::int64_t newSerial()     { return juce::Random::getSystemRandom().nextInt64() & 0xffffffffffffLL; }
+
+    void loadWear()
+    {
+        const auto text = state[wearProp].toString();
+        if (text.isEmpty() || ! wearModel.load (text.toStdString()))
+        {
+            wearModel.reset (newSerial());
+            writeWear (nullptr);
+        }
+        savedWear = state[wearProp].toString();
+        wearModel.publish (wornSound);
+        wearChanged = false;
+    }
+
+    void saveWear()
+    {
+        if (wearChanged)
+            writeWear (nullptr);
+    }
+
+    void writeWear (juce::UndoManager* um)
+    {
+        savedWear = juce::String (wearModel.save());
+        state.setProperty (wearProp, savedWear, um);
+        wearChanged = false;
+        ticksSinceSave = 0;
+    }
 
     /** The parameters as they are now (automation included) into the engine. */
     void updateEngine()
@@ -216,9 +331,10 @@ private:
         p.space = space.get(); p.spaceMix = spaceMix.get(); p.drift = drift.get(); p.volume = volume.get();
     }
 
-    void handleMidi (const juce::MidiMessage& m)
+    /** `live`: from someone playing, so it wears the instrument. */
+    void handleMidi (const juce::MidiMessage& m, bool live = false)
     {
-        if (m.isNoteOn())                       engine.noteOn (m.getNoteNumber(), m.getFloatVelocity());
+        if (m.isNoteOn())                       engine.noteOn (m.getNoteNumber(), m.getFloatVelocity(), live);
         else if (m.isNoteOff())                 engine.noteOff (m.getNoteNumber());
         else if (m.isPitchWheel())              engine.setPitchBend ((float) (m.getPitchWheelValue() - 8192) / 8192.0f);
         else if (m.isControllerOfType (1))      engine.setModWheel ((float) m.getControllerValue() / 127.0f);
@@ -324,6 +440,21 @@ public:
                                                     4.0f + rng.nextFloat() * 22.0f, 1.5f));
         }
 
+        // The tape's wear across the keys (the 88 of a piano), along the bottom of the picture:
+        // a tick for each key, taller the more it's worn
+        {
+            auto& wear = dev.getWear();
+            auto strip = juce::Rectangle<float> (pic.getX(), pic.getBottom() - 10.0f * big, pic.getWidth(), 9.0f * big);
+            const float keyW = strip.getWidth() / 88.0f;
+            for (int i = 0; i < 88; ++i)
+            {
+                const float w = wear.amount (21 + i);
+                const float h = juce::jmax (1.0f, strip.getHeight() * w);
+                g.setColour (ink.withAlpha (w > 0.0f ? 0.35f + 0.5f * w : 0.18f));
+                g.fillRect (juce::Rectangle<float> (strip.getX() + keyW * (float) i, strip.getBottom() - h, juce::jmax (1.0f, keyW - 1.0f), h));
+            }
+        }
+
         // On-screen display
         g.setColour (ink);
         g.setFont (juce::FontOptions (juce::Font::getDefaultMonospacedFontName(), 12.0f * big, juce::Font::bold));
@@ -378,6 +509,10 @@ public:
         chromaSel = selector (d.chroma, HazeDevice::chromaNames(), cVhs);
         vhsKnobs = { knob (d.tracking, "Tracking", cVhs), knob (d.bandwidth, "Bandwidth", cVhs), knob (d.hiss, "Hiss", cVhs) };
         hazeKnobs = { knob (d.space, "Space", cHaze), knob (d.spaceMix, "Mix", cHaze), knob (d.drift, "Drift", cHaze), knob (d.volume, "Volume", Colours::accent) };
+        wearKnob = knob (d.wearRate, "Wear", cTape);
+        addAndMakeVisible (freshTapeButton);
+        freshTapeButton.setTooltip ("Start again on fresh tape: no wear, and a tape that wears its own way. Undo brings the old one back.");
+        freshTapeButton.onClick = [this] { dev.freshTape(); };
 
         timerCallback();
         startTimerHz (5);
@@ -391,6 +526,7 @@ public:
         SynthPanel::paintSection (g, tapeArea, "Tape", Colours::clips[6]);
         SynthPanel::paintSection (g, vhsArea, "VHS", Colours::clips[5]);
         SynthPanel::paintSection (g, hazeArea, "Haze", Colours::clips[3]);
+        SynthPanel::paintSection (g, wearArea, "Wear", Colours::clips[6]);
     }
 
     void resized() override
@@ -420,8 +556,8 @@ public:
             r.removeFromLeft (6);
         }
 
-        auto cols = columns (r, { 176, 128, 128, 128, 176, 156 }, 6);
-        toneArea = cols[0]; filterArea = cols[1]; envArea = cols[2]; tapeArea = cols[3]; vhsArea = cols[4]; hazeArea = cols[5];
+        auto cols = columns (r, { 176, 128, 128, 128, 176, 156, 110 }, 6);
+        toneArea = cols[0]; filterArea = cols[1]; envArea = cols[2]; tapeArea = cols[3]; vhsArea = cols[4]; hazeArea = cols[5]; wearArea = cols[6];
 
         auto grid = [] (juce::Rectangle<int> c, std::vector<SynthPanel::Knob*>& k)
         {
@@ -444,6 +580,12 @@ public:
             row (c.withSizeKeepingCentre (c.getWidth(), juce::jmin (c.getHeight(), 66)), { vhsKnobs[0], vhsKnobs[1], vhsKnobs[2] }, 3);
         }
         grid (content (hazeArea), hazeKnobs);
+        {
+            auto c = content (wearArea);
+            freshTapeButton.setBounds (c.removeFromBottom (22));
+            c.removeFromBottom (4);
+            row (c, { wearKnob }, 1);
+        }
     }
 
 private:
@@ -453,7 +595,9 @@ private:
     juce::TextButton prevButton { juce::String::fromUTF8 ("\xe2\x97\x80") }, nextButton { juce::String::fromUTF8 ("\xe2\x96\xb6") }, patchButton { "Patches" };
     SynthPanel::Selector *waveSel = nullptr, *chromaSel = nullptr;
     std::vector<SynthPanel::Knob*> toneKnobs, filterKnobs, envKnobs, tapeKnobs, vhsKnobs, hazeKnobs;
-    juce::Rectangle<int> toneArea, filterArea, envArea, tapeArea, vhsArea, hazeArea;
+    SynthPanel::Knob* wearKnob = nullptr;
+    juce::TextButton freshTapeButton { "Fresh Tape" };
+    juce::Rectangle<int> toneArea, filterArea, envArea, tapeArea, vhsArea, hazeArea, wearArea;
 
     void step (int delta)
     {

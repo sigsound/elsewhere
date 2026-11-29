@@ -243,6 +243,7 @@ private:
 
     void setupInputs();
     void routeMidiToFocusedTrack();
+    void listLiveMidiInputs();
     void deleteSelected();
     void duplicateSelected();
     void splitAtPlayhead();

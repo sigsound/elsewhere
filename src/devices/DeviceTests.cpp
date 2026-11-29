@@ -3117,6 +3117,156 @@ int run (te::Engine& engine, const juce::File& outDir)
             hz.loadPatch (0);
             reset();        // bend and mod wheel back to rest
         }
+
+        // Wear: every key's strip of tape wears as it's played live, unpredictably, its own way
+        {
+            std::array<float, HazeWear::numKeys> half {};
+            half[60] = 0.5f;
+            auto playFor = [&] (HazeWear& w, double minutes, float rate = 1.0f)
+            {
+                for (int i = 0; i < (int) (minutes * 120.0); ++i)
+                    w.play (half, rate);
+            };
+
+            HazeWear a (12345);
+            check (r, a.isFresh() && a.amount (60) == 0.0f, "a fresh tape has no wear");
+            playFor (a, 20.0);
+            check (r, a.amount (60) > 0.15f && a.amount (30) == 0.0f && a.amount (90) == 0.0f,
+                   "twenty minutes on one key wears that key (" + juce::String (a.amount (60), 2) + "), not the far ones");
+
+            HazeWear same (12345), other (999);
+            playFor (same, 20.0);
+            playFor (other, 20.0);
+            check (r, same.save() == a.save(), "the same tape played the same way wears the same way");
+            check (r, other.save() != a.save(), "a different tape played the same way wears differently ("
+                     + juce::String (a.amount (60), 2) + " and " + juce::String (other.amount (60), 2) + ")");
+
+            // It wears in jumps, not a steady slope: minute by minute the change varies a lot
+            {
+                HazeWear c (777);
+                std::vector<float> steps;
+                float last = 0.0f;
+                for (int m = 0; m < 30; ++m)
+                {
+                    playFor (c, 1.0);
+                    steps.push_back (c.amount (60) - last);
+                    last = c.amount (60);
+                }
+                float mean = 0.0f, var = 0.0f;
+                for (auto d : steps) mean += d / (float) steps.size();
+                for (auto d : steps) var += (d - mean) * (d - mean) / (float) steps.size();
+                const int still = (int) std::count_if (steps.begin(), steps.end(), [] (float d) { return d <= 0.0f; });
+                check (r, mean > 0.0f && std::sqrt (var) > 0.6f * mean && still >= 3,
+                       "it wears in jumps: some minutes nothing, others a lot (spread " + juce::String (std::sqrt (var) / juce::jmax (1.0e-6f, mean), 2)
+                         + "x the average, " + juce::String (still) + " quiet minutes of 30)");
+            }
+
+            {
+                HazeWear held (5);
+                playFor (held, 10.0, 0.0f);
+                HazeWear fast (5), normal (5);
+                playFor (fast, 10.0, 2.0f);
+                playFor (normal, 10.0, 1.0f);
+                check (r, held.isFresh() && fast.getCapstan() > normal.getCapstan() * 1.9f,
+                       "Wear at 0 holds it as it is; faster wears faster");
+            }
+
+            {
+                HazeWear copy;
+                const bool loaded = copy.load (a.save());
+                playFor (a, 5.0);
+                playFor (copy, 5.0);
+                HazeWear junk (3);
+                const auto before = junk.save();
+                check (r, loaded && copy.save() == a.save() && ! junk.load ("not wear") && junk.save() == before,
+                       "saved and loaded, it carries on wearing exactly where it left off (and isn't changed by text that isn't wear)");
+            }
+
+            // What wear does to the sound: a stretched strip plays out of tune, shed oxide dulls it,
+            // and a sticky key starts late
+            {
+                HazeWear::Sound fresh, worn;
+                worn.keys[57].cents = -30.0f;
+                worn.keys[57].dull = 0.6f;
+                worn.keys[57].lagMs = 30.0f;
+                auto renderNote = [&] (const HazeWear::Sound& sound, bool live, HazeEngine* keep = nullptr)
+                {
+                    HazeEngine e;
+                    e.setPatch (0);
+                    e.params.wow = e.params.flutter = e.params.drift = e.params.tracking = e.params.hiss = e.params.detune = 0.0f;
+                    e.params.chroma = 0.0f; e.params.spaceMix = 0.0f; e.params.attack = 0.001f;
+                    e.wear = &sound;
+                    e.prepare (sr);
+                    e.noteOn (57, 0.8f, live);
+                    juce::AudioBuffer<float> b (2, (int) sr);
+                    b.clear();
+                    e.render (b.getWritePointer (0), b.getWritePointer (1), b.getNumSamples());
+                    if (keep != nullptr) for (int k = 0; k < HazeWear::numKeys; ++k) keep->played[(size_t) k] = e.played[(size_t) k].load();
+                    return b;
+                };
+                auto onset = [] (const juce::AudioBuffer<float>& b)
+                {
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                        if (std::abs (b.getSample (0, i)) > 1.0e-4f) return i;
+                    return b.getNumSamples();
+                };
+                const auto f = renderNote (fresh, false), w = renderNote (worn, false);
+                const double pf = pitchOf (f, 0.4), pw = pitchOf (w, 0.4);
+                const double cents = pf > 0 && pw > 0 ? 1200.0 * std::log2 (pw / pf) : 0.0;
+                check (r, cents < -24.0 && cents > -36.0, "a stretched key plays flat (" + juce::String (cents, 1) + " cents, wear says -30)");
+                check (r, brightness (w, 0.3, 0.9) < brightness (f, 0.3, 0.9) * 0.8, "shed oxide makes it duller");
+                const double lateMs = (onset (w) - onset (f)) * 1000.0 / sr;
+                check (r, lateMs > 5.0 && lateMs < 31.0, "a sticky key starts late (" + juce::String (lateMs, 1) + " ms)");
+
+                HazeEngine liveCount, clipCount;
+                renderNote (fresh, true, &liveCount);
+                renderNote (fresh, false, &clipCount);
+                check (r, liveCount.played[57].load() > 1.0f && clipCount.played[57].load() == 0.0f,
+                       "only a note played live counts as playing the instrument (" + juce::String (liveCount.played[57].load(), 2) + " s, played back 0)");
+            }
+
+            // On the device: saved with it, kept through patch changes, Fresh Tape starts again (and undoes)
+            {
+                hz.freshTape();
+                setParam (hz.wearRate, 100.0f);
+                hz.engine.played[60] = 1800.0f;
+                hz.takePlaying();
+                const float worn = hz.getWear().amount (60);
+                hz.flushPluginStateToValueTree();
+                HazeWear fromState;
+                const bool saved = fromState.load (hz.state[HazeDevice::wearProp].toString().toStdString()) && fromState.amount (60) == worn;
+                check (r, worn > 0.1f && saved, "live playing wears the device's tape, and it's saved with the device (" + juce::String (worn, 2) + ")");
+
+                // A picture of it worn in: a tune's worth of keys, the ones it comes back to most worn most
+                for (int k : { 48, 55, 57, 60, 62, 64, 65, 67, 69, 72, 76 })
+                    hz.engine.played[(size_t) k] = (float) (k == 60 || k == 67 ? 1500 : 700 - std::abs (k - 62) * 40);
+                hz.takePlaying();
+                snapshot (hz, outDir.getChildFile ("haze-worn.png"));
+                snapshotWindow (hz, outDir.getChildFile ("haze-worn-window.png"));
+                const float wornNow = hz.getWear().amount (60);
+
+                hz.loadPatch (4);
+                check (r, hz.getWear().amount (60) == wornNow && hz.wearRate.get() == 100.0f && ! hz.isPatchModified(),
+                       "a patch change keeps the wear and how fast it wears");
+
+                hz.freshTape();
+                edit->getUndoManager().undo();
+                hz.restorePluginStateFromValueTree (hz.state);
+                const bool undoneToNow = hz.getWear().amount (60) == wornNow;
+                hz.flushPluginStateToValueTree();
+                const auto before = hz.state[HazeDevice::wearProp].toString();
+                hz.freshTape();
+                const bool fresh = hz.getWear().isFresh() && hz.getWear().getSerial() != fromState.getSerial();
+                edit->getUndoManager().undo();
+                hz.restorePluginStateFromValueTree (hz.state);
+                check (r, undoneToNow && fresh && hz.state[HazeDevice::wearProp].toString() == before && hz.getWear().amount (60) == wornNow,
+                       "Fresh Tape starts again on a new tape, and undo brings the worn one back");
+
+                hz.freshTape();
+                setParam (hz.wearRate, 50.0f);
+                hz.loadPatch (0);
+            }
+        }
     }
 
     //==============================================================================

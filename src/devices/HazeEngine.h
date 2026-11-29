@@ -6,6 +6,7 @@
 #include "SynthCore.h"
 #include "SpaceDsp.h"
 #include "EngineControl.h"
+#include "HazeWear.h"
 
 #include <cstring>
 #include <string>
@@ -22,6 +23,10 @@ namespace elsewhere
     Call prepare() first, then noteOn and noteOff as notes come, and render() for each block.
     None of them allocates or locks. The randomness (drift, noise, tape glitches) starts from
     fixed seeds on every prepare(), so the same notes always render the same audio.
+
+    Wear (see HazeWear): point `wear` at an instrument's worn sound and every key plays with its
+    own wear. Notes played with `live` set count as playing the instrument: how long each key is
+    held, weighted by how hard, builds up in `played` for the owner to take and wear it with.
 */
 class HazeEngine
 {
@@ -176,13 +181,16 @@ public:
         pedal = false;
         noteCounter = 0;
         rng.setSeed (1977);
+        wearRng.setSeed (2001);
+        for (auto& k : played) k = 0.0f;
         playSeconds = 0.0;
     }
 
     bool isPrepared() const noexcept    { return ! tape[0].empty(); }
 
     //==============================================================================
-    void noteOn (int note, float velocity)
+    /** `live`: played by someone (rather than from a clip or a render), so it wears the instrument. */
+    void noteOn (int note, float velocity, bool live = false)
     {
         Voice* target = nullptr;
         for (auto& v : voice) if (v.active() && v.note == note) { target = &v; break; }
@@ -207,8 +215,23 @@ public:
         v.sustained = false;
         v.age = ++noteCounter;
         v.pan = ((noteCounter % 2) == 0 ? 1.0f : -1.0f) * (0.1f + 0.15f * (float) ((noteCounter / 2) % 3) / 2.0f);
-        v.amp.gate (true);
-        v.filt.gate (true);
+        v.live = live;
+        v.dropLeft = 0;
+
+        // Each press plays its key's strip from the start, so a crease comes at the same point every time
+        v.creasePhase = std::fmod ((float) note * 0.6180339f, 1.0f);
+
+        // A sticky key starts late, by a different amount each time
+        v.startDelay = 0;
+        if (wear != nullptr && note >= 0 && note < HazeWear::numKeys)
+            if (const float lag = wear->keys[(size_t) note].lagMs.load (std::memory_order_relaxed); lag > 0.05f)
+                v.startDelay = std::max (1, (int) (lag * 0.001f * (float) rate * (0.3f + 0.7f * wearRng.nextFloat())));
+
+        if (v.startDelay == 0)
+        {
+            v.amp.gate (true);
+            v.filt.gate (true);
+        }
     }
 
     void noteOff (int note)
@@ -218,6 +241,7 @@ public:
             if (v.note != note || ! v.held) continue;
             v.held = false;
             if (pedal) v.sustained = true;
+            else if (v.startDelay > 0) v.startDelay = 0;     // let go before a sticky key spoke: it never does
             else { v.amp.gate (false); v.filt.gate (false); }
         }
     }
@@ -225,7 +249,7 @@ public:
     /** Every note let go (they ring out through their release). */
     void allNotesOff()
     {
-        for (auto& v : voice) { v.held = v.sustained = false; v.amp.gate (false); v.filt.gate (false); }
+        for (auto& v : voice) { v.held = v.sustained = false; v.startDelay = 0; v.amp.gate (false); v.filt.gate (false); }
     }
 
     void setPitchBend (float minusOneToOne)     { bend = minusOneToOne; }    // ±2 semitones
@@ -261,18 +285,29 @@ public:
     std::atomic<double> playSeconds { 0.0 };    // tape counter: time spent playing
     std::atomic<int> activeVoices { 0 };
 
+    /** The instrument's wear, as it changes the sound (or nullptr: no wear). Set before playing. */
+    const HazeWear::Sound* wear = nullptr;
+
+    /** Seconds each key has been held by live notes, weighted by how hard, since the owner last
+        took them (with exchange (0)). */
+    std::array<std::atomic<float>, HazeWear::numKeys> played {};
+
 private:
     struct Voice
     {
         int note = -1;
         float vel = 1.0f, pan = 0.0f;
-        bool held = false, sustained = false;
+        bool held = false, sustained = false, live = false;
         std::uint32_t age = 0;
+        int startDelay = 0;                             // samples until a sticky key speaks
+        float creasePhase = 0.0f;                       // where the key's strip is in its pass
+        int dropLeft = 0, dropLength = 1;               // a dropout under way
+        float dropDepth = 0.0f;
         std::array<SynthCore::Oscillator, 3> osc;      // two detuned oscillators and the sub
         SynthCore::Svf filter;
         SynthCore::AnalogEnvelope amp, filt;
         SynthCore::Drift drift;
-        bool active() const { return amp.isActive(); }
+        bool active() const { return amp.isActive() || startDelay > 0; }
     };
 
     double rate = 48000.0;
@@ -289,7 +324,8 @@ private:
     float bend = 0.0f, modWheel = 0.0f, rolling = 0.0f;
     bool pedal = false;
     std::uint32_t noteCounter = 0;
-    SynthCore::Random rng { 1977 };
+    SynthCore::Random rng { 1977 }, wearRng { 2001 };
+    float wornAge = 0.0f, wornFlutter = 0.0f, wornHiss = 0.0f;
     std::array<float, chunk> ml {}, mr {};
 
     static float mtof (float note)      { return 440.0f * std::pow (2.0f, (note - 69.0f) / 12.0f); }
@@ -320,12 +356,53 @@ private:
             ++active;
             const float velGain = 0.55f + 0.45f * v.vel;
             const float driftNow = v.drift.process (driftSemis, sr / (float) n);
-            const float pitch = (float) v.note + slowSemis + rangeSemis + bendSemis + driftNow;
+
+            // This key's wear
+            const HazeWear::KeySound* worn = wear != nullptr && v.note >= 0 && v.note < HazeWear::numKeys ? &wear->keys[(size_t) v.note] : nullptr;
+            const float wornCents = worn != nullptr ? worn->cents.load (std::memory_order_relaxed) : 0.0f;
+            const float dull = worn != nullptr ? worn->dull.load (std::memory_order_relaxed) : 0.0f;
+            const float dropRate = worn != nullptr ? worn->dropouts.load (std::memory_order_relaxed) : 0.0f;
+            const float crease = worn != nullptr ? worn->crease.load (std::memory_order_relaxed) : 0.0f;
+            const float creaseStep = worn != nullptr ? worn->creaseRate.load (std::memory_order_relaxed) / sr : 0.0f;
+
+            if (v.live && v.held && v.startDelay == 0 && v.note >= 0 && v.note < HazeWear::numKeys)
+                played[(size_t) v.note].store (played[(size_t) v.note].load (std::memory_order_relaxed) + (float) n / sr * (0.6f + 0.8f * v.vel),
+                                               std::memory_order_relaxed);
+
+            // A crease: once each pass of the strip, the pitch dips and the level with it
+            float creaseShape = 0.0f;
+            if (crease > 0.0f)
+            {
+                v.creasePhase += creaseStep * (float) n;
+                if (v.creasePhase >= 1.0f) v.creasePhase -= std::floor (v.creasePhase);
+                if (v.creasePhase < 0.06f) creaseShape = std::sin (v.creasePhase / 0.06f * dspmath::MathConstants<float>::pi);
+            }
+
+            // Shed oxide: now and then the key's sound drops out for a moment
+            if (v.dropLeft <= 0 && dropRate > 0.0f && wearRng.nextFloat() < dropRate * (float) n / sr)
+            {
+                v.dropLength = v.dropLeft = (int) (sr * (0.02f + 0.1f * wearRng.nextFloat()));
+                v.dropDepth = 0.3f + 0.6f * wearRng.nextFloat();
+            }
+
+            const float pitch = (float) v.note + slowSemis + rangeSemis + bendSemis + driftNow + wornCents * 0.01f - creaseShape * crease * 0.3f;
             const float dt1 = mtof (pitch - det * 0.5f) / sr, dt2 = mtof (pitch + det * 0.5f) / sr, dtSub = mtof (pitch - 12.0f) / sr;
-            const float base = p.cutoff * std::pow (2.0f, (pitch - 60.0f) / 12.0f * 0.35f) * (0.75f + 0.25f * v.vel);
+            const float base = p.cutoff * std::pow (2.0f, (pitch - 60.0f) / 12.0f * 0.35f) * (0.75f + 0.25f * v.vel) * (1.0f - 0.85f * dull);
+            const float creaseGain = 1.0f - creaseShape * crease * 0.35f;
 
             for (int i = 0; i < n; ++i)
             {
+                if (v.startDelay > 0)
+                {
+                    if (--v.startDelay > 0)
+                        continue;
+
+                    // The sticky key speaks now (let go already: it sounds and goes)
+                    v.amp.gate (true);
+                    v.filt.gate (true);
+                    if (! v.held && ! v.sustained) { v.amp.gate (false); v.filt.gate (false); }
+                }
+
                 const float fenv = v.filt.process (a * 0.6f, d, s * 0.6f, r, sr);
                 const float env = v.amp.process (a, d, s, r, sr);
                 if ((i & 7) == 0)
@@ -351,7 +428,14 @@ private:
                 }
                 const float subOsc = v.osc[2].process (SynthCore::Wave::sine, dtSub);
                 float x = (o1 + o2) * 0.4f + subOsc * subLevel * 0.6f + noiseGen.white() * noiseLevel * 0.25f;
-                x = v.filter.lowpass (x) * env * velGain * 0.5f;
+                x = v.filter.lowpass (x) * env * velGain * 0.5f * creaseGain;
+
+                if (v.dropLeft > 0)
+                {
+                    const float ph = 1.0f - (float) v.dropLeft / (float) v.dropLength;
+                    x *= 1.0f - v.dropDepth * std::sin (ph * dspmath::MathConstants<float>::pi);
+                    --v.dropLeft;
+                }
 
                 const float pan = v.pan;
                 ml[(size_t) i] += x * (1.0f - dspmath::jmax (0.0f, pan));
@@ -360,6 +444,9 @@ private:
         }
         activeVoices = active;
 
+        wornAge = wear != nullptr ? wear->age.load (std::memory_order_relaxed) : 0.0f;
+        wornFlutter = wear != nullptr ? wear->flutter.load (std::memory_order_relaxed) : 0.0f;
+        wornHiss = wear != nullptr ? wear->hiss.load (std::memory_order_relaxed) : 0.0f;
         processTape (n, active > 0);
 
         const float out = p.volume > -60.0f ? std::pow (10.0f, p.volume * 0.05f) : 0.0f;
@@ -383,7 +470,7 @@ private:
         chorusFx.process (ml.data(), mr.data(), n, whole (p.chroma), sr);
 
         // Age: saturation, a head bump in the lows, highs rolling off; Bandwidth on top
-        const float ageAmt = p.age / 100.0f;
+        const float ageAmt = std::min (100.0f, p.age + wornAge) / 100.0f;     // a worn head ages everything
         const float drive = 1.0f + ageAmt * 2.5f;
         const float comp = 1.0f / std::tanh (drive * 0.6f);
         const float bw = dspmath::jlimit (800.0f, sr * 0.45f, p.bandwidth * (1.0f - 0.62f * ageAmt));
@@ -395,9 +482,9 @@ private:
         // Wow and flutter: one tape for both channels (the whole mix bends together)
         const float warble = 1.0f + modWheel * 1.6f;
         const float wowMs = p.wow / 100.0f * 5.5f * warble;
-        const float flutterMs = p.flutter / 100.0f * 0.22f;
+        const float flutterMs = std::min (100.0f, p.flutter + wornFlutter) / 100.0f * 0.22f;     // and a worn capstan flutters
         const float trackAmt = p.tracking / 100.0f;
-        const float hissLevel = p.hiss / 100.0f * 0.022f * (0.6f + 0.6f * ageAmt);
+        const float hissLevel = std::min (100.0f, p.hiss + wornHiss) / 100.0f * 0.022f * (0.6f + 0.6f * ageAmt);
         const int len = (int) tape[0].size();
         const float baseDelay = 0.012f * sr;
 
