@@ -11,6 +11,7 @@
 #include "RealtimeAudio.h"
 #include "devices/DeviceBase.h"
 #include "devices/SomewhereControlDevice.h"
+#include "devices/HazeDevice.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -70,6 +71,11 @@ namespace elsewhere
     the same jitter buffer and clock-drift correction as low-latency live jamming
     (RealtimeAudio.h) and are mixed into Elsewhere's audio output. They're monitoring only:
     takes are what get recorded.
+
+    Haze's wear: a Haze from a song the phone sent and the phone's own Haze on that pad are one
+    instrument. Their wear travels both ways as "hazeWear" { song, pad, wear }, and each copy takes
+    the other's unless it's an older copy of the same tape. A song sent from the phone carries it
+    too (beat.somewhere.json).
 
     Takes: while Elsewhere records, Somewhere captures its own output (pads, sequencer, FX). When the
     recording stops it sends the take with the beat it started on, and Elsewhere puts it on the
@@ -601,6 +607,8 @@ private:
         // Message-thread state
         juce::String name, tag;
         bool allowed = false;
+        std::map<juce::String, int> wearSent;     // each Haze's wear version last sent to this phone
+        int wearTick = 0;
         juce::String lastTrackState;
         juce::Time lastFaderMove;
         std::array<bool, 128> heldNotes {};     // notes this phone is holding down (let go if it drops)
@@ -751,6 +759,7 @@ private:
         else if (type == "device")  setDeviceOn (msg);
         else if (type == "loop")    setLooping ((bool) msg["on"]);
         else if (type == "note")    playNote (*c, (int) msg["pitch"], (float) (double) msg["velocity"]);
+        else if (type == "hazeWear") takeHazeWear (*c, msg);
     }
 
     /** Phones you've allowed. ELSEWHERE_SOMEWHERE_TRUST=<tag> pre-allows one (for scripted tests). */
@@ -930,7 +939,67 @@ private:
                 sendTrackState (*c);
                 sendTracks (*c);
                 sendTransport (*c, transport);
+                if (++c->wearTick % 10 == 0)
+                    sendHazeWear (*c);
             }
+    }
+
+    //==============================================================================
+    /** Each Haze on a track from one of a phone's songs and the phone's own Haze on that pad are
+        the same instrument: their wear goes back and forth ("hazeWear" both ways), and each takes
+        the other's unless it's an older copy of the same tape (HazeWear::isReplacedBy). */
+    template <typename Fn>
+    void forEachSentHaze (const juce::String& tag, Fn&& fn)
+    {
+        static const juce::Identifier sentAs ("somewhereSong");
+        const auto prefix = tag + "/";
+
+        for (auto* t : te::getAudioTracks (project.getEdit()))
+        {
+            const auto song = t->state[sentAs].toString();
+            if (tag.isEmpty() || ! song.startsWith (prefix))
+                continue;
+
+            for (auto* p : t->pluginList)
+                if (auto* haze = dynamic_cast<HazeDevice*> (p))
+                    if (const int pad = haze->state[HazeDevice::somewherePadProp]; pad > 0)
+                        fn (*haze, song.substring (prefix.length()), pad);
+        }
+    }
+
+    /** Once a second: the wear of each of this phone's Haze instruments that has changed since it was last sent. */
+    void sendHazeWear (Connection& c)
+    {
+        forEachSentHaze (c.tag, [&] (HazeDevice& haze, const juce::String& song, int pad)
+        {
+            const auto key = haze.itemID.toString();
+            auto text = haze.getWearText();
+            const int version = haze.getWearVersion();
+            if (auto it = c.wearSent.find (key); it != c.wearSent.end() && it->second == version)
+                return;
+
+            c.wearSent[key] = version;
+            auto* o = new juce::DynamicObject();
+            o->setProperty ("type", "hazeWear");
+            o->setProperty ("song", song);
+            o->setProperty ("pad", pad);
+            o->setProperty ("wear", text);
+            c.send (encode (juce::var (o)));
+        });
+    }
+
+    /** The phone's Haze wore (or was tuned, or put on fresh tape): Elsewhere's copy takes it. */
+    void takeHazeWear (Connection& c, const juce::var& msg)
+    {
+        const auto song = msg["song"].toString();
+        const int pad = (int) msg["pad"];
+        const auto text = msg["wear"].toString();
+
+        forEachSentHaze (c.tag, [&] (HazeDevice& haze, const juce::String& s, int p)
+        {
+            if (s == song && p == pad && haze.takeWear (text))
+                c.wearSent[haze.itemID.toString()] = haze.getWearVersion();     // no need to send it back
+        });
     }
 
     //==============================================================================

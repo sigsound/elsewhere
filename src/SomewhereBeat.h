@@ -31,7 +31,8 @@ namespace elsewhere
                                             keys play), keysPads (every one, when there's more than one),
                                             keysSynth (when the keys play a synth: { pad (17-21), synth
                                             "Haze", "Poly", "Organic", "Mono" or "Modular", patch,
-                                            patchName, params { id: value } }: the one playing most),
+                                            patchName, params { id: value }, and for Haze its wear: the
+                                            text HazeWear::save writes }: the one playing most),
                                             keysSynths (every synth the keys play, in that form),
                                             and "sounds":
                                             [{ pad (1-based), name, file (relative to the folder) }]
@@ -76,6 +77,7 @@ namespace SomewhereBeat
             juce::String name, patchName;   // "Haze", "Poly", "Organic", "Mono" or "Modular"
             int patch = 0;
             std::vector<std::pair<juce::String, float>> params;     // controls moved away from the patch
+            juce::String wear;      // Haze: how the phone's instrument has worn in (HazeWear::save)
         };
         std::vector<Synth> synths;  // the synths the keys play, each in a "pad" of its own
 
@@ -145,6 +147,12 @@ namespace SomewhereBeat
                         for (auto& [id, value] : synth.params)
                             if (auto ap = d->getAutomatableParameterByID (id))
                                 ap->setParameter (ap->getValueRange().clipValue (value), juce::sendNotification);
+
+                        // The phone's pad, so wear can go back and forth with it; and Haze's wear itself
+                        d->state.setProperty (HazeDevice::somewherePadProp, synth.pad + 1, nullptr);
+                        if constexpr (std::is_same_v<Device, HazeDevice>)
+                            if (synth.wear.isNotEmpty())
+                                d->takeWear (synth.wear);
                         made = true;
                     }
                 }
@@ -212,6 +220,7 @@ namespace SomewhereBeat
                 for (auto& prop : obj->getProperties())
                     if (prop.value.isDouble() || prop.value.isInt() || prop.value.isInt64())
                         s.params.push_back ({ prop.name.toString(), (float) (double) prop.value });
+            s.wear = v["wear"].toString();
 
             if (b.synthFor (s.pad) == nullptr)
                 b.synths.push_back (s);

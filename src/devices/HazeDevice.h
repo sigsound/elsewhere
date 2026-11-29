@@ -93,6 +93,37 @@ public:
 
     const HazeWear& getWear() const     { return wearModel; }
 
+    /** Goes up every time the wear changes (played, tuned, a fresh tape, or taken from elsewhere). */
+    int getWearVersion() const          { return wearVersion; }
+
+    /** The wear as it is now, as text (see HazeWear::save), to send to another copy of the instrument. */
+    juce::String getWearText()
+    {
+        takePlaying();
+        saveWear();
+        return savedWear;
+    }
+
+    /** Takes wear from another copy of the instrument (the phone's): it replaces this one's unless
+        it's an older copy of the same tape (HazeWear::isReplacedBy). Not an undo step, like
+        playing. Returns true if it was taken. */
+    bool takeWear (const juce::String& text)
+    {
+        HazeWear incoming;
+        takePlaying();
+        if (! incoming.load (text.toStdString()) || ! wearModel.isReplacedBy (incoming))
+            return false;
+
+        wearModel = incoming;
+        wearModel.publish (wornSound);
+        writeWear (nullptr);
+        ++wearVersion;
+        return true;
+    }
+
+    /** The phone's pad this instrument plays, when it came from a song sent from Somewhere (17 up). */
+    static inline const juce::Identifier somewherePadProp { "somewherePad" };
+
     /** A fresh tape: no wear, and a new one that wears its own way. One undo step. */
     void freshTape()
     {
@@ -100,6 +131,7 @@ public:
         saveWear();     // so undo brings back the wear as it is now, not as it was last saved
         wearModel.reset (newSerial());
         wearModel.publish (wornSound);
+        ++wearVersion;
         edit.getUndoManager().beginNewTransaction ("Fresh tape");
         writeWear (&edit.getUndoManager());
     }
@@ -112,6 +144,7 @@ public:
         saveWear();     // so undo brings back the tuning as it is now
         wearModel.tune();
         wearModel.publish (wornSound);
+        ++wearVersion;
         edit.getUndoManager().beginNewTransaction ("Tune Haze");
         writeWear (&edit.getUndoManager());
     }
@@ -130,6 +163,7 @@ public:
         {
             wearModel.publish (wornSound);
             wearChanged = true;
+            ++wearVersion;
         }
     }
 
@@ -287,6 +321,7 @@ private:
     HazeWear wearModel;
     HazeWear::Sound wornSound;
     bool wearChanged = false;
+    int wearVersion = 0;
     juce::String savedWear;          // what the state holds, as last written or read
     int ticksSinceSave = 0;
 
@@ -316,6 +351,7 @@ private:
         savedWear = state[wearProp].toString();
         wearModel.publish (wornSound);
         wearChanged = false;
+        ++wearVersion;
     }
 
     void saveWear()

@@ -200,6 +200,17 @@ public:
     }
 
     //==============================================================================
+    /** Whether wear that has travelled here from another copy of the instrument (the phone, or
+        Elsewhere) should take this one's place. The same tape (serial number) played less than
+        this one is an older copy, and is left; anything else is newer: the same tape played as
+        much or more (tuned, say), or a different tape altogether (Fresh Tape on the other side). */
+    bool isReplacedBy (const HazeWear& incoming) const
+    {
+        if (incoming.serial == serial && incoming.totalPlayed < totalPlayed)
+            return false;
+        return incoming.save() != save();
+    }
+
     /** The wear as text, to save with the instrument or send it somewhere else. */
     std::string save() const
     {

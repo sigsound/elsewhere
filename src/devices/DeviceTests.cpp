@@ -3213,6 +3213,30 @@ int run (te::Engine& engine, const juce::File& outDir)
                 check (r, worst <= 35.0f, "a key is never heard more than 35 cents out (" + juce::String (worst, 1) + " after ten hours on one key)");
             }
 
+            // Travelling between copies (the phone's and Elsewhere's): an older copy of the same tape
+            // never takes the place of a newer one; anything newer does, a different tape included
+            {
+                HazeWear here (4242), older (4242), newer (4242), tuned (4242), other (99);
+                playFor (older, 5.0);
+                here = older;
+                playFor (here, 5.0);
+                newer = here;
+                playFor (newer, 5.0);
+                tuned = here;
+                tuned.tune();
+                check (r, ! here.isReplacedBy (older) && here.isReplacedBy (newer) && here.isReplacedBy (tuned) && here.isReplacedBy (other)
+                            && ! here.isReplacedBy (here),
+                       "wear from another copy: an older copy of the same tape is left, newer wear, a tuning or another tape is taken");
+
+                auto& hz2 = make<HazeDevice> (*edit, HazeDevice::xmlTypeName);
+                const int v0 = hz2.getWearVersion();
+                const bool tookNewer = hz2.takeWear (juce::String (here.save()));
+                const bool leftOlder = ! hz2.takeWear (juce::String (older.save()));
+                HazeWear sent;
+                check (r, tookNewer && leftOlder && hz2.getWearVersion() > v0 && sent.load (hz2.getWearText().toStdString()) && sent.save() == here.save(),
+                       "the device takes wear from the phone, leaves an older copy, and sends back exactly what it has");
+            }
+
             // What wear does to the sound: a stretched strip plays out of tune, shed oxide dulls it,
             // and a sticky key starts late
             {
