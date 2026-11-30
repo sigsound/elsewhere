@@ -297,6 +297,18 @@ namespace Theme
 }
 
 //==============================================================================
+/** The LED screens on Elsewhere's devices (the synths' displays, the EQ's graph, a channel's EQ
+    curve in the mixer): mint light on black, a dark screen in both themes, like hardware. */
+namespace Led
+{
+    inline juce::Colour screen()    { return juce::Colour (0xff060908); }
+    inline juce::Colour ink()       { return juce::Colour (0xff8ef5cb); }
+    inline juce::Colour dim()       { return ink().withAlpha (0.45f); }
+    inline juce::Colour faint()     { return ink().withAlpha (0.12f); }
+    inline juce::Colour grid()      { return ink().withAlpha (0.07f); }
+}
+
+//==============================================================================
 class ElsewhereLookAndFeel : public juce::LookAndFeel_V4
 {
 public:
@@ -434,8 +446,9 @@ public:
 
         if (textWidth > 0)
         {
-            g.drawFittedText (b.getButtonText(), leftIndent, yIndent, textWidth, b.getHeight() - yIndent * 2,
-                              juce::Justification::centred, 2);
+            // One line: a name too long to fit ends in "..." (hovering shows all of it, see Tooltips)
+            g.drawText (b.getButtonText(), leftIndent, yIndent, textWidth, b.getHeight() - yIndent * 2,
+                        juce::Justification::centred, true);
 
             // Something switched off (a bypassed insert) is struck through, so its fainter ink isn't the only sign
             if (b.getProperties()["struckThrough"])
@@ -446,46 +459,165 @@ public:
         }
     }
 
+    /** True when a button's text is cut short with "...", so hovering it should show all of it. */
+    bool isTextCut (juce::TextButton& b)
+    {
+        const auto font = getTextButtonFont (b, b.getHeight());
+        const auto w = juce::GlyphArrangement::getStringWidth (font, b.getButtonText());
+
+        if (b.getWidth() <= b.getHeight() * 3 / 2)
+            return w > (float) b.getWidth();
+
+        const int cornerSize = juce::jmin (b.getHeight(), b.getWidth()) / 2;
+        const int fontHeight = juce::roundToInt (font.getHeight() * 0.6f);
+        const int indents = juce::jmin (fontHeight, 2 + cornerSize / (b.isConnectedOnLeft()  ? 4 : 2))
+                          + juce::jmin (fontHeight, 2 + cornerSize / (b.isConnectedOnRight() ? 4 : 2));
+        return w > (float) (b.getWidth() - indents);
+    }
+
+    /** Labels one line high keep to one line: text that doesn't fit ends in "..." rather than
+        being squeezed or wrapped (hovering shows all of it). Taller labels wrap as before. */
+    static bool isSingleLine (juce::Label& l, const juce::Font& font, juce::Rectangle<int> area)
+    {
+        return ! l.getText().containsChar ('\n') && (float) area.getHeight() < font.getHeight() * 2.0f;
+    }
+
+    void drawLabel (juce::Graphics& g, juce::Label& l) override
+    {
+        const auto font = getLabelFont (l);
+        const auto area = getLabelBorderSize (l).subtractedFrom (l.getLocalBounds());
+
+        if (l.isBeingEdited() || ! isSingleLine (l, font, area))
+            return juce::LookAndFeel_V4::drawLabel (g, l);
+
+        g.fillAll (l.findColour (juce::Label::backgroundColourId));
+        g.setColour (l.findColour (juce::Label::textColourId).withMultipliedAlpha (l.isEnabled() ? 1.0f : 0.5f));
+        g.setFont (font);
+        g.drawText (l.getText(), area, l.getJustificationType(), true);
+        g.setColour (l.findColour (juce::Label::outlineColourId));
+        g.drawRect (l.getLocalBounds());
+    }
+
+    bool isTextCut (juce::Label& l)
+    {
+        const auto font = getLabelFont (l);
+        const auto area = getLabelBorderSize (l).subtractedFrom (l.getLocalBounds());
+        return ! l.isBeingEdited() && isSingleLine (l, font, area)
+            && juce::GlyphArrangement::getStringWidth (font, l.getText()) > (float) area.getWidth();
+    }
+
     /** Knob body and dot, as on Somewhere's Orbit design: a raised disc with an ink dot. */
     static juce::Colour knobBody()      { return Colours::panelLight; }
     static juce::Colour knobPointer()   { return Colours::text; }
 
+    /** Where a knob's lit marks start: the centre for a knob that goes both ways (pan, a gain
+        from -24 to +24 dB), the bottom of its travel otherwise. A slider can set its own with the
+        "origin" property (a proportion of its travel). */
+    static float knobOrigin (juce::Slider& s)
+    {
+        if (s.getProperties().contains ("origin"))
+            return (float) s.getProperties()["origin"];
+
+        const auto lo = s.getMinimum(), hi = s.getMaximum();
+
+        if (lo < 0.0 && hi > 0.0 && std::abs (lo + hi) < (hi - lo) * 1.0e-3)
+            return (float) s.valueToProportionOfLength (0.0);
+
+        return 0.0f;
+    }
+
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height, float pos,
                            float startAngle, float endAngle, juce::Slider& s) override
     {
-        juce::ignoreUnused (s);
-
-        // Orbit's knob: a disc with a dot orbiting inside its rim, from -135 to 135 degrees
-        auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat().reduced (1.0f);
+        // A ring of marks round a disc with a pointer line. The marks light up from the knob's
+        // origin to its value, so they are the value bar too. While the knob is being turned, the
+        // disc shows the value instead.
+        auto bounds = juce::Rectangle<int> (x, y, width, height).toFloat().reduced (0.5f);
         const auto size = juce::jmin (bounds.getWidth(), bounds.getHeight());
         const auto centre = bounds.getCentre();
-        const auto radius = size * 0.5f;
+        const auto markLen = juce::jlimit (2.5f, 6.0f, size * 0.1f);
+        const auto gap = juce::jlimit (2.0f, 3.5f, size * 0.06f);
+        const auto radius = size * 0.5f - markLen - gap;
+        const int marks = size >= 48.0f ? 21 : size >= 30.0f ? 15 : 11;
+        const auto markWidth = size >= 30.0f ? 1.75f : 1.5f;
 
-        g.setColour (knobBody());
-        g.fillEllipse (juce::Rectangle<float> (size, size).withCentre (centre));
+        const auto lit = s.isColourSpecified (juce::Slider::rotarySliderFillColourId)
+                       ? Theme::indicator (s.findColour (juce::Slider::rotarySliderFillColourId))
+                       : Colours::text;
+        const auto unlit = Theme::moreContrast() ? Theme::control() : Colours::gridBar;
+        const auto origin = knobOrigin (s);
+        const bool bipolar = origin > 0.0f;
+        const auto lo = juce::jmin (origin, pos), hi = juce::jmax (origin, pos);
+        const auto half = 0.5f / (float) (marks - 1);
 
-        if (Theme::moreContrast())
+        for (int i = 0; i < marks; ++i)
+        {
+            const auto p = (float) i / (float) (marks - 1);
+            const auto a = startAngle + p * (endAngle - startAngle);
+            const auto dir = juce::Point<float> (std::sin (a), -std::cos (a));
+            const bool on = s.isEnabled() && (bipolar ? (p >= lo - half && p <= hi + half)
+                                                      : (pos > 0.001f && p <= pos + half));
+            g.setColour (on ? lit : unlit);
+            g.drawLine (juce::Line<float> (centre + dir * (radius + gap), centre + dir * (radius + gap + markLen)), markWidth);
+        }
+
+        const auto disc = juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (centre);
+        const bool turning = s.isMouseButtonDown() && s.isEnabled() && radius * 2.0f >= 24.0f;
+
+        g.setColour (turning ? Colours::text : knobBody());
+        g.fillEllipse (disc);
+
+        if (Theme::moreContrast() && ! turning)
         {
             g.setColour (Theme::control());
-            g.drawEllipse (juce::Rectangle<float> (size, size).withCentre (centre).reduced (0.5f), 1.0f);
+            g.drawEllipse (disc.reduced (0.5f), 1.0f);
+        }
+
+        if (turning)
+        {
+            g.setColour (Colours::textInverse);
+            g.setFont (juce::FontOptions (juce::jlimit (8.5f, 12.0f, radius * 0.55f), juce::Font::bold));
+            g.drawFittedText (s.getTextFromValue (s.getValue()), disc.reduced (radius * 0.16f, 0.0f).toNearestInt(),
+                              juce::Justification::centred, 1, 0.7f);
+            return;
         }
 
         const auto angle = startAngle + pos * (endAngle - startAngle);
-        const auto dot = juce::jlimit (3.0f, 7.0f, size * 0.13f);
-        const auto orbit = radius - juce::jmax (dot * 0.5f + 2.5f, size * 0.17f);
-        g.setColour (knobPointer());
-        g.fillEllipse (juce::Rectangle<float> (dot, dot).withCentre (centre + juce::Point<float> (std::sin (angle), -std::cos (angle)) * orbit));
+        const auto dir = juce::Point<float> (std::sin (angle), -std::cos (angle));
+        g.setColour (s.isEnabled() ? knobPointer() : Colours::textDim);
+        g.drawLine (juce::Line<float> (centre + dir * radius * 0.3f, centre + dir * (radius - juce::jmax (2.5f, radius * 0.18f))),
+                    juce::jlimit (1.5f, 2.5f, size * 0.05f));
     }
 
     //==============================================================================
-    /** Vertical faders, as on Somewhere's Orbit design: a capsule washed in the track's colour,
-        filled up to the level, with an ink disc for a thumb. */
-    static constexpr float faderWidth = 22.0f;
+    /** Vertical faders: a thin track washed in the track's colour and filled up to the level, and
+        a cap pinched in at its waist, with a line across its middle to read the level against
+        the scale beside it. Without a colour of its own (the mixer's faders), it's all ink. */
+    static constexpr float faderWidth = 4.0f, capWidth = 30.0f, capHeight = 40.0f;
+
+    /** The cap's outline, centred on (cx, cy). */
+    static juce::Path faderCap (float cx, float cy, float w, float h)
+    {
+        const float l = cx - w * 0.5f, r = cx + w * 0.5f, t = cy - h * 0.5f, b = cy + h * 0.5f;
+        const float k = w * 0.085f, rr = 4.0f;
+        juce::Path p;
+        p.startNewSubPath (l + rr, t);
+        p.lineTo (r - rr, t);
+        p.quadraticTo (r, t, r, t + rr);
+        p.quadraticTo (r - k, cy, r, b - rr);
+        p.quadraticTo (r, b, r - rr, b);
+        p.lineTo (l + rr, b);
+        p.quadraticTo (l, b, l, b - rr);
+        p.quadraticTo (l + k, cy, l, t + rr);
+        p.quadraticTo (l, t, l + rr, t);
+        p.closeSubPath();
+        return p;
+    }
 
     int getSliderThumbRadius (juce::Slider& s) override
     {
         if (s.getSliderStyle() == juce::Slider::LinearVertical)
-            return (int) (faderWidth * 0.5f);
+            return (int) (capHeight * 0.5f);
         if (isThinFader (s))
             return 5;
         return juce::LookAndFeel_V4::getSliderThumbRadius (s);
@@ -508,15 +640,24 @@ public:
 
         if (style == juce::Slider::LinearVertical)
         {
-            // The thumb's centre travels from top to bottom; the capsule runs past both ends by its radius
+            // The cap's centre travels from top to bottom; the track runs a little past both ends
             const float w = juce::jmin (faderWidth, r.getWidth()), cx = r.getCentreX();
-            auto capsule = juce::Rectangle<float> (cx - w * 0.5f, r.getY() - w * 0.5f, w, r.getHeight() + w);
+            auto track = juce::Rectangle<float> (cx - w * 0.5f, r.getY() - w * 0.5f, w, r.getHeight() + w);
             g.setColour (coloured ? Theme::tint (colour) : Colours::gridBar);
-            g.fillRoundedRectangle (capsule, w * 0.5f);
-            g.setColour (coloured ? colour.withAlpha (0.5f) : Colours::textDim.withAlpha (0.5f));
-            g.fillRoundedRectangle (capsule.withTop (sliderPos - w * 0.5f), w * 0.5f);
+            g.fillRoundedRectangle (track, w * 0.5f);
+            // Below the cap, a quieter ink: the cap, the marks and the numbers carry the level
+            g.setColour (coloured ? colour : Colours::textDim);
+            g.fillRoundedRectangle (track.withTop (juce::jmin (sliderPos, track.getBottom() - w)), w * 0.5f);
+
+            const float cw = juce::jmin (capWidth, r.getWidth()), ch = juce::jmin (capHeight, cw * 1.4f);
+            auto cap = faderCap (cx, sliderPos, cw, ch);
+            juce::DropShadow (juce::Colours::black.withAlpha (Theme::isLight() ? 0.18f : 0.5f), 8, { 0, 2 }).drawForPath (g, cap);
             g.setColour (Colours::text);
-            g.fillEllipse (juce::Rectangle<float> (w, w).withCentre ({ cx, sliderPos }));
+            g.fillPath (cap);
+
+            // The line to read the level by, in the track's colour
+            g.setColour (coloured ? colour : Colours::textInverse.withAlpha (0.8f));
+            g.fillRect (juce::Rectangle<float> (cw - 3.0f, 1.0f).withCentre ({ cx, sliderPos }));
             return;
         }
 
@@ -632,7 +773,13 @@ public:
     void fillTextEditorBackground (juce::Graphics& g, int width, int height, juce::TextEditor& ed) override
     {
         g.setColour (ed.findColour (juce::TextEditor::backgroundColourId));
-        g.fillRoundedRectangle (juce::Rectangle<int> (width, height).toFloat(), juce::jmin (8.0f, (float) height * 0.5f));
+        g.fillRoundedRectangle (juce::Rectangle<int> (width, height).toFloat(), textEditorCorner (ed, height));
+    }
+
+    /** Fields are rounded like buttons; one opened over a knob (InlineField's "round") is a capsule. */
+    static float textEditorCorner (juce::TextEditor& ed, int height)
+    {
+        return ed.getProperties()["round"] ? (float) height * 0.5f : juce::jmin (8.0f, (float) height * 0.5f);
     }
 
     void drawTextEditorOutline (juce::Graphics& g, int width, int height, juce::TextEditor& ed) override
@@ -649,7 +796,7 @@ public:
         const float thickness = focused ? 2.0f : 1.0f;
         g.setColour (c);
         g.drawRoundedRectangle (juce::Rectangle<int> (width, height).toFloat().reduced (thickness * 0.5f),
-                                juce::jmin (8.0f, (float) height * 0.5f), thickness);
+                                textEditorCorner (ed, height) - thickness * 0.5f, thickness);
     }
 
     void drawScrollbar (juce::Graphics& g, juce::ScrollBar&, int x, int y, int width, int height,

@@ -282,6 +282,24 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto cut = tailRmsDb (low) - tailRmsDb (sine (50.0, 0.5f, 1.5));
         check (r, cut < -40.0f, "48 dB/oct low cut at 200 Hz removes 50 Hz (" + juce::String (cut, 1) + " dB)");
         check (r, isFinite (low), "no NaN/inf");
+
+        // Factory presets: each loads, names itself, and stays in range
+        int badPresets = 0;
+        for (auto& p : EqDevice::getFactoryPresets())
+        {
+            eq.loadPreset (p);
+            if (eq.getPresetName() != p.getFullName() || eq.isFlat() || ! std::isfinite (eq.getResponseDb (1000.0)))
+                ++badPresets;
+        }
+        check (r, badPresets == 0, juce::String (EqDevice::getFactoryPresets().size()) + " factory presets load ("
+                                   + juce::String (badPresets) + " wrong)");
+        eq.loadFlat();
+        check (r, eq.isFlat(), "Flat puts every band back");
+
+        for (auto& p : EqDevice::getFactoryPresets())
+            if (p.getFullName().contains ("Presence"))
+                eq.loadPreset (p);
+
         snapshot (eq, outDir.getChildFile ("eq.png"));
         snapshotWindow (eq, outDir.getChildFile ("eq-window.png"));
     }

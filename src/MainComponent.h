@@ -108,7 +108,8 @@ enum CommandIDs
     cmdBackToAlbum,
     cmdPointHere,
     cmdBringEveryoneHere,
-    cmdTalk
+    cmdTalk,
+    cmdFaderSnap
 };
 
 //==============================================================================
@@ -230,7 +231,7 @@ private:
     std::unique_ptr<SessionRecorder> sessionRecorder;
     std::unique_ptr<Takes::Recorder> takeRecorder;      // keeps each recording (and loop pass) as a take
     std::unique_ptr<DrumTrack::Watcher> drumWatcher;
-    juce::TooltipWindow tooltips { this, 500 };
+    Tooltips tooltips { this, 500 };
     A11y::FocusRing focusRing;   // shows which control has focus while navigating by keyboard
     std::unique_ptr<CollabPresence::WindowOverlay> windowPointers;   // others' pointers anywhere in the window
 

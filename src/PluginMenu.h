@@ -114,6 +114,47 @@ namespace PluginMenu
         return m;
     }
 
+    /** Puts a plugin into a track's chain at the given index (-1 = the end, before the mixer's own
+        plugins). Instruments go first, MIDI effects just before their instrument. */
+    inline void insertIntoTrack (te::Track& track, te::Plugin::Ptr p, int index = -1)
+    {
+        auto& list = track.pluginList;
+        int insertIndex = index;
+
+        if (insertIndex < 0)
+        {
+            // Insert before the track's own volume/meter plugins (and the master's meter and
+            // live-session tap), so they stay at the end of the chain
+            insertIndex = list.size();
+
+            for (int i = 0; i < list.size(); ++i)
+            {
+                if (EngineHelpers::isMixerPlugin (*list[i]))
+                {
+                    insertIndex = i;
+                    break;
+                }
+            }
+        }
+
+        // Instruments go first in the chain (after a return's input, if any)
+        if (p->isSynth())
+            insertIndex = 0;
+
+        // MIDI effects go just before the instrument they feed
+        if (DeviceRegistry::isMidiEffect (p->getPluginType()))
+        {
+            insertIndex = 0;
+            for (int i = 0; i < list.size(); ++i)
+                if (list[i]->isSynth()) { insertIndex = i; break; }
+        }
+
+        if (insertIndex == 0 && list.size() > 0 && dynamic_cast<te::AuxReturnPlugin*> (list[0]) != nullptr)
+            insertIndex = 1;
+
+        list.insertPlugin (p, insertIndex, nullptr);
+    }
+
     /** Shows the menu and inserts the chosen plugin into the track's chain at the given index (-1 = end, before the mixer). */
     inline void showForTrack (te::Track& track, int index, juce::Component* target = nullptr, std::function<void (te::Plugin&)> onAdded = {})
     {
@@ -121,41 +162,7 @@ namespace PluginMenu
 
         auto menu = build (track.edit, [trackRef, index, onAdded] (te::Plugin::Ptr p)
         {
-            auto& list = trackRef->pluginList;
-            int insertIndex = index;
-
-            if (insertIndex < 0)
-            {
-                // Insert before the track's own volume/meter plugins (and the master's meter and
-                // live-session tap), so they stay at the end of the chain
-                insertIndex = list.size();
-
-                for (int i = 0; i < list.size(); ++i)
-                {
-                    if (EngineHelpers::isMixerPlugin (*list[i]))
-                    {
-                        insertIndex = i;
-                        break;
-                    }
-                }
-            }
-
-            // Instruments go first in the chain (after a return's input, if any)
-            if (p->isSynth())
-                insertIndex = 0;
-
-            // MIDI effects go just before the instrument they feed
-            if (DeviceRegistry::isMidiEffect (p->getPluginType()))
-            {
-                insertIndex = 0;
-                for (int i = 0; i < list.size(); ++i)
-                    if (list[i]->isSynth()) { insertIndex = i; break; }
-            }
-
-            if (insertIndex == 0 && list.size() > 0 && dynamic_cast<te::AuxReturnPlugin*> (list[0]) != nullptr)
-                insertIndex = 1;
-
-            list.insertPlugin (p, insertIndex, nullptr);
+            insertIntoTrack (*trackRef, p, index);
 
             if (onAdded)
                 onAdded (*p);

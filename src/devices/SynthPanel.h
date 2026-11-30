@@ -35,7 +35,7 @@ namespace SynthPanel
         std::function<void (juce::Graphics&, juce::Rectangle<float>)> drawBody;   // instead of the scope (e.g. a sample's waveform)
         juce::String header, patchName;
 
-        static juce::Colour ink()      { return juce::Colour (0xff8ef5cb); }
+        static juce::Colour ink()      { return Led::ink(); }
         static juce::Colour dim()      { return ink().withAlpha (0.35f); }
         static juce::Colour faint()    { return ink().withAlpha (0.12f); }
 
@@ -59,7 +59,7 @@ namespace SynthPanel
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat();
-            g.setColour (juce::Colour (0xff060908));
+            g.setColour (Led::screen());
             g.fillRoundedRectangle (r, 5.0f);
 
             // Type and margins grow with a big screen (a device's own window); in the chain they stay as they were
