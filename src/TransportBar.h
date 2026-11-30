@@ -56,6 +56,33 @@ public:
         return p;
     }
 
+    /** Punch: brackets around the stretch that's recorded, with a dot for the recording. */
+    static juce::Path punch()
+    {
+        juce::Path stroke;
+        stroke.startNewSubPath (4.0f, 1.0f);  stroke.lineTo (1.0f, 1.0f);  stroke.lineTo (1.0f, 11.0f); stroke.lineTo (4.0f, 11.0f);
+        stroke.startNewSubPath (14.0f, 1.0f); stroke.lineTo (17.0f, 1.0f); stroke.lineTo (17.0f, 11.0f); stroke.lineTo (14.0f, 11.0f);
+        juce::Path p;
+        juce::PathStrokeType (1.8f, juce::PathStrokeType::mitered, juce::PathStrokeType::square).createStrokedPath (p, stroke);
+        p.addEllipse (6.0f, 3.0f, 6.0f, 6.0f);
+        return p;
+    }
+
+    /** Automation: a line that moves between points, as a knob's moves are written. */
+    static juce::Path automation()
+    {
+        juce::Path stroke;
+        stroke.startNewSubPath (1.0f, 10.0f);
+        stroke.lineTo (6.0f, 3.0f);
+        stroke.lineTo (12.0f, 8.0f);
+        stroke.lineTo (17.0f, 2.0f);
+        juce::Path p;
+        juce::PathStrokeType (1.8f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded).createStrokedPath (p, stroke);
+        for (auto pt : { juce::Point<float> (6.0f, 3.0f), juce::Point<float> (12.0f, 8.0f) })
+            p.addEllipse (juce::Rectangle<float> (4.4f, 4.4f).withCentre (pt));
+        return p;
+    }
+
 private:
     juce::Path path;
     juce::Colour onColour;
@@ -288,9 +315,8 @@ public:
         for (auto* b : { &playButton, &stopButton, &recordButton, &loopButton })
             addAndMakeVisible (*b);
 
-        automationArm.setTooltip ("Automation Arm: record knob and fader moves while playing");
+        automationArm.setTooltip ("Automation: record knob and fader moves while playing");
         automationArm.setTitle ("Automation Arm");
-        automationArm.setColour (juce::TextButton::buttonOnColourId, Colours::record);
         automationArm.onClick = [this]
         {
             auto& arm = edit.getAutomationRecordManager();
@@ -299,20 +325,8 @@ public:
         };
         addAndMakeVisible (automationArm);
 
-        midiLearn.setTooltip ("MIDI Map Mode (Cmd+M): click a knob or fader, then move a control on your MIDI controller");
-        midiLearn.setTitle ("MIDI Map Mode");
-        midiLearn.setColour (juce::TextButton::buttonOnColourId, Colours::solo);
-        midiLearn.onClick = [this]
-        {
-            auto& learn = edit.engine.getMidiLearnState();
-            learn.setActive (! learn.isActive());
-            refresh();
-        };
-        addAndMakeVisible (midiLearn);
-
         punchButton.setTooltip ("Punch: record only between the brace's ends on the ruler. Right-click for pre-roll");
         punchButton.setTitle ("Punch Recording");
-        punchButton.setColour (juce::TextButton::buttonOnColourId, Colours::record);
         punchButton.onClick = [this]
         {
             if (juce::ModifierKeys::currentModifiers.isPopupMenu())
@@ -412,7 +426,7 @@ public:
         talkButton.onClick = [this] { if (onTalkClicked) onTalkClicked(); };
         addChildComponent (talkButton);
 
-        for (auto* b : { &automationArm, &midiLearn, &liveButton, &punchButton, &viewToggle })
+        for (auto* b : { (juce::Button*) &automationArm, (juce::Button*) &liveButton, (juce::Button*) &punchButton, (juce::Button*) &viewToggle })
             b->setToggleable (true);
 
         setTitle ("Transport");
@@ -658,7 +672,7 @@ public:
         // The transport gets its room first; the status (or Back to Arrangement, which shows
         // in its place) has what's left, up to 180. A song from an album always keeps a way
         // back: when there's no room for it, it takes the CPU meter's place (not a dropout count)
-        const int centreW = quantBox.isVisible() ? 800 : 710;
+        const int centreW = quantBox.isVisible() ? 760 : 670;
         // With people here, Back shares the side with them: Talk and at least a round chip each
         const int peopleW = collaborators.empty() ? 0 : 48 + juce::jmax (40, 24 * (int) collaborators.size());
         int cpuW = dropouts > 0 ? 150 : 64;
@@ -708,15 +722,21 @@ public:
         position.setBounds (centre.removeFromLeft (170));
         centre.removeFromLeft (4);
 
+        // Punch and automation are keys like the transport's, beside the position they act on
+        for (auto* b : { &punchButton, &automationArm })
+        {
+            b->setBounds (centre.getWidth() >= key ? centre.removeFromLeft (key) : juce::Rectangle<int>());
+            centre.removeFromLeft (juce::jmin (8, centre.getWidth()));
+        }
+
+        centre.removeFromLeft (juce::jmin (4, centre.getWidth()));
+
         // In a narrow window the controls that don't fit whole are left out, not cut in half
         auto place = [&] (juce::Component& c, int w, int gapAfter)
         {
             c.setBounds (centre.getWidth() >= w ? small (centre.removeFromLeft (w)) : juce::Rectangle<int>());
             centre.removeFromLeft (juce::jmin (gapAfter, centre.getWidth()));
         };
-        place (punchButton, 46, 12);
-        place (automationArm, 44, 4);
-        place (midiLearn, 44, 4);
         place (liveButton, 40, 12);
         place (editModeBox, 80, 4);
         place (gridBox, 80, 4);
@@ -740,8 +760,9 @@ private:
                loopButton { "Loop", IconButton::loop(), Colours::accent };
     juce::Label position, cpu, status;
     juce::ComboBox quantBox, gridBox, editModeBox;
-    juce::TextButton viewToggle { "mixer" }, automationArm { "auto" }, midiLearn { "midi" }, liveButton { "live" },
-                     punchButton { "punch" };
+    IconButton punchButton { "Punch Recording", IconButton::punch(), Colours::record },
+               automationArm { "Automation Arm", IconButton::automation(), Colours::record };
+    juce::TextButton viewToggle { "mixer" }, liveButton { "live" };
     juce::TextButton backToArrangement { juce::String::fromUTF8 ("\xe2\x86\xa9 Back to Arrangement") };
     juce::TextButton backToAlbum;
     juce::String backToAlbumName;
@@ -1010,7 +1031,6 @@ private:
         editModeBox.setSelectedId ((int) viewState.editMode + 1, juce::dontSendNotification);
         metronome.setState (edit.clickTrackEnabled.get(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
         automationArm.setToggleState (edit.getAutomationRecordManager().isWritingAutomation(), juce::dontSendNotification);
-        midiLearn.setToggleState (edit.engine.getMidiLearnState().isActive(), juce::dontSendNotification);
         const bool sessionClips = EngineHelpers::anyTrackPlayingSessionClips (edit);
         if (sessionClips != backToArrangement.isVisible())
         {

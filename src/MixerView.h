@@ -881,7 +881,8 @@ private:
 
     void layout()
     {
-        auto h = viewport.getMaximumVisibleHeight();
+        // Room is kept for the scrollbar whether it shows or not, so every strip ends where the master does
+        auto h = juce::jmax (0, viewport.getHeight() - viewport.getScrollBarThickness());
         int x = 0;
 
         for (auto* s : strips)
