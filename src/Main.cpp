@@ -3869,6 +3869,7 @@ private:
             m.addSeparator();
             m.addCommandItem (cm, cmdShowAutomation);
             m.addCommandItem (cm, cmdFollow);
+            m.addCommandItem (cm, cmdFaderSnap);
             m.addSeparator();
             m.addCommandItem (cm, cmdZoomIn);
             m.addCommandItem (cm, cmdZoomOut);

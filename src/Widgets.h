@@ -129,7 +129,128 @@ public:
 };
 
 //==============================================================================
-/** A slider bound to an AutomatableParameter, e.g. a track's volume or pan. */
+/**
+    A text field that opens in place, over the thing being changed (a level, a knob, a track's
+    name), instead of in a window of its own. Return or clicking away keeps what was typed;
+    Escape puts it back. It removes itself when it's done.
+*/
+class InlineField : public juce::TextEditor
+{
+public:
+    /** Opens a field on host, over area (in host's coordinates). round: a capsule rather than a
+        rounded rectangle, e.g. over a knob. */
+    static InlineField* show (juce::Component& host, juce::Rectangle<int> area, const juce::String& text,
+                              std::function<void (const juce::String&)> commit, bool round = false,
+                              juce::Justification justification = juce::Justification::centred, float fontSize = 12.0f)
+    {
+        auto* f = new InlineField (std::move (commit));
+        f->setJustification (justification);
+        f->setFont (juce::FontOptions (fontSize));
+        f->setIndents (round ? 4 : 6, juce::jmax (0, (area.getHeight() - juce::roundToInt (fontSize * 1.25f)) / 2));
+        f->setColour (juce::TextEditor::backgroundColourId, Theme::field());
+        f->setColour (juce::TextEditor::outlineColourId, Colours::text);
+        f->setColour (juce::TextEditor::focusedOutlineColourId, Colours::text);
+        f->getProperties().set ("round", round);
+        host.addAndMakeVisible (f);
+        f->setBounds (area);
+        f->setText (text, false);
+        f->selectAll();
+        f->grabKeyboardFocus();
+        return f;
+    }
+
+private:
+    explicit InlineField (std::function<void (const juce::String&)> c) : commit (std::move (c))
+    {
+        setMultiLine (false);
+        setReturnKeyStartsNewLine (false);
+        setSelectAllWhenFocused (true);
+        setPopupMenuEnabled (false);
+        setTitle ("Value");
+        onReturnKey = [this] { finish (true); };
+        onEscapeKey = [this] { finish (false); };
+        onFocusLost = [this] { finish (true); };
+    }
+
+    std::function<void (const juce::String&)> commit;
+    bool done = false;
+
+    void finish (bool keep)
+    {
+        if (done)
+            return;
+
+        done = true;
+        auto f = std::move (commit);
+        auto text = getText();
+        setVisible (false);
+
+        if (keep && f)
+            f (text);
+
+        juce::MessageManager::callAsync ([sp = SafePointer<InlineField> (this)] { delete sp.getComponent(); });
+    }
+};
+
+//==============================================================================
+/**
+    Hover text for the whole app. As well as a control's own tooltip, any text cut short with
+    "..." (a button's or a label's) shows in full when you hover it. Components that paint their
+    own text can do the same by setting a "fullText" property while the pointer is over it.
+*/
+class Tooltips : public juce::TooltipWindow
+{
+public:
+    using juce::TooltipWindow::TooltipWindow;
+
+    juce::String getTipFor (juce::Component& c) override
+    {
+        auto tip = juce::TooltipWindow::getTipFor (c);
+        juce::String full;
+
+        if (auto* lf = dynamic_cast<ElsewhereLookAndFeel*> (&c.getLookAndFeel()))
+        {
+            if (auto* b = dynamic_cast<juce::TextButton*> (&c); b != nullptr && lf->isTextCut (*b))
+                full = b->getButtonText();
+            else if (auto* l = dynamic_cast<juce::Label*> (&c); l != nullptr && lf->isTextCut (*l))
+                full = l->getText();
+        }
+
+        if (full.isEmpty())
+            full = c.getProperties()["fullText"].toString();
+
+        if (full.isEmpty() || tip.contains (full))
+            return tip;
+
+        return tip.isEmpty() ? full : full + "\n" + tip;
+    }
+};
+
+//==============================================================================
+/** The marks beside a mixer fader, and whether faders catch on them as they're dragged (View >
+    Faders Catch on Marks, saved with the app's settings). */
+namespace FaderScale
+{
+    /** The numbered marks, in dB. A fader dragged near one stops on it. */
+    inline constexpr float marks[] { 6.0f, 3.0f, 0.0f, -3.0f, -6.0f, -10.0f, -15.0f, -20.0f, -30.0f, -40.0f, -60.0f };
+
+    /** Short marks between them: single dB down to -10, then a few more. */
+    inline constexpr float minorMarks[] { 5.0f, 4.0f, 2.0f, 1.0f, -1.0f, -2.0f, -4.0f, -5.0f, -7.0f, -8.0f, -9.0f, -12.5f, -25.0f, -35.0f, -50.0f };
+
+    inline bool& snap()     { static bool on = true; return on; }
+
+    /** The mark a level sits on, if it's on one. */
+    inline std::optional<float> markAt (float db)
+    {
+        for (auto m : marks)
+            if (std::abs (m - db) < 0.05f)
+                return m;
+
+        return {};
+    }
+}
+
+//==============================================================================
 /** "Map" mode for modulators: while active, clicking a knob picks it as a target. */
 namespace ModulationMap
 {
@@ -156,6 +277,7 @@ namespace ModulationMap
     }
 }
 
+/** A slider bound to an AutomatableParameter, e.g. a track's volume or pan. */
 class ParameterSlider : public juce::Slider, private te::AutomatableParameter::Listener, private juce::Timer
 {
 public:
@@ -168,8 +290,9 @@ public:
         setNormalisableRange ({ (double) vr.start, (double) vr.end, (double) vr.interval,
                                 (double) vr.skew, vr.symmetricSkew });
 
+        // Option-click (Alt-click) puts it back to its default; a double-click types a value
         if (auto def = p.getDefaultValue())
-            setDoubleClickReturnValue (true, *def);
+            setDoubleClickReturnValue (true, *def, juce::ModifierKeys::altModifier);
 
         setValue (p.getCurrentBaseValue(), juce::dontSendNotification);
         param->addListener (this);
@@ -192,7 +315,145 @@ public:
         param->removeListener (this);
     }
 
-    juce::String getTextFromValue (double) override       { return param->getCurrentValueAsStringWithLabel(); }
+    bool isPan() const      { return param->paramID == "pan" || param->paramID == "master pan"; }
+    bool isVolume() const   { return param->paramID == "volume" || param->paramID == "master volume"; }
+
+    /** Pan as "L 30", "C" or "R 30". */
+    static juce::String panText (double v)
+    {
+        const auto n = juce::roundToInt (std::abs (v) * 100.0);
+        return n == 0 ? juce::String ("C") : (v < 0.0 ? "L " : "R ") + juce::String (n);
+    }
+
+    juce::String getTextFromValue (double v) override
+    {
+        if (isPan())
+            return panText (v);
+
+        if (isVolume())
+        {
+            const auto db = te::volumeFaderPositionToDB ((float) v);
+            return db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e dB") : juce::String (db, 1) + " dB";
+        }
+
+        auto s = param->valueToString ((float) v);
+        auto label = param->getLabel();
+        return label.isEmpty() || s.endsWithIgnoreCase (label) ? s : s + " " + label;
+    }
+
+    /** Typed text as a value: "-6" or "-6 dB" for a level ("-inf" for silence), "L 30", "R 30" or
+        "C" for pan, "1.2k" or "1200" for a frequency, otherwise the number. Nothing if it isn't one. */
+    std::optional<double> valueFromTyped (const juce::String& raw) const
+    {
+        auto t = raw.trim().toLowerCase().replace (juce::String::fromUTF8 ("\xe2\x88\x92"), "-");   // (a typed minus sign)
+
+        if (t.isEmpty())
+            return {};
+
+        if (isVolume())
+        {
+            if (t.contains ("inf"))
+                return 0.0;
+            if (! t.containsAnyOf ("0123456789"))
+                return {};
+            return (double) te::decibelsToVolumeFaderPosition (juce::jlimit (-96.0f, 6.0f, t.getFloatValue()));
+        }
+
+        if (isPan())
+        {
+            if (t == "c" || t.startsWith ("cent"))
+                return 0.0;
+
+            const bool left = t.startsWithChar ('l'), right = t.startsWithChar ('r');
+            auto n = t.trimCharactersAtStart ("lr ").getDoubleValue();
+
+            if (! t.containsAnyOf ("0123456789"))
+                return {};
+
+            if (left || right || std::abs (n) > 1.0)
+                n /= 100.0;
+
+            return juce::jlimit (-1.0, 1.0, left ? -std::abs (n) : right ? std::abs (n) : n);
+        }
+
+        if (! t.containsAnyOf ("0123456789"))
+            return {};
+
+        auto n = t.getDoubleValue();
+
+        if (t.containsChar ('k'))
+            n *= 1000.0;
+
+        return juce::jlimit (getMinimum(), getMaximum(), n);
+    }
+
+    /** The text a typed field starts with: the value as it reads, without the unit where the
+        unit is plain dB. */
+    juce::String typingText() const
+    {
+        auto s = const_cast<ParameterSlider*> (this)->getTextFromValue (getValue());
+        return s.endsWith (" dB") ? s.dropLastCharacters (3) : s;
+    }
+
+    /** Double-clicking types a value. A host that shows the value elsewhere (the mixer's level
+        under its fader) can open the field there instead. */
+    std::function<void()> onTypeRequest;
+
+    void beginTyping()
+    {
+        if (onTypeRequest)
+            return onTypeRequest();
+
+        auto* host = getParentComponent();
+
+        if (host == nullptr)
+            return;
+
+        juce::Rectangle<int> area;
+
+        if (isRotary())
+        {
+            const auto size = juce::jmin (getWidth(), getHeight());
+            area = juce::Rectangle<int> (juce::jmax (44, size), 20).withCentre (getBounds().getCentre());
+        }
+        else
+        {
+            area = juce::Rectangle<int> (juce::jlimit (44, 72, getWidth()), 20).withCentre (getBounds().getCentre());
+        }
+
+        InlineField::show (*host, area, typingText(), [sp = SafePointer<ParameterSlider> (this)] (const juce::String& s)
+        {
+            if (sp != nullptr)
+                sp->setFromTyped (s);
+        }, isRotary(), juce::Justification::centred, 11.0f);
+    }
+
+    void setFromTyped (const juce::String& s)
+    {
+        if (auto v = valueFromTyped (s))
+        {
+            ScopedDragNotification gesture (*this);
+            setValue (*v, juce::sendNotificationSync);
+        }
+    }
+
+    void mouseDoubleClick (const juce::MouseEvent& e) override
+    {
+        if (ModulationMap::isActive() || e.mods.isPopupMenu() || ! isEnabled()
+             || (getEdit() != nullptr && getEdit()->engine.getMidiLearnState().isActive()))
+            return;
+
+        beginTyping();
+    }
+
+    /** A big knob shows its value inside while it's turned, so it needs no bubble beside it. */
+    void resized() override
+    {
+        juce::Slider::resized();
+
+        if (isRotary() && juce::jmin (getWidth(), getHeight()) >= 34)
+            setPopupDisplayEnabled (false, false, nullptr);
+    }
 
     te::Edit* getEdit() const
     {

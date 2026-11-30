@@ -127,6 +127,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     if (collab->isActive())
         live->setLinked (true);
 
+    FaderScale::snap() = engine.getPropertyStorage().getPropertiesFile().getBoolValue ("faderSnap", true);
     somewhereLink = std::make_unique<SomewhereLink> (*project, *viewState, engine.getPropertyStorage().getPropertiesFile());
     somewhereLink->onSampleDropped = [this] (const juce::File& f)
     {
@@ -1685,7 +1686,7 @@ void MainComponent::getAllCommands (juce::Array<juce::CommandID>& commands)
     commands.addArray ({ cmdNewProject, cmdOpenProject, cmdSave, cmdSaveAs, cmdExport, cmdUndo, cmdRedo,
                          cmdPlayStop, cmdRecord, cmdToggleLoop, cmdNewAudioTrack, cmdNewMidiTrack, cmdNewDrumTrack, cmdDelete,
                          cmdDuplicate, cmdSplit, cmdToggleView, cmdToggleDetail, cmdToggleBrowser, cmdZoomIn,
-                         cmdZoomOut, cmdZoomToFit, cmdAudioSettings, cmdPluginManager, cmdControlSurfaces, cmdToggleMetronome, cmdFollow,
+                         cmdZoomOut, cmdZoomToFit, cmdAudioSettings, cmdPluginManager, cmdControlSurfaces, cmdToggleMetronome, cmdFollow, cmdFaderSnap,
                          cmdImportAudio, cmdNewReturnTrack, cmdGroupTracks, cmdShowAutomation, cmdAutomationArm,
                          cmdMidiLearn, cmdShareProject, cmdVersionHistory, cmdSetName, cmdGoLive,
                          cmdImportSession, cmdExportDawProject, cmdToggleMixer, cmdShowDetail,
@@ -1866,6 +1867,10 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             info.setTicked (arrangement->followPlayback);
             info.addDefaultKeypress ('f', cmd | shift);
             break;
+        case cmdFaderSnap:
+            info.setInfo ("Faders Catch on Marks", "Mixer faders stop on the numbered marks of their scale as you drag them", "View", 0);
+            info.setTicked (FaderScale::snap());
+            break;
         case cmdZoomIn:         info.setInfo ("Zoom In", "Zoom in", "View", 0); info.addDefaultKeypress ('=', 0); info.addDefaultKeypress ('+', 0); break;
         case cmdZoomOut:        info.setInfo ("Zoom Out", "Zoom out", "View", 0); info.addDefaultKeypress ('-', 0); break;
         case cmdZoomToFit:      info.setInfo ("Zoom to Fit", "Show the whole song", "View", 0); info.addDefaultKeypress ('0', cmd); break;
@@ -2045,6 +2050,10 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         case cmdToggleBrowser:  togglePanel (layout.browser); break;
         case cmdFollow:         arrangement->followPlayback = ! arrangement->followPlayback; break;
+        case cmdFaderSnap:
+            FaderScale::snap() = ! FaderScale::snap();
+            engine.getPropertyStorage().getPropertiesFile().setValue ("faderSnap", FaderScale::snap());
+            break;
         case cmdZoomIn:         viewState->setZoom (viewState->pixelsPerBeat * 1.5, 0.0f); break;
         case cmdZoomOut:        viewState->setZoom (viewState->pixelsPerBeat / 1.5, 0.0f); break;
         case cmdZoomToFit:      arrangement->zoomToFit(); break;

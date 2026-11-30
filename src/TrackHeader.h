@@ -479,7 +479,8 @@ public:
     void update()
     {
         const bool pre = Mixing::isPreFader (*track, *send);
-        knob.setColour (juce::Slider::rotarySliderFillColourId, pre ? Colours::mute : Colours::solo);
+        // One ink for every send: pre-fader is marked by the line under its letter
+        knob.setColour (juce::Slider::rotarySliderFillColourId, Colours::text);
         auto tip = "Send to Return " + Mixing::busLetter (send->getBusNumber()) + (pre ? " (pre-fader)" : " (post-fader)")
                    + ". Right-click to switch.";
         knob.setTooltip (tip);
