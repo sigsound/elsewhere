@@ -22,6 +22,7 @@ namespace
     {
         Behaviour() : ElsewhereEngineBehaviour (false) {}
         bool addSystemAudioIODeviceTypes() override     { return false; }
+        void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}   // no audio devices
     };
 
     /** White noise at about -6 dBFS, already on 24-bit steps, different on every channel: it never
