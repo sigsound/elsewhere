@@ -351,7 +351,9 @@ int run (te::Engine& engine, const juce::File& outDir)
     log.text << (log.failures == 0 ? "\nALL CLAP TESTS PASSED\n" : "\n" + juce::String (log.failures) + " FAILURE(S)\n");
     std::cout << log.text << std::flush;
     outDir.getChildFile ("clap-results.txt").replaceWithText (log.text);
-    edit.reset();
+
+    // The edit goes last, as the function returns: the plug-ins and clips held above unregister
+    // from it as they're deleted
     return log.failures;
 }
 
