@@ -681,7 +681,9 @@ Version: 3.8.0
 URL:     https://github.com/steinbergmedia/vst3sdk
 Licence: MIT
 
-VST is a registered trademark of Steinberg Media Technologies GmbH.
+Elsewhere's VST3 host uses its interfaces (libs/vst3/pluginterfaces); JUCE
+bundles a copy too. VST is a registered trademark of Steinberg Media
+Technologies GmbH.
 
 MIT License
 

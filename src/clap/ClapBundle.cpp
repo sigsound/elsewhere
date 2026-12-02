@@ -2,29 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ClapBundle.h"
+#include "ClapPlugin.h"
 
 #include <algorithm>
-#include <atomic>
-#include <cstdlib>
 #include <map>
 #include <mutex>
-#include <iterator>
-#include <string>
-#include <thread>
-
-#if defined (__APPLE__)
- #include <CoreFoundation/CoreFoundation.h>
-#elif defined (_WIN32)
- #ifndef NOMINMAX
-  #define NOMINMAX
- #endif
- #include <windows.h>
- #include <shlobj.h>
- #pragma comment (lib, "shell32")
- #pragma comment (lib, "ole32")
-#else
- #include <dlfcn.h>
-#endif
 
 namespace elsewhere::clap
 {
@@ -38,111 +20,8 @@ bool PluginInfo::hasFeature (std::string_view feature) const
 
 namespace
 {
-    std::string utf8 (const fs::path& p)
-    {
-        auto u = p.u8string();
-        return std::string (u.begin(), u.end());
-    }
-}
-
-//==============================================================================
-// The platform's shared library, and the bundle's clap_entry symbol in it
-struct Bundle::Library
-{
-   #if defined (__APPLE__)
-    CFBundleRef bundle = nullptr;
-
-    bool load (const fs::path& p, std::string& error)
-    {
-        auto s = utf8 (p);
-        auto url = CFURLCreateFromFileSystemRepresentation (kCFAllocatorDefault, reinterpret_cast<const UInt8*> (s.data()),
-                                                            (CFIndex) s.size(), true);
-        if (url == nullptr)
-            return fail (error, "not a valid path");
-
-        bundle = CFBundleCreate (kCFAllocatorDefault, url);
-        CFRelease (url);
-
-        if (bundle == nullptr)
-            return fail (error, "not a bundle");
-
-        CFErrorRef cfError = nullptr;
-
-        if (! CFBundleLoadExecutableAndReturnError (bundle, &cfError))
-        {
-            std::string why = "its code couldn't be loaded";
-
-            if (cfError != nullptr)
-            {
-                if (auto desc = CFErrorCopyDescription (cfError))
-                {
-                    char buffer[1024] = {};
-                    if (CFStringGetCString (desc, buffer, sizeof (buffer), kCFStringEncodingUTF8))
-                        why += std::string (" (") + buffer + ")";
-                    CFRelease (desc);
-                }
-                CFRelease (cfError);
-            }
-
-            return fail (error, why);
-        }
-
-        return true;
-    }
-
-    const void* symbol (const char* name) const
-    {
-        auto cfName = CFStringCreateWithCString (kCFAllocatorDefault, name, kCFStringEncodingUTF8);
-        auto result = CFBundleGetDataPointerForName (bundle, cfName);
-        CFRelease (cfName);
-        return result;
-    }
-
-    // Stays loaded (see Bundle); only the reference is released
-    ~Library()          { if (bundle != nullptr) CFRelease (bundle); }
-
-   #elif defined (_WIN32)
-    HMODULE module = nullptr;
-
-    bool load (const fs::path& p, std::string& error)
-    {
-        module = LoadLibraryW (p.wstring().c_str());
-
-        if (module == nullptr)
-            return fail (error, "its code couldn't be loaded (error " + std::to_string (GetLastError()) + ")");
-
-        return true;
-    }
-
-    const void* symbol (const char* name) const   { return reinterpret_cast<const void*> (GetProcAddress (module, name)); }
-
-   #else
-    void* handle = nullptr;
-
-    bool load (const fs::path& p, std::string& error)
-    {
-        handle = dlopen (p.c_str(), RTLD_LOCAL | RTLD_NOW);
-
-        if (handle == nullptr)
-            return fail (error, std::string ("its code couldn't be loaded (") + dlerror() + ")");
-
-        return true;
-    }
-
-    const void* symbol (const char* name) const   { return dlsym (handle, name); }
-   #endif
-
-    static bool fail (std::string& error, const std::string& why)
-    {
-        error = why;
-        return false;
-    }
-};
-
-//==============================================================================
-namespace
-{
     std::mutex registryLock;
+
     std::map<fs::path, std::shared_ptr<Bundle>>& registry()
     {
         static std::map<fs::path, std::shared_ptr<Bundle>> bundles;
@@ -150,41 +29,13 @@ namespace
     }
 
     std::string str (const char* s)    { return s != nullptr ? std::string (s) : std::string(); }
-
-
-   #if defined (_WIN32)
-    /** The library inside a Windows bundle folder (Foo.clap/Contents/<arch>/Foo.clap), or the
-        file itself for a plain single-file .clap. */
-    fs::path windowsLibraryFor (const fs::path& p)
-    {
-        std::error_code ec;
-
-        if (! fs::is_directory (p, ec))
-            return p;
-
-       #if defined (_M_ARM64) || defined (__aarch64__)
-        const char* arches[] = { "aarch64-win", "arm64-win", "arm64" };
-       #else
-        const char* arches[] = { "x86_64-win", "x64-win", "x64", "x86_64" };
-       #endif
-
-        for (auto* arch : arches)
-        {
-            auto candidate = p / "Contents" / arch / p.filename();
-
-            if (fs::is_regular_file (candidate, ec))
-                return candidate;
-        }
-
-        return {};
-    }
-   #endif
 }
 
 std::shared_ptr<Bundle> Bundle::open (const fs::path& requestedPath, std::string& error)
 {
     std::error_code ec;
     auto p = fs::weakly_canonical (requestedPath, ec);
+
     if (ec)
         p = requestedPath;
 
@@ -199,12 +50,9 @@ std::shared_ptr<Bundle> Bundle::open (const fs::path& requestedPath, std::string
         return {};
     }
 
-    std::shared_ptr<Bundle> b (new Bundle());
-    b->path = p;
-    b->library = std::make_unique<Library>();
-
    #if defined (_WIN32)
-    auto libraryPath = windowsLibraryFor (p);
+    auto libraryPath = host::windowsBundleLibrary (p);
+
     if (libraryPath.empty())
     {
         error = "no Windows library inside the bundle";
@@ -214,7 +62,11 @@ std::shared_ptr<Bundle> Bundle::open (const fs::path& requestedPath, std::string
     auto libraryPath = p;
    #endif
 
-    if (! b->library->load (libraryPath, error))
+    std::shared_ptr<Bundle> b (new Bundle());
+    b->path = p;
+    b->library = host::Library::open (libraryPath, error);
+
+    if (b->library == nullptr)
         return {};
 
     b->entry = static_cast<const clap_plugin_entry_t*> (b->library->symbol ("clap_entry"));
@@ -234,9 +86,9 @@ std::shared_ptr<Bundle> Bundle::open (const fs::path& requestedPath, std::string
 
     // The path handed to init: the bundle on a Mac, the library itself elsewhere
    #if defined (__APPLE__)
-    auto initPath = utf8 (p);
+    auto initPath = host::utf8 (p);
    #else
-    auto initPath = utf8 (libraryPath);
+    auto initPath = host::utf8 (libraryPath);
    #endif
 
     if (b->entry->init == nullptr || ! b->entry->init (initPath.c_str()))
@@ -287,12 +139,6 @@ std::shared_ptr<Bundle> Bundle::open (const fs::path& requestedPath, std::string
     return b;
 }
 
-Bundle::~Bundle()
-{
-    // Only reached for bundles that never finished loading, or at process exit. The library stays
-    // mapped: see the class comment.
-}
-
 const PluginInfo* Bundle::findPlugin (std::string_view id) const
 {
     for (auto& p : plugins)
@@ -303,123 +149,40 @@ const PluginInfo* Bundle::findPlugin (std::string_view id) const
 }
 
 //==============================================================================
-namespace
-{
-    std::string environment (const char* name)
-    {
-       #if defined (_WIN32)
-        wchar_t buffer[32768];
-        std::wstring wname (name, name + std::char_traits<char>::length (name));
-        auto len = GetEnvironmentVariableW (wname.c_str(), buffer, (DWORD) std::size (buffer));
-        if (len == 0 || len >= std::size (buffer))
-            return {};
-        return fs::path (std::wstring (buffer, len)).string();
-       #else
-        auto* v = std::getenv (name);
-        return v != nullptr ? std::string (v) : std::string();
-       #endif
-    }
-
-   #if defined (_WIN32)
-    fs::path knownFolder (REFKNOWNFOLDERID id)
-    {
-        PWSTR raw = nullptr;
-        fs::path result;
-
-        if (SUCCEEDED (SHGetKnownFolderPath (id, 0, nullptr, &raw)))
-            result = raw;
-
-        CoTaskMemFree (raw);
-        return result;
-    }
-   #endif
-}
-
 std::vector<fs::path> defaultSearchPaths()
 {
     std::vector<fs::path> paths;
 
    #if defined (__APPLE__)
     paths.emplace_back ("/Library/Audio/Plug-Ins/CLAP");
-    if (auto home = environment ("HOME"); ! home.empty())
-        paths.push_back (fs::path (home) / "Library/Audio/Plug-Ins/CLAP");
+    if (auto home = host::environment ("HOME"); ! home.empty())
+        paths.push_back (host::pathFromUtf8 (home) / "Library/Audio/Plug-Ins/CLAP");
    #elif defined (_WIN32)
-    if (auto common = knownFolder (FOLDERID_ProgramFilesCommon); ! common.empty())
+    if (auto common = host::programFilesCommon(); ! common.empty())
         paths.push_back (common / "CLAP");
-    if (auto local = knownFolder (FOLDERID_LocalAppData); ! local.empty())
+    if (auto local = host::localAppData(); ! local.empty())
         paths.push_back (local / "Programs" / "Common" / "CLAP");
    #else
-    if (auto home = environment ("HOME"); ! home.empty())
-        paths.push_back (fs::path (home) / ".clap");
+    if (auto home = host::environment ("HOME"); ! home.empty())
+        paths.push_back (host::pathFromUtf8 (home) / ".clap");
     paths.emplace_back ("/usr/lib/clap");
    #endif
 
     // CLAP_PATH: extra folders, separated as PATH is
-   #if defined (_WIN32)
-    const char separator = ';';
-   #else
-    const char separator = ':';
-   #endif
-
-    auto extra = environment ("CLAP_PATH");
-    size_t start = 0;
-
-    while (start <= extra.size())
-    {
-        auto end = extra.find (separator, start);
-        if (end == std::string::npos)
-            end = extra.size();
-
-        if (end > start)
-            paths.emplace_back (extra.substr (start, end - start));
-
-        start = end + 1;
-    }
+    for (auto& p : host::splitSearchPath (host::environment ("CLAP_PATH")))
+        paths.push_back (p);
 
     return paths;
 }
 
 bool looksLikePlugin (const fs::path& p)
 {
-    auto ext = p.extension().string();
-    std::transform (ext.begin(), ext.end(), ext.begin(), [] (unsigned char c) { return (char) std::tolower (c); });
-    return ext == ".clap";
+    return host::hasExtension (p, ".clap");
 }
 
 std::vector<fs::path> findPlugins (const std::vector<fs::path>& folders, bool recursive)
 {
-    std::vector<fs::path> found;
-    const auto options = fs::directory_options::skip_permission_denied | fs::directory_options::follow_directory_symlink;
-
-    for (auto& folder : folders)
-    {
-        std::error_code ec;
-
-        if (! fs::is_directory (folder, ec))
-            continue;
-
-        if (recursive)
-        {
-            for (auto it = fs::recursive_directory_iterator (folder, options, ec); ! ec && it != fs::recursive_directory_iterator(); it.increment (ec))
-            {
-                if (looksLikePlugin (it->path()))
-                {
-                    found.push_back (it->path());
-                    it.disable_recursion_pending();   // don't look inside a bundle
-                }
-            }
-        }
-        else
-        {
-            for (auto it = fs::directory_iterator (folder, options, ec); ! ec && it != fs::directory_iterator(); it.increment (ec))
-                if (looksLikePlugin (it->path()))
-                    found.push_back (it->path());
-        }
-    }
-
-    std::sort (found.begin(), found.end());
-    found.erase (std::unique (found.begin(), found.end()), found.end());
-    return found;
+    return host::findWithExtension (folders, recursive, ".clap");
 }
 
 int32_t idHash (std::string_view id)
@@ -438,10 +201,138 @@ int32_t idHash (std::string_view id)
 //==============================================================================
 namespace
 {
-    std::atomic<std::thread::id> mainThreadId {};
+    std::string categoryFor (const PluginInfo& info)
+    {
+        return info.isInstrument() ? "Instrument" : info.isNoteEffect() ? "Note Effect" : "Effect";
+    }
+
+    class ClapFormat final : public host::Format
+    {
+    public:
+        std::string getName() const override    { return "CLAP"; }
+
+        std::vector<std::string> defaultSearchPaths() const override
+        {
+            std::vector<std::string> paths;
+
+            for (auto& p : clap::defaultSearchPaths())
+                paths.push_back (host::utf8 (p));
+
+            return paths;
+        }
+
+        std::vector<std::string> findPlugins (const std::vector<std::string>& folders, bool recursive) const override
+        {
+            std::vector<fs::path> paths;
+
+            for (auto& f : folders)
+                paths.push_back (host::pathFromUtf8 (f));
+
+            std::vector<std::string> found;
+
+            for (auto& p : clap::findPlugins (paths, recursive))
+                found.push_back (host::utf8 (p));
+
+            return found;
+        }
+
+        bool mightBePlugin (const std::string& id) const override
+        {
+            auto p = host::pathFromUtf8 (id);
+            std::error_code ec;
+            return p.is_absolute() && looksLikePlugin (p) && fs::exists (p, ec);
+        }
+
+        bool exists (const std::string& id) const override
+        {
+            std::error_code ec;
+            return fs::exists (host::pathFromUtf8 (id), ec);
+        }
+
+        std::string nameFromIdentifier (const std::string& id) const override
+        {
+            return host::utf8 (host::pathFromUtf8 (id).stem());
+        }
+
+        std::vector<host::Description> scan (const std::string& identifier, std::string& error) override
+        {
+            std::vector<host::Description> results;
+            auto bundle = Bundle::open (host::pathFromUtf8 (identifier), error);
+
+            if (bundle == nullptr)
+                return results;
+
+            for (auto& info : bundle->getPlugins())
+            {
+                host::Description d;
+                d.format = getName();
+                d.identifier = identifier;
+                d.name = info.name;
+                d.descriptiveName = info.description.empty() ? info.name : info.description;
+                d.vendor = info.vendor;
+                d.version = info.version;
+                d.category = categoryFor (info);
+                d.uniqueId = d.deprecatedUid = idHash (info.id);
+                d.isInstrument = info.isInstrument();
+                d.hasSharedContainer = bundle->getPlugins().size() > 1;
+
+                // The channel counts come from the plug-in itself
+                std::string createError;
+
+                if (auto p = Plugin::create (bundle, info.id, createError))
+                {
+                    d.numInputs = (int) p->getMainInputChannels();
+                    d.numOutputs = (int) p->getMainOutputChannels();
+                }
+                else
+                {
+                    d.numInputs = info.isInstrument() ? 0 : 2;
+                    d.numOutputs = 2;
+                }
+
+                results.push_back (std::move (d));
+            }
+
+            return results;
+        }
+
+        std::unique_ptr<host::Plugin> create (const host::Description& desc, std::string& error) override
+        {
+            auto bundle = Bundle::open (host::pathFromUtf8 (desc.identifier), error);
+
+            if (bundle == nullptr)
+                return {};
+
+            // Which plug-in in the file: by id, then by name (a file can hold many)
+            const PluginInfo* match = nullptr;
+            auto& plugins = bundle->getPlugins();
+
+            for (auto& p : plugins)
+                if (idHash (p.id) == desc.uniqueId)
+                    match = &p;
+
+            if (match == nullptr)
+                for (auto& p : plugins)
+                    if (p.name == desc.name)
+                        match = &p;
+
+            if (match == nullptr && plugins.size() == 1)
+                match = &plugins.front();
+
+            if (match == nullptr)
+            {
+                error = "it's no longer in " + host::utf8 (bundle->getPath().filename());
+                return {};
+            }
+
+            return Plugin::create (bundle, match->id, error);
+        }
+    };
 }
 
-void markMainThread()       { mainThreadId = std::this_thread::get_id(); }
-bool isMainThread()         { return std::this_thread::get_id() == mainThreadId.load(); }
+std::unique_ptr<host::Format> createFormat()
+{
+    return std::make_unique<ClapFormat>();
+}
 
 } // namespace elsewhere::clap

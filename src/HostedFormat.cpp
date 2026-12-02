@@ -1,11 +1,13 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-#include "ClapFormat.h"
-#include "clap/ClapPlugin.h"
+#include "HostedFormat.h"
+#include "clap/ClapBundle.h"
+#include "vst3/Vst3Format.h"
 
 #if JUCE_MAC
- #include "platform/ClapEditorView.h"
+ #include "au/AuFormat.h"
+ #include "platform/PluginEditorView.h"
 #elif JUCE_WINDOWS
  #ifndef WIN32_LEAN_AND_MEAN
   #define WIN32_LEAN_AND_MEAN
@@ -20,25 +22,8 @@ namespace elsewhere
 {
 namespace
 {
-    namespace fs = std::filesystem;
-
-    fs::path toPath (const juce::String& s)
-    {
-       #if JUCE_WINDOWS
-        return fs::path (s.toWideCharPointer());
-       #else
-        return fs::path (s.toStdString());
-       #endif
-    }
-
-    juce::String fromPath (const fs::path& p)
-    {
-       #if JUCE_WINDOWS
-        return juce::String (p.wstring().c_str());
-       #else
-        return juce::String::fromUTF8 (p.string().c_str());
-       #endif
-    }
+    juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
+    std::string str (const juce::String& s)     { return s.toStdString(); }
 
     juce::AudioChannelSet channelSetFor (uint32_t channels)
     {
@@ -47,38 +32,70 @@ namespace
                              : juce::AudioChannelSet::discreteChannels ((int) channels);
     }
 
-    juce::String categoryFor (const clap::PluginInfo& info)
+    host::Description toHost (const juce::PluginDescription& d)
     {
-        return info.isInstrument() ? "Instrument" : info.isNoteEffect() ? "Note Effect" : "Effect";
+        host::Description h;
+        h.format = str (d.pluginFormatName);
+        h.identifier = str (d.fileOrIdentifier);
+        h.name = str (d.name);
+        h.descriptiveName = str (d.descriptiveName);
+        h.vendor = str (d.manufacturerName);
+        h.version = str (d.version);
+        h.category = str (d.category);
+        h.uniqueId = d.uniqueId;
+        h.deprecatedUid = d.deprecatedUid;
+        h.numInputs = d.numInputChannels;
+        h.numOutputs = d.numOutputChannels;
+        h.isInstrument = d.isInstrument;
+        h.hasSharedContainer = d.hasSharedContainer;
+        return h;
+    }
+
+    juce::PluginDescription fromHost (const host::Description& h, bool fileBased)
+    {
+        juce::PluginDescription d;
+        d.name = str (h.name);
+        d.descriptiveName = h.descriptiveName.empty() ? d.name : str (h.descriptiveName);
+        d.pluginFormatName = str (h.format);
+        d.category = str (h.category);
+        d.manufacturerName = str (h.vendor);
+        d.version = str (h.version);
+        d.fileOrIdentifier = str (h.identifier);
+        d.lastFileModTime = fileBased ? juce::File (d.fileOrIdentifier).getLastModificationTime() : juce::Time();
+        d.lastInfoUpdateTime = juce::Time::getCurrentTime();
+        d.uniqueId = h.uniqueId;
+        d.deprecatedUid = h.deprecatedUid;
+        d.isInstrument = h.isInstrument;
+        d.hasSharedContainer = h.hasSharedContainer;
+        d.numInputChannels = h.numInputs;
+        d.numOutputChannels = h.numOutputs;
+        return d;
     }
 
     //==============================================================================
-    class ClapInstance;
+    class HostedInstance;
 
     /** One of the plug-in's parameters, as the engine sees it (0..1). */
-    class ClapParameter final : public juce::HostedAudioProcessorParameter
+    class PluginParameter final : public juce::HostedAudioProcessorParameter
     {
     public:
-        ClapParameter (clap::Plugin& p, size_t i) : plugin (p), index (i) {}
+        PluginParameter (host::Plugin& p, size_t i) : plugin (p), index (i) {}
 
-        const clap::Plugin::Param& info() const     { return plugin.getParam (index); }
+        const host::Param& info() const     { return plugin.getParam (index); }
 
         float getValue() const override             { return (float) info().toNormalised (plugin.getParamValue (index)); }
         void setValue (float v) override            { plugin.setParamValue (index, info().fromNormalised (v)); }
         float getDefaultValue() const override      { return (float) info().toNormalised (info().defaultValue); }
         juce::String getName (int maxLength) const override     { return juce::String::fromUTF8 (info().name.c_str()).substring (0, maxLength); }
-        juce::String getLabel() const override      { return {}; }
+        juce::String getLabel() const override      { return str (info().units); }
         juce::String getParameterID() const override            { return juce::String ((unsigned int) info().id); }
         bool isAutomatable() const override         { return info().isAutomatable(); }
         bool isDiscrete() const override            { return info().isStepped(); }
-        bool isBoolean() const override             { return info().isStepped() && info().max - info().min == 1.0; }
+        bool isBoolean() const override             { return info().steps == 2; }
 
         int getNumSteps() const override
         {
-            if (info().isStepped())
-                return juce::jmax (2, (int) std::round (info().max - info().min) + 1);
-
-            return juce::AudioProcessor::getDefaultNumParameterSteps();
+            return info().isStepped() ? (int) info().steps : juce::AudioProcessor::getDefaultNumParameterSteps();
         }
 
         juce::String getText (float normalised, int maxLength) const override
@@ -95,24 +112,24 @@ namespace
         }
 
     private:
-        clap::Plugin& plugin;
+        host::Plugin& plugin;
         const size_t index;
     };
 
     //==============================================================================
     /** The plug-in's own editor, in a native view inside Elsewhere's plug-in window. */
-    class ClapEditor final : public juce::AudioProcessorEditor
+    class HostedEditor final : public juce::AudioProcessorEditor
     {
     public:
-        static std::unique_ptr<ClapEditor> create (juce::AudioProcessor& owner, clap::Plugin& plugin)
+        static std::unique_ptr<HostedEditor> create (juce::AudioProcessor& owner, host::Plugin& plugin)
         {
-            std::unique_ptr<ClapEditor> e (new ClapEditor (owner, plugin));
+            std::unique_ptr<HostedEditor> e (new HostedEditor (owner, plugin));
             return e->attached ? std::move (e) : nullptr;
         }
 
         std::function<void()> onDelete;
 
-        ~ClapEditor() override
+        ~HostedEditor() override
         {
             if (onDelete)
                 onDelete();
@@ -159,7 +176,7 @@ namespace
         }
 
     private:
-        ClapEditor (juce::AudioProcessor& owner, clap::Plugin& p) : juce::AudioProcessorEditor (owner), plugin (p)
+        HostedEditor (juce::AudioProcessor& owner, host::Plugin& p) : juce::AudioProcessorEditor (owner), plugin (p)
         {
            #if JUCE_WINDOWS
             // Windows editors work in physical pixels
@@ -182,9 +199,9 @@ namespace
             void* native = nullptr;
 
            #if JUCE_MAC
-            native = createClapEditorView (size.x, size.y);
+            native = createPluginEditorView (size.x, size.y);
             view.setView (native);
-            releaseClapEditorView (native);   // the view component holds it now
+            releasePluginEditorView (native);   // the view component holds it now
            #elif JUCE_WINDOWS
             native = createContainerWindow ((int) w, (int) h);
             view.setHWND (native);
@@ -207,7 +224,7 @@ namespace
        #if JUCE_WINDOWS
         static void* createContainerWindow (int w, int h)
         {
-            static const wchar_t* className = L"ElsewhereClapEditor";
+            static const wchar_t* className = L"ElsewherePluginEditor";
             auto instance = (HINSTANCE) juce::Process::getCurrentModuleInstanceHandle();
             static bool registered = [instance]
             {
@@ -233,22 +250,22 @@ namespace
         juce::Component view;
        #endif
 
-        clap::Plugin& plugin;
+        host::Plugin& plugin;
         double scale = 1.0;
         bool attached = false, resizingFromPlugin = false;
     };
 
     //==============================================================================
-    class ClapInstance final : public juce::AudioPluginInstance,
-                               private clap::Plugin::Listener,
+    class HostedInstance final : public juce::AudioPluginInstance,
+                               private host::Plugin::Listener,
                                private juce::Timer
     {
     public:
-        ClapInstance (std::unique_ptr<clap::Plugin> p, const juce::PluginDescription& d)
+        HostedInstance (std::unique_ptr<host::Plugin> p, const juce::PluginDescription& d)
             : juce::AudioPluginInstance (busesFor (*p)), plugin (std::move (p)), description (d)
         {
             for (size_t i = 0; i < plugin->getNumParams(); ++i)
-                addHostedParameter (std::make_unique<ClapParameter> (*plugin, i));
+                addHostedParameter (std::make_unique<PluginParameter> (*plugin, i));
 
             plugin->setListener (this);
             midiIn.reserve (4096);
@@ -256,14 +273,14 @@ namespace
             startTimer (10);
         }
 
-        ~ClapInstance() override
+        ~HostedInstance() override
         {
             stopTimer();
             plugin->setListener (nullptr);
             plugin.reset();
         }
 
-        static BusesProperties busesFor (const clap::Plugin& p)
+        static BusesProperties busesFor (const host::Plugin& p)
         {
             BusesProperties buses;
 
@@ -280,9 +297,9 @@ namespace
         const juce::String getName() const override     { return description.name; }
         void fillInPluginDescription (juce::PluginDescription& d) const override    { d = description; }
 
-        bool acceptsMidi() const override               { return ! plugin->getNoteInputs().empty(); }
-        bool producesMidi() const override              { return ! plugin->getNoteOutputs().empty(); }
-        bool isMidiEffect() const override              { return plugin->getInfo().isNoteEffect() && plugin->getAudioOutputs().empty(); }
+        bool acceptsMidi() const override               { return plugin->acceptsMidi(); }
+        bool producesMidi() const override              { return plugin->producesMidi(); }
+        bool isMidiEffect() const override              { return plugin->isMidiEffect(); }
 
         double getTailLengthSeconds() const override
         {
@@ -313,7 +330,7 @@ namespace
                 if (m.numBytes < 1 || m.numBytes > 3 || midiIn.size() >= midiIn.capacity())
                     continue;
 
-                clap::Plugin::MidiMessage msg;
+                host::MidiMessage msg;
                 msg.time = (uint32_t) juce::jmax (0, m.samplePosition);
                 msg.size = (uint8_t) m.numBytes;
                 std::copy (m.data, m.data + m.numBytes, msg.bytes);
@@ -364,7 +381,7 @@ namespace
 
         juce::AudioProcessorEditor* createEditor() override
         {
-            auto e = ClapEditor::create (*this, *plugin);
+            auto e = HostedEditor::create (*this, *plugin);
 
             if (e != nullptr)
             {
@@ -381,9 +398,9 @@ namespace
             return index < (size_t) getParameters().size() ? getHostedParameter ((int) index) : nullptr;
         }
 
-        clap::Plugin::Transport transport()
+        host::Transport transport()
         {
-            clap::Plugin::Transport t;
+            host::Transport t;
 
             if (auto* head = getPlayHead())
             {
@@ -398,6 +415,7 @@ namespace
                     t.seconds = pos->getTimeInSeconds().orFallback (t.beats * 60.0 / t.bpm);
                     t.barStartBeats = pos->getPpqPositionOfLastBarStart().orFallback (0.0);
                     t.barNumber = (int32_t) pos->getBarCount().orFallback (0);
+                    t.samples = pos->getTimeInSamples().orFallback ((int64_t) std::llround (t.seconds * getSampleRate()));
 
                     if (auto sig = pos->getTimeSignature())
                     {
@@ -416,7 +434,7 @@ namespace
             return t;
         }
 
-        // clap::Plugin::Listener (message thread)
+        // host::Plugin::Listener (message thread)
         void paramChangedByPlugin (size_t index, double value) override
         {
             if (auto* p = parameter (index))
@@ -436,161 +454,160 @@ namespace
 
         void timerCallback() override                   { plugin->idle(); }
 
-        std::unique_ptr<clap::Plugin> plugin;
+        std::unique_ptr<host::Plugin> plugin;
         juce::PluginDescription description;
-        ClapEditor* editor = nullptr;
-        std::vector<clap::Plugin::MidiMessage> midiIn, midiOut;
+        HostedEditor* editor = nullptr;
+        std::vector<host::MidiMessage> midiIn, midiOut;
     };
 }
 
-//==============================================================================
-void ClapPluginFormat::addTo (juce::AudioPluginFormatManager& manager)
-{
-    for (auto* f : manager.getFormats())
-        if (f->getName() == formatName)
-            return;
 
-    clap::markMainThread();
-    clap::Plugin::setHostDetails ("Elsewhere", "Fuzz LLC", ELSEWHERE_SOURCE_URL, ELSEWHERE_VERSION);
-    manager.addFormat (std::make_unique<ClapPluginFormat>());
+//==============================================================================
+HostedPluginFormat::HostedPluginFormat (std::unique_ptr<host::Format> f)
+    : format (std::move (f)), name (str (format->getName()))
+{
 }
 
-void ClapPluginFormat::findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>& results, const juce::String& fileOrIdentifier)
+HostedPluginFormat::~HostedPluginFormat() = default;
+
+juce::String HostedPluginFormat::getName() const     { return name; }
+
+void HostedPluginFormat::findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>& results, const juce::String& fileOrIdentifier)
 {
     if (! fileMightContainThisPluginType (fileOrIdentifier))
         return;
 
     std::string error;
-    auto bundle = clap::Bundle::open (toPath (fileOrIdentifier), error);
+    auto found = format->scan (str (fileOrIdentifier), error);
 
-    if (bundle == nullptr)
-    {
-        juce::Logger::writeToLog ("CLAP: couldn't load " + fileOrIdentifier + ": " + juce::String (error));
-        return;
-    }
+    if (found.empty() && ! error.empty())
+        juce::Logger::writeToLog (name + ": couldn't load " + fileOrIdentifier + ": " + str (error));
 
-    juce::File file (fileOrIdentifier);
-
-    for (auto& info : bundle->getPlugins())
-    {
-        auto d = std::make_unique<juce::PluginDescription>();
-        d->name = juce::String::fromUTF8 (info.name.c_str());
-        d->descriptiveName = info.description.empty() ? d->name : juce::String::fromUTF8 (info.description.c_str());
-        d->pluginFormatName = formatName;
-        d->category = categoryFor (info);
-        d->manufacturerName = juce::String::fromUTF8 (info.vendor.c_str());
-        d->version = juce::String::fromUTF8 (info.version.c_str());
-        d->fileOrIdentifier = fileOrIdentifier;
-        d->lastFileModTime = file.getLastModificationTime();
-        d->lastInfoUpdateTime = juce::Time::getCurrentTime();
-        d->uniqueId = d->deprecatedUid = clap::idHash (info.id);
-        d->isInstrument = info.isInstrument();
-        d->hasSharedContainer = bundle->getPlugins().size() > 1;
-
-        // The channel counts come from the plug-in itself
-        std::string createError;
-        if (auto p = clap::Plugin::create (bundle, info.id, createError))
-        {
-            d->numInputChannels = (int) p->getMainInputChannels();
-            d->numOutputChannels = (int) p->getMainOutputChannels();
-        }
-        else
-        {
-            d->numInputChannels = info.isInstrument() ? 0 : 2;
-            d->numOutputChannels = 2;
-        }
-
-        results.add (d.release());
-    }
+    for (auto& d : found)
+        results.add (new juce::PluginDescription (fromHost (d, format->isFileBased())));
 }
 
-bool ClapPluginFormat::fileMightContainThisPluginType (const juce::String& fileOrIdentifier)
+bool HostedPluginFormat::fileMightContainThisPluginType (const juce::String& fileOrIdentifier)
 {
-    juce::File f (fileOrIdentifier);
-    return juce::File::isAbsolutePath (fileOrIdentifier) && clap::looksLikePlugin (toPath (fileOrIdentifier)) && f.exists();
+    return format->mightBePlugin (str (fileOrIdentifier));
 }
 
-juce::String ClapPluginFormat::getNameOfPluginFromIdentifier (const juce::String& fileOrIdentifier)
+juce::String HostedPluginFormat::getNameOfPluginFromIdentifier (const juce::String& fileOrIdentifier)
 {
-    return juce::File (fileOrIdentifier).getFileNameWithoutExtension();
+    return str (format->nameFromIdentifier (str (fileOrIdentifier)));
 }
 
-bool ClapPluginFormat::pluginNeedsRescanning (const juce::PluginDescription& d)
+bool HostedPluginFormat::pluginNeedsRescanning (const juce::PluginDescription& d)
 {
-    return juce::File (d.fileOrIdentifier).getLastModificationTime() != d.lastFileModTime;
+    return format->isFileBased() && juce::File (d.fileOrIdentifier).getLastModificationTime() != d.lastFileModTime;
 }
 
-bool ClapPluginFormat::doesPluginStillExist (const juce::PluginDescription& d)
+bool HostedPluginFormat::doesPluginStillExist (const juce::PluginDescription& d)
 {
-    return juce::File (d.fileOrIdentifier).exists();
+    return format->exists (str (d.fileOrIdentifier));
 }
 
-juce::StringArray ClapPluginFormat::searchPathsForPlugins (const juce::FileSearchPath& directories, bool recursive, bool)
+juce::StringArray HostedPluginFormat::searchPathsForPlugins (const juce::FileSearchPath& directories, bool recursive, bool)
 {
-    std::vector<fs::path> folders;
+    std::vector<std::string> folders;
 
     for (int i = 0; i < directories.getNumPaths(); ++i)
-        folders.push_back (toPath (directories.getRawString (i)));
+        folders.push_back (str (directories.getRawString (i)));
 
     juce::StringArray found;
 
-    for (auto& p : clap::findPlugins (folders, recursive))
-        found.add (fromPath (p));
+    for (auto& p : format->findPlugins (folders, recursive))
+        found.add (str (p));
 
     return found;
 }
 
-juce::FileSearchPath ClapPluginFormat::getDefaultLocationsToSearch()
+juce::FileSearchPath HostedPluginFormat::getDefaultLocationsToSearch()
 {
     juce::FileSearchPath paths;
 
-    for (auto& p : clap::defaultSearchPaths())
-        paths.add (juce::File (fromPath (p)));
+    for (auto& p : format->defaultSearchPaths())
+        paths.add (juce::File (str (p)));
 
     return paths;
 }
 
-void ClapPluginFormat::createPluginInstance (const juce::PluginDescription& desc, double, int, PluginCreationCallback callback)
+void HostedPluginFormat::createPluginInstance (const juce::PluginDescription& desc, double, int, PluginCreationCallback callback)
 {
-    auto fail = [&] (const juce::String& why)
-    {
-        callback (nullptr, "Couldn't load " + desc.name + " (CLAP): " + why);
-    };
-
     std::string error;
-    auto bundle = clap::Bundle::open (toPath (desc.fileOrIdentifier), error);
-
-    if (bundle == nullptr)
-        return fail (juce::String (error));
-
-    // Which plug-in in the file: by id, then by name (a file can hold many)
-    const clap::PluginInfo* match = nullptr;
-    auto& plugins = bundle->getPlugins();
-
-    for (auto& p : plugins)
-        if (clap::idHash (p.id) == desc.uniqueId)
-            match = &p;
-
-    if (match == nullptr)
-        for (auto& p : plugins)
-            if (juce::String::fromUTF8 (p.name.c_str()) == desc.name)
-                match = &p;
-
-    if (match == nullptr && plugins.size() == 1)
-        match = &plugins.front();
-
-    if (match == nullptr)
-        return fail ("it's no longer in " + juce::File (desc.fileOrIdentifier).getFileName());
-
-    auto plugin = clap::Plugin::create (bundle, match->id, error);
+    auto plugin = format->create (toHost (desc), error);
 
     if (plugin == nullptr)
-        return fail (juce::String (error));
+    {
+        callback (nullptr, "Couldn't load " + desc.name + " (" + name + "): " + str (error));
+        return;
+    }
 
     auto d = desc;
     d.numInputChannels = (int) plugin->getMainInputChannels();
     d.numOutputChannels = (int) plugin->getMainOutputChannels();
-    callback (std::make_unique<ClapInstance> (std::move (plugin), d), {});
+    callback (std::make_unique<HostedInstance> (std::move (plugin), d), {});
+}
+
+//==============================================================================
+namespace PluginFormats
+{
+    bool ownHosts()
+    {
+       #if ELSEWHERE_OWN_PLUGIN_HOSTS
+        static const bool own = ! juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--juce-plugins")
+                                 && juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_JUCE_PLUGINS", {}).isEmpty();
+        return own;
+       #else
+        return false;
+       #endif
+    }
+
+    namespace
+    {
+        void setUpHost()
+        {
+            static bool done = false;
+
+            if (std::exchange (done, true))
+                return;
+
+            host::markMainThread();
+            host::hostDetails() = { "Elsewhere", "Fuzz LLC", ELSEWHERE_SOURCE_URL, ELSEWHERE_VERSION };
+        }
+    }
+
+    std::unique_ptr<juce::AudioPluginFormat> createOwn (const juce::String& formatName)
+    {
+        setUpHost();
+
+        if (formatName == clap)         return std::make_unique<HostedPluginFormat> (elsewhere::clap::createFormat());
+        if (formatName == vst3)         return std::make_unique<HostedPluginFormat> (elsewhere::vst3::createFormat());
+       #if JUCE_MAC
+        if (formatName == audioUnit)    return std::make_unique<HostedPluginFormat> (elsewhere::au::createFormat());
+       #endif
+        return {};
+    }
+
+    void addTo (juce::AudioPluginFormatManager& manager)
+    {
+        if (manager.getNumFormats() > 0)
+            return;
+
+        if (ownHosts())
+        {
+           #if JUCE_MAC
+            manager.addFormat (createOwn (audioUnit));
+           #endif
+            manager.addFormat (createOwn (vst3));
+        }
+        else
+        {
+            juce::addDefaultFormatsToManager (manager);
+        }
+
+        manager.addFormat (createOwn (clap));
+    }
 }
 
 } // namespace elsewhere

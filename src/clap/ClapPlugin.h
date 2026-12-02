@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ClapBundle.h"
+#include "../host/HostPlugin.h"
 
 #include <array>
 #include <atomic>
@@ -19,42 +20,6 @@
 namespace elsewhere::clap
 {
 //==============================================================================
-/** A small wait-free queue for one producer thread and one consumer thread. */
-template <typename T, size_t capacity>
-class SpscQueue
-{
-public:
-    bool push (const T& item)
-    {
-        auto w = writePos.load (std::memory_order_relaxed);
-        auto next = (w + 1) % capacity;
-
-        if (next == readPos.load (std::memory_order_acquire))
-            return false;   // full: dropped
-
-        items[w] = item;
-        writePos.store (next, std::memory_order_release);
-        return true;
-    }
-
-    bool pop (T& item)
-    {
-        auto r = readPos.load (std::memory_order_relaxed);
-
-        if (r == writePos.load (std::memory_order_acquire))
-            return false;
-
-        item = items[r];
-        readPos.store ((r + 1) % capacity, std::memory_order_release);
-        return true;
-    }
-
-private:
-    std::array<T, capacity> items {};
-    std::atomic<size_t> writePos { 0 }, readPos { 0 };
-};
-
-//==============================================================================
 /**
     One CLAP plug-in instance and the host side it talks to.
 
@@ -69,7 +34,7 @@ private:
     at the start of the next block (or through a flush when no audio is running). Changes the
     plug-in makes itself (from its editor) reach the Listener on the main thread.
 */
-class Plugin
+class Plugin final : public host::Plugin
 {
 public:
     struct AudioPort
@@ -87,121 +52,71 @@ public:
         uint32_t dialects = 0, preferredDialect = 0;
     };
 
-    struct Param
-    {
-        clap_id id = CLAP_INVALID_ID;
-        std::string name, module;
-        double min = 0.0, max = 1.0, defaultValue = 0.0;
-        uint32_t flags = 0;
-        void* cookie = nullptr;
-
-        bool is (uint32_t flag) const   { return (flags & flag) != 0; }
-        bool isStepped() const          { return is (CLAP_PARAM_IS_STEPPED); }
-        bool isAutomatable() const      { return is (CLAP_PARAM_IS_AUTOMATABLE) && ! is (CLAP_PARAM_IS_HIDDEN) && ! is (CLAP_PARAM_IS_READONLY); }
-        double toNormalised (double plain) const;
-        double fromNormalised (double normalised) const;
-    };
-
-    /** A short (up to 3 byte) MIDI message at a sample offset in the block. */
-    struct MidiMessage
-    {
-        uint32_t time = 0;
-        uint8_t size = 0;
-        uint8_t bytes[3] = {};
-    };
-
-    /** Where the song is, for tempo-synced plug-ins. Leave `valid` false when there's no timeline. */
-    struct Transport
-    {
-        bool valid = false, playing = false, recording = false, looping = false;
-        double bpm = 120.0, beats = 0.0, seconds = 0.0, barStartBeats = 0.0;
-        double loopStartBeats = 0.0, loopEndBeats = 0.0;
-        int32_t barNumber = 0;
-        uint16_t timeSigNumerator = 4, timeSigDenominator = 4;
-    };
-
-    /** What the plug-in tells the host. Called on the main thread. */
-    struct Listener
-    {
-        virtual ~Listener() = default;
-        virtual void paramChangedByPlugin (size_t /*paramIndex*/, double /*plainValue*/) {}
-        virtual void paramGestureBegan (size_t /*paramIndex*/) {}
-        virtual void paramGestureEnded (size_t /*paramIndex*/) {}
-        virtual void paramInfoChanged() {}
-        virtual void latencyChanged (uint32_t /*samples*/) {}
-        virtual void stateChanged() {}
-        /** The editor wants a new size (in the units guiGetSize() uses). Return true if it was resized. */
-        virtual bool editorResizeRequested (uint32_t /*width*/, uint32_t /*height*/) { return false; }
-        virtual void editorClosed() {}
-    };
+    using MidiMessage = host::MidiMessage;
+    using Transport = host::Transport;
 
     //==============================================================================
     /** Creates and initialises a plug-in from the bundle. Main thread. */
     static std::unique_ptr<Plugin> create (std::shared_ptr<Bundle>, const std::string& pluginId, std::string& error);
-    ~Plugin();
-
-    /** How the host introduces itself to plug-ins. Call once, before creating any. */
-    static void setHostDetails (const std::string& name, const std::string& vendor, const std::string& url, const std::string& version);
+    ~Plugin() override;
 
     const PluginInfo& getInfo() const                           { return info; }
     const std::vector<AudioPort>& getAudioInputs() const        { return audioInputs; }
     const std::vector<AudioPort>& getAudioOutputs() const       { return audioOutputs; }
     const std::vector<NotePort>& getNoteInputs() const          { return noteInputs; }
     const std::vector<NotePort>& getNoteOutputs() const         { return noteOutputs; }
-    uint32_t getMainInputChannels() const                       { return audioInputs.empty() ? 0 : audioInputs[0].channels; }
-    uint32_t getMainOutputChannels() const                      { return audioOutputs.empty() ? 0 : audioOutputs[0].channels; }
-
-    void setListener (Listener* l)                              { listener = l; }
+    uint32_t getMainInputChannels() const override              { return audioInputs.empty() ? 0 : audioInputs[0].channels; }
+    uint32_t getMainOutputChannels() const override             { return audioOutputs.empty() ? 0 : audioOutputs[0].channels; }
+    bool acceptsMidi() const override                           { return ! noteInputs.empty(); }
+    bool producesMidi() const override                          { return ! noteOutputs.empty(); }
+    bool isInstrument() const override                          { return info.isInstrument(); }
+    bool isMidiEffect() const override                          { return info.isNoteEffect() && audioOutputs.empty(); }
 
     //==============================================================================
     /** Main thread. */
-    bool activate (double sampleRate, uint32_t maxFramesPerBlock);
-    void deactivate();
-    bool isActive() const                                       { return active.load(); }
+    bool activate (double sampleRate, uint32_t maxFramesPerBlock) override;
+    void deactivate() override;
+    bool isActive() const override                              { return active.load(); }
 
     /** Call often (every 10 ms or so) on the main thread. */
-    void idle();
+    void idle() override;
 
     /** Audio thread. Inputs and outputs may be the same memory. MIDI in must be in time order. */
     void process (const float* const* inputs, uint32_t numInputs, float* const* outputs, uint32_t numOutputs,
                   uint32_t numFrames, const MidiMessage* midiIn, size_t numMidiIn,
-                  std::vector<MidiMessage>& midiOut, const Transport&);
+                  std::vector<MidiMessage>& midiOut, const Transport&) override;
 
     /** Silences voices and tails, e.g. after a jump in the timeline. Audio thread. */
-    void reset();
+    void reset() override;
 
     //==============================================================================
-    size_t getNumParams() const                                 { return params.size(); }
-    const Param& getParam (size_t index) const                  { return params[index]; }
-    double getParamValue (size_t index) const                   { return values[index].load (std::memory_order_relaxed); }
-
     /** Any thread: the plug-in gets the new value at its next block (or flush). */
-    void setParamValue (size_t index, double plainValue);
+    void setParamValue (size_t index, double plainValue) override;
 
     /** Main thread (other threads get a plain number). */
-    std::string paramValueToText (size_t index, double plainValue) const;
-    std::optional<double> paramTextToValue (size_t index, const std::string& text) const;
+    std::string paramValueToText (size_t index, double plainValue) const override;
+    std::optional<double> paramTextToValue (size_t index, const std::string& text) const override;
 
     //==============================================================================
     /** Main thread. */
-    bool saveState (std::vector<uint8_t>& out);
-    bool loadState (const void* data, size_t size);
+    bool saveState (std::vector<uint8_t>& out) override;
+    bool loadState (const void* data, size_t size) override;
 
-    uint32_t getLatency() const;
+    uint32_t getLatency() const override;
     /** In samples; UINT32_MAX for an endless tail. */
-    uint32_t getTail() const;
+    uint32_t getTail() const override;
 
     //==============================================================================
     /** The plug-in's own editor, embedded in a host window. Main thread. */
-    bool hasEditor() const;
-    bool editorCreate (double scale);
-    bool editorAttach (void* nativeParentView);
-    bool editorGetSize (uint32_t& width, uint32_t& height) const;
-    bool editorCanResize() const;
+    bool hasEditor() const override;
+    bool editorCreate (double scale) override;
+    bool editorAttach (void* nativeParentView) override;
+    bool editorGetSize (uint32_t& width, uint32_t& height) const override;
+    bool editorCanResize() const override;
     /** Asks for a size; the plug-in may adjust it to one it can take. */
-    bool editorSetSize (uint32_t& width, uint32_t& height);
-    void editorDestroy();
-    bool isEditorOpen() const                                   { return editorCreated; }
+    bool editorSetSize (uint32_t& width, uint32_t& height) override;
+    void editorDestroy() override;
+    bool isEditorOpen() const override                          { return editorCreated; }
 
 private:
     union AnyEvent
@@ -240,7 +155,6 @@ private:
     PluginInfo info;
     clap_host_t host {};
     const clap_plugin_t* plugin = nullptr;
-    Listener* listener = nullptr;
 
     struct Extensions
     {
@@ -260,15 +174,12 @@ private:
     bool sendClapNotes = false, sendMidi = false;
 
     // Parameters: plain values, and changes from the host waiting for the next block
-    std::vector<Param> params;
+    struct ParamDetail { uint32_t flags = 0; void* cookie = nullptr; };
+    std::vector<ParamDetail> paramDetails;      // beside params
     std::unordered_map<clap_id, size_t> paramIndexById;
-    std::unique_ptr<std::atomic<double>[]> values, pendingValues;
+    std::unique_ptr<std::atomic<double>[]> pendingValues;
     std::unique_ptr<std::atomic<bool>[]> pendingFlags;
     std::atomic<bool> anyPending { false };
-
-    // From the plug-in, to the main thread
-    struct ParamEvent { enum Type : uint8_t { changed, began, ended } type = changed; uint32_t index = 0; double value = 0.0; };
-    SpscQueue<ParamEvent, 4096> fromPlugin;
 
     // Activation and processing. The audio thread only ever try-locks processLock.
     std::mutex processLock;

@@ -10,10 +10,11 @@
 Elsewhere is a free, open-source DAW, built for playing and producing music with other people remotely: 
 share a project through Dropbox or iCloud Drive and work on it together, or play live with each other in real time.
 
-Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) (audio engine, plug-in hosting,
-clip launching, rendering) and [JUCE](https://juce.com) (UI, VST3/AU). Audio and MIDI devices are Elsewhere's
-own (`src/io`: CoreAudio and CoreMIDI on a Mac, WASAPI and Windows MIDI on Windows), and CLAP plug-ins are hosted
-by Elsewhere's own code on the [CLAP SDK](https://github.com/free-audio/clap). It runs on macOS 10.15 Catalina
+Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) (audio engine, clip launching,
+rendering) and [JUCE](https://juce.com) (UI). Audio and MIDI devices are Elsewhere's own (`src/io`: CoreAudio and
+CoreMIDI on a Mac, WASAPI and Windows MIDI on Windows), and so are its plug-in hosts (`src/host`): VST3 on the
+[VST3 SDK](https://github.com/steinbergmedia/vst3sdk)'s interfaces, Audio Units on Apple's AudioToolbox, and CLAP
+on the [CLAP SDK](https://github.com/free-audio/clap). It runs on macOS 10.15 Catalina
 or newer as a universal binary (Intel + Apple Silicon), and on 64-bit Windows with an installer or a portable zip
 (built by `.github/workflows/windows.yml`).
 
@@ -98,7 +99,8 @@ Dev flags:
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
 - `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
 - `--update-test <dir>` finds the latest release and downloads and checks it as an update would; on a Mac it also unpacks the new app into `<dir>` and swaps it in for a stand-in, without touching the running app.
-- `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala); `--clap-test <dir>` checks CLAP hosting with Surge XT and Surge XT Effects (scanning, playing, automation, saving and reopening, the editor, and a broken .clap failing cleanly).
+- `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala); `--clap-test <dir>`, `--vst3-test <dir>` and `--au-test <dir>` check hosting that format with Surge XT and Surge XT Effects (scanning, playing, automation, saving and reopening, the editor, and a broken plug-in failing cleanly; for VST3 and AU, also that the ids, parameter order and saved state match JUCE's hosts, so existing projects open unchanged).
+- `--juce-plugins` (or `ELSEWHERE_JUCE_PLUGINS` set, or a build with `-DELSEWHERE_OWN_PLUGIN_HOSTS=OFF`) hosts VST3 and Audio Units with JUCE's hosts instead of Elsewhere's own. Projects and the plug-in list are the same either way.
 
 ## Features
 
@@ -127,7 +129,7 @@ Dev flags:
   - Group tracks (⌘G) as sub-mixes you can collapse. Drag a track's header onto a group to add it, or between tracks to reorder. A group has one colour, chosen on the group, and its tracks show tones of it. A collapsed group shows everything it plays as one combined waveform, and is one strip in the Mixer.
   - Automation lanes (press **A**) for volume, pan, sends or any plug-in parameter. The **AUTO** button records knob and fader moves while playing.
 - **Browser preview**: click an audio file to hear it.
-- **CLAP plug-ins**: instruments and effects in `/Library/Audio/Plug-Ins/CLAP` and `~/Library/Audio/Plug-Ins/CLAP` (on Windows, `Common Files\CLAP` and `%LOCALAPPDATA%\Programs\Common\CLAP`; plus any folders in `CLAP_PATH`) play, automate, save with the project and open their own editors, alongside VST3 and AU. Elsewhere's CLAP host is its own code (`src/clap`), on the MIT-licensed CLAP SDK.
+- **Plug-ins**: VST3, Audio Units (on a Mac) and CLAP instruments and effects play, automate, save with the project and open their own editors. VST3s come from the standard VST3 folders, Audio Units from the system's list, and CLAPs from `/Library/Audio/Plug-Ins/CLAP` and `~/Library/Audio/Plug-Ins/CLAP` (on Windows, `Common Files\CLAP` and `%LOCALAPPDATA%\Programs\Common\CLAP`; plus any folders in `CLAP_PATH`). All three hosts are Elsewhere's own code (`src/host`), on the MIT-licensed VST3 and CLAP SDKs and Apple's AudioToolbox.
 - **Crash-safe plug-in scanning**: each plug-in is scanned in a separate helper process, so a bad plug-in can't crash Elsewhere.
 - **Recording**: audio from any interface input (each input shows up as mono, plus stereo pairs), and MIDI from any keyboard. Selecting an instrument track routes every MIDI input to it, armed (auto-arm), and selecting another moves them there; a track armed with its own arm button keeps them too.
 - **Capture MIDI** (⇧⌘C): Elsewhere keeps the last 30 seconds played on every MIDI input, recording or not. Capture MIDI turns it into a clip, widened to whole bars.

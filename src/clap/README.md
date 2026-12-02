@@ -4,7 +4,7 @@ Elsewhere's own host for CLAP plug-ins: plain C++20 on the CLAP SDK headers (`li
 JUCE or Tracktion Engine types, so it carries over unchanged when the engine underneath changes.
 
 - `ClapBundle` finds `.clap` files in the standard folders (and `CLAP_PATH`), loads each one once, and lists
-  the plug-ins its factory describes.
+  the plug-ins its factory describes (as a `host::Format`).
 - `ClapPlugin` is one plug-in instance and the host side it talks to: activation, processing (audio ports,
   note and MIDI events in and out, transport), parameters, state, the embedded editor, latency and tail,
   and the host extensions plug-ins call back into (log, thread-check, params, audio-ports, note-ports, state,
@@ -15,7 +15,6 @@ that runs the plug-in's timers, file descriptors and requested callbacks, restar
 on the parameter changes and resize requests it made. The audio thread never blocks: it only try-locks,
 and outputs silence for a block while the main thread is reactivating the plug-in.
 
-The one place this meets the engine is `src/ClapFormat.cpp`, which presents it as a plug-in format beside
-VST3 and AU. That adapter, and the native view in `src/platform/ClapEditorView.mm`, are what to rewrite when
-the engine goes. Scanning runs in the `--scan-plugin` helper process like the other formats
-(`src/PluginScanner.h`); `--clap-test <dir>` checks the whole path with Surge XT.
+It's one of Elsewhere's plug-in hosts, behind the same `host::Plugin` and `host::Format` as VST3 and Audio
+Units (see `src/host/README.md`, which also covers where they meet the engine). `--clap-test <dir>` checks the
+whole path with Surge XT.

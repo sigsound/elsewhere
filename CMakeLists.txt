@@ -182,8 +182,9 @@ else()
 endif()
 target_sources(Elsewhere PRIVATE ${ELSEWHERE_SOURCES})
 
-# CLAP plug-in hosting: Elsewhere's own host (src/clap) on the CLAP SDK's headers (MIT)
-target_include_directories(Elsewhere PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/clap/include)
+# Plug-in hosting: Elsewhere's own hosts (src/host, src/clap, src/vst3, src/au) on the CLAP SDK's
+# headers (MIT) and the VST3 SDK's interfaces (MIT; listed before JUCE's copy so ours are used)
+target_include_directories(Elsewhere BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/clap/include ${CMAKE_CURRENT_SOURCE_DIR}/libs/vst3)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src PREFIX Source FILES ${ELSEWHERE_SOURCES})
 
 # Show the icon files in Xcode's navigator (under "Resources") so they're easy to find and
@@ -220,8 +221,13 @@ endif()
 # does launching with --juce-devices.
 option(ELSEWHERE_OWN_DEVICES "Use Elsewhere's own audio and MIDI device layer" ON)
 
+# VST3 and Audio Units through Elsewhere's own hosts (src/vst3, src/au). OFF uses JUCE's, as does
+# launching with --juce-plugins. CLAP always uses Elsewhere's.
+option(ELSEWHERE_OWN_PLUGIN_HOSTS "Host VST3 and Audio Units with Elsewhere's own hosts" ON)
+
 target_compile_definitions(Elsewhere PRIVATE
     ELSEWHERE_OWN_DEVICES=$<BOOL:${ELSEWHERE_OWN_DEVICES}>
+    ELSEWHERE_OWN_PLUGIN_HOSTS=$<BOOL:${ELSEWHERE_OWN_PLUGIN_HOSTS}>
     JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LADSPA=0

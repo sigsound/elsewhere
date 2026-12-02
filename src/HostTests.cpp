@@ -1,12 +1,12 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-#include "ClapTests.h"
-#include "ClapFormat.h"
+#include "HostTests.h"
+#include "HostedFormat.h"
 #include "PluginMenu.h"
 #include "PluginScanner.h"
 
-namespace elsewhere::ClapTests
+namespace elsewhere::HostTests
 {
 namespace
 {
@@ -78,10 +78,14 @@ namespace
         return mb;
     }
 
-    /** A .clap that isn't one: a bundle (a file on Windows) whose code is junk. */
-    juce::File makeBrokenPlugin (const juce::File& dir)
+    /** A plug-in that isn't one: for file formats, a bundle (a file on Windows) whose code is junk;
+        for Audio Units, an id that no component has. */
+    juce::String makeBrokenPlugin (const juce::File& dir, const juce::String& format)
     {
-        auto broken = dir.getChildFile ("Broken.clap");
+        if (format == PluginFormats::audioUnit)
+            return "AudioUnit:Effects/aufx,Brkn,Elsw";
+
+        auto broken = dir.getChildFile (format == PluginFormats::clap ? "Broken.clap" : "Broken.vst3");
         broken.deleteRecursively();
 
        #if JUCE_MAC
@@ -95,23 +99,177 @@ namespace
         broken.replaceWithText ("this is not a plug-in");
        #endif
 
-        return broken;
+        return broken.getFullPathName();
+    }
+
+    /** JUCE's own host for a format, to compare with Elsewhere's. */
+    std::unique_ptr<juce::AudioPluginFormat> createJuceFormat (const juce::String& format)
+    {
+        if (format == PluginFormats::vst3)
+            return std::make_unique<juce::VST3PluginFormat>();
+
+       #if JUCE_MAC
+        if (format == PluginFormats::audioUnit)
+            return std::make_unique<juce::AudioUnitPluginFormat>();
+       #endif
+
+        return {};
+    }
+
+    juce::StringArray paramNames (juce::AudioPluginInstance& p)
+    {
+        juce::StringArray names;
+        for (auto* param : p.getParameters())
+            names.add (param->getName (256));
+        return names;
+    }
+
+    juce::StringArray paramIds (juce::AudioPluginInstance& p)
+    {
+        juce::StringArray ids;
+        for (auto* param : p.getParameters())
+            if (auto* hosted = dynamic_cast<juce::HostedAudioProcessorParameter*> (param))
+                ids.add (hosted->getParameterID());
+        return ids;
+    }
+
+    /** One block, so parameter changes reach the plug-in's processing (and so its state). */
+    void processOnce (juce::AudioPluginInstance& p)
+    {
+        juce::AudioBuffer<float> buffer (juce::jmax (2, p.getTotalNumInputChannels(), p.getTotalNumOutputChannels()), 512);
+        buffer.clear();
+        juce::MidiBuffer midi;
+        p.processBlock (buffer, midi);
+        pump (50);
+    }
+
+    /** Elsewhere's host and JUCE's: the same description, parameters and state. */
+    void checkMatchesJuce (Log& log, te::Engine& engine, juce::AudioPluginFormat& own, const juce::String& format,
+                           const juce::String& identifier, const juce::PluginDescription& ownDesc, double sr)
+    {
+        auto juceFormat = createJuceFormat (format);
+
+        if (juceFormat == nullptr)
+            return;
+
+        juce::OwnedArray<juce::PluginDescription> juceTypes;
+        juceFormat->findAllTypesForFile (juceTypes, identifier);
+
+        const juce::PluginDescription* jd = nullptr;
+        for (auto* d : juceTypes)
+            if (jd == nullptr && d->name == ownDesc.name)
+                jd = d;
+
+        log.check (jd != nullptr, "JUCE's host finds " + ownDesc.name + " too");
+
+        if (jd == nullptr)
+            return;
+
+        log.check (jd->uniqueId == ownDesc.uniqueId && jd->deprecatedUid == ownDesc.deprecatedUid,
+                   "the same ids as JUCE's host (" + juce::String (ownDesc.uniqueId) + " / " + juce::String (jd->uniqueId)
+                       + ", " + juce::String (ownDesc.deprecatedUid) + " / " + juce::String (jd->deprecatedUid) + ")");
+        log.check (jd->fileOrIdentifier == ownDesc.fileOrIdentifier && jd->manufacturerName == ownDesc.manufacturerName
+                       && jd->version == ownDesc.version && jd->category == ownDesc.category && jd->isInstrument == ownDesc.isInstrument
+                       && jd->numInputChannels == ownDesc.numInputChannels && jd->numOutputChannels == ownDesc.numOutputChannels,
+                   "the same description as JUCE's host (" + jd->manufacturerName + " / " + ownDesc.manufacturerName + ", "
+                       + jd->version + " / " + ownDesc.version + ", " + jd->category + " / " + ownDesc.category + ", "
+                       + juce::String (jd->numInputChannels) + "-" + juce::String (jd->numOutputChannels) + " / "
+                       + juce::String (ownDesc.numInputChannels) + "-" + juce::String (ownDesc.numOutputChannels) + ")");
+
+        juce::String error;
+        auto theirs = juceFormat->createInstanceFromDescription (*jd, sr, 512, error);
+        auto ours = own.createInstanceFromDescription (ownDesc, sr, 512, error);
+        log.check (theirs != nullptr && ours != nullptr, "both hosts load it" + (error.isNotEmpty() ? " (" + error + ")" : juce::String()));
+
+        if (theirs == nullptr || ours == nullptr)
+            return;
+
+        // Automation is kept by parameter position, so the lists must match
+        auto theirNames = paramNames (*theirs), ourNames = paramNames (*ours);
+        int firstDifference = -1;
+        for (int i = 0; i < juce::jmax (theirNames.size(), ourNames.size()) && firstDifference < 0; ++i)
+            if (theirNames[i] != ourNames[i])
+                firstDifference = i;
+
+        log.check (firstDifference < 0, "the same parameters in the same order (" + juce::String (ourNames.size()) + " / "
+                       + juce::String (theirNames.size())
+                       + (firstDifference >= 0 ? ", first difference at " + juce::String (firstDifference) + ": " + ourNames[firstDifference]
+                                                   + " / " + theirNames[firstDifference] : juce::String()) + ")");
+        log.check (paramIds (*theirs) == paramIds (*ours), "the same parameter ids");
+
+        theirs->prepareToPlay (sr, 512);
+        ours->prepareToPlay (sr, 512);
+
+        // A parameter both can set: the volume, or the first that isn't stepped
+        int index = theirNames.indexOf ("Global Volume");
+        for (int i = 0; i < theirNames.size() && index < 0; ++i)
+            if (theirs->getParameters()[i]->getNumSteps() > 100 && theirs->getParameters()[i]->isAutomatable())
+                index = i;
+
+        if (index >= 0 && index < ourNames.size())
+        {
+            // Saved with JUCE's host, opened with Elsewhere's
+            theirs->getParameters()[index]->setValueNotifyingHost (0.3f);
+            processOnce (*theirs);
+            juce::MemoryBlock fromJuce;
+            theirs->getStateInformation (fromJuce);
+            ours->setStateInformation (fromJuce.getData(), (int) fromJuce.getSize());
+            processOnce (*ours);   // some plug-ins (Surge XT among them) take a new state at their next block
+            auto opened = ours->getParameters()[index]->getValue();
+            log.check (std::abs (opened - 0.3f) < 0.01f, "state saved by JUCE's host opens in Elsewhere's (" + theirNames[index] + " 0.300 -> "
+                           + juce::String (opened, 3) + ", " + juce::String ((int) fromJuce.getSize()) + " bytes)");
+
+            // And back
+            ours->getParameters()[index]->setValueNotifyingHost (0.6f);
+            processOnce (*ours);
+            juce::MemoryBlock fromOurs;
+            ours->getStateInformation (fromOurs);
+            theirs->setStateInformation (fromOurs.getData(), (int) fromOurs.getSize());
+            processOnce (*theirs);
+
+            // Read back through the state JUCE's host now saves, opened as a project opens it (in a
+            // new instance: a running one may take it at its next block without saying so)
+            juce::MemoryBlock resaved;
+            theirs->getStateInformation (resaved);
+            auto back = -1.0f;
+
+            if (auto reopened = own.createInstanceFromDescription (ownDesc, sr, 512, error))
+            {
+                reopened->setStateInformation (resaved.getData(), (int) resaved.getSize());
+                back = reopened->getParameters()[index]->getValue();
+            }
+
+            log.check (std::abs (back - 0.6f) < 0.01f, "state saved by Elsewhere's host opens in JUCE's (" + theirNames[index] + " 0.600 -> "
+                           + juce::String (back, 3) + " after a round trip, " + juce::String ((int) fromOurs.getSize()) + " bytes)");
+        }
+        else
+        {
+            log.check (false, "a parameter to carry across in the state");
+        }
+
+        theirs->releaseResources();
+        ours->releaseResources();
+        juce::ignoreUnused (engine);
     }
 }
 
-int run (te::Engine& engine, const juce::File& outDir)
+int run (te::Engine& engine, const juce::File& outDir, const juce::String& formatName)
 {
     outDir.createDirectory();
     Log log;
     const double sr = 44100.0;
+    const auto tag = formatName == PluginFormats::audioUnit ? juce::String ("au") : formatName.toLowerCase();
+    auto outFile = [&] (const juce::String& name) { return outDir.getChildFile (tag + "-" + name); };
 
-    juce::AudioPluginFormat* clap = nullptr;
+    log.text << formatName << (formatName == PluginFormats::clap || PluginFormats::ownHosts() ? " (Elsewhere's host)\n" : " (JUCE's host)\n");
+
+    juce::AudioPluginFormat* format = nullptr;
     for (auto* f : engine.getPluginManager().pluginFormatManager.getFormats())
-        if (f->getName() == ClapPluginFormat::formatName)
-            clap = f;
+        if (f->getName() == formatName)
+            format = f;
 
-    log.check (clap != nullptr, "the engine has the CLAP format");
-    if (clap == nullptr)
+    log.check (format != nullptr, "the engine has the " + formatName + " format");
+    if (format == nullptr)
     {
         std::cout << log.text << std::flush;
         return 1;
@@ -119,25 +277,28 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     //==============================================================================
     log.text << "Finding and scanning\n";
-    auto defaults = clap->getDefaultLocationsToSearch();
+    auto defaults = format->getDefaultLocationsToSearch();
     log.info ("default folders: " + defaults.toString());
-    auto found = clap->searchPathsForPlugins (defaults, true, false);
+    auto found = format->searchPathsForPlugins (defaults, true, false);
     log.info ("found: " + found.joinIntoString (", "));
 
     juce::String surgePath, fxPath;
     for (auto& f : found)
     {
-        if (juce::File (f).getFileName() == "Surge XT.clap")          surgePath = f;
-        if (juce::File (f).getFileName() == "Surge XT Effects.clap")  fxPath = f;
+        auto name = format->getNameOfPluginFromIdentifier (f);
+        if (juce::File::isAbsolutePath (name))
+            name = juce::File (name).getFileNameWithoutExtension();   // JUCE's VST3 host names plug-ins by path
+        if (name == "Surge XT")          surgePath = f;
+        if (name == "Surge XT Effects")  fxPath = f;
     }
-    log.check (surgePath.isNotEmpty() && fxPath.isNotEmpty(), "Surge XT and Surge XT Effects are found in the CLAP folders");
+    log.check (surgePath.isNotEmpty() && fxPath.isNotEmpty(), "Surge XT and Surge XT Effects are found");
 
     // Scanning runs in the helper process, as in the plug-in manager
     PluginScanner::OutOfProcessScanner scanner;
     juce::OwnedArray<juce::PluginDescription> surgeTypes, fxTypes;
     auto scanStart = juce::Time::getMillisecondCounter();
-    bool surgeScanned = surgePath.isNotEmpty() && scanner.findPluginTypesFor (*clap, surgeTypes, surgePath);
-    bool fxScanned = fxPath.isNotEmpty() && scanner.findPluginTypesFor (*clap, fxTypes, fxPath);
+    bool surgeScanned = surgePath.isNotEmpty() && scanner.findPluginTypesFor (*format, surgeTypes, surgePath);
+    bool fxScanned = fxPath.isNotEmpty() && scanner.findPluginTypesFor (*format, fxTypes, fxPath);
     log.info ("helper scans took " + juce::String (juce::Time::getMillisecondCounter() - scanStart) + " ms");
 
     log.check (surgeScanned && surgeTypes.size() == 1 && surgeTypes[0]->isInstrument && surgeTypes[0]->numOutputChannels >= 2,
@@ -165,18 +326,18 @@ int run (te::Engine& engine, const juce::File& outDir)
     for (auto* d : surgeTypes)  known.addType (*d);
     for (auto* d : fxTypes)     known.addType (*d);
 
-    // A broken .clap: the scan fails in the helper and loading it says why, and Elsewhere carries on
+    // A broken plug-in: the scan fails in the helper and loading it says why, and Elsewhere carries on
     {
-        auto broken = makeBrokenPlugin (outDir);
+        auto broken = makeBrokenPlugin (outDir, formatName);
         juce::OwnedArray<juce::PluginDescription> brokenTypes;
-        bool scanned = scanner.findPluginTypesFor (*clap, brokenTypes, broken.getFullPathName());
-        log.check (! scanned && brokenTypes.isEmpty(), "a broken .clap fails its scan without taking Elsewhere down (scan "
+        bool scanned = scanner.findPluginTypesFor (*format, brokenTypes, broken);
+        log.check (! scanned && brokenTypes.isEmpty(), "a broken plug-in fails its scan without taking Elsewhere down (scan "
                        + juce::String (scanned ? "succeeded" : "failed") + ", " + juce::String (brokenTypes.size()) + " found)");
 
         juce::PluginDescription d;
         d.name = "Broken";
-        d.pluginFormatName = ClapPluginFormat::formatName;
-        d.fileOrIdentifier = broken.getFullPathName();
+        d.pluginFormatName = formatName;
+        d.fileOrIdentifier = broken;
         juce::String error;
         auto instance = engine.getPluginManager().pluginFormatManager.createPluginInstance (d, sr, 512, error);
         log.check (instance == nullptr && error.isNotEmpty(), "loading it fails with a reason (" + error + ")");
@@ -191,7 +352,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     //==============================================================================
     log.text << "Playing\n";
-    auto editFile = outDir.getChildFile ("clap-test.tracktionedit");
+    auto editFile = outFile ("test.tracktionedit");
     editFile.deleteFile();
     auto edit = te::createEmptyEdit (engine, editFile);
     edit->ensureNumberOfAudioTracks (1);
@@ -200,12 +361,12 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     // In the menu, as the add-device button shows it
     {
-        int clapItems = 0;
+        int items = 0;
         auto menu = PluginMenu::build (*edit, [] (te::Plugin::Ptr) {});
         for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
-            if (it.getItem().text.endsWith ("(CLAP)"))
-                ++clapItems;
-        log.check (clapItems == surgeTypes.size() + fxTypes.size(), "the plug-in menu lists them (" + juce::String (clapItems) + " CLAP items)");
+            if (it.getItem().text.startsWith ("Surge XT") && it.getItem().text.endsWith ("(" + formatName + ")"))
+                ++items;
+        log.check (items == surgeTypes.size() + fxTypes.size(), "the plug-in menu lists them (" + juce::String (items) + " " + formatName + " items)");
     }
 
     auto track = te::getAudioTracks (*edit)[0];
@@ -229,7 +390,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         clip->getSequence().addNote (n, te::BeatPosition(), te::BeatDuration::fromBeats (2.0), 100, 0, nullptr);
 
     pump (300);
-    auto dry = render (*edit, *track, 4.0, outDir.getChildFile ("clap-surge.wav"));
+    auto dry = render (*edit, *track, 4.0, outFile ("surge.wav"));
     auto playing = rmsDb (dry, 0.2, 0.9, sr), after = rmsDb (dry, 2.5, 3.5, sr);
     log.check (playing > -40.0f, "Surge XT plays the chord (" + db (playing) + " RMS, " + db (after) + " after it ends)");
 
@@ -249,7 +410,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         PluginMenu::insertIntoTrack (*track, fx);
 
         pump (300);
-        auto wet = render (*edit, *track, 4.0, outDir.getChildFile ("clap-surge-fx.wav"));
+        auto wet = render (*edit, *track, 4.0, outFile ("surge-fx.wav"));
         // Its default is a delay: echoes just after the synth's notes have died away
         auto dryTail = rmsDb (dry, 1.25, 2.0, sr);
         auto wetPlaying = rmsDb (wet, 0.2, 0.9, sr), wetTail = rmsDb (wet, 1.25, 2.0, sr);
@@ -265,7 +426,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto& curve = volume->getCurve();
         curve.addPoint (te::TimePosition::fromSeconds (0.0), 0.9f, 0.0f, nullptr);
         curve.addPoint (te::TimePosition::fromSeconds (2.0), 0.2f, 0.0f, nullptr);
-        auto out = render (*edit, *track, 2.0, outDir.getChildFile ("clap-automation.wav"));
+        auto out = render (*edit, *track, 2.0, outFile ("automation.wav"));
         auto early = rmsDb (out, 0.1, 0.4, sr), late = rmsDb (out, 1.5, 1.9, sr);
         auto* ip = instanceParam (*surge, volume->getParameterName());
         log.check (early > late + 6.0f, "automating " + volume->getParameterName() + " changes the level (" + db (early) + " -> " + db (late) + ")");
@@ -291,7 +452,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         p->setParameter (setTo, juce::sendNotification);
     }
 
-    render (*edit, *track, 0.5, outDir.getChildFile ("clap-settle.wav"));   // hand the change over in a block, as playback does
+    render (*edit, *track, 0.5, outFile ("settle.wav"));   // hand the change over in a block, as playback does
     pump (100);
     auto savedState = stateOf (*surge);
     te::EditFileOperations (*edit).save (true, true, false);
@@ -313,7 +474,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                         restored = param->getCurrentValue();
                     reopenedState = stateOf (*p);
 
-                    auto again = rmsDb (render (*reopened, *t, 1.0, outDir.getChildFile ("clap-reopened.wav")), 0.2, 0.9, sr);
+                    auto again = rmsDb (render (*reopened, *t, 1.0, outFile ("reopened.wav")), 0.2, 0.9, sr);
                     log.check (again > -40.0f, "the reopened project plays (" + db (again) + ")");
                 }
     }
@@ -335,7 +496,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         if (ed != nullptr)
         {
             // On screen for a moment, so its timers and drawing run
-            juce::DocumentWindow window ("CLAP test", juce::Colours::black, 0);
+            juce::DocumentWindow window (formatName + " test", juce::Colours::black, 0);
             window.setUsingNativeTitleBar (true);
             window.setContentNonOwned (ed.get(), true);
             window.setTopLeftPosition (80, 80);
@@ -348,13 +509,20 @@ int run (te::Engine& engine, const juce::File& outDir)
         }
     }
 
-    log.text << (log.failures == 0 ? "\nALL CLAP TESTS PASSED\n" : "\n" + juce::String (log.failures) + " FAILURE(S)\n");
+    //==============================================================================
+    if (formatName != PluginFormats::clap && PluginFormats::ownHosts())
+    {
+        log.text << "Compared with JUCE's host\n";
+        checkMatchesJuce (log, engine, *format, formatName, surgePath, *surgeTypes[0], sr);
+    }
+
+    log.text << (log.failures == 0 ? "\nALL " + formatName.toUpperCase() + " TESTS PASSED\n" : "\n" + juce::String (log.failures) + " FAILURE(S)\n");
     std::cout << log.text << std::flush;
-    outDir.getChildFile ("clap-results.txt").replaceWithText (log.text);
+    outFile ("results.txt").replaceWithText (log.text);
 
     // The edit goes last, as the function returns: the plug-ins and clips held above unregister
     // from it as they're deleted
     return log.failures;
 }
 
-} // namespace elsewhere::ClapTests
+} // namespace elsewhere::HostTests

@@ -12,3 +12,6 @@
 [submodule "libs/clap"]
 	path = libs/clap
 	url = https://github.com/free-audio/clap.git
+[submodule "libs/vst3/pluginterfaces"]
+	path = libs/vst3/pluginterfaces
+	url = https://github.com/steinbergmedia/vst3_pluginterfaces.git

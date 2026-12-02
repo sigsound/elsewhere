@@ -3,8 +3,10 @@
 
 #pragma once
 
-// Elsewhere's CLAP host core. Plain C++20 on the CLAP SDK: no JUCE or Tracktion types here, so it
-// keeps working whatever audio engine sits above it (see src/clap/README.md).
+// Elsewhere's CLAP host. Plain C++20 on the CLAP SDK: no JUCE or Tracktion types here, so it keeps
+// working whatever audio engine sits above it (see src/host/README.md).
+
+#include "../host/HostFormat.h"
 
 #include <clap/clap.h>
 
@@ -34,8 +36,7 @@ struct PluginInfo
     A loaded .clap file: its entry point, plug-in factory and the plug-ins it holds.
 
     Each bundle is loaded and initialised once per process and then stays loaded, shared by every
-    instance made from it. (Unloading a plug-in library while any of its threads or objects might
-    still be alive is a common cause of crashes at quit, and loading is the slow part.)
+    instance made from it (see host::Library).
 */
 class Bundle
 {
@@ -44,19 +45,16 @@ public:
         nullptr and says why in `error`. Call on the main thread. */
     static std::shared_ptr<Bundle> open (const std::filesystem::path&, std::string& error);
 
-    ~Bundle();
-
     const std::filesystem::path& getPath() const            { return path; }
     const std::vector<PluginInfo>& getPlugins() const       { return plugins; }
     const PluginInfo* findPlugin (std::string_view id) const;
     const clap_plugin_factory_t* getFactory() const         { return factory; }
 
 private:
-    struct Library;
     Bundle() = default;
 
     std::filesystem::path path;
-    std::unique_ptr<Library> library;
+    std::shared_ptr<host::Library> library;
     const clap_plugin_entry_t* entry = nullptr;
     const clap_plugin_factory_t* factory = nullptr;
     std::vector<PluginInfo> plugins;
@@ -75,10 +73,7 @@ std::vector<std::filesystem::path> findPlugins (const std::vector<std::filesyste
 /** A stable 32-bit number for a plug-in id (hosts that index plug-ins by number use it). Never 0. */
 int32_t idHash (std::string_view pluginId);
 
-//==============================================================================
-/** Which thread is the main (UI) thread. The host calls markMainThread() once, on that thread,
-    before loading any plug-in. */
-void markMainThread();
-bool isMainThread();
+/** CLAP as a host::Format. */
+std::unique_ptr<host::Format> createFormat();
 
 } // namespace elsewhere::clap

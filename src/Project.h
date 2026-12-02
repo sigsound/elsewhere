@@ -8,6 +8,7 @@
 #include "History.h"
 #include "HiddenFiles.h"
 #include "io/adapters/DeviceLayer.h"
+#include "HostedFormat.h"
 
 namespace elsewhere
 {
@@ -791,6 +792,10 @@ public:
     }
 
     MidiPortProvider* getMidiPortProvider() override    { return DeviceLayer::isOwn() ? &DeviceLayer::midiPorts() : nullptr; }
+
+    /** VST3 and Audio Units through Elsewhere's own hosts (unless PluginFormats::ownHosts() says
+        otherwise), and CLAP. */
+    void addPluginFormats (juce::AudioPluginFormatManager& m) override     { PluginFormats::addTo (m); }
 
     /** Added to recording file names so collaborators' takes never clash. */
     static juce::String& recordingTag()     { static juce::String tag; return tag; }
