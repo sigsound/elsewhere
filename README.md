@@ -11,7 +11,7 @@ Elsewhere is a free, open-source DAW, built for playing and producing music with
 share a project through Dropbox or iCloud Drive and work on it together, or play live with each other in real time.
 
 Built on [Tracktion Engine](https://github.com/Tracktion/tracktion_engine) (audio engine, plug-in hosting,
-clip launching, rendering) and [JUCE](https://juce.com) (UI, CoreAudio, VST3/AU). It runs on macOS 10.15 Catalina
+clip launching, rendering) and [JUCE](https://juce.com) (UI, CoreAudio, VST3/AU). CLAP plug-ins are hosted by Elsewhere's own code on the [CLAP SDK](https://github.com/free-audio/clap). It runs on macOS 10.15 Catalina
 or newer as a universal binary (Intel + Apple Silicon), and on 64-bit Windows with an installer or a portable zip
 (built by `.github/workflows/windows.yml`).
 
@@ -96,7 +96,7 @@ Dev flags:
 - `--collab-test <A|B|C> <dir>` runs a scripted collaboration session (used by `scripts/tests/collab-sync.sh`).
 - `--net-test <A|B> <dir>` runs a scripted session of editing together over the live connection (used by `scripts/tests/collab-network.sh`).
 - `--update-test <dir>` finds the latest release and downloads and checks it as an update would; on a Mac it also unpacks the new app into `<dir>` and swaps it in for a stand-in, without touching the running app.
-- `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala).
+- `--device-test <dir>` checks Elsewhere's built-in devices, drum patterns and modulators; `--plugin-test <dir>` checks installed test plug-ins (Surge XT, Valhalla Supermassive, Sitala); `--clap-test <dir>` checks CLAP hosting with Surge XT and Surge XT Effects (scanning, playing, automation, saving and reopening, the editor, and a broken .clap failing cleanly).
 
 ## Features
 
@@ -112,7 +112,7 @@ Dev flags:
   - MIDI effects: **Arpeggiator** and **Step Sequencer** (up to eight named rows of 32 steps to draw on, one for each note or drum; every step has its own velocity, length, chance, repeats, nudge, pitch and "every Nth time"; rows that go round at their own length; scales; forwards, backwards, bounce or random), both tempo-synced.
   - Audio effects: **EQ** (8 bands, analyzer), **Compressor** (6 character models), **Reverb**, **Tape Echo** (a tape loop with three playback heads, wow and flutter, and wear that makes every repeat decay differently), **Amp** (5 amp models, impulse-response cabinets or your own IR files), **Master** (mastering chain with an assistant that sets loudness and tone) and **Somewhere Control** (filter, delay, stutter, tape stop, bitcrush, wash and lo-fi, played from an XY pad: with the mouse, or from Somewhere's FX screen with the track picked there, which adds the device if the track has none, or with every track that has it at once; moves are written as automation when AUTO is on).
   - Modulators: an **LFO** that can move any knob on its track, including plug-in parameters.
-  - Plus the engine's basic effects, and **VST3 and AU plug-ins** with their own editor windows, which stay in front of the project while Elsewhere is the app in use.
+  - Plus the engine's basic effects, and **VST3, AU and CLAP plug-ins** with their own editor windows, which stay in front of the project while Elsewhere is the app in use.
 - **Drum tracks (Drum Designer)**: Create → Insert Drum Track (⇧⌘D). Drag across bars on the drum track to create sections (Intro, Verse, Chorus...), each with its own style (Rock, Pop, Funk, Hip-Hop, Trap, House, Drum & Bass, Half-time), Simple/Complex × Soft/Loud feel pad, per-part variation, fills and swing. The pattern updates as you change settings or resize the section; Convert to MIDI turns it into ordinary notes. Elsewhere Drums shows a drum-kit view where you can drop samples on each drum (or a whole folder). Sections can drive drum plug-ins too: Kit Notes picks General MIDI, pads from C1, or a custom layout.
 - **Session → Arrangement recording**: press Record while launching clips and scenes, and the performance is written onto the timeline.
 - **Import stems**: File → Import Audio/Stems (⌘I), or drop several files at once. Each file becomes its own track, lined up at bar 1, and is copied into the project. Stems play exactly as exported, with no warping.
@@ -125,6 +125,7 @@ Dev flags:
   - Group tracks (⌘G) as sub-mixes you can collapse. Drag a track's header onto a group to add it, or between tracks to reorder. A group has one colour, chosen on the group, and its tracks show tones of it. A collapsed group shows everything it plays as one combined waveform, and is one strip in the Mixer.
   - Automation lanes (press **A**) for volume, pan, sends or any plug-in parameter. The **AUTO** button records knob and fader moves while playing.
 - **Browser preview**: click an audio file to hear it.
+- **CLAP plug-ins**: instruments and effects in `/Library/Audio/Plug-Ins/CLAP` and `~/Library/Audio/Plug-Ins/CLAP` (on Windows, `Common Files\CLAP` and `%LOCALAPPDATA%\Programs\Common\CLAP`; plus any folders in `CLAP_PATH`) play, automate, save with the project and open their own editors, alongside VST3 and AU. Elsewhere's CLAP host is its own code (`src/clap`), on the MIT-licensed CLAP SDK.
 - **Crash-safe plug-in scanning**: each plug-in is scanned in a separate helper process, so a bad plug-in can't crash Elsewhere.
 - **Recording**: audio from any interface input (each input shows up as mono, plus stereo pairs), and MIDI from any keyboard. Selecting an instrument track routes every MIDI input to it, armed (auto-arm), and selecting another moves them there; a track armed with its own arm button keeps them too.
 - **Capture MIDI** (⇧⌘C): Elsewhere keeps the last 30 seconds played on every MIDI input, recording or not. Capture MIDI turns it into a clip, widened to whole bars.

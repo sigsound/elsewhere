@@ -18,6 +18,8 @@
 #include "PluginWindow.h"
 #include "Mixing.h"
 #include "PluginScanner.h"
+#include "ClapFormat.h"
+#include "ClapTests.h"
 #include "Presets.h"
 #include "Comments.h"
 #include "devices/DeviceTests.h"
@@ -217,7 +219,7 @@ public:
         // (dev snapshot runs too, so they work while you have Elsewhere open)
         auto args = getCommandLineParameterArray();
         return args.contains (PluginScanner::scanArg) || args.contains ("--snapshot") || args.contains ("--collab-test") || args.contains ("--net-test")
-                || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test")
+                || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test") || args.contains ("--clap-test")
                 || args.contains ("--somewhere-test") || args.contains ("--render-kits")
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
                 || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
@@ -248,7 +250,7 @@ public:
         // Automated test runs get their own settings (~/Library/Elsewhere Test), so they can never
         // touch your recent projects, audio setup or plug-in list
         isTestRun = commandLine.contains ("--snapshot") || commandLine.contains ("--showcase") || commandLine.contains ("--collab-test") || commandLine.contains ("--net-test")
-                     || commandLine.contains ("--live-test") || commandLine.contains ("--device-test") || commandLine.contains ("--plugin-test")
+                     || commandLine.contains ("--live-test") || commandLine.contains ("--device-test") || commandLine.contains ("--plugin-test") || commandLine.contains ("--clap-test")
                      || commandLine.contains ("--somewhere-test") || commandLine.contains ("--render-kits")
                      || commandLine.contains ("--dawproject-test") || commandLine.contains ("--aaf-test")
                      || commandLine.contains ("--import-test") || commandLine.contains ("--ableton-test")
@@ -288,6 +290,9 @@ public:
         engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
         Export::registerMp3Encoder (*engine);
 
+        // CLAP plug-ins, beside VST3 and AU
+        ClapPluginFormat::addTo (engine->getPluginManager().pluginFormatManager);
+
         // Test runs start from the default layout, but on the Session grid with its scenes
         // (the snapshot steps were written for that)
         if (isTestRun)
@@ -319,6 +324,15 @@ public:
         {
             auto args = getCommandLineParameterArray();
             setApplicationReturnValue (PluginTests::run (*engine, juce::File (args[args.indexOf ("--plugin-test") + 1])) == 0 ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Dev aid: --clap-test <outDir> checks CLAP hosting with the installed Surge XT and quits
+        if (commandLine.contains ("--clap-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            setApplicationReturnValue (ClapTests::run (*engine, juce::File (args[args.indexOf ("--clap-test") + 1])) == 0 ? 0 : 1);
             quit();
             return;
         }
