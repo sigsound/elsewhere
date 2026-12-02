@@ -351,7 +351,9 @@ int run (te::Engine& engine, const juce::File& outDir)
     log.text << (log.failures == 0 ? "\nALL CLAP TESTS PASSED\n" : "\n" + juce::String (log.failures) + " FAILURE(S)\n");
     std::cout << log.text << std::flush;
     outDir.getChildFile ("clap-results.txt").replaceWithText (log.text);
-    edit.reset();
+
+    // No edit.reset() here: the plug-in and clip pointers declared after it reach back into it as they
+    // go, so it has to outlive them, which leaving it to scope does
     return log.failures;
 }
 
