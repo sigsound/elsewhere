@@ -11,7 +11,7 @@ namespace elsewhere
 {
 //==============================================================================
 /** Builds the "add device" popup: built-in instruments/effects plus every
-    scanned VST3/AU plugin, grouped by manufacturer. */
+    scanned VST3, AU and CLAP plug-in, grouped by manufacturer. */
 namespace PluginMenu
 {
     struct BuiltIn
@@ -108,7 +108,11 @@ namespace PluginMenu
         m.addSubMenu ("Instruments", instruments);
         m.addSubMenu ("MIDI Effects", midiEffects);
         m.addSubMenu ("Audio Effects", effects);
-        m.addSectionHeader ("Plug-ins (VST3 / AU)");
+       #if JUCE_MAC
+        m.addSectionHeader ("Plug-ins (VST3 / AU / CLAP)");
+       #else
+        m.addSectionHeader ("Plug-ins (VST3 / CLAP)");
+       #endif
         m.addSubMenu ("Instruments", vstInstruments);
         m.addSubMenu ("Audio Effects", vstEffects);
         return m;

@@ -181,6 +181,9 @@ else()
     list(FILTER ELSEWHERE_SOURCES EXCLUDE REGEX "\\.mm$")
 endif()
 target_sources(Elsewhere PRIVATE ${ELSEWHERE_SOURCES})
+
+# CLAP plug-in hosting: Elsewhere's own host (src/clap) on the CLAP SDK's headers (MIT)
+target_include_directories(Elsewhere PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/clap/include)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src PREFIX Source FILES ${ELSEWHERE_SOURCES})
 
 # Show the icon files in Xcode's navigator (under "Resources") so they're easy to find and
