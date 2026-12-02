@@ -1,0 +1,35 @@
+diff --git a/modules/tracktion_engine/model/export/tracktion_RenderManager.cpp b/modules/tracktion_engine/model/export/tracktion_RenderManager.cpp
+index daabbc7e2d4..fbe08f1c15d 100644
+--- a/modules/tracktion_engine/model/export/tracktion_RenderManager.cpp
++++ b/modules/tracktion_engine/model/export/tracktion_RenderManager.cpp
+@@ -285,8 +285,28 @@ void RenderManager::deleteJob (Job* j)
+ 
+ void RenderManager::handleAsyncUpdate()
+ {
+-    const juce::ScopedLock sl (deleteListLock);
+-    jobsToDelete.clear();
++    // A job can still be queued in the background pool, or its thread can still be on its way out
++    // of runJob() (the pool touches it again after that), when its last reference goes. Each one
++    // comes out of the pool before it's deleted; any still running waits for a later pass, so the
++    // message thread never blocks on a job that may be waiting for it.
++    juce::OwnedArray<Job> toDelete;
++
++    {
++        const juce::ScopedLock sl (deleteListLock);
++        toDelete.swapWith (jobsToDelete);
++    }
++
++    auto& pool = engine.getBackgroundJobs().getPool();
++
++    for (int i = toDelete.size(); --i >= 0;)
++    {
++        if (! pool.removeJob (toDelete.getUnchecked (i), true, 0))
++        {
++            const juce::ScopedLock sl (deleteListLock);
++            jobsToDelete.add (toDelete.removeAndReturn (i));
++            triggerAsyncUpdate();
++        }
++    }
+ }
+ 
+ } // namespace tracktion::inline engine
