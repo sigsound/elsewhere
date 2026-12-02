@@ -9,3 +9,6 @@
 	path = libs/ptformat
 	url = https://github.com/zamaudio/ptformat.git
 	ignore = dirty
+[submodule "libs/clap"]
+	path = libs/clap
+	url = https://github.com/free-audio/clap.git
