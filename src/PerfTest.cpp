@@ -15,6 +15,7 @@ namespace
         explicit Behaviour (int cpus) : ElsewhereEngineBehaviour (false), numCpus (cpus) {}
 
         bool addSystemAudioIODeviceTypes() override     { return false; }
+        void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}   // no audio devices
         int getNumberOfCPUsToUseForAudio() override     { return numCpus; }
 
         int numCpus;

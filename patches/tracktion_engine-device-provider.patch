@@ -1,0 +1,263 @@
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
+index 6cc64faf2d6..788dc5ea33c 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
+@@ -294,7 +294,7 @@ void MidiOutputDevice::setEnabled (bool b)
+ 
+ juce::String MidiOutputDevice::prepareToPlay (Edit* edit, TimePosition)
+ {
+-    if (outputDevice == nullptr)
++    if (! isPortOpen())
+         return TRANS("Couldn't open the MIDI port");
+ 
+     stop();
+@@ -308,7 +308,7 @@ juce::String MidiOutputDevice::prepareToPlay (Edit* edit, TimePosition)
+ 
+ bool MidiOutputDevice::start()
+ {
+-    if (outputDevice != nullptr)
++    if (isPortOpen())
+     {
+         audioAdjustmentDelay = juce::roundToInt (2.0 * engine.getDeviceManager().getBlockSizeMs());
+         playing = true;
+@@ -320,7 +320,7 @@ bool MidiOutputDevice::start()
+ 
+ void MidiOutputDevice::stop()
+ {
+-    if (outputDevice != nullptr)
++    if (isPortOpen())
+     {
+         if (playing)
+         {
+@@ -409,12 +409,27 @@ juce::String MidiOutputDevice::openDevice()
+ {
+     if (isEnabled())
+     {
+-        if (outputDevice == nullptr)
++        if (! isPortOpen())
+         {
+             CRASH_TRACER
+             TRACKTION_LOG ("opening MIDI out device: " + getDeviceID() + " (" + getName() + ")");
+ 
+-            if (softDevice)
++            auto provider = engine.getEngineBehaviour().getMidiPortProvider();
++
++            if (provider != nullptr && ! softDevice && deviceInfo.identifier.isNotEmpty())
++            {
++                auto port = provider->openMidiOutput (deviceInfo.identifier);
++
++                if (port == nullptr)
++                {
++                    TRACKTION_LOG_ERROR ("Failed to open MIDI output " + getName());
++                    return TRANS("Couldn't open device");
++                }
++
++                const juce::SpinLock::ScopedLockType sl (outputDeviceLock);
++                providedOutput = std::move (port);
++            }
++            else if (softDevice)
+             {
+                #if JUCE_MAC
+                 outputDevice = juce::MidiOutput::createNewDevice (getName());
+@@ -447,10 +462,12 @@ void MidiOutputDevice::closeDevice()
+ {
+     saveProps();
+ 
+-    if (outputDevice != nullptr)
++    if (isPortOpen())
+     {
+         TRACKTION_LOG ("closing MIDI output: " + getName());
++        const juce::SpinLock::ScopedLockType sl (outputDeviceLock);
+         outputDevice = nullptr;
++        providedOutput = nullptr;
+     }
+ }
+ 
+@@ -459,7 +476,7 @@ void MidiOutputDevice::sendNoteOffMessages()
+     if (isConnectedToExternalController())
+         return;
+ 
+-    if (outputDevice != nullptr)
++    if (isPortOpen())
+     {
+         const juce::ScopedLock sl (noteOnLock);
+ 
+@@ -496,7 +513,9 @@ void MidiOutputDevice::sendMessageNow (const juce::MidiMessage& message)
+     // (control surface feedback, MMC) and device-detection scans.
+     const juce::SpinLock::ScopedLockType sl (outputDeviceLock);
+ 
+-    if (outputDevice != nullptr)
++    if (providedOutput != nullptr)
++        providedOutput->sendMessageNow (message);
++    else if (outputDevice != nullptr)
+         outputDevice->sendMessageNow (message);
+ }
+ 
+@@ -629,7 +648,7 @@ MidiOutputDeviceInstance::~MidiOutputDeviceInstance()
+ 
+ juce::String MidiOutputDeviceInstance::prepareToPlay (TimePosition, bool shouldSendMidiTC)
+ {
+-    if (getMidiOutput().outputDevice == nullptr)
++    if (! getMidiOutput().isPortOpen())
+         return TRANS("Couldn't open the MIDI port");
+ 
+     shouldSendMidiTimecode = shouldSendMidiTC;
+@@ -643,7 +662,7 @@ juce::String MidiOutputDeviceInstance::prepareToPlay (TimePosition, bool shouldS
+ 
+ bool MidiOutputDeviceInstance::start()
+ {
+-    if (getMidiOutput().outputDevice != nullptr)
++    if (getMidiOutput().isPortOpen())
+     {
+         audioAdjustmentDelay = juce::roundToInt (2.0 * edit.engine.getDeviceManager().getBlockSizeMs());
+         playing = true;
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
+index fe610202785..466cf7bc4d0 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
+@@ -104,6 +104,8 @@ protected:
+     double sampleRate = 0;
+ 
+     std::unique_ptr<juce::MidiOutput> outputDevice;
++    std::unique_ptr<EngineBehaviour::MidiPortProvider::Output> providedOutput;
++    bool isPortOpen() const noexcept    { return outputDevice != nullptr || providedOutput != nullptr; }
+     juce::SpinLock outputDeviceLock;
+     bool sendingMMC = false;
+     bool sendControllerMidiClock = false;
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
+index 281ed12fff4..9e5416edee4 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
+@@ -276,7 +276,7 @@ struct PhysicalMidiInputDeviceInstance  : public MidiInputDeviceInstanceBase
+ 
+     std::vector<tl::expected<std::unique_ptr<RecordingContext>, juce::String>> prepareToRecord (RecordingParameters params) override
+     {
+-        if (getPhysicalMidiInput().inputDevice != nullptr)
++        if (getPhysicalMidiInput().isPortOpen())
+             return MidiInputDeviceInstanceBase::prepareToRecord (params);
+ 
+         std::vector<tl::expected<std::unique_ptr<RecordingContext>, juce::String>> res;
+@@ -321,6 +321,23 @@ juce::String PhysicalMidiInputDevice::openDevice()
+     std::memset (keysDown, 0, sizeof (keysDown));
+     std::memset (keyDownVelocities, 0, sizeof (keyDownVelocities));
+ 
++    if (auto provider = engine.getEngineBehaviour().getMidiPortProvider())
++    {
++        if (providedInput == nullptr)
++        {
++            CRASH_TRACER
++            providedInput = provider->openMidiInput (deviceInfo.identifier, [this] (const juce::MidiMessage& m)
++            {
++                handleIncomingMidiMessage (nullptr, m);
++            });
++
++            if (providedInput != nullptr)
++                TRACKTION_LOG ("opening MIDI in device: " + getDeviceID() + " (" + getName() + ")");
++        }
++
++        return providedInput != nullptr ? juce::String() : TRANS("Couldn't open the MIDI port");
++    }
++
+     if (inputDevice == nullptr)
+     {
+         CRASH_TRACER
+@@ -344,11 +361,12 @@ void PhysicalMidiInputDevice::closeDevice()
+     jassert (instances.isEmpty());
+     instances.clear();
+ 
+-    if (inputDevice != nullptr)
++    if (inputDevice != nullptr || providedInput != nullptr)
+     {
+         CRASH_TRACER
+         TRACKTION_LOG ("Closing MIDI in device: " + getName());
+         inputDevice = nullptr;
++        providedInput = nullptr;
+     }
+ 
+     saveProps();
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.h
+index daa60c4801f..0d98ec1942f 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.h
+@@ -72,6 +72,8 @@ private:
+     friend struct PhysicalMidiInputDeviceInstance;
+     juce::MidiDeviceInfo deviceInfo;
+     std::unique_ptr<juce::MidiInput> inputDevice;
++    std::unique_ptr<EngineBehaviour::MidiPortProvider::Input> providedInput;
++    bool isPortOpen() const noexcept    { return inputDevice != nullptr || providedInput != nullptr; }
+ 
+     std::unique_ptr<MidiControllerParser> controllerParser;
+     ExternalController* externalController = nullptr;
+diff --git a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
+index 50116158958..904f03e9e54 100644
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
+@@ -32,6 +32,8 @@ DeviceManager::TracktionEngineAudioDeviceManager::TracktionEngineAudioDeviceMana
+ 
+ void DeviceManager::TracktionEngineAudioDeviceManager::createAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types)
+ {
++    engine.getEngineBehaviour().createAudioIODeviceTypes (types);
++
+     if (engine.getEngineBehaviour().addSystemAudioIODeviceTypes())
+         juce::AudioDeviceManager::createAudioDeviceTypes (types);
+ }
+@@ -136,6 +138,13 @@ struct DeviceManager::MIDIDeviceList
+         StopwatchTimer total;
+         static constexpr double maxAcceptableTimeForAutoScanning = 0.2;
+ 
++        if (auto provider = e.getEngineBehaviour().getMidiPortProvider())
++        {
++            midiIns = provider->getMidiInputs();
++            midiOuts = provider->getMidiOutputs();
++        }
++        else
++        {
+         {
+             StopwatchTimer timer;
+             midiIns = juce::MidiInput::getAvailableDevices();
+@@ -159,6 +168,7 @@ struct DeviceManager::MIDIDeviceList
+                 e.getDeviceManager().setMidiDeviceScanIntervalSeconds (0);
+             }
+         }
++        }
+ 
+         auto comparator = [] (const juce::MidiDeviceInfo& a, const juce::MidiDeviceInfo& b)
+         {
+diff --git a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+index a21ea9c0d8d..f2f665aa8ec 100644
+--- a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
++++ b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+@@ -95,6 +95,33 @@ public:
+     /// and only use the host inputs.
+     virtual bool addSystemAudioIODeviceTypes()                                      { return true; }
+ 
++    /// Adds audio device types of your own, listed before the system ones (or instead of
++    /// them, if addSystemAudioIODeviceTypes() returns false).
++    virtual void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) {}
++
++    /// Supplies the MIDI ports the engine lists and opens, in place of juce::MidiInput and
++    /// juce::MidiOutput. Return one from getMidiPortProvider() to use your own MIDI layer.
++    class MidiPortProvider
++    {
++    public:
++        virtual ~MidiPortProvider() = default;
++
++        virtual juce::Array<juce::MidiDeviceInfo> getMidiInputs() = 0;
++        virtual juce::Array<juce::MidiDeviceInfo> getMidiOutputs() = 0;
++
++        /// An open port: closes when deleted (no more messages arrive after that).
++        struct Input  { virtual ~Input() = default; };
++        struct Output { virtual ~Output() = default; virtual void sendMessageNow (const juce::MidiMessage&) = 0; };
++
++        /// Each message is timestamped as juce::MidiInput does (seconds on
++        /// juce::Time::getMillisecondCounterHiRes()). Null if the port couldn't open.
++        virtual std::unique_ptr<Input> openMidiInput (const juce::String& identifier,
++                                                      std::function<void (const juce::MidiMessage&)> onMessage) = 0;
++        virtual std::unique_ptr<Output> openMidiOutput (const juce::String& identifier) = 0;
++    };
++
++    virtual MidiPortProvider* getMidiPortProvider()                                 { return nullptr; }
++
+     /// If true, then the engine will attempt to open both an audio input and output.
+     /// If false, it'll only open an output device. (This won't prevent your app
+     /// opening an input device later if you allow the user to do that)

@@ -213,7 +213,12 @@ if(APPLE)
         VERBATIM)
 endif()
 
+# Audio and MIDI devices from Elsewhere's own layer (src/io). OFF builds on JUCE's device layer, as
+# does launching with --juce-devices.
+option(ELSEWHERE_OWN_DEVICES "Use Elsewhere's own audio and MIDI device layer" ON)
+
 target_compile_definitions(Elsewhere PRIVATE
+    ELSEWHERE_OWN_DEVICES=$<BOOL:${ELSEWHERE_OWN_DEVICES}>
     JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_LADSPA=0

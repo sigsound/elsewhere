@@ -56,6 +56,14 @@ used when it was closed source, since it costs nothing and keeps the library eas
 Elsewhere builds Tracktion Engine with a few patches (`patches/tracktion_engine-*.patch`). The patched
 engine is covered by the GPL, like the rest of the source.
 
+### Audio drivers: no ASIO yet
+
+Elsewhere's device layer (`src/io`) talks to CoreAudio, CoreMIDI, WASAPI and WinMM directly, so it needs no
+third-party code. ASIO isn't supported yet. Steinberg's ASIO SDK comes under the GPLv3 or Steinberg's own licence agreement:
+the GPLv3 would fit Elsewhere as it's licensed today but not a closed-source build, and Steinberg's agreement
+allows closed builds but not publishing the SDK's source alongside Elsewhere's. Adding it needs a decision on
+which licence to take it under.
+
 ## Closed products: Somewhere and the plug-ins
 
 Somewhere (the iPhone and Android sampler) and Elsewhere's paid plug-ins are closed source. They reuse

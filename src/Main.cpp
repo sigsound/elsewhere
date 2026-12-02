@@ -37,6 +37,8 @@
 #include "Showcase.h"
 #include "SomewhereBeat.h"
 #include "devices/SomewhereControlDevice.h"
+#include "io/adapters/AudioMidiSettings.h"
+#include "io/adapters/DeviceLayerTests.h"
 
 namespace elsewhere
 {
@@ -222,7 +224,8 @@ public:
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
                 || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
-                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test");
+                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test")
+                || args.contains ("--io-test");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -254,7 +257,8 @@ public:
                      || commandLine.contains ("--import-test") || commandLine.contains ("--ableton-test")
                      || commandLine.contains ("--cubase-test") || commandLine.contains ("--project-audio-test")
                      || commandLine.contains ("--takes-test") || commandLine.contains ("--midi-lanes-test") || commandLine.contains ("--routing-test") || commandLine.contains ("--surfaces-test") || commandLine.contains ("--export-test")
-                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test");   // a normal window for Somewhere tests: use with --open <copy>
+                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test")
+                     || commandLine.contains ("--io-test");   // a normal window for Somewhere tests: use with --open <copy>
 
         // Dev aid: --perf-test <project.elsewhere> <outDir> [buffer] [seconds] times audio callbacks
         // on its own engine (no audio device) and quits
@@ -411,6 +415,17 @@ public:
         {
             auto args = getCommandLineParameterArray();
             setApplicationReturnValue (DeviceTests::run (*engine, juce::File (args[args.indexOf ("--device-test") + 1])) == 0 ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Dev aid: --io-test <outDir> checks the audio and MIDI device layer (src/io) and the
+        // engine running on it, and quits
+        if (commandLine.contains ("--io-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (500);   // let the device open
+            setApplicationReturnValue (DeviceLayerTests::run (*engine, juce::File (args[args.indexOf ("--io-test") + 1])) == 0 ? 0 : 1);
             quit();
             return;
         }
@@ -1375,6 +1390,16 @@ public:
         o.escapeKeyTriggersCloseButton = true;
         o.useNativeTitleBar = true;
         o.resizable = true;
+
+        if (DeviceLayer::isOwn())
+        {
+            // The interface, then the engine's MIDI ports (from Elsewhere's device layer)
+            auto* settings = new AudioMidiSettings (*engine);
+            settings->setSize (560, juce::jmax (420, settings->idealHeight()));
+            o.content.setOwned (settings);
+            o.launchAsync();
+            return;
+        }
 
         // min == max hides the per-channel checkboxes: all channels are always open, and each
         // track picks its own input
