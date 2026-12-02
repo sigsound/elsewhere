@@ -35,15 +35,27 @@ namespace
     // No audio for this long and the main thread may stand in for the audio thread
     constexpr int64_t audioIdleMs = 150;
 
-    struct HostDetails
-    {
-        std::string name = "Elsewhere", vendor = "Fuzz LLC", url, version = "1";
-    };
+    using host::isMainThread;
 
-    HostDetails& hostDetails()
+    host::Param toHostParam (const clap_param_info_t& pi)
     {
-        static HostDetails d;
-        return d;
+        host::Param p;
+        p.id = pi.id;
+        p.name = pi.name;
+        p.module = pi.module;
+        p.min = std::isfinite (pi.min_value) ? pi.min_value : 0.0;
+        p.max = std::isfinite (pi.max_value) ? pi.max_value : 1.0;
+
+        if (p.max < p.min)
+            p.max = p.min;
+
+        p.defaultValue = std::clamp (std::isfinite (pi.default_value) ? pi.default_value : p.min, p.min, p.max);
+        p.steps = (pi.flags & CLAP_PARAM_IS_STEPPED) != 0 ? (uint32_t) std::max (2.0, std::round (p.max - p.min) + 1.0) : 0;
+        p.automatable = (pi.flags & CLAP_PARAM_IS_AUTOMATABLE) != 0;
+        p.hidden = (pi.flags & CLAP_PARAM_IS_HIDDEN) != 0;
+        p.readOnly = (pi.flags & CLAP_PARAM_IS_READONLY) != 0;
+        p.bypass = (pi.flags & CLAP_PARAM_IS_BYPASS) != 0;
+        return p;
     }
 
     const char* windowApi()
@@ -56,18 +68,6 @@ namespace
         return CLAP_WINDOW_API_X11;
        #endif
     }
-}
-
-//==============================================================================
-double Plugin::Param::toNormalised (double plain) const
-{
-    return max > min ? std::clamp ((plain - min) / (max - min), 0.0, 1.0) : 0.0;
-}
-
-double Plugin::Param::fromNormalised (double normalised) const
-{
-    auto v = min + std::clamp (normalised, 0.0, 1.0) * (max - min);
-    return isStepped() ? std::round (v) : v;
 }
 
 //==============================================================================
@@ -226,11 +226,6 @@ void Plugin::requestRestart (const clap_host_t* h)     { from (h)->restartReques
 void Plugin::requestProcess (const clap_host_t*)       {}   // Elsewhere always processes active plug-ins
 void Plugin::requestCallback (const clap_host_t* h)    { from (h)->callbackRequested = true; }
 
-void Plugin::setHostDetails (const std::string& name, const std::string& vendor, const std::string& url, const std::string& version)
-{
-    hostDetails() = { name, vendor, url, version };
-}
-
 //==============================================================================
 std::unique_ptr<Plugin> Plugin::create (std::shared_ptr<Bundle> bundle, const std::string& pluginId, std::string& error)
 {
@@ -252,7 +247,7 @@ std::unique_ptr<Plugin> Plugin::create (std::shared_ptr<Bundle> bundle, const st
     p->bundle = bundle;
     p->info = *pluginInfo;
 
-    auto& details = hostDetails();
+    auto& details = host::hostDetails();
     p->host.clap_version = CLAP_VERSION;
     p->host.host_data = p.get();
     p->host.name = details.name.c_str();
@@ -380,7 +375,8 @@ void Plugin::queryPorts()
 
 void Plugin::queryParams()
 {
-    params.clear();
+    std::vector<host::Param> list;
+    paramDetails.clear();
     paramIndexById.clear();
 
     if (ext.params != nullptr)
@@ -394,27 +390,16 @@ void Plugin::queryParams()
             if (! ext.params->get_info (plugin, i, &pi) || paramIndexById.count (pi.id) != 0)
                 continue;
 
-            Param p;
-            p.id = pi.id;
-            p.name = pi.name;
-            p.module = pi.module;
-            p.min = std::isfinite (pi.min_value) ? pi.min_value : 0.0;
-            p.max = std::isfinite (pi.max_value) ? pi.max_value : 1.0;
-            p.defaultValue = std::clamp (std::isfinite (pi.default_value) ? pi.default_value : p.min, p.min, std::max (p.min, p.max));
-            p.flags = pi.flags;
-            p.cookie = pi.cookie;
-            paramIndexById[p.id] = params.size();
-            params.push_back (std::move (p));
+            paramIndexById[pi.id] = list.size();
+            list.push_back (toHostParam (pi));
+            paramDetails.push_back ({ pi.flags, pi.cookie });
         }
     }
 
-    auto n = params.size();
-    values = std::make_unique<std::atomic<double>[]> (n);
+    auto n = list.size();
+    setParams (std::move (list));
     pendingValues = std::make_unique<std::atomic<double>[]> (n);
     pendingFlags = std::make_unique<std::atomic<bool>[]> (n);
-
-    for (size_t i = 0; i < n; ++i)
-        values[i] = params[i].defaultValue;
 
     refreshParamValues (false);
 }
@@ -472,7 +457,7 @@ void Plugin::takePendingParams()
         AnyEvent e {};
         e.param.header = { sizeof (clap_event_param_value_t), 0, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_VALUE, 0 };
         e.param.param_id = params[i].id;
-        e.param.cookie = params[i].cookie;
+        e.param.cookie = paramDetails[i].cookie;
         e.param.note_id = -1;
         e.param.port_index = -1;
         e.param.channel = -1;
@@ -859,7 +844,7 @@ void Plugin::handleOutputEvent (const clap_event_header_t& h)
 
             if (auto index = indexOfParam (e.param_id); index && std::isfinite (e.value))
             {
-                values[*index].store (e.value, std::memory_order_relaxed);
+                storeValue (*index, e.value);
                 fromPlugin.push ({ ParamEvent::changed, (uint32_t) *index, e.value });
             }
             break;
@@ -958,20 +943,7 @@ void Plugin::idle()
         flushParamsOnMainThread();
 
     // Changes the plug-in made (in its editor, or while processing)
-    ParamEvent e;
-
-    while (fromPlugin.pop (e))
-    {
-        if (listener == nullptr || e.index >= params.size())
-            continue;
-
-        switch (e.type)
-        {
-            case ParamEvent::changed: listener->paramChangedByPlugin (e.index, e.value); break;
-            case ParamEvent::began:   listener->paramGestureBegan (e.index); break;
-            case ParamEvent::ended: listener->paramGestureEnded (e.index); break;
-        }
-    }
+    deliverParamEvents();
 
     if (auto flags = rescanFlags.exchange (0); flags != 0)
     {
@@ -988,17 +960,18 @@ void Plugin::idle()
                 {
                     if (auto index = indexOfParam (pi.id))
                     {
+                        auto updated = toHostParam (pi);
                         auto& p = params[*index];
-                        p.name = pi.name;
-                        p.module = pi.module;
-                        p.flags = pi.flags;
-                        p.cookie = pi.cookie;
 
-                        if (std::isfinite (pi.min_value) && std::isfinite (pi.max_value) && pi.max_value >= pi.min_value)
+                        if (! (std::isfinite (pi.min_value) && std::isfinite (pi.max_value) && pi.max_value >= pi.min_value))
                         {
-                            p.min = pi.min_value;
-                            p.max = pi.max_value;
+                            updated.min = p.min;
+                            updated.max = p.max;
+                            updated.steps = p.steps;
                         }
+
+                        p = updated;
+                        paramDetails[*index] = { pi.flags, pi.cookie };
                     }
                 }
             }

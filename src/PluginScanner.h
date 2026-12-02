@@ -4,7 +4,7 @@
 #pragma once
 
 #include "Common.h"
-#include "ClapFormat.h"
+#include "HostedFormat.h"
 
 namespace elsewhere
 {
@@ -35,8 +35,7 @@ namespace PluginScanner
         auto identifier = juce::File (args[index + 3]).loadFileAsString();
 
         juce::AudioPluginFormatManager formats;
-        juce::addDefaultFormatsToManager (formats);
-        ClapPluginFormat::addTo (formats);
+        PluginFormats::addTo (formats);
 
         for (auto* format : formats.getFormats())
         {

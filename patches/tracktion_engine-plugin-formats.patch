@@ -1,0 +1,25 @@
+diff --git a/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp b/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
+--- a/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
++++ b/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
+@@ -72,7 +72,7 @@ void PluginManager::initialise()
+    #endif
+ 
+     initialised = true;
+-    juce::addDefaultFormatsToManager (pluginFormatManager);
++    engine.getEngineBehaviour().addPluginFormats (pluginFormatManager);
+ 
+     if (auto patchFormat = createCmajorPatchPluginFormat (engine))
+         pluginFormatManager.addFormat (std::move (patchFormat));
+diff --git a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+--- a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
++++ b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+@@ -84,6 +84,9 @@ public:
+     */
+     virtual bool canScanPluginsOutOfProcess()                                       { return false; }
+ 
++    /// Adds the plug-in formats the engine hosts. By default, JUCE's own formats.
++    virtual void addPluginFormats (juce::AudioPluginFormatManager& m)               { juce::addDefaultFormatsToManager (m); }
++
+     //==============================================================================
+     // Playback settings
+ 
