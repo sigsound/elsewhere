@@ -173,7 +173,8 @@ nothing that plays sound depends on Tracktion's objects.
    | Low/High Pass (`lowpass`) | Filter (new) |
    | Pitch Shift (`pitchShifter`) | Pitch (new) |
 
-   New return tracks get Elsewhere's Reverb or Tape Echo, fully wet. Chorus, Phaser, Filter and Pitch are
+   4OSC (`4osc`) opens as Poly (`elsewherePoly`). The Sampler (`sampler`) is dropped (see the decisions
+   below). New return tracks get Elsewhere's Reverb or Tape Echo, fully wet. Chorus, Phaser, Filter and Pitch are
    new devices, built and shipped on their own first, so this step only adds the translation. It works
    like the Tandem-name upgrade: it happens as the project is read, and the project saves with the new
    devices, which both engines play. Old projects will sound a little different; that's intended. Test:
@@ -281,11 +282,12 @@ choice is to rewrite each view as it moves off Tracktion, which merges the end o
 
 - **Tracktion's built-in effects** (step 5). Decided: they open as Elsewhere's devices, and Chorus,
   Phaser, Filter and Pitch are made as new devices.
-- **Sampler and 4OSC** (step 5). Both are Tracktion instruments. 4OSC isn't in the menu but still plays in
-  old projects. The Sampler is in the menu, and the Somewhere beat import uses it for the keys track
-  (`SomewhereBeat.h`) when the pad has no synth. Dropping them needs somewhere for those to go: a project
-  could open with the track's notes kept and the instrument replaced by Poly (4OSC) or by a new one-sound
-  sampler device (the Sampler and the beat import).
+- **Sampler and 4OSC** (step 5). Decided: 4OSC opens as Poly, with its notes and as much of its sound as
+  Poly's controls can carry. The Sampler is dropped: sampling is Somewhere's job. It leaves the menu, and
+  the Somewhere beat import stops making a Sampler track for keys played on a sample pad; those keys come
+  in as their stem, as they already do when their sound can't be found (keys played by one of Somewhere's
+  synths still get that Elsewhere device). A Sampler track in an old project keeps its notes but has no
+  instrument, so it goes quiet; Elsewhere says so when the project opens.
 - **Step 13 and the views**: move them mechanically first, or rewrite them as they move (above).
 - **Audio-file formats.** Reading and writing WAV, AIFF, FLAC, Ogg and MP3 stays with JUCE behind an
   adapter during this step. Replacing it means Elsewhere's own WAV and AIFF code plus libFLAC and
