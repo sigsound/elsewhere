@@ -157,8 +157,28 @@ nothing that plays sound depends on Tracktion's objects.
    to Tracktion through the processor adapter, which replaces Tracktion's versions in the plug-in menu and
    in projects. Test: renders match Tracktion's versions within rounding; parameter values and automation
    carry over.
-5. **The other effects.** The reverb, delay, equaliser, compressor, chorus, phaser, low pass, pitch shift,
-   sampler and 4OSC in projects today. This needs a decision (below). Possibly two PRs.
+5. **The other effects become Elsewhere's devices.** Tracktion's effects in the plug-in menu (Simple EQ,
+   Simple Compressor, Simple Reverb, Delay, Chorus, Phaser, Low/High Pass, Pitch Shift) leave the menu,
+   and a project that uses one opens with Elsewhere's device in its place, its settings and automation
+   translated:
+
+   | In projects today | Opens as |
+   |---|---|
+   | Simple EQ (4 band) (`4bandEq`) | EQ (`elsewhereEQ`) |
+   | Simple Compressor (`compressor`) | Compressor (`elsewhereCompressor`) |
+   | Simple Reverb (`reverb`) | Reverb (`elsewhereReverb`) |
+   | Delay (`delay`) | Tape Echo (`elsewhereEcho`) |
+   | Chorus (`chorus`) | Chorus (new) |
+   | Phaser (`phaser`) | Phaser (new) |
+   | Low/High Pass (`lowpass`) | Filter (new) |
+   | Pitch Shift (`pitchShifter`) | Pitch (new) |
+
+   New return tracks get Elsewhere's Reverb or Tape Echo, fully wet. Chorus, Phaser, Filter and Pitch are
+   new devices, built and shipped on their own first, so this step only adds the translation. It works
+   like the Tandem-name upgrade: it happens as the project is read, and the project saves with the new
+   devices, which both engines play. Old projects will sound a little different; that's intended. Test:
+   each old effect's settings land on the matching device's controls, automation follows them, and a
+   project using every one of them opens, plays and saves on both engines.
 6. **The graph.** `engine::Graph`: nodes, summing, latency compensation, sidechain inputs, worker
    threads, and the lock-free plan swap. Standalone, with no song yet. Test: synthetic graphs (delays,
    sends, feedback refused, latency lined up to the sample), and a stress run that swaps plans while
@@ -259,11 +279,13 @@ choice is to rewrite each view as it moves off Tracktion, which merges the end o
 
 ## Decisions for Nicholas
 
-- **Tracktion's built-in effects** (step 5). They're in existing projects. Either rewrite each one to
-  sound close, under the same type and parameters, or open them as Elsewhere's own devices (Tracktion's
-  reverb as Elsewhere's reverb, its equaliser as the EQ, and so on), translating their settings when a
-  project opens. The second gives fewer devices to keep up and one sound for Elsewhere, but old projects
-  would sound a little different.
+- **Tracktion's built-in effects** (step 5). Decided: they open as Elsewhere's devices, and Chorus,
+  Phaser, Filter and Pitch are made as new devices.
+- **Sampler and 4OSC** (step 5). Both are Tracktion instruments. 4OSC isn't in the menu but still plays in
+  old projects. The Sampler is in the menu, and the Somewhere beat import uses it for the keys track
+  (`SomewhereBeat.h`) when the pad has no synth. Dropping them needs somewhere for those to go: a project
+  could open with the track's notes kept and the instrument replaced by Poly (4OSC) or by a new one-sound
+  sampler device (the Sampler and the beat import).
 - **Step 13 and the views**: move them mechanically first, or rewrite them as they move (above).
 - **Audio-file formats.** Reading and writing WAV, AIFF, FLAC, Ogg and MP3 stays with JUCE behind an
   adapter during this step. Replacing it means Elsewhere's own WAV and AIFF code plus libFLAC and
