@@ -41,6 +41,7 @@
 #include "devices/SomewhereControlDevice.h"
 #include "io/adapters/AudioMidiSettings.h"
 #include "io/adapters/DeviceLayerTests.h"
+#include "engine/adapters/EngineTests.h"
 
 namespace elsewhere
 {
@@ -227,7 +228,7 @@ public:
                 || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
                 || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test")
-                || args.contains ("--io-test");
+                || args.contains ("--io-test") || args.contains ("--engine-test");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -260,7 +261,7 @@ public:
                      || commandLine.contains ("--cubase-test") || commandLine.contains ("--project-audio-test")
                      || commandLine.contains ("--takes-test") || commandLine.contains ("--midi-lanes-test") || commandLine.contains ("--routing-test") || commandLine.contains ("--surfaces-test") || commandLine.contains ("--export-test")
                      || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test")
-                     || commandLine.contains ("--io-test");   // a normal window for Somewhere tests: use with --open <copy>
+                     || commandLine.contains ("--io-test") || commandLine.contains ("--engine-test");   // a normal window for Somewhere tests: use with --open <copy>
 
         // Dev aid: --perf-test <project.elsewhere> <outDir> [buffer] [seconds] times audio callbacks
         // on its own engine (no audio device) and quits
@@ -443,6 +444,18 @@ public:
             auto args = getCommandLineParameterArray();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (500);   // let the device open
             setApplicationReturnValue (DeviceLayerTests::run (*engine, juce::File (args[args.indexOf ("--io-test") + 1])) == 0 ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Dev aid: --engine-test <outDir> [--projects <dir>] checks Elsewhere's own engine (src/engine)
+        // against JUCE and Tracktion, and quits
+        if (commandLine.contains ("--engine-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            auto projects = args.indexOf ("--projects");
+            setApplicationReturnValue (EngineTests::run (*engine, juce::File (args[args.indexOf ("--engine-test") + 1]),
+                                                         projects >= 0 ? juce::File (args[projects + 1]) : juce::File()) == 0 ? 0 : 1);
             quit();
             return;
         }
