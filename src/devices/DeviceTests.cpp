@@ -1354,6 +1354,21 @@ int run (te::Engine& engine, const juce::File& outDir)
                 r.log << "    distortion at home: " << thds.dropLastCharacters (2) << "\n";
             }
 
+            // Pictures of the panel, for a few models, in both themes
+            for (auto m : { AmpCore::reverb4x10, AmpCore::chorus2x12, AmpCore::tube8x10 })
+            {
+                amp.selectModel (m);
+                amp.loadPreset (AmpCore::homePreset (m));
+                amp.initialise ({ te::TimePosition(), sr, block });
+                const auto tag = juce::String (AmpCore::info (m).name).toLowerCase().replaceCharacter (' ', '-');
+                snapshot (amp, outDir.getChildFile ("amp2-" + tag + ".png"));
+                snapshotWindow (amp, outDir.getChildFile ("amp2-window-" + tag + ".png"));
+                Theme::apply (Themes::light); refreshLookAndFeel();
+                snapshot (amp, outDir.getChildFile ("amp2-" + tag + "-light.png"));
+                snapshotWindow (amp, outDir.getChildFile ("amp2-window-" + tag + "-light.png"));
+                Theme::apply (Themes::dark); refreshLookAndFeel();
+            }
+
             // A crunch riff through each new model's home setting, to listen to
             for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
             {

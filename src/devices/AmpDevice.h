@@ -88,10 +88,10 @@ public:
     juce::String getName() const override              { return "Elsewhere Amp"; }
     juce::String getPluginType() override              { return xmlTypeName; }
     juce::String getSelectableDescription() override   { return "Elsewhere Amp"; }
-    int getDeviceViewWidth() const override            { return 670; }
+    int getDeviceViewWidth() const override            { return 900; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
-    juce::Point<int> getWindowViewSize() const override    { return { 920, 560 }; }
+    juce::Point<int> getWindowViewSize() const override    { return { 980, 600 }; }
 
     double getLatencySeconds() override
     {
@@ -382,208 +382,552 @@ private:
 };
 
 //==============================================================================
+/** The pieces of the Amp's panel: the same vocabulary as the mixer and EQ (one ink for knobs and
+    switches, an LED screen for what the amp is doing). */
+namespace AmpUI
+{
+    /** A capsule button with a chevron that opens a menu (model, preset, cabinet). */
+    struct Pill : public juce::Button
+    {
+        explicit Pill (const juce::String& name) : juce::Button (name) {}
+        bool placeholder = false;
+
+        void paintButton (juce::Graphics& g, bool over, bool down) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (Theme::lift (Colours::panelLight, down ? 0.15f : over ? 0.07f : 0.0f));
+            g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+            g.setColour (placeholder ? Colours::textDim : Colours::text);
+            g.setFont (juce::FontOptions (12.0f));
+            g.drawText (getButtonText(), r.reduced (r.getHeight() * 0.5f, 0.0f).withTrimmedRight (14.0f).toNearestInt(),
+                        juce::Justification::centredLeft, true);
+
+            const float cx = r.getRight() - r.getHeight() * 0.6f, cy = r.getCentreY();
+            juce::Path p;
+            p.startNewSubPath (cx - 3.5f, cy - 1.75f);
+            p.lineTo (cx, cy + 1.75f);
+            p.lineTo (cx + 3.5f, cy - 1.75f);
+            g.setColour (Colours::textDim);
+            g.strokePath (p, juce::PathStrokeType (1.5f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
+    };
+
+    /** An on/off switch as a capsule that fills with ink when it's on (Bright, Deep, Edge). */
+    class Toggle : public juce::Component, public juce::SettableTooltipClient
+    {
+    public:
+        Toggle (te::AutomatableParameter& p, const juce::String& text) : param (&p), label (text)
+        {
+            setTitle (text);
+            setRepaintsOnMouseActivity (true);
+            timer.startTimerHz (10);
+        }
+
+        void paint (juce::Graphics& g) override
+        {
+            const bool on = param->getCurrentValue() > 0.5f;
+            auto r = getLocalBounds().toFloat();
+            g.setColour (on ? Colours::text : Theme::lift (Colours::panelLight, isMouseOver() ? 0.07f : 0.0f));
+            g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+            g.setColour (on ? Colours::textInverse : Colours::text);
+            g.setFont (juce::FontOptions (11.0f));
+            g.drawText (label, r.toNearestInt(), juce::Justification::centred);
+        }
+
+        void mouseDown (const juce::MouseEvent&) override
+        {
+            param->parameterChangeGestureBegin();
+            param->setParameter (param->getCurrentValue() > 0.5f ? 0.0f : 1.0f, juce::sendNotification);
+            param->parameterChangeGestureEnd();
+            repaint();
+        }
+
+    private:
+        te::AutomatableParameter::Ptr param;
+        juce::String label;
+        bool last = false;
+        te::LambdaTimer timer { [this] { bool v = param->getCurrentValue() > 0.5f; if (v != last) { last = v; repaint(); } } };
+    };
+
+    /** One of a few positions (Normal / Vibrato, the mid frequency, the chorus), as a segmented switch. */
+    class Segment : public juce::Component
+    {
+    public:
+        Segment (te::AutomatableParameter& p, juce::StringArray options) : param (&p), names (std::move (options))
+        {
+            setTitle (p.getParameterName());
+            timer.startTimerHz (10);
+        }
+
+        int idealWidth (int cell) const     { return names.size() * cell + 4; }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().toFloat();
+            g.setColour (Colours::panelLight);
+            g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
+            const auto w = (r.getWidth() - 4.0f) / (float) names.size();
+            const int current = juce::roundToInt (param->getCurrentValue());
+
+            for (int i = 0; i < names.size(); ++i)
+            {
+                auto cell = juce::Rectangle<float> (r.getX() + 2.0f + w * (float) i, r.getY() + 2.0f, w, r.getHeight() - 4.0f);
+                if (i == current)
+                {
+                    g.setColour (Colours::text);
+                    g.fillRoundedRectangle (cell, cell.getHeight() * 0.5f);
+                }
+                g.setColour (i == current ? Colours::textInverse : Colours::textDim);
+                g.setFont (juce::FontOptions (10.5f));
+                g.drawText (names[i], cell.toNearestInt(), juce::Justification::centred);
+            }
+        }
+
+        void mouseDown (const juce::MouseEvent& e) override
+        {
+            const int i = juce::jlimit (0, names.size() - 1, (e.x - 2) * names.size() / juce::jmax (1, getWidth() - 4));
+            param->parameterChangeGestureBegin();
+            param->setParameter ((float) i, juce::sendNotification);
+            param->parameterChangeGestureEnd();
+            repaint();
+        }
+
+    private:
+        te::AutomatableParameter::Ptr param;
+        juce::StringArray names;
+        int last = -1;
+        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param->getCurrentValue()); if (v != last) { last = v; repaint(); } } };
+    };
+
+    /** A small knob with its name and value beside it (the cabinet row in the device chain). */
+    class SmallKnob : public juce::Component
+    {
+    public:
+        SmallKnob (te::AutomatableParameter& p, const juce::String& text) : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), param (&p), label (text)
+        {
+            slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::text);
+            slider.setPopupDisplayEnabled (false, false, nullptr);
+            slider.onValueChange = [this] { repaint(); };
+            addAndMakeVisible (slider);
+            timer.startTimerHz (10);
+        }
+
+        void resized() override     { slider.setBounds (getLocalBounds().removeFromLeft (getHeight())); }
+
+        void paint (juce::Graphics& g) override
+        {
+            auto r = getLocalBounds().withTrimmedLeft (getHeight() + 6);
+            g.setColour (Colours::textDim);
+            g.setFont (juce::FontOptions (10.5f));
+            g.drawText (label, r.removeFromTop (getHeight() / 2), juce::Justification::bottomLeft);
+            g.setColour (Colours::text);
+            g.setFont (juce::FontOptions (11.0f));
+            g.drawText (param->getCurrentValueAsString(), r, juce::Justification::topLeft);
+        }
+
+    private:
+        ParameterSlider slider;
+        te::AutomatableParameter::Ptr param;
+        juce::String label, last;
+        te::LambdaTimer timer { [this] { auto v = param->getCurrentValueAsString(); if (v != last) { last = v; repaint(); } } };
+    };
+
+    /** A model in the model menu: its name, and a few words on how it sounds. */
+    class ModelItem : public juce::PopupMenu::CustomComponent
+    {
+    public:
+        ModelItem (int m, bool current) : model (m), isCurrent (current) {}
+
+        void getIdealSize (int& w, int& h) override     { w = 300; h = 40; }
+
+        void paint (juce::Graphics& g) override
+        {
+            const bool hi = isItemHighlighted();
+            auto r = getLocalBounds().reduced (4, 1);
+            if (hi)
+            {
+                g.setColour (findColour (juce::PopupMenu::highlightedBackgroundColourId));
+                g.fillRoundedRectangle (r.toFloat(), 8.0f);
+            }
+
+            auto text = r.reduced (12, 4);
+            const auto& info = AmpCore::info (model);
+            const auto ink = hi ? findColour (juce::PopupMenu::highlightedTextColourId) : Colours::text;
+
+            if (isCurrent)
+            {
+                g.setColour (ink);
+                g.fillEllipse (juce::Rectangle<float> (5.0f, 5.0f).withCentre ({ (float) text.getX() + 2.5f, (float) text.getY() + 8.0f }));
+            }
+
+            text.removeFromLeft (14);
+            g.setColour (ink);
+            g.setFont (juce::FontOptions (12.5f));
+            g.drawText (info.name, text.removeFromTop (16), juce::Justification::centredLeft, true);
+            g.setColour (ink.withAlpha (0.65f));
+            g.setFont (juce::FontOptions (10.5f));
+            g.drawText (info.tagline, text, juce::Justification::centredLeft, true);
+        }
+
+    private:
+        int model;
+        bool isCurrent;
+    };
+
+    inline juce::String shortPresetName (const juce::String& full)
+    {
+        const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
+        return full.contains (dot) ? full.fromLastOccurrenceOf (dot, false, false) : full;
+    }
+}
+
+//==============================================================================
+/**
+    The Amp's LED screen: the model and a few words on how it sounds (a knob being turned takes
+    over with its name and value), the speaker with the mic in front of it (drag the mic between
+    the centre of the cone and its edge), and the levels in and out, with the gate's threshold
+    marked on the way in. Drop an impulse response file on it to use your own cabinet.
+*/
+class AmpScreen : public juce::Component, public juce::SettableTooltipClient
+{
+public:
+    AmpScreen (AmpDevice& d, bool isLarge) : amp (d), large (isLarge)
+    {
+        setTitle ("Amp screen");
+        setTooltip ("Drag the mic across the speaker. Drop an impulse response file here to use your own cabinet.");
+    }
+
+    void setLevels (float inDb, float outDb)    { in = inDb; out = outDb; repaint (meterArea.toNearestInt().expanded (2)); }
+    void setReadout (const juce::String& s)     { if (s != readout) { readout = s; repaint(); } }
+    void setDragOver (bool b)                   { if (b != dragOver) { dragOver = b; repaint(); } }
+
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat();
+        g.setColour (Led::screen());
+        g.fillRoundedRectangle (r, 8.0f);
+        if (dragOver)
+        {
+            g.setColour (Led::ink().withAlpha (0.6f));
+            g.drawRoundedRectangle (r.reduced (1.0f), 8.0f, 1.5f);
+        }
+
+        const auto m = amp.currentModel();
+        const auto& info = AmpCore::info (m);
+        auto inner = r.reduced (large ? 16.0f : 12.0f, large ? 14.0f : 10.0f);
+
+        // Levels along the bottom (of the text column, in the window)
+        auto text = large ? inner.removeFromLeft (inner.getWidth() * 0.46f) : inner;
+        meterArea = text.removeFromBottom (24.0f);
+        paintMeters (g, meterArea);
+        text.removeFromBottom (6.0f);
+
+        if (large)
+        {
+            g.setColour (Led::ink());
+            g.setFont (juce::FontOptions (22.0f));
+            g.drawText (readout.isNotEmpty() ? readout : juce::String (info.name), text.removeFromTop (30.0f).toNearestInt(), juce::Justification::centredLeft, true);
+            text.removeFromTop (6.0f);
+            g.setColour (Led::ink().withAlpha (0.7f));
+            g.setFont (juce::FontOptions (11.5f));
+            g.drawFittedText (info.character, text.removeFromTop (64.0f).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
+            speakerArea = inner;
+        }
+        else
+        {
+            g.setColour (Led::ink().withAlpha (0.55f));
+            g.setFont (juce::FontOptions (8.5f, juce::Font::bold).withKerningFactor (0.1f));
+            g.drawText (juce::String (info.name).toUpperCase(), text.removeFromTop (12.0f).toNearestInt(), juce::Justification::centredLeft, true);
+            text.removeFromTop (4.0f);
+
+            if (readout.isNotEmpty())
+            {
+                g.setColour (Led::ink());
+                g.setFont (juce::FontOptions (12.0f));
+                g.drawText (readout, text.removeFromTop (16.0f).toNearestInt(), juce::Justification::centredLeft, true);
+            }
+            else
+            {
+                g.setColour (Led::ink().withAlpha (0.7f));
+                g.setFont (juce::FontOptions (9.5f));
+                const float lines = text.getHeight() > 150.0f ? 4.0f : text.getHeight() > 95.0f ? 3.0f : 2.0f;
+                g.drawFittedText (info.character, text.removeFromTop (lines * 13.0f).toNearestInt(), juce::Justification::topLeft, (int) lines, 1.0f);
+            }
+
+            text.removeFromTop (4.0f);
+            speakerArea = text;
+        }
+
+        paintSpeaker (g);
+    }
+
+    void mouseDown (const juce::MouseEvent& e) override
+    {
+        if (! micHit (e.position))
+            return;
+        dragging = true;
+        amp.mic.param().parameterChangeGestureBegin();
+        mouseDrag (e);
+    }
+
+    void mouseDrag (const juce::MouseEvent& e) override
+    {
+        if (! dragging || radius <= 0.0f)
+            return;
+        const float v = juce::jlimit (0.0f, 1.0f, std::abs (e.position.x - centre.x) / (radius * 0.88f));
+        amp.mic.param().setParameter (v * 100.0f, juce::sendNotification);
+        repaint();
+    }
+
+    void mouseUp (const juce::MouseEvent&) override
+    {
+        if (dragging)
+            amp.mic.param().parameterChangeGestureEnd();
+        dragging = false;
+    }
+
+    void mouseMove (const juce::MouseEvent& e) override
+    {
+        setMouseCursor (micHit (e.position) ? juce::MouseCursor::LeftRightResizeCursor : juce::MouseCursor::NormalCursor);
+    }
+
+private:
+    AmpDevice& amp;
+    const bool large;
+    float in = -100.0f, out = -100.0f;
+    juce::String readout;
+    bool dragOver = false, dragging = false;
+    juce::Rectangle<float> meterArea, speakerArea;
+    juce::Point<float> centre;
+    float radius = 0.0f;
+
+    bool hasSpeaker() const
+    {
+        const auto c = amp.currentCab();
+        return c != AmpDevice::cabOff && c != AmpDevice::cabCustom;
+    }
+
+    bool micHit (juce::Point<float> p) const
+    {
+        return hasSpeaker() && radius > 0.0f && p.getDistanceFrom (centre) < radius + 6.0f;
+    }
+
+    juce::String cabText() const
+    {
+        const auto c = amp.currentCab();
+        if (c == AmpDevice::cabOff) return "No cabinet";
+        if (c == AmpDevice::cabCustom)
+        {
+            auto name = amp.getCustomIrName();
+            return name.isEmpty() ? juce::String ("Drop an impulse response here") : name + (amp.isCustomIrMissing() ? " (missing)" : "");
+        }
+        return AmpCore::cabName (c);
+    }
+
+    void paintSpeaker (juce::Graphics& g)
+    {
+        auto area = speakerArea;
+        auto caption = area.removeFromBottom (large ? 18.0f : 0.0f);
+        radius = juce::jmin (area.getWidth(), area.getHeight()) * 0.5f - 2.0f;
+        radius = juce::jmin (radius, large ? 86.0f : 46.0f);
+        centre = area.getCentre();
+
+        if (large)
+        {
+            g.setColour (Led::ink().withAlpha (0.42f));
+            g.setFont (juce::FontOptions (8.5f, juce::Font::bold).withKerningFactor (0.1f));
+            auto text = cabText().toUpperCase();
+            if (hasSpeaker()) text << juce::String::fromUTF8 ("  \xc2\xb7  MIC ") << juce::roundToInt (amp.mic.get()) << " %";
+            g.drawText (text, caption.toNearestInt(), juce::Justification::centred, true);
+        }
+
+        if (radius < 8.0f)
+            return;
+
+        if (! hasSpeaker())
+        {
+            // No speaker to put a mic in front of: a dashed outline, and what's there instead
+            juce::Path ring;
+            ring.addEllipse (juce::Rectangle<float> (radius * 2.0f, radius * 2.0f).withCentre (centre));
+            juce::Path dashed;
+            const float dashes[] = { 3.0f, 4.0f };
+            juce::PathStrokeType (1.0f).createDashedStroke (dashed, ring, dashes, 2);
+            g.setColour (Led::ink().withAlpha (0.3f));
+            g.fillPath (dashed);
+            if (! large)
+            {
+                g.setColour (Led::ink().withAlpha (0.55f));
+                g.setFont (juce::FontOptions (9.5f));
+                g.drawFittedText (cabText(), juce::Rectangle<float> (radius * 1.7f, radius).withCentre (centre).toNearestInt(), juce::Justification::centred, 2);
+            }
+            return;
+        }
+
+        auto ring = [this] (float k) { return juce::Rectangle<float> (radius * 2.0f * k, radius * 2.0f * k).withCentre (centre); };
+        g.setColour (Led::ink().withAlpha (0.42f));
+        g.drawEllipse (ring (1.0f), 1.0f);
+        g.setColour (Led::ink().withAlpha (0.2f));
+        g.drawEllipse (ring (0.88f), 0.75f);
+        g.setColour (Led::ink().withAlpha (0.04f));
+        g.fillEllipse (ring (0.66f));
+        g.setColour (Led::ink().withAlpha (0.2f));
+        g.drawEllipse (ring (0.66f), 0.75f);
+        g.setColour (Led::ink().withAlpha (0.12f));
+        g.fillEllipse (ring (0.28f));
+        g.setColour (Led::ink().withAlpha (0.42f));
+        g.drawEllipse (ring (0.28f), 0.75f);
+
+        const juce::Point<float> mic { centre.x + radius * 0.88f * amp.mic.get() / 100.0f, centre.y };
+        g.setColour (Led::ink().withAlpha (0.35f));
+        g.drawEllipse (juce::Rectangle<float> (16.0f, 16.0f).withCentre (mic), 1.0f);
+        g.setColour (Led::ink());
+        g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (mic));
+    }
+
+    void paintMeters (juce::Graphics& g, juce::Rectangle<float> area)
+    {
+        auto toX = [] (float db, juce::Rectangle<float> bar) { return bar.getX() + bar.getWidth() * juce::jlimit (0.0f, 1.0f, (db + 60.0f) / 60.0f); };
+        const float gateDb = amp.gate.get();
+
+        for (int i = 0; i < 2; ++i)
+        {
+            auto row = area.removeFromTop (12.0f);
+            g.setColour (Led::ink().withAlpha (0.42f));
+            g.setFont (juce::FontOptions (7.5f, juce::Font::bold).withKerningFactor (0.08f));
+            g.drawText (i == 0 ? "IN" : "OUT", row.removeFromLeft (28.0f).toNearestInt(), juce::Justification::centredLeft);
+            auto bar = row.withSizeKeepingCentre (row.getWidth(), 3.0f);
+            g.setColour (Led::faint());
+            g.fillRoundedRectangle (bar, 1.5f);
+            g.setColour (Led::ink().withAlpha (0.85f));
+            g.fillRoundedRectangle (bar.withRight (toX (i == 0 ? in : out, bar)), 1.5f);
+
+            if (i == 0 && gateDb > -79.9f)
+            {
+                g.setColour (Led::ink().withAlpha (0.6f));
+                g.fillRect (juce::Rectangle<float> (1.0f, 9.0f).withCentre ({ toX (gateDb, bar), bar.getCentreY() }));
+            }
+        }
+    }
+};
+
+//==============================================================================
+/**
+    The Amp, in the device chain and in its own window: the model and its presets across the
+    top, the LED screen, the model's own front panel (its switches above its knobs, named and
+    numbered as on the amp), then the cabinet with its mic, the room and the gate, and the output.
+*/
 class AmpView : public juce::Component,
                 public juce::FileDragAndDropTarget,
                 public juce::DragAndDropTarget,
                 private juce::Timer
 {
 public:
-    /** `inWindow`: the roomier layout for the device's own window, the head standing on its cabinet. */
+    /** `inWindow`: the roomier layout for the device's own window. */
     AmpView (AmpDevice& d, bool inWindow = false)
-        : amp (d), window (inWindow),
-          modelChoice (d.model.param(), AmpDevice::modelNames(), Colours::deviceAmp),
-          cabChoice (d.cab.param(), AmpDevice::cabNames(), Colours::deviceAmp)
+        : amp (d), large (inWindow), screen (d, inWindow), output (d.output.param(), "Output", Colours::text)
     {
-        auto gold = Colours::deviceAmp;
-        for (auto* p : { &d.gain, &d.bassK, &d.mid, &d.treble, &d.presence, &d.master })
-            addAndMakeVisible (ampKnobs.add (new DeviceUI::Knob (p->param(), {}, gold)));
-        for (auto* p : { &d.mic, &d.room, &d.gate, &d.output })
-            addAndMakeVisible (cabKnobs.add (new DeviceUI::Knob (p->param())));
+        modelPill.setTooltip ("Amp model");
+        modelPill.onClick = [this] { showModelMenu(); };
+        presetPill.setTooltip ("Presets");
+        presetPill.onClick = [this] { showPresetMenu(); };
+        cabPill.setTooltip ("Cabinet");
+        cabPill.onClick = [this] { showCabMenu(); };
 
-        loadButton.onClick = [this]
+        for (auto* b : { &previous, &next })
         {
-            chooser = std::make_unique<juce::FileChooser> ("Choose a cabinet impulse response", juce::File(), "*.wav;*.aif;*.aiff;*.flac");
-            chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                                  [this] (const juce::FileChooser& fc)
-                                  {
-                                      if (fc.getResult().existsAsFile())
-                                          amp.loadCustomIr (fc.getResult());
-                                  });
-        };
-        loadButton.setTooltip ("Load a cabinet impulse response (.wav). You can also drop one on the cabinet.");
-        addAndMakeVisible (loadButton);
+            b->setColour (juce::TextButton::buttonColourId, Colours::panelLight);
+            b->setColour (juce::TextButton::textColourOffId, Colours::textDim);
+            addAndMakeVisible (b);
+        }
+        previous.setTooltip ("Previous preset");
+        next.setTooltip ("Next preset");
+        previous.onClick = [this] { step (-1); };
+        next.onClick = [this] { step (1); };
 
-        addAndMakeVisible (modelChoice);
-        addAndMakeVisible (cabChoice);
-        addAndMakeVisible (meter);
-        meter.getDb = [this] { return outDb; };
+        for (auto* c : std::initializer_list<juce::Component*> { &modelPill, &presetPill, &cabPill, &screen, &output })
+            addAndMakeVisible (c);
+
+        if (large)
+        {
+            for (auto& [p, label] : { std::pair { &d.mic, "Mic" }, std::pair { &d.room, "Room" }, std::pair { &d.gate, "Gate" } })
+                addAndMakeVisible (cabKnobs.add (new DeviceUI::Knob (p->param(), label, Colours::text)));
+        }
+        else
+        {
+            for (auto& [p, label] : { std::pair { &d.mic, "Mic" }, std::pair { &d.room, "Room" }, std::pair { &d.gate, "Gate" } })
+                addAndMakeVisible (smallKnobs.add (new AmpUI::SmallKnob (p->param(), label)));
+        }
+
+        rebuildControls();
+        updateText();
         startTimerHz (30);
-    }
-
-    /** Dark tolex on the dark theme, "blonde" tolex (like a vintage amp) on the light one. */
-    struct Skin { juce::Colour tolex, trim, grille, grilleLine; };
-
-    static Skin skin()
-    {
-        if (Theme::isLight())
-            return { juce::Colour (0xffe6d4b0), juce::Colour (0xffc2a978), juce::Colour (0xffd9c59f), juce::Colour (0xffcdb78d) };
-
-        return { juce::Colour (0xff1b1a19), juce::Colour (0xff3a3326), juce::Colour (0xff2b2823), juce::Colour (0xff34302a) };
     }
 
     void paint (juce::Graphics& g) override
     {
-        const auto sk = skin();
+        g.setColour (Colours::textDim);
+        g.setFont (juce::FontOptions (large ? 11.0f : 10.5f));
+        for (auto& [area, text] : captions)
+            g.drawText (text, area, juce::Justification::centredLeft);
 
-        // Amp head: tolex with a gold-trimmed control panel
-        auto head = ampArea.toFloat();
-        g.setColour (sk.tolex);
-        g.fillRoundedRectangle (head, 6.0f);
-        g.setColour (sk.trim);
-        g.drawRoundedRectangle (head.reduced (1.5f), 6.0f, 2.0f);
-
-        const auto gold = Theme::isLight() ? Colours::deviceAmp.darker (0.8f) : Colours::deviceAmp;
-        g.setColour (gold);
-        g.setFont (juce::FontOptions (window ? 17.0f : 13.0f, juce::Font::bold));
-        g.drawText ("ELSEWHERE  " + AmpDevice::modelNames()[juce::roundToInt (amp.model.get())].toUpperCase(),
-                    window ? ampArea.reduced (14, 10).removeFromTop (26) : ampArea.withHeight (20).translated (10, 4),
-                    juce::Justification::centredLeft);
-
-        if (window)
-        {
-            DeviceUI::paintSection (g, cabinetSection, "Cabinet");
-            DeviceUI::paintSection (g, micSection, "Mic");
-            DeviceUI::paintSection (g, levelSection, "Level");
-
-            // (the meter at rest is the colour of the panel it sits on)
-            g.setColour (Colours::textDim.withAlpha (0.3f));
-            g.drawRoundedRectangle (meter.getBounds().toFloat().expanded (0.5f), 2.5f, 1.0f);
-        }
-
-        // Cabinet: grille with the cabinet's frequency response drawn on it
-        auto cab = cabArea.toFloat();
-        g.setColour (sk.tolex);
-        g.fillRoundedRectangle (cab, 6.0f);
-        if (dragOver)
-        {
-            g.setColour (gold);
-            g.drawRoundedRectangle (cab.reduced (1.0f), 6.0f, 2.0f);
-        }
-
-        auto grille = responseArea.toFloat();
-        g.setColour (sk.grille);
-        g.fillRoundedRectangle (grille, 3.0f);
-        g.setColour (sk.grilleLine);
-        for (float x = grille.getX() + 2; x < grille.getRight(); x += 4.0f)
-            g.drawVerticalLine ((int) x, grille.getY(), grille.getBottom());
-
-        const int cabType = juce::roundToInt (amp.cab.get());
-
-        if (window)
-            paintSpeakers (g, grille, cabType, sk, gold);
-
-        g.setFont (juce::FontOptions (window ? 11.0f : 10.0f));
-
-        if (cabType == AmpDevice::cabOff)
-        {
-            g.setColour (Colours::textDim);
-            g.drawText ("No cabinet (straight from the amp)", grille.toNearestInt(), juce::Justification::centred);
-        }
-        else if (cabType == AmpDevice::cabCustom && amp.getCustomIrName().isEmpty())
-        {
-            g.setColour (Colours::textDim);
-            g.drawFittedText ("Load or drop a cabinet IR (.wav)", grille.toNearestInt().reduced (6), juce::Justification::centred, 2);
-        }
-        else if (! response.isEmpty())
-        {
-            g.setColour (gold.withAlpha (0.9f));
-            g.strokePath (response, juce::PathStrokeType (1.5f));
-            g.setColour (Colours::textDim);
-            auto label = cabType == AmpDevice::cabCustom ? amp.getCustomIrName() + (amp.isCustomIrMissing() ? " (missing)" : "")
-                                                         : AmpDevice::cabNames()[cabType] + juce::String::fromUTF8 (" \xc2\xb7 IR");
-            g.drawText (label, grille.toNearestInt().reduced (5, 3), juce::Justification::topLeft);
-        }
+        g.setColour (Theme::lift (Colours::panelLight, 0.0f));
+        if (! sectionLine.isEmpty()) g.fillRect (sectionLine);
+        if (! divider.isEmpty()) g.fillRect (divider);
     }
 
     void resized() override
     {
-        if (window)
-        {
-            layoutWindow();
-            return;
-        }
-
-        auto r = getLocalBounds();
-        cabArea = r.removeFromRight (260);
-        r.removeFromRight (8);
-        meter.setBounds (r.removeFromRight (10).withTrimmedTop (28).withTrimmedBottom (4));
-        r.removeFromRight (6);
-        ampArea = r;
-
-        auto a = ampArea.reduced (8);
-        a.removeFromTop (22);
-        modelChoice.setBounds (a.removeFromTop (24));
-        a.removeFromTop (8);
-        auto kw = a.getWidth() / 6;
-        auto kr = a.withHeight (juce::jmin (a.getHeight(), 90));
-        for (auto* k : ampKnobs)
-            k->setBounds (kr.removeFromLeft (kw));
-
-        auto c = cabArea.reduced (8);
-        cabChoice.setBounds (c.removeFromTop (22));
-        c.removeFromTop (4);
-        auto knobRow = c.removeFromBottom (66);
-        auto w = knobRow.getWidth() / 4;
-        for (auto* k : cabKnobs)
-            k->setBounds (knobRow.removeFromLeft (w));
-        c.removeFromBottom (4);
-
-        const bool custom = juce::roundToInt (amp.cab.get()) == AmpDevice::cabCustom;
-        loadButton.setVisible (custom);
-        if (custom)
-            loadButton.setBounds (c.removeFromBottom (20).removeFromRight (80));
-        responseArea = c;
-        updateResponse();
+        captions.clear();
+        sectionLine = divider = {};
+        if (large) layoutWindow(); else layoutChain();
     }
 
-    // Files dragged from Finder
+    // Impulse response files dragged from the Finder
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         return files.size() == 1 && juce::File (files[0]).hasFileExtension ("wav;aif;aiff;flac");
     }
-    void fileDragEnter (const juce::StringArray&, int, int) override    { dragOver = true; repaint(); }
-    void fileDragExit (const juce::StringArray&) override               { dragOver = false; repaint(); }
+    void fileDragEnter (const juce::StringArray&, int, int) override    { screen.setDragOver (true); }
+    void fileDragExit (const juce::StringArray&) override               { screen.setDragOver (false); }
     void filesDropped (const juce::StringArray& files, int, int) override
     {
-        dragOver = false;
+        screen.setDragOver (false);
         amp.loadCustomIr (juce::File (files[0]));
     }
 
-    // Files dragged from Elsewhere's browser
+    // ... and from Elsewhere's browser
     bool isInterestedInDragSource (const SourceDetails& d) override     { return fileFrom (d).existsAsFile(); }
-    void itemDragEnter (const SourceDetails&) override                  { dragOver = true; repaint(); }
-    void itemDragExit (const SourceDetails&) override                   { dragOver = false; repaint(); }
+    void itemDragEnter (const SourceDetails&) override                  { screen.setDragOver (true); }
+    void itemDragExit (const SourceDetails&) override                   { screen.setDragOver (false); }
     void itemDropped (const SourceDetails& d) override
     {
-        dragOver = false;
+        screen.setDragOver (false);
         amp.loadCustomIr (fileFrom (d));
     }
 
 private:
+    struct Watched { te::AutomatableParameter* param; juce::String label; juce::String last; };
+
     AmpDevice& amp;
-    const bool window;
-    juce::Rectangle<int> cabinetSection, micSection, levelSection;
-    DeviceUI::Choice modelChoice, cabChoice;
-    juce::OwnedArray<DeviceUI::Knob> ampKnobs, cabKnobs;
-    DeviceUI::Meter meter;
-    juce::TextButton loadButton { "Load IR..." };
+    const bool large;
+    AmpUI::Pill modelPill { "Model" }, presetPill { "Presets" }, cabPill { "Cabinet" };
+    juce::TextButton previous { juce::String::fromUTF8 ("\xe2\x80\xb9") }, next { juce::String::fromUTF8 ("\xe2\x80\xba") };
+    AmpScreen screen;
+    DeviceUI::Knob output;
+    juce::OwnedArray<DeviceUI::Knob> knobs, cabKnobs;
+    juce::OwnedArray<AmpUI::SmallKnob> smallKnobs;
+    juce::OwnedArray<juce::Component> switches;
+    juce::StringArray switchCaptions;
+    std::vector<int> switchWidths;
+    int gapBefore = -1;             // the knob a section starts at (the reverb and tremolo, the effects)
+    std::vector<std::pair<juce::Rectangle<int>, juce::String>> captions;
+    juce::Rectangle<int> sectionLine, divider;
+    std::vector<Watched> watched;
+    juce::String readout;
+    double readoutUntil = 0.0;
+    int builtModel = -1;
     std::unique_ptr<juce::FileChooser> chooser;
-    juce::Rectangle<int> ampArea, cabArea, responseArea;
-    juce::Path response;
-    float outDb = -100.0f;
-    int lastModel = -1, lastCab = -1;
-    juce::String lastKey;
-    bool dragOver = false;
+    float inDb = -100.0f, outDb = -100.0f;
 
     static juce::File fileFrom (const SourceDetails& d)
     {
@@ -593,156 +937,353 @@ private:
         return f.hasFileExtension ("wav;aif;aiff;flac") ? f : juce::File();
     }
 
-    /** The head across the top; under it the cabinet, with what feeds and follows it alongside. */
+    /** The current model's front panel: its switches, then its knobs, as the model names them. */
+    void rebuildControls()
+    {
+        builtModel = amp.currentModel();
+        knobs.clear();
+        switches.clear();
+        switchCaptions.clear();
+        switchWidths.clear();
+        gapBefore = -1;
+        watched.clear();
+
+        for (auto& c : AmpCore::info (builtModel).controls)
+        {
+            auto* p = amp.findParam (c.id);
+            if (p == nullptr)
+                continue;
+
+            auto& ap = p->param();
+            watched.push_back ({ &ap, c.label, ap.getCurrentValueAsString() });
+
+            if (c.kind == AmpCore::Control::knob)
+            {
+                const auto id = juce::String (c.id);
+                if (gapBefore < 0 && knobs.size() > 0 && (id == "reverb" || id == "distortion"))
+                    gapBefore = knobs.size();
+                addAndMakeVisible (knobs.add (new DeviceUI::Knob (ap, c.label, Colours::text)));
+            }
+            else
+            {
+                juce::StringArray names;
+                for (auto* n : c.choices) names.add (n);
+
+                // A switch with a name of its own on (Bright, Deep) is a capsule; one choosing between
+                // positions (Normal / Vibrato, the mid frequency) is a segmented switch with its name beside it
+                const bool onOff = c.kind == AmpCore::Control::toggle && names[0] == "Off";
+                if (onOff)
+                {
+                    auto* t = new AmpUI::Toggle (ap, c.label);
+                    switches.add (t);
+                    switchCaptions.add ({});
+                    switchWidths.push_back (large ? 72 : 64);
+                    addAndMakeVisible (t);
+                }
+                else
+                {
+                    auto* s = new AmpUI::Segment (ap, names);
+                    switches.add (s);
+                    switchCaptions.add (c.label);
+                    int cell = 0;
+                    for (auto& n : names) cell = juce::jmax (cell, n.length() * 7 + 18);
+                    switchWidths.push_back (s->idealWidth (juce::jmax (large ? 44 : 38, cell)));
+                    addAndMakeVisible (s);
+                }
+            }
+        }
+
+        for (auto& [p, label] : { std::pair { &amp.cab, "Cabinet" }, std::pair { &amp.mic, "Mic" }, std::pair { &amp.room, "Room" },
+                                  std::pair { &amp.gate, "Gate" }, std::pair { &amp.output, "Output" } })
+            watched.push_back ({ &p->param(), label, p->param().getCurrentValueAsString() });
+
+        resized();
+        repaint();
+    }
+
+    void updateText()
+    {
+        modelPill.setButtonText (AmpCore::info (amp.currentModel()).name);
+
+        auto preset = AmpUI::shortPresetName (amp.getPresetName());
+        presetPill.placeholder = preset.isEmpty();
+        presetPill.setButtonText (preset.isNotEmpty() ? preset : juce::String ("Presets"));
+
+        const auto c = amp.currentCab();
+        auto cabText = c == AmpDevice::cabOff ? juce::String ("No cabinet")
+                     : c == AmpDevice::cabCustom ? (amp.getCustomIrName().isNotEmpty() ? amp.getCustomIrName() : juce::String ("Your impulse response"))
+                     : juce::String (AmpCore::cabName (c));
+        cabPill.setButtonText (cabText);
+        repaint();
+    }
+
+    void layoutSwitches (juce::Rectangle<int> row)
+    {
+        for (int i = 0; i < switches.size(); ++i)
+        {
+            if (switchCaptions[i].isNotEmpty())
+            {
+                const int cw = juce::roundToInt (juce::GlyphArrangement::getStringWidth (juce::FontOptions (large ? 11.0f : 10.5f), switchCaptions[i])) + 8;
+                captions.push_back ({ row.removeFromLeft (cw), switchCaptions[i] });
+            }
+            switches[i]->setBounds (row.removeFromLeft (switchWidths[(size_t) i]));
+            row.removeFromLeft (large ? 14 : 10);
+        }
+    }
+
+    void layoutKnobs (juce::Rectangle<int> row, int maxWidth)
+    {
+        const int n = knobs.size();
+        if (n == 0)
+            return;
+
+        const int gap = gapBefore > 0 ? (large ? 24 : 16) : 0;
+        const int w = juce::jmin (maxWidth, (row.getWidth() - gap) / n);
+        auto x = row.getX() + (row.getWidth() - gap - w * n) / 2;
+
+        for (int i = 0; i < n; ++i)
+        {
+            if (i == gapBefore)
+            {
+                sectionLine = { x + gap / 2, row.getY() + row.getHeight() / 5, 1, row.getHeight() * 3 / 5 };
+                x += gap;
+            }
+            knobs[i]->setBounds (x, row.getY(), w, row.getHeight());
+            x += w;
+        }
+    }
+
+    void layoutTop (juce::Rectangle<int> top, int modelWidth, int presetWidth)
+    {
+        modelPill.setBounds (top.removeFromLeft (modelWidth));
+        top.removeFromLeft (8);
+        auto bar = top.removeFromLeft (presetWidth + 2 * top.getHeight() + 12);
+        next.setBounds (bar.removeFromRight (bar.getHeight()));
+        bar.removeFromRight (4);
+        previous.setBounds (bar.removeFromRight (bar.getHeight()));
+        bar.removeFromRight (8);
+        presetPill.setBounds (bar);
+    }
+
+    /** In the device chain: the screen at the left, the output at the right, the rest between. */
+    void layoutChain()
+    {
+        auto r = getLocalBounds();
+        screen.setBounds (r.removeFromLeft (220));
+        r.removeFromLeft (14);
+        auto side = r.removeFromRight (84);
+        r.removeFromRight (8);
+        output.setBounds (side.withSizeKeepingCentre (side.getWidth(), juce::jmin (side.getHeight(), 96)));
+
+        layoutTop (r.removeFromTop (26), juce::jmin (210, r.getWidth() / 2 - 40), juce::jmin (150, r.getWidth() / 3));
+        r.removeFromTop (8);
+
+        auto bottom = r.removeFromBottom (30);
+        r.removeFromBottom (8);
+        cabPill.setBounds (bottom.removeFromLeft (150).withSizeKeepingCentre (150, 26));
+        bottom.removeFromLeft (20);
+        for (auto* k : smallKnobs)
+            k->setBounds (bottom.removeFromLeft (juce::jmin (104, bottom.getWidth() / 3)));
+
+        if (! switches.isEmpty())
+        {
+            layoutSwitches (r.removeFromTop (24));
+            r.removeFromTop (6);
+        }
+        layoutKnobs (r, 80);
+    }
+
+    /** In its own window: the screen across the top, the front panel, then the cabinet row. */
     void layoutWindow()
     {
         auto r = getLocalBounds();
-        ampArea = r.removeFromTop (juce::jlimit (150, 200, r.getHeight() / 3));
-        r.removeFromTop (8);
-        auto side = r.removeFromRight (juce::jlimit (250, 320, r.getWidth() * 3 / 10));
-        r.removeFromRight (8);
-        cabArea = r;
-        responseArea = cabArea.reduced (14);
+        layoutTop (r.removeFromTop (28), 250, 190);
+        r.removeFromTop (12);
+        screen.setBounds (r.removeFromTop (juce::jlimit (150, 240, r.getHeight() * 2 / 5)));
+        r.removeFromTop (16);
 
-        auto a = ampArea.reduced (14, 10);
-        auto top = a.removeFromTop (26);
-        modelChoice.setBounds (top.removeFromRight (juce::jmin (440, top.getWidth() * 3 / 5)));
-        a.removeFromTop (6);
-        auto kr = a.withSizeKeepingCentre (juce::jmin (a.getWidth(), 6 * 140), juce::jmin (a.getHeight(), 112));
-        const int kw = kr.getWidth() / 6;
-        for (auto* k : ampKnobs)
-            k->setBounds (kr.removeFromLeft (kw));
+        auto bottom = r.removeFromBottom (96);
+        divider = r.removeFromBottom (14).withHeight (1).translated (0, 6);
+        auto cabArea = bottom.removeFromLeft (200).reduced (0, 8);
+        captions.push_back ({ cabArea.removeFromTop (18), "Cabinet" });
+        cabPill.setBounds (cabArea.removeFromTop (30).withWidth (190));
+        bottom.removeFromLeft (24);
+        for (auto* k : cabKnobs)
+            k->setBounds (bottom.removeFromLeft (92).withSizeKeepingCentre (92, juce::jmin (bottom.getHeight(), 84)));
 
-        const bool custom = juce::roundToInt (amp.cab.get()) == AmpDevice::cabCustom;
-        cabinetSection = side.removeFromTop (custom ? 86 : 58);
-        side.removeFromTop (8);
-        micSection = side.removeFromTop ((side.getHeight() - 8) / 2);
-        side.removeFromTop (8);
-        levelSection = side;
-
-        auto c = cabinetSection.reduced (8).withTrimmedTop (12);
-        cabChoice.setBounds (c.removeFromTop (24));
-        c.removeFromTop (6);
-        loadButton.setVisible (custom);
-        if (custom)
-            loadButton.setBounds (c.removeFromTop (22).removeFromRight (100));
-
-        auto pair = [] (juce::Rectangle<int> area, DeviceUI::Knob* first, DeviceUI::Knob* second)
+        if (! switches.isEmpty())
         {
-            area = area.reduced (8).withTrimmedTop (12);
-            area = area.withSizeKeepingCentre (area.getWidth(), juce::jmin (100, area.getHeight()));
-            first->setBounds (area.removeFromLeft (area.getWidth() / 2));
-            second->setBounds (area);
+            layoutSwitches (r.removeFromTop (28).withTrimmedLeft (8));
+            r.removeFromTop (8);
+        }
+        r = r.withSizeKeepingCentre (r.getWidth(), juce::jmin (r.getHeight(), 116));
+        auto side = r.removeFromRight (120);
+        output.setBounds (side);
+        layoutKnobs (r, 104);
+    }
+
+    //==============================================================================
+    void showModelMenu()
+    {
+        juce::PopupMenu m;
+        const int current = amp.currentModel();
+        bool earlierHeader = false;
+
+        for (auto model : AmpCore::menuOrder())
+        {
+            if (AmpCore::info (model).earlier)
+            {
+                if (! earlierHeader) { m.addSeparator(); m.addSectionHeader ("Earlier models"); earlierHeader = true; }
+                m.addItem (AmpCore::info (model).name, true, model == current, [this, model] { amp.selectModel (model); });
+                continue;
+            }
+
+            juce::PopupMenu::Item item;
+            item.itemID = 1000 + (int) model;
+            item.customComponent = new AmpUI::ModelItem (model, model == current);
+            item.action = [this, model] { amp.selectModel (model); };
+            m.addItem (std::move (item));
+        }
+
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&modelPill));
+    }
+
+    std::vector<const AmpCore::Preset*> presetsOf (int model) const
+    {
+        std::vector<const AmpCore::Preset*> list;
+        for (auto& p : AmpCore::presets())
+            if (p.model == model) list.push_back (&p);
+        return list;
+    }
+
+    void showPresetMenu()
+    {
+        juce::PopupMenu m;
+        const int current = amp.currentModel();
+        const auto name = amp.getPresetName();
+
+        auto addPresets = [&] (juce::PopupMenu& menu, int model)
+        {
+            for (auto* p : presetsOf (model))
+                menu.addItem (p->name, true, AmpDevice::getPresetFullName (*p) == name, [this, p] { amp.loadPreset (*p); });
         };
 
-        pair (micSection, cabKnobs[0], cabKnobs[1]);
-        auto level = levelSection;
-        meter.setBounds (level.removeFromRight (30).reduced (8, 0).withTrimmedTop (22).withTrimmedBottom (10));
-        pair (level, cabKnobs[2], cabKnobs[3]);
-        updateResponse();
-    }
-
-    /** The cabinet's speakers behind the grille, and the mic where Mic Position has put it. */
-    void paintSpeakers (juce::Graphics& g, juce::Rectangle<float> grille, int cabType, const Skin& sk, juce::Colour gold) const
-    {
-        const int cols = cabType == AmpDevice::cab2x12 || cabType == AmpDevice::cab4x12 ? 2 : 1;
-        const int rows = cabType == AmpDevice::cab4x12 ? 2 : 1;
-        if (cabType == AmpDevice::cabOff || cabType == AmpDevice::cabCustom)
-            return;
-
-        auto inner = grille.reduced (10.0f);
-        const float cell = juce::jmin (inner.getWidth() / (float) cols, inner.getHeight() / (float) rows);
-        const float radius = cell * (cabType == AmpDevice::cabBass ? 0.48f : 0.43f);
-        auto block = juce::Rectangle<float> (cell * (float) cols, cell * (float) rows).withCentre (inner.getCentre());
-
-        for (int y = 0; y < rows; ++y)
-            for (int x = 0; x < cols; ++x)
-            {
-                const juce::Point<float> c { block.getX() + cell * ((float) x + 0.5f), block.getY() + cell * ((float) y + 0.5f) };
-                auto ring = [&] (float k) { return juce::Rectangle<float> (radius * 2.0f * k, radius * 2.0f * k).withCentre (c); };
-                g.setColour (sk.tolex.withAlpha (0.45f));
-                g.fillEllipse (ring (1.0f));
-                g.setColour (sk.trim);
-                g.drawEllipse (ring (1.0f), 1.5f);
-                g.drawEllipse (ring (0.86f), 1.0f);
-                g.setColour (sk.trim.withAlpha (0.6f));
-                g.fillEllipse (ring (0.24f));
-
-                if (x == 0 && y == 0)
-                {
-                    // Centre of the cone is bright, the edge is dark: the mic slides between them
-                    const juce::Point<float> mic { c.x + radius * 0.84f * amp.mic.get() / 100.0f, c.y };
-                    g.setColour (gold);
-                    g.fillEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (mic));
-                    g.setColour (sk.tolex);
-                    g.drawEllipse (juce::Rectangle<float> (10.0f, 10.0f).withCentre (mic), 1.5f);
-                }
-            }
-    }
-
-    /** Frequency response of the current IR, 40 Hz - 16 kHz, drawn over the grille. */
-    void updateResponse()
-    {
-        response.clear();
-        auto ir = amp.getCurrentIr();
-        if (ir.size() < 2 || responseArea.isEmpty())
-            return;
-
-        Fft fft (14);
-        std::vector<std::complex<float>> x ((size_t) fft.size());
-        for (size_t i = 0; i < ir.size() && i < x.size(); ++i) x[i] = ir[i];
-        fft.forward (x.data());
-
-        const double sr = 48000.0;     // display only: close enough whatever the device rate
-        auto area = responseArea.toFloat().reduced (4, 14);
-        for (int px = 0; px <= (int) area.getWidth(); px += 2)
+        if (! presetsOf (current).empty())
         {
-            const double f = 40.0 * std::pow (400.0, px / (double) area.getWidth());
-            const double exact = f / sr * fft.size();
-            const auto bin = juce::jlimit (1, fft.size() / 2 - 1, (int) std::round (exact));
-            // Light smoothing over neighbouring bins
-            auto around = [&] (int centre)
-            {
-                double sum = 0.0;
-                for (int k = -2; k <= 2; ++k) sum += std::norm (x[(size_t) juce::jlimit (1, fft.size() / 2 - 1, centre + k)]);
-                return sum;
-            };
-            double p = around (bin);
-
-            // Drawn large, the bass end shows the steps from one bin to the next: go between them
-            if (window)
-            {
-                const int below = (int) std::floor (exact);
-                const double t = exact - below;
-                p = around (below) * (1.0 - t) + around (below + 1) * t;
-            }
-            const float db = (float) (10.0 * std::log10 (p / 5.0 + 1.0e-12));
-            const float y = juce::jmap (juce::jlimit (-36.0f, 12.0f, db), 12.0f, -36.0f, area.getY(), area.getBottom());
-            if (px == 0) response.startNewSubPath (area.getX() + (float) px, y); else response.lineTo (area.getX() + (float) px, y);
+            m.addSectionHeader (AmpCore::info (current).name);
+            addPresets (m, current);
+            m.addSeparator();
         }
+
+        juce::PopupMenu others;
+        for (auto model : AmpCore::menuOrder())
+            if (model != current && ! presetsOf (model).empty())
+            {
+                juce::PopupMenu sub;
+                addPresets (sub, model);
+                others.addSubMenu (AmpCore::info (model).name, sub);
+            }
+        m.addSubMenu ("Other models", others);
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&presetPill));
+    }
+
+    /** Steps through the model's presets (all of them, on a model with none of its own). */
+    void step (int delta)
+    {
+        auto list = presetsOf (amp.currentModel());
+        if (list.empty())
+            for (auto& p : AmpCore::presets()) list.push_back (&p);
+
+        const auto name = amp.getPresetName();
+        const int n = (int) list.size();
+        int at = -1;
+        for (int i = 0; i < n; ++i)
+            if (AmpDevice::getPresetFullName (*list[(size_t) i]) == name) at = i;
+
+        const int to = at < 0 ? (delta > 0 ? 0 : n - 1) : (at + delta + n) % n;
+        amp.loadPreset (*list[(size_t) to]);
+    }
+
+    void showCabMenu()
+    {
+        juce::PopupMenu m;
+        const int current = amp.currentCab();
+        const int own = AmpCore::info (amp.currentModel()).cab;
+
+        auto setCab = [this] (int c)
+        {
+            auto& p = amp.cab.param();
+            p.parameterChangeGestureBegin();
+            p.setParameter ((float) c, juce::sendNotification);
+            p.parameterChangeGestureEnd();
+        };
+
+        // The model's own cabinet first, then the others
+        m.addItem (juce::String (AmpCore::cabName (own)), true, current == own, [setCab, own] { setCab (own); });
+        m.addSeparator();
+        for (int c = 0; c < AmpDevice::numCabs; ++c)
+            if (c != own && c != AmpDevice::cabOff && c != AmpDevice::cabCustom)
+                m.addItem (AmpCore::cabName (c), true, current == c, [setCab, c] { setCab (c); });
+
+        m.addSeparator();
+        m.addItem ("No cabinet", true, current == AmpDevice::cabOff, [setCab] { setCab (AmpDevice::cabOff); });
+        if (amp.getCustomIrName().isNotEmpty())
+            m.addItem (amp.getCustomIrName(), true, current == AmpDevice::cabCustom, [setCab] { setCab (AmpDevice::cabCustom); });
+        m.addItem ("Your impulse response...", [this] { chooseIr(); });
+        m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&cabPill));
+    }
+
+    void chooseIr()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose a cabinet impulse response", juce::File(), "*.wav;*.aif;*.aiff;*.flac");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [sp = SafePointer<AmpView> (this)] (const juce::FileChooser& fc)
+                              {
+                                  if (sp != nullptr && fc.getResult().existsAsFile())
+                                      sp->amp.loadCustomIr (fc.getResult());
+                              });
     }
 
     void timerCallback() override
     {
-        outDb = juce::Decibels::gainToDecibels (amp.takeOutputPeak(), -100.0f);
+        inDb = juce::jmax (juce::Decibels::gainToDecibels (amp.takeInputPeak(), -100.0f), inDb - 1.5f);
+        outDb = juce::jmax (juce::Decibels::gainToDecibels (amp.takeOutputPeak(), -100.0f), outDb - 1.5f);
+        screen.setLevels (inDb, outDb);
 
-        auto m = juce::roundToInt (amp.model.get()), c = juce::roundToInt (amp.cab.get());
-        if (m != lastModel || c != lastCab)
+        if (amp.currentModel() != builtModel)
         {
-            const bool relayout = (c == AmpDevice::cabCustom) != (lastCab == AmpDevice::cabCustom);
-            lastModel = m; lastCab = c;
-            if (relayout) resized();
-            repaint();
+            rebuildControls();
+            readout.clear();
+            screen.setReadout ({});
         }
 
-        // Redraw the response when the IR changes (cab, mic, file)
-        auto key = juce::String (c) + "/" + juce::String (juce::roundToInt (amp.mic.get())) + "/" + amp.getCustomIrName();
-        if (key != lastKey)
+        // A control that moves takes over the screen's top line for a moment
+        const auto now = juce::Time::getMillisecondCounterHiRes();
+        for (auto& w : watched)
         {
-            lastKey = key;
-            juce::Timer::callAfterDelay (150, [sp = SafePointer<AmpView> (this)] { if (sp != nullptr) { sp->updateResponse(); sp->repaint(); } });
+            auto v = w.param->getCurrentValueAsString();
+            if (v != w.last)
+            {
+                w.last = v;
+                readout = w.label + "  " + v;
+                readoutUntil = now + 1500.0;
+                updateText();
+            }
+        }
+
+        if (readout.isNotEmpty() && now > readoutUntil)
+            readout.clear();
+        screen.setReadout (readout);
+
+        auto text = AmpCore::info (amp.currentModel()).name + amp.getPresetName() + amp.getCustomIrName();
+        if (text != lastText)
+        {
+            lastText = text;
+            updateText();
         }
     }
+
+    juce::String lastText;
 };
 
 inline std::unique_ptr<juce::Component> AmpDevice::createDeviceView()    { return std::make_unique<AmpView> (*this); }
