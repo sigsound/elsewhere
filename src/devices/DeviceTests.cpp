@@ -1260,6 +1260,51 @@ int run (te::Engine& engine, const juce::File& outDir)
             auto hot = thdOf (render (AmpCore::homePreset (AmpCore::highGain4x12), {}, 0.1f, 220.0), 220.0);
             check (r, hot > 0.3, "The High gain 4x12 stack saturates (THD " + juce::String (hot * 100, 1) + " %)");
 
+            // Played quietly, a valve stage bends its signal smoothly: no high, gritty harmonics that
+            // stay put as the level drops (the sign of a curve drawn with straight lines)
+            {
+                auto amplitude = [&] (const juce::AudioBuffer<float>& b, double f)
+                {
+                    const int n = b.getNumSamples() / 2, start = b.getNumSamples() - n;
+                    double sc = 0, cc = 0;
+                    for (int i = start; i < b.getNumSamples(); ++i)
+                    {
+                        const auto ph = juce::MathConstants<double>::twoPi * f * i / sr;
+                        sc += b.getSample (0, i) * std::sin (ph); cc += b.getSample (0, i) * std::cos (ph);
+                    }
+                    return 2.0 * std::sqrt (sc * sc + cc * cc) / n;
+                };
+                double worstGrit = -400.0;
+                juce::String gritName;
+                for (auto m : { AmpCore::reverb4x10, AmpCore::tweed4x10, AmpCore::classA2x12, AmpCore::british4x12 })
+                {
+                    auto b = render (AmpCore::homePreset (m), { { "reverb", 0.0f }, { "intensity", 0.0f } }, 0.003f, 1000.0);
+                    const double fund = amplitude (b, 1000.0);
+                    double high = 0.0;
+                    for (int k = 11; k < 24; ++k) high += juce::square (amplitude (b, 1000.0 * k));
+                    const double db = 10.0 * std::log10 (high / juce::jmax (1.0e-30, fund * fund) + 1.0e-30);
+                    if (db > worstGrit) { worstGrit = db; gritName = AmpCore::info (m).name; }
+                }
+                check (r, worstGrit < -90.0, "quiet notes stay smooth: harmonics 11 to 23 at most " + juce::String (worstGrit, 1)
+                                               + " dB under the note (" + gritName + ")");
+            }
+
+            // Turning a no-master amp up makes it louder, then fuller, as the power valves take over
+            {
+                auto level = [&] (float g) { return tailRmsDb (render (AmpCore::homePreset (AmpCore::reverb4x10), { { "gain", g }, { "reverb", 0.0f } }, 0.1f, 220.0)); };
+                const auto low = level (2.0f), mid = level (5.0f), high = level (9.0f);
+                check (r, mid - low > 12.0f && high - mid > 3.0f, "the Silverface 4x10 combo gets louder as it's turned up (+"
+                                                                   + juce::String (mid - low, 1) + " dB from 2 to 5, +" + juce::String (high - mid, 1) + " dB from 5 to 9)");
+            }
+
+            // The 100 W stack: clean and firm at home, a thick drive when cranked
+            {
+                auto homeThd = thdOf (render (AmpCore::homePreset (AmpCore::british4x12), {}, 0.1f, 220.0), 220.0);
+                auto crankedThd = thdOf (render (preset (AmpCore::british4x12, "Cranked"), {}, 0.25f, 220.0), 220.0);
+                check (r, homeThd < 0.03 && crankedThd > 0.15, "the British 100 W 4x12 stack is clean at home (THD " + juce::String (homeThd * 100, 1)
+                                                                 + " %) and drives when cranked (" + juce::String (crankedThd * 100, 1) + " %)");
+            }
+
             // Tremolo: the bias swing takes the level down and up
             auto trem = render (preset (AmpCore::reverb4x10, "Throb"), { { "intensity", 10.0f }, { "reverb", 0.0f } }, 0.1f, 330.0, 2.0);
             float lo = 1.0e9f, hi = 0.0f;

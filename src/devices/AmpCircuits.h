@@ -72,7 +72,7 @@ struct StageCircuit
 class StageTable
 {
 public:
-    static constexpr int size = 2049;
+    static constexpr int size = 4097;
 
     /** The table for a circuit, built on first use and shared by every amp after that. */
     static std::shared_ptr<const StageTable> get (const StageCircuit& c)
@@ -91,45 +91,69 @@ public:
         // Operating point with no signal: the plate current that holds the cathode at Ik * Rk
         const double vk0 = solveCurrent (c, 0.0, -1.0) * c.cathodeR;
         cathodeVolts = (float) vk0;
-        const double vp0 = c.supply - solveCurrent (c, 0.0, c.bypassed ? vk0 : -1.0) * c.plateR;
+        const double fixedK = c.bypassed ? vk0 : -1.0;
+        const double vp0 = c.supply - solveCurrent (c, 0.0, fixedK) * c.plateR;
+        const double step = 2.0 * c.inputRange / (size - 1);
 
+        // Each point and its slope, both straight from the circuit, so the curve between points is
+        // a smooth cubic: small signals see a smooth curve, not short straight lines with corners
+        // between them (whose corners come out as a faint, gritty buzz that doesn't fade with level).
+        // The straight-line gain at rest is kept apart and only what bends away from it is tabled,
+        // so a quiet signal keeps its full precision.
+        auto out = [&] (double vin) { return c.supply - solveCurrent (c, vin, fixedK) * c.plateR - vp0; };
+        const double h = step * 0.05;
+        const double g0 = (out (h) - out (-h)) / (2.0 * h);
         for (int i = 0; i < size; ++i)
         {
-            const double vin = -c.inputRange + 2.0 * c.inputRange * i / (size - 1);
-            const double ip = solveCurrent (c, vin, c.bypassed ? vk0 : -1.0);
-            table[(size_t) i] = (float) (c.supply - ip * c.plateR - vp0);
+            const double vin = -c.inputRange + step * i;
+            table[(size_t) i] = (float) (out (vin) - g0 * vin);
+            slopes[(size_t) i] = (float) (((out (vin + h) - out (vin - h)) / (2.0 * h) - g0) * step);    // per table step
         }
 
         invStep = (float) (size - 1) / (2.0f * range);
-        gainAtRest = (float) ((table[size / 2 + 1] - table[size / 2 - 1]) * invStep * 0.5);
+        gainAtRest = (float) g0;
     }
 
     /** AC plate volts for AC grid-drive volts. */
     float operator() (float v) const noexcept
     {
-        float pos = (v + range) * invStep;
-        pos = pos < 0.0f ? 0.0f : (pos > (float) (size - 1) - 0.001f ? (float) (size - 1) - 0.001f : pos);
-        const int i = (int) pos;
-        const float f = pos - (float) i;
-        return table[(size_t) i] + f * (table[(size_t) i + 1] - table[(size_t) i]);
+        v = v < -range ? -range : (v > range ? range : v);     // past the table, the curve has gone flat
+        int i; float t;
+        locate (v, i, t);
+        const float y0 = table[(size_t) i], y1 = table[(size_t) i + 1];
+        const float m0 = slopes[(size_t) i], m1 = slopes[(size_t) i + 1];
+        // Cubic Hermite between the two points
+        const float d = y1 - y0;
+        return gainAtRest * v + y0 + t * (m0 + t * ((3.0f * d - 2.0f * m0 - m1) + t * (m0 + m1 - 2.0f * d)));
     }
 
     /** The slope there (volts per volt). */
     float slope (float v) const noexcept
     {
-        float pos = (v + range) * invStep;
-        if (pos <= 0.0f || pos >= (float) (size - 1) - 0.001f)
+        if (v <= -range || v >= range)
             return 0.0f;
-        const int i = (int) pos;
-        return (table[(size_t) i + 1] - table[(size_t) i]) * invStep;
+        int i; float t;
+        locate (v, i, t);
+        const float y0 = table[(size_t) i], y1 = table[(size_t) i + 1];
+        const float m0 = slopes[(size_t) i], m1 = slopes[(size_t) i + 1];
+        const float d = y1 - y0;
+        return gainAtRest + (m0 + t * (2.0f * (3.0f * d - 2.0f * m0 - m1) + 3.0f * t * (m0 + m1 - 2.0f * d))) * invStep;
     }
 
     float gainAtRest = -1.0f;       // small-signal gain (negative: the plate inverts)
     float cathodeVolts = 1.0f;      // where the grid starts to draw current
 
 private:
-    std::array<float, size> table {};
+    std::array<float, size> table {}, slopes {};
     float range, invStep = 1.0f;
+
+    void locate (float v, int& i, float& t) const noexcept
+    {
+        float pos = (v + range) * invStep;
+        pos = pos < 0.0f ? 0.0f : (pos > (float) (size - 1) - 0.001f ? (float) (size - 1) - 0.001f : pos);
+        i = (int) pos;
+        t = pos - (float) i;
+    }
 
     /** Plate current for a grid drive. fixedCathode < 0: the cathode follows the current (unbypassed). */
     static double solveCurrent (const StageCircuit& c, double vin, double fixedCathode)
@@ -406,6 +430,10 @@ struct PowerCircuit
     double sagReleaseMs = 90.0;
     double transformerHz = 14000.0; // top of the output transformer, inside the loop
     double presenceHz = 2500.0, resonanceHz = 110.0;
+    double speakerHz = 0.0;         // the speaker's resonance, as the load on the output (0: a plain resistor)
+    double speakerBumpDb = 9.0;     // how far its impedance rises there, and at the top (the voice coil)
+    double speakerTopDb = 5.0;
+    double mismatch = 0.04;         // no two output valves are quite the same: a little even-order colour
     StageCircuit inverter { tubes::mediumMu, 330.0, 100.0e3, 10.0e3, false, 100.0e3, 60.0 };
 };
 
@@ -420,6 +448,9 @@ public:
         transformer = (float) std::exp (-2.0 * 3.141592653589793 * c.transformerHz / fs);
         presenceA = (float) std::exp (-2.0 * 3.141592653589793 * c.presenceHz / fs);
         resonanceA = (float) std::exp (-2.0 * 3.141592653589793 * c.resonanceHz / fs);
+        hasLoad = c.speakerHz > 0.0;
+        loadLow.set (Biquad::Type::bell, c.speakerHz, 1.6, c.speakerBumpDb, fs);
+        loadHigh.set (Biquad::Type::highShelf, 3500.0, 0.6, c.speakerTopDb, fs);
         sagAttack = (float) (1.0 - std::exp (-1.0 / (0.004 * fs)));
         sagRelease = (float) (1.0 - std::exp (-1.0 / (c.sagReleaseMs * 0.001 * fs)));
         biasFollow = (float) (1.0 - std::exp (-1.0 / (0.03 * fs)));
@@ -428,6 +459,7 @@ public:
         reset();
 
         idle = 2.0 * current (c.biasVolts);
+        idleHalf = (float) (0.5 * idle);
 
         // The loop's strength from the small-signal gain at rest
         const float d = 1.0e-3f;
@@ -439,6 +471,7 @@ public:
     void reset() noexcept
     {
         w = 0.0f; yl = 0.0f; sp = 0.0f; sr = 0.0f;
+        loadLow.reset(); loadHigh.reset();
         supplyAvg = 0.0f; shiftA = shiftB = 0.0f;
         biasNow = (float) spec.biasVolts;
         currentAvg = (float) (2.0 * current (spec.biasVolts));
@@ -465,18 +498,33 @@ public:
         const float sat = 1.0f - (float) spec.sag * supplyAvg;
         bias = (spec.cathodeBiased ? (float) spec.biasVolts * currentAvg / (float) idle : (float) spec.biasVolts) + tremolo;
 
-        // Solve w = x - beta * (c0 + c1 * y(w)) for the inverter's input
-        float y = 0.0f;
-        for (int it = 0; it < 2; ++it)
+        // The speaker as the load: the valves push a current, and the voltage it makes follows the
+        // speaker's impedance (up at its resonance and towards the top). This sample's voltage is
+        // loadG * current + loadC; the feedback loop sees it, so a tightly held amp flattens it and a
+        // loosely held one lets the speaker thump and bark, most of all when the valves run out.
+        float loadG = 1.0f, loadC = 0.0f;
+        if (hasLoad)
         {
-            float dy = 0.0f;
-            y = outputAndSlope (w, sat, dy);
+            const float g1 = (float) loadLow.b0, g2 = (float) loadHigh.b0;
+            loadG = g1 * g2;
+            loadC = g2 * (float) loadLow.z1[0] + (float) loadHigh.z1[0];
+        }
+
+        // Solve w = x - beta * (c0 + c1 * y(w)) for the inverter's input
+        float y = 0.0f, i = 0.0f;
+        for (int it = 0; it < 3; ++it)
+        {
+            float di = 0.0f;
+            i = outputAndSlope (w, sat, di);
+            y = loadG * i + loadC;
             const float g = w - x + beta * (c0 + c1 * y);
-            const float dg = 1.0f + beta * c1 * dy;
+            const float dg = 1.0f + beta * c1 * loadG * di;
+            if (std::abs (dg) < 1.0e-6f) break;
             w -= g / dg;
         }
-        float dy = 0.0f;
-        y = outputAndSlope (w, sat, dy);
+        float di = 0.0f;
+        i = outputAndSlope (w, sat, di);
+        y = hasLoad ? loadHigh.process (loadLow.process (i, 0), 0) : i;
 
         // Move the loop's filters on
         yl = A1 + B1 * y;
@@ -502,10 +550,13 @@ private:
     PowerCircuit spec;
     std::shared_ptr<const StageTable> pi;
     double fs = 48000.0, idle = 0.2;
+    float idleHalf = 0.1f;
     float transformer = 0.5f, presenceA = 0.9f, resonanceA = 0.99f;
     float sagAttack = 0.01f, sagRelease = 0.001f, biasFollow = 0.001f, gridCharge = 0.01f, gridLeak = 0.999f;
     float beta = 0.0f, p = 0.0f, r = 0.0f, tremolo = 0.0f, bias = -50.0f, biasNow = -50.0f;
     float w = 0.0f, yl = 0.0f, sp = 0.0f, sr = 0.0f, supplyAvg = 0.0f, currentAvg = 0.0f;
+    Biquad loadLow, loadHigh;
+    bool hasLoad = false;
     float shiftA = 0.0f, shiftB = 0.0f, lastA = 0.0f, lastB = 0.0f, lastGa = 0.0f, lastGb = 0.0f;
 
     double current (double grid) const
@@ -561,8 +612,10 @@ private:
         float sa = 0.0f, sb = 0.0f;
         lastA = bank (lastGa, cut, sat, sa);
         lastB = bank (lastGb, cut, sat, sb);
-        dy = sb * dub - sa * dua;
-        return (lastB - lastA) * sat;
+        // One side a touch stronger than the other (its idle current cancels in the transformer)
+        const float mm = (float) spec.mismatch;
+        dy = sb * (1.0f + mm) * dub - sa * dua;
+        return (lastB * (1.0f + mm) - mm * idleHalf - lastA) * sat;
     }
 };
 

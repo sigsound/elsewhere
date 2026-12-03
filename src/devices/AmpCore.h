@@ -37,7 +37,7 @@ public:
     {
         clean, crunch, lead, heavy, bass,                                       // the first Amp's models
         reverb4x10, tweed4x10, tweed1x12, classA2x12, plexi4x12, highGain4x12, tube8x10,
-        reverb2x12, chorus2x12, flipTop1x15,
+        reverb2x12, chorus2x12, flipTop1x15, british4x12,
         numModels
     };
 
@@ -45,7 +45,7 @@ public:
     {
         cabOff, cab1x12, cab2x12, cab4x12, cabBass, cabCustom,                  // the first Amp's cabinets
         cab4x10Open, cab2x12Bright, cab4x12Warm, cab1x12Small, cab4x12Tight, cab8x10,
-        cab2x12Open, cab2x12Clean, cab1x15Closed,
+        cab2x12Open, cab2x12Clean, cab1x15Closed, cab4x12Firm,
         numCabs
     };
 
@@ -119,7 +119,7 @@ public:
     static const std::vector<Model>& menuOrder()
     {
         static const std::vector<Model> order { reverb4x10, reverb2x12, tweed4x10, tweed1x12, classA2x12, chorus2x12,
-                                                plexi4x12, highGain4x12, tube8x10, flipTop1x15, clean, crunch, lead, heavy, bass };
+                                                plexi4x12, british4x12, highGain4x12, tube8x10, flipTop1x15, clean, crunch, lead, heavy, bass };
         return order;
     }
     static const ModelInfo& info (int m)    { return models()[(size_t) dspmath::jlimit (0, (int) numModels - 1, m)]; }
@@ -138,7 +138,7 @@ public:
     {
         static const char* names[] = { "No Cab", "1x12 Open", "2x12", "4x12", "Bass 1x15", "Custom IR",
                                        "4x10 Open", "2x12 Bright", "4x12 Warm", "1x12 Small", "4x12 Tight", "8x10 Bass",
-                                       "2x12 Open", "2x12 Clean", "1x15 Closed" };
+                                       "2x12 Open", "2x12 Clean", "1x15 Closed", "4x12 Firm" };
         return names[dspmath::jlimit (0, (int) numCabs - 1, c)];
     }
 
@@ -264,13 +264,14 @@ private:
     {
         amp::GainStage s1, s1b, s2, s3, s4, mixer;
         amp::ToneStack stack;
-        amp::FirstOrder vol1, vol2, tone, cut, emphasis;
+        amp::FirstOrder vol1, vol2, tone, cut, emphasis, masterVol;
         std::array<Biquad, 5> eq;                       // the bass amp's active tone controls
         amp::PowerStage power;
         amp::SpringTank tank;
         amp::TremoloOscillator lfo;
         Biquad speakerLow, speakerHigh;                 // the speaker's pull on a loosely held output
         Biquad brightShelf;                             // the solid state combo's bright switch
+        amp::FirstOrder dcBlock;                        // the output transformer passes no DC
         float trimOut = 1.0f;           // the mixing network into the phase inverter
         float level = 1.0f;             // evens out how loud the models are
     };
@@ -314,7 +315,10 @@ private:
                                p.inverter = { mediumMu, 330, 100e3, 2.2e3, false, 100e3, 60 }; break;
             case flipTop1x15:  p.cutoffVolts = 50; p.biasVolts = -38; p.feedbackDb = 9; p.sag = 0.09; p.sagReleaseMs = 130;
                                p.inverter = { highMu, 300, 100e3, 1.5e3, false, 100e3, 60 }; p.transformerHz = 9000; break;
-            case chorus2x12:   p.feedbackDb = 40; break;       // transistors: no valves, the speaker held tight
+            case chorus2x12:   p.feedbackDb = 40; break;
+            case british4x12:  p.cutoffVolts = 58; p.biasVolts = -42; p.feedbackDb = 10; p.sag = 0.025; p.sagReleaseMs = 50;
+                               p.inverter = { highMu, 360, 82e3, 1.5e3, false, 100e3, 60 }; p.presenceHz = 2400;
+                               p.transformerHz = 17000; p.mismatch = 0.02; break;       // transistors: no valves, the speaker held tight
             case tube8x10:      p.cutoffVolts = 70; p.biasVolts = -55; p.feedbackDb = 10; p.sag = 0.03; p.sagReleaseMs = 60;
                                p.inverter = { highMu, 330, 82e3, 1.5e3, false, 100e3, 60 }; p.transformerHz = 11000; break;
             default: break;
@@ -354,7 +358,7 @@ private:
                 c.s1.prepare ({ lowNoise, 180, 100e3, 820, true, 34e3, 8 }, 8.0, f);            // bright input
                 c.s1b.prepare ({ lowNoise, 180, 100e3, 820, true, 34e3, 8 }, 8.0, f);           // normal input
                 c.s2.prepare ({ highMu, 300, 100e3, 820, false, 270e3, 60 }, 7.0, f);
-                c.trimOut = 0.9f;
+                c.trimOut = 0.55f;
                 break;
             case tweed1x12:
                 c.s1.prepare ({ lowNoise, 200, 100e3, 1.5e3, true, 34e3, 8 }, 8.0, f);
@@ -364,13 +368,13 @@ private:
             case classA2x12:
                 c.s1.prepare ({ highMu, 250, 220e3, 1.5e3, true, 34e3, 8 }, 9.0, f);
                 c.s2.prepare ({ highMu, 270, 220e3, 1.5e3, true, 250e3, 60 }, 9.0, f);
-                c.trimOut = 0.06f;
+                c.trimOut = 0.03f;
                 break;
             case plexi4x12:
                 c.s1.prepare ({ highMu, 260, 100e3, 820, true, 34e3, 8 }, 9.0, f);             // high treble input
                 c.s1b.prepare ({ highMu, 260, 100e3, 820, true, 34e3, 8 }, 9.0, f);            // normal input
                 c.s2.prepare ({ highMu, 280, 100e3, 820, true, 230e3, 60 }, 50.0, f, 285.0, 0.45); // partly bypassed cathode
-                c.trimOut = 0.45f;
+                c.trimOut = 0.15f;
                 break;
             case highGain4x12:
                 c.s1.prepare ({ highMu, 300, 220e3, 1.8e3, true, 34e3, 8 }, 40.0, f, 90.0, 0.5);
@@ -387,19 +391,30 @@ private:
             case chorus2x12:
                 c.trimOut = 1.0f;       // no valves: the transistor stages are worked out in preamp()
                 break;
+            case british4x12:
+                // Unbypassed cathodes all through: less gain, more headroom
+                c.s1.prepare ({ highMu, 270, 100e3, 1.5e3, false, 34e3, 8 }, 7.0, f);           // brilliant input
+                c.s1b.prepare ({ highMu, 270, 100e3, 1.5e3, false, 34e3, 8 }, 7.0, f);          // normal input
+                c.s2.prepare ({ highMu, 300, 100e3, 1.5e3, false, 250e3, 60 }, 9.0, f);
+                c.s3.prepare ({ highMu, 300, 100e3, 1.5e3, false, 150e3, 60 }, 12.0, f);        // the stage after the tone controls
+                c.trimOut = 0.32f;
+                break;
             case flipTop1x15:
                 c.s1.prepare ({ mediumMu, 250, 100e3, 1.5e3, true, 34e3, 8 }, 8.0, f);         // two medium-mu stages
                 c.s2.prepare ({ mediumMu, 280, 100e3, 1.5e3, true, 250e3, 60 }, 8.0, f);
-                c.trimOut = 0.2f;
+                c.trimOut = 0.09f;
                 break;
             default: break;
         }
 
-        c.power.prepare (powerFor (m), osRate);
+        auto pc = powerFor (m);
+        pc.speakerHz = speakerResonance (info (m).cab);
+        c.power.prepare (pc, osRate);
+        c.dcBlock.highPass (6.0, sr);
         c.tank.prepare (sr);
 
         // Each model's home setting comes out at about the same level
-        static constexpr float levelsDb[] = { -0.6f, -4.2f, 14.0f, -13.7f, -13.5f, -5.4f, -4.2f, -0.6f, 0.0f, -12.8f };
+        static constexpr float levelsDb[] = { 1.7f, -4.2f, 15.8f, -13.7f, -13.5f, -9.4f, -7.9f, -1.9f, 3.0f, -12.8f, -4.4f };
         static_assert (std::size (levelsDb) == numModels - firstNewModel);
         c.level = std::pow (10.0f, levelsDb[m - firstNewModel] / 20.0f);
     }
@@ -409,9 +424,9 @@ private:
         auto& c = *cur;
         for (auto* s : { &c.s1, &c.s1b, &c.s2, &c.s3, &c.s4, &c.mixer }) s->reset();
         c.stack.reset();
-        for (auto* f : { &c.vol1, &c.vol2, &c.tone, &c.cut, &c.emphasis }) f->reset();
+        for (auto* f : { &c.vol1, &c.vol2, &c.tone, &c.cut, &c.emphasis, &c.masterVol }) f->reset();
         for (auto& b : c.eq) b.reset();
-        c.speakerLow.reset(); c.speakerHigh.reset(); c.brightShelf.reset();
+        c.speakerLow.reset(); c.speakerHigh.reset(); c.brightShelf.reset(); c.dcBlock.reset();
         c.power.reset(); c.tank.reset();
     }
 
@@ -447,6 +462,16 @@ private:
                 c.eq[1].set (T::bell, 900, 0.7, (md - 0.5) * 24.0, f);
                 c.eq[2].set (T::highShelf, 3500, 0.7, (t - 0.5) * 30.0, f);
                 c.brightShelf.set (T::highShelf, 5000, 0.7, bright ? 6.0 : 0.0, sr);
+                break;
+            }
+            case british4x12:
+            {
+                // Bass and treble that cut and boost around their own turnovers, with a middle that
+                // fills in or scoops; flat-ish at noon, which is where its clean, firm sound comes from
+                using T = Biquad::Type;
+                c.eq[0].set (T::lowShelf, 110, 0.7, (b - 0.5) * 26.0, f);
+                c.eq[1].set (T::bell, 650, 0.6, (md - 0.5) * 18.0, f);
+                c.eq[2].set (T::highShelf, 2800, 0.7, (t - 0.5) * 26.0, f);
                 break;
             }
             case flipTop1x15:
@@ -499,7 +524,9 @@ private:
 
         (void) bright;
         const auto pc = powerFor (m);
-        const double damping = std::pow (10.0, -pc.feedbackDb / 20.0);
+        // The valve amps have the speaker inside their power stage; the transistor amp holds it so
+        // tightly that what's left of it is a small lift, done here
+        const double damping = m == chorus2x12 ? std::pow (10.0, -pc.feedbackDb / 20.0) : 0.0;
         const double res = speakerResonance (info (m).cab);
         c.speakerLow.set (Biquad::Type::bell, res, 1.6, 9.0 * damping, sr);
         c.speakerHigh.set (Biquad::Type::highShelf, 3500, 0.6, 5.0 * damping, sr);
@@ -519,6 +546,7 @@ private:
             case cab2x12Open:   return 85;
             case cab2x12Clean:  return 95;
             case cab1x15Closed: return 60;
+            case cab4x12Firm:   return 80;
             case cabOff: case cab1x12: case cab2x12: case cab4x12: case cabBass: case cabCustom: case numCabs:
                 break;
         }
@@ -585,6 +613,15 @@ private:
                 for (int i = 0; i < 3; ++i) v = c.eq[(size_t) i].process (v, 0);
                 return c.vol1.process (v);
             }
+            case british4x12:
+            {
+                // Two inputs with their own volumes, a gain stage, the tone controls (which lose most
+                // of the signal), then a stage to make some of that back
+                const float mix = 0.5f * (c.vol1.process (c.s1.process (x)) + c.vol2.process (c.s1b.process (x)));
+                float v = c.s2.process (mix);
+                for (int i = 0; i < 3; ++i) v = c.eq[(size_t) i].process (v, 0);
+                return c.s3.process (v * 0.03f);
+            }
             case flipTop1x15:
             {
                 float v = c.s2.process (c.vol1.process (c.s1.process (x)));
@@ -607,6 +644,7 @@ private:
             case classA2x12:       return c.cut.process (x * c.trimOut);
             case highGain4x12:
             case tube8x10:       return c.vol2.process (x) * c.trimOut;      // the master volume
+            case british4x12:   return c.masterVol.process (x) * c.trimOut;
             default:            return x * c.trimOut;
         }
     }
@@ -627,6 +665,8 @@ private:
             case reverb2x12:  amp::setVolumePot (c.vol1, gPos, bright ? 120e-12 : 0.0, osRate); break;
             case chorus2x12:  amp::setVolumePot (c.vol1, gPos, 0.0, osRate, 50e3); break;
             case flipTop1x15: amp::setVolumePot (c.vol1, gPos, 0.0, osRate); break;
+            case british4x12: amp::setVolumePot (c.vol1, gPos, 100e-12, osRate, 500e3); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate, 500e3);
+                              amp::setVolumePot (c.masterVol, mPos, 0.0, osRate); break;
             case tweed4x10:     amp::setVolumePot (c.vol1, gPos, 100e-12, osRate); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate); break;
             case tweed1x12:       amp::setVolumePot (c.vol1, gPos, 0.0, osRate); break;
             case classA2x12:     amp::setVolumePot (c.vol1, gPos, 0.0, osRate, 500e3); break;
@@ -637,7 +677,7 @@ private:
         }
 
         const float presence = (float) k01 (params.presence), resonance = (float) k01 (params.resonance);
-        const bool hasPresence = m == tweed4x10 || m == plexi4x12 || m == highGain4x12;
+        const bool hasPresence = m == tweed4x10 || m == plexi4x12 || m == highGain4x12 || m == british4x12;
 
         // 1. In, through the gate, to volts
         auto* mono = base[0].data();
@@ -686,7 +726,7 @@ private:
 
         // 5. The speaker's pull on the output, then the cabinet
         for (int i = 0; i < n; ++i)
-            mono[i] = c.speakerHigh.process (c.speakerLow.process (mono[i], 0), 0) * c.level;
+            mono[i] = c.dcBlock.process (c.speakerHigh.process (c.speakerLow.process (mono[i], 0), 0)) * c.level;
 
         auto* l = base[0].data();
         auto* r = base[1].data();
@@ -697,7 +737,7 @@ private:
         convolvers[0].process (l, n);
         convolvers[1].process (r, n);
 
-        finish (left, right, l, r, n, inP);
+        finish (left, right, l, r, n, inP, true);
     }
 
     /** The solid state combo's chorus and vibrato, from base[0] (mono) to base[0] and [1]. */
@@ -761,7 +801,19 @@ private:
         }
     }
 
-    void finish (float* left, float* right, const float* wl, const float* wr, int n, float inP) noexcept
+    /** A speaker driven to its limit gives less and less back: a soft ceiling just under full scale.
+        Nothing changes below about -4 dBFS. */
+    static float speakerCeiling (float x) noexcept
+    {
+        constexpr float knee = 0.6f, top = 0.97f;
+        const float a = std::abs (x);
+        if (a <= knee)
+            return x;
+        const float y = knee + (top - knee) * std::tanh ((a - knee) / (top - knee));
+        return x < 0.0f ? -y : y;
+    }
+
+    void finish (float* left, float* right, const float* wl, const float* wr, int n, float inP, bool ceiling = false) noexcept
     {
         const float roomMix = params.room / 100.0f * 0.35f;
         const float out = std::pow (10.0f, params.output / 20.0f) * (cabIsOff.load() ? 1.0f : cabLevel) * 0.9f;
@@ -785,6 +837,7 @@ private:
             }
 
             l *= out; r *= out;
+            if (ceiling) { l = speakerCeiling (l); r = speakerCeiling (r); }
             outP = std::max (outP, std::max (std::abs (l), std::abs (r)));
             if (right != nullptr) { left[i] = l; right[i] = r; }
             else                  { left[i] = (l + r) * 0.5f; }
@@ -1057,6 +1110,13 @@ inline const std::vector<AmpCore::ModelInfo>& AmpCore::models()
           "Pushed, it softens into a gentle growl.",
           Scale::zeroToTen, cab1x15Closed,
           { knob ("gain", "Volume"), knob ("bass", "Bass"), knob ("treble", "Treble") } },
+
+        { "British 100 W 4x12 stack", "Huge, firm clean and a thick, articulate drive",
+          "A hundred-watt head with a stiff power supply and a firm 4x12: loud, solid cleans with a lot of headroom, and a "
+          "thick, articulate drive when it's turned up, every note of a chord still clear.",
+          Scale::zeroToTen, cab4x12Firm,
+          { knob ("volume2", "Normal"), knob ("gain", "Brilliant"), knob ("bass", "Bass"), knob ("treble", "Treble"),
+            knob ("mid", "Middle"), knob ("presence", "Presence"), knob ("master", "Master") } },
     };
     return all;
 }
@@ -1152,6 +1212,12 @@ inline const std::vector<AmpCore::Preset>& AmpCore::presets()
         { flipTop1x15, "Thump",         { { "gain", 3.5f }, { "bass", 7.5f }, { "treble", 2.5f } } },
         { flipTop1x15, "Fingers",       { { "gain", 5.0f }, { "bass", 6.0f }, { "treble", 5.5f } } },
         { flipTop1x15, "Pushed",        { { "gain", 8.5f }, { "bass", 5.5f }, { "treble", 5.0f } } },
+
+        { british4x12, "Home",          { { "volume2", 5.0f }, { "gain", 3.0f }, { "bass", 5.0f }, { "treble", 5.5f }, { "mid", 6.0f }, { "presence", 4.5f }, { "master", 8.0f } } },
+        { british4x12, "Big clean",     { { "volume2", 3.0f }, { "gain", 2.0f }, { "bass", 5.5f }, { "treble", 6.0f }, { "mid", 5.0f }, { "presence", 4.0f }, { "master", 7.5f } } },
+        { british4x12, "Cranked",       { { "volume2", 7.0f }, { "gain", 8.0f }, { "bass", 5.0f }, { "treble", 5.5f }, { "mid", 7.0f }, { "presence", 5.0f }, { "master", 10.0f } } },
+        { british4x12, "Power chords",  { { "volume2", 8.5f }, { "gain", 5.0f }, { "bass", 6.0f }, { "treble", 5.0f }, { "mid", 6.5f }, { "presence", 4.0f }, { "master", 9.0f } } },
+        { british4x12, "Lead",          { { "volume2", 6.0f }, { "gain", 10.0f }, { "bass", 4.5f }, { "treble", 5.0f }, { "mid", 8.0f }, { "presence", 5.5f }, { "master", 9.0f } } },
     };
     return all;
 }
@@ -1232,6 +1298,10 @@ inline std::vector<float> AmpCore::makeCabIr (int cabIndex, float micPos, double
         case cab2x12Clean: seed = 131; openBack = true; breakupDb = 3.5f;
                       shape = { { T::highPass, 75, 0.75f, 0 }, { T::bell, 100, 1.3f, 2.5f }, { T::bell, 2400, 1.0f, 2 + presDb },
                                 { T::lowPass, 7000 * lpScale, 0.7f, 0 }, { T::lowPass, 8200 * lpScale, 0.6f, 0 } }; break;
+        // Four twelves, closed back, heavy, stiff speakers: firm lows, even mids, a clear, extended top
+        case cab4x12Firm: seed = 157; breakupDb = 4.5f;
+                      shape = { { T::highPass, 68, 1.0f, 0 }, { T::bell, 85, 1.5f, 5 }, { T::bell, 450, 1.0f, -1.5f },
+                                { T::bell, 2300, 1.3f, 3 + presDb }, { T::lowPass, 6200 * lpScale, 0.75f, 0 }, { T::lowPass, 7000 * lpScale, 0.6f, 0 } }; break;
         // One fifteen in a closed box: a round low thump, little above 3 kHz
         case cab1x15Closed: seed = 149; breakupDb = 3.5f;
                       shape = { { T::highPass, 45, 0.9f, 0 }, { T::bell, 70, 1.2f, 5 }, { T::bell, 700, 0.9f, -1.5f },
