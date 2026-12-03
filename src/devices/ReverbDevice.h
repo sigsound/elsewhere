@@ -118,14 +118,10 @@ public:
     std::atomic<float> inputLevel { 0.0f }, tailLevel { 0.0f }, duckGain { 1.0f };
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // The engine can re-initialise on the message thread while audio still runs through the
-        // old graph (e.g. when the device's block size changes): never reshape lines under it
-        const juce::SpinLock::ScopedLockType sl (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         const auto scale = rate / 44100.0;
-        tempoPosition = std::make_unique<te::tempo::Sequence::Position> (te::createPosition (edit.tempoSequence));
 
         for (int i = 0; i < numLines; ++i)
         {
@@ -147,15 +143,8 @@ public:
         clearState();
     }
 
-    void deinitialise() override
-    {
-        const juce::SpinLock::ScopedLockType sl (dspLock);
-        tempoPosition.reset();
-    }
-
     void reset() override
     {
-        const juce::SpinLock::ScopedLockType sl (dspLock);
         clearState();
     }
 
@@ -176,26 +165,20 @@ public:
         smoothedPredelay = -1.0f;
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        if (fc.destBuffer == nullptr)
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        const juce::SpinLock::ScopedTryLockType sl (dspLock);
-        if (! sl.isLocked() || lines[0].data.empty())
-            return;                                                 // being re-initialised: pass the signal through this block
+        if (lines[0].data.empty())
+            return;
 
-        auto& buf = *fc.destBuffer;
+        auto buf = bufferOf (fc);
         const int numCh = juce::jmin (2, buf.getNumChannels());
         if (numCh == 0) return;
 
-        double bpm = 120.0;
-        if (tempoPosition != nullptr)
-        {
-            tempoPosition->set (fc.editTime.getStart());
-            bpm = tempoPosition->getTempo();
-        }
+        const double bpm = fc.musical.valid ? fc.musical.bpm : 120.0;
         lastBpm = (float) bpm;
 
         const auto shape = shapeFor (juce::roundToInt (space.get()));
@@ -255,9 +238,9 @@ public:
 
         float peakIn = 0.0f;
 
-        for (int n = 0; n < fc.bufferNumSamples; ++n)
+        for (int n = 0; n < fc.numSamples; ++n)
         {
-            const int idx = fc.bufferStartSample + n;
+            const int idx = n;
             const float inL = buf.getSample (0, idx);
             const float inR = numCh > 1 ? buf.getSample (1, idx) : inL;
             const float mono = (inL + inR) * 0.5f;
@@ -426,7 +409,7 @@ public:
         // doesn't, shimmer is turned down until it does
         if (shimmerMix > 0.0f)
         {
-            const float blockSec = (float) fc.bufferNumSamples / sr;
+            const float blockSec = (float) fc.numSamples / sr;
             const float expected = std::pow (10.0f, -6.0f * blockSec / juce::jmax (0.2f, t60));
             const bool quiet = env * env < tailMs * 0.05f;
             if (quiet && lastBlockTailMs > 1.0e-12f && tailMs > lastBlockTailMs * std::sqrt (expected))
@@ -518,7 +501,6 @@ private:
     }
 
     double rate = 44100.0, lfoPhase = 0.0;
-    std::unique_ptr<te::tempo::Sequence::Position> tempoPosition;
     std::atomic<float> lastBpm { 120.0f };
     std::array<DelayLine, numLines> lines, loopAllpass;
     std::array<std::array<DelayLine, numDiffusers>, 2> diffusers;
@@ -529,7 +511,6 @@ private:
     float shimmerLp = 0.0f, shimmerPhase = 0.0f, env = 0.0f, duckEnv = 0.0f, duckSmoothed = 1.0f, tail = 0.0f;
     float smoothedPredelay = -1.0f, tailMs = 0.0f, shiftMs = 0.0f, governor = 1.0f, lastBlockTailMs = 0.0f;
     float outEnergy = 0.0f, fbEnergy = 0.0f;
-    juce::SpinLock dspLock;
 };
 
 //==============================================================================

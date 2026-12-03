@@ -8,7 +8,7 @@
 namespace elsewhere::EngineTests
 {
     /**
-        --engine-test <outDir> [--projects <dir>]: the engine's own tests (src/engine/CoreTests),
+        --engine-test <outDir> [--projects <dir>] [--device-baseline <file>]: the engine's own tests (src/engine/CoreTests),
         then the engine beside JUCE and Tracktion:
 
         - random trees written by both come out byte for byte the same, and each reads the
@@ -20,10 +20,13 @@ namespace elsewhere::EngineTests
           devices, automation, tempo, markers, groups, returns, raw changes, and undoing and
           redoing all of them;
         - tempo maps (random ones, each project's, and the live edit's) give exactly the beats,
-          seconds, bars, tempos and time signatures Tracktion's do.
+          seconds, bars, tempos and time signatures Tracktion's do;
+        - every one of Elsewhere's devices, played through a set program, is fingerprinted into
+          outDir/devices.txt; with --device-baseline (the devices.txt of another build) each has
+          to match it bit for bit.
 
         Files that don't match are written into outDir to compare. Returns the number of
         failures.
     */
-    int run (te::Engine&, const juce::File& outDir, const juce::File& projectsDir);
+    int run (te::Engine&, const juce::File& outDir, const juce::File& projectsDir, const juce::File& deviceBaseline = {});
 }

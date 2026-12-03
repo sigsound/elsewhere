@@ -4,6 +4,7 @@
 #include "EngineTests.h"
 #include "ValueTreeMirror.h"
 #include "../CoreTests.h"
+#include "../Processor.h"
 #include "../TempoMap.h"
 #include "../TreeXml.h"
 
@@ -651,10 +652,250 @@ namespace
         c.check ("mirror: " + juce::String (rounds) + " trees through 300 random changes each, then undone", mismatches == 0,
                  juce::String (mismatches) + " differ after " + juce::String ((int) changes) + " changes");
     }
+
+    //==============================================================================
+    /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
+        lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    void midiSortAgainstTracktion (Checks& c)
+    {
+        std::mt19937 rng (12);
+        std::uniform_int_distribution<int> pick (0, 7), note (0, 127), slot (0, 5);
+        int differ = 0;
+        const int rounds = 500;
+
+        for (int round = 0; round < rounds; ++round)
+        {
+            engine::MidiBuffer ours;
+            te::MidiMessageArray theirs;
+
+            for (int i = 0, n = 1 + pick (rng) * 4; i < n; ++i)
+            {
+                juce::MidiMessage m;
+
+                switch (pick (rng))
+                {
+                    case 0: case 1:  m = juce::MidiMessage::noteOn (1 + slot (rng), note (rng), (juce::uint8) (1 + note (rng) % 127)); break;
+                    case 2: case 3:  m = juce::MidiMessage::noteOff (1 + slot (rng), note (rng)); break;
+                    case 4:          m = juce::MidiMessage::noteOn (1, note (rng), (juce::uint8) 0); break;
+                    case 5:          m = juce::MidiMessage::controllerEvent (1, note (rng), note (rng)); break;
+                    case 6:          m = juce::MidiMessage::pitchWheel (1, note (rng) * 100); break;
+                    default:         m = juce::MidiMessage::allNotesOff (1); break;
+                }
+
+                const auto time = slot (rng) / 1000.0;
+                const auto source = (uint32_t) pick (rng);
+                ours.add (m.getRawData(), (size_t) m.getRawDataSize(), time, source);
+                theirs.addMidiMessage (m, time, source);
+            }
+
+            ours.sortByTime();
+            theirs.sortByTimestamp();
+
+            bool same = (int) ours.size() == theirs.size();
+
+            for (int i = 0; same && i < theirs.size(); ++i)
+            {
+                auto& t = theirs[i];
+                auto o = ours[(size_t) i];
+                same = o.time == t.getTimeStamp() && o.source == t.mpeSourceID && (int) o.size == t.getRawDataSize()
+                         && std::memcmp (o.data, t.getRawData(), o.size) == 0;
+            }
+
+            if (! same)
+                ++differ;
+        }
+
+        c.check ("midi: " + juce::String (rounds) + " random blocks sort into the same order as Tracktion sorts them",
+                 differ == 0, juce::String (differ) + " differ");
+    }
+
+    //==============================================================================
+    /** A running hash of exactly what a device puts out, bit for bit. */
+    struct Fingerprint
+    {
+        uint64_t h = 1469598103934665603ull;
+
+        void add (const void* data, size_t size)
+        {
+            for (auto* b = static_cast<const uint8_t*> (data); size-- > 0; ++b)
+                h = (h ^ *b) * 1099511628211ull;
+        }
+
+        template <typename T> void add (T v)    { add (&v, sizeof (v)); }
+        juce::String text() const               { return juce::String::toHexString ((juce::int64) h).paddedLeft ('0', 16); }
+    };
+
+    /** Plays every one of Elsewhere's devices through the same set program and fingerprints what
+        comes out: audio and MIDI, in blocks of several sizes and at an offset into the buffer,
+        with notes, chords, bends, the mod wheel, sustain, an all-notes-off, playing and stopped,
+        rendering and live, its parameters changed as it goes, a mono buffer, and setting it up
+        again part way through. Written to devices.txt; given a file of the same from another
+        build, every device has to match it exactly. */
+    void deviceFingerprints (Checks& c, te::Engine& engine, const juce::File& outDir, const juce::File& baseline)
+    {
+        constexpr double sr = 48000.0;
+        constexpr int maxBlock = 512, offset = 3;
+        juce::StringArray lines;
+
+        for (auto& entry : DeviceRegistry::getAll())
+        {
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("devices.tracktionedit"));
+            auto plugin = DeviceRegistry::create (*edit, entry.type);
+            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+            if (d == nullptr)
+            {
+                lines.add (entry.type + " missing");
+                continue;
+            }
+
+            Fingerprint fp;
+            std::mt19937 rng (7);
+            std::uniform_real_distribution<float> u (0.0f, 1.0f);
+
+            auto setUp = [&] (int blockSize)
+            {
+                d->initialise ({ te::TimePosition(), sr, blockSize });
+                fp.add (d->getLatencySeconds());
+                fp.add (d->getTailLength());
+                fp.add (d->getNumOutputChannelsGivenInputs (2));
+            };
+
+            setUp (maxBlock);
+            fp.add (d->isSynth());
+            fp.add (d->takesMidiInput());
+            fp.add (d->producesAudioWhenNoAudioInput());
+            fp.add (d->noTail());
+
+            // Some parameters are left alone: those that load files or patches, or whole presets
+            const auto params = d->getAutomatableParameters();
+            const int sizes[] = { 256, 100, 37, 512, 1, 64 };
+            juce::AudioBuffer<float> stereo (2, maxBlock + 2 * offset), mono (1, maxBlock + 2 * offset);
+            int64_t sample = 0;
+            double phase = 0.0;
+            float peak = 0.0f;
+            int midiOut = 0;
+
+            for (int blockIndex = 0; blockIndex < 700; ++blockIndex)
+            {
+                const auto n = sizes[blockIndex % 6];
+                auto& buf = blockIndex >= 560 && blockIndex < 600 ? mono : stereo;
+                const bool playing = blockIndex < 300 || blockIndex >= 400;
+                const bool rendering = blockIndex % 50 < 25;
+
+                if (blockIndex == 450)
+                    setUp (256);
+
+                // The input: a sine and a little noise, quiet for a while so tails show
+                buf.clear();
+
+                if (blockIndex < 200 || (blockIndex >= 260 && blockIndex < 500))
+                {
+                    for (int i = 0; i < n; ++i)
+                    {
+                        const auto v = 0.4f * (float) std::sin (phase) + 0.05f * (u (rng) * 2.0f - 1.0f);
+                        phase += juce::MathConstants<double>::twoPi * 220.0 / sr;
+
+                        for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                            buf.setSample (ch, offset + i, ch == 0 ? v : v * 0.8f);
+                    }
+                }
+
+                te::MidiMessageArray midi;
+                auto at = [&] (int pos) { return std::min (pos, n - 1) / sr; };
+
+                switch (blockIndex % 40)
+                {
+                    case 2:   midi.addMidiMessage (juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100), at (17), {});
+                              midi.addMidiMessage (juce::MidiMessage::noteOn (1, 64, (juce::uint8) 80), at (17), {}); break;
+                    case 5:   midi.addMidiMessage (juce::MidiMessage::noteOn (1, 67, (juce::uint8) 120), at (0), {});
+                              midi.addMidiMessage (juce::MidiMessage::pitchWheel (1, 10000), at (n / 2), {}); break;
+                    case 9:   midi.addMidiMessage (juce::MidiMessage::controllerEvent (1, 1, 90), at (5), {});
+                              midi.addMidiMessage (juce::MidiMessage::controllerEvent (1, 64, 127), at (6), {}); break;
+                    case 14:  midi.addMidiMessage (juce::MidiMessage::noteOff (1, 60), at (30), {});
+                              midi.addMidiMessage (juce::MidiMessage::channelPressureChange (1, 70), at (31), {}); break;
+                    case 20:  midi.addMidiMessage (juce::MidiMessage::controllerEvent (1, 64, 0), at (3), {});
+                              midi.addMidiMessage (juce::MidiMessage::noteOff (1, 64), at (4), {});
+                              midi.addMidiMessage (juce::MidiMessage::noteOff (1, 67), at (4), {});
+                              midi.addMidiMessage (juce::MidiMessage::pitchWheel (1, 8192), at (9), {}); break;
+                    case 24:  for (int k = 0; k < 6; ++k)
+                                  midi.addMidiMessage (juce::MidiMessage::noteOn (1, 48 + k * 5, (juce::uint8) (40 + k * 15)), at (k * 7), {});
+                              break;
+                    case 33:  for (int k = 0; k < 6; ++k)
+                                  midi.addMidiMessage (juce::MidiMessage::noteOff (1, 48 + k * 5), at (k * 3), {});
+                              midi.addMidiMessage (juce::MidiMessage::controllerEvent (1, 1, 0), at (0), {}); break;
+                    default:  break;
+                }
+
+                if (blockIndex == 333)
+                    midi.isAllNotesOff = true;
+
+                // Every so often, move each parameter to somewhere new in its range
+                if (blockIndex % 60 == 30)
+                {
+                    for (auto* p : params)
+                    {
+                        const auto v = u (rng);
+                        const auto id = p->paramID.toLowerCase();
+
+                        if (id.contains ("preset") || id.contains ("patch") || id.contains ("kit") || id.contains ("file")
+                             || id.contains ("sample") || id.contains ("model") || id.contains ("freeze"))
+                            continue;
+
+                        p->setNormalisedParameter (v, juce::sendNotificationSync);
+                    }
+                }
+
+                const auto t0 = (double) sample / sr;
+                te::PluginRenderContext rc (&buf, offset, n, &midi, 0.0,
+                                            te::TimeRange (te::TimePosition::fromSeconds (t0), te::TimePosition::fromSeconds (t0 + n / sr)),
+                                            playing, false, rendering, false);
+                d->applyToBuffer (rc);
+
+                for (int ch = 0; ch < buf.getNumChannels(); ++ch)
+                {
+                    fp.add (buf.getReadPointer (ch), sizeof (float) * (size_t) buf.getNumSamples());   // and nothing outside the block touched
+                    peak = std::max (peak, buf.getMagnitude (ch, offset, n));
+                }
+
+                midiOut += midi.size();
+
+                for (auto& m : midi)
+                {
+                    fp.add (m.getTimeStamp());
+                    fp.add (m.getRawData(), (size_t) m.getRawDataSize());
+                }
+
+                fp.add (midi.size());
+                sample += n;
+            }
+
+            fp.add (d->getLatencySeconds());
+            fp.add (d->getTailLength());
+            lines.add (entry.type + " " + fp.text() + " peak " + juce::String (peak, 4) + " midi " + juce::String (midiOut));
+        }
+
+        outDir.getChildFile ("devices.txt").replaceWithText (lines.joinIntoString ("\n") + "\n");
+
+        if (baseline == juce::File())
+            return;
+
+        juce::StringArray expected;
+        expected.addLines (baseline.loadFileAsString().trim());
+        juce::StringArray differ;
+
+        for (auto& l : expected)
+            if (! lines.contains (l))
+                differ.add (l.upToFirstOccurrenceOf (" ", false, false));
+
+        c.check ("devices: each of Elsewhere's " + juce::String (expected.size()) + " devices plays bit for bit as it did in "
+                   + baseline.getFullPathName(),
+                 differ.isEmpty() && expected.size() > 0, differ.isEmpty() ? juce::String() : "differ: " + differ.joinIntoString (", "));
+    }
 }
 
 //==============================================================================
-int run (te::Engine& engine, const juce::File& outDir, const juce::File& projectsDir)
+int run (te::Engine& engine, const juce::File& outDir, const juce::File& projectsDir, const juce::File& deviceBaseline)
 {
     outDir.deleteRecursively();
     outDir.createDirectory();
@@ -681,6 +922,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     projectFiles (c, files);
     tempoAgainstTracktion (c);
     projectTempos (c, engine, files, outDir);
+    midiSortAgainstTracktion (c);
+    deviceFingerprints (c, engine, outDir, deviceBaseline);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

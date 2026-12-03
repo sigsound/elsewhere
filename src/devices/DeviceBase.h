@@ -4,6 +4,8 @@
 #pragma once
 
 #include "../Widgets.h"
+#include "../engine/Processor.h"
+#include "../engine/adapters/ProcessorPlugin.h"
 
 namespace elsewhere
 {
@@ -11,20 +13,29 @@ namespace elsewhere
 /**
     Base class for Elsewhere's own devices (EQ, compressor, reverb, drums ...).
 
+    A device is an engine::Processor: it makes its sound in prepare(), process(), reset() and
+    allNotesOff(), with the engine's blocks, MIDI and parameters. While Tracktion plays the song
+    it reaches Tracktion through ProcessorPlugin.
+
     Parameters are declared with addParameter(); each is a normal Tracktion automatable
     parameter backed by a property on the plugin's state, so automation, MIDI mapping,
-    presets, undo and collaboration sync all work without any extra code.
+    presets, undo and collaboration sync all work without any extra code. The sound reads the
+    engine's side of it (Param::get()), which always has the same value.
 
     Each device also provides its own view for the device chain (and plugin window).
 */
-class ElsewhereDevice : public te::Plugin
+class ElsewhereDevice : public ProcessorPlugin,
+                        public engine::Processor
 {
 public:
-    ElsewhereDevice (te::PluginCreationInfo info) : te::Plugin (info) {}
+    ElsewhereDevice (te::PluginCreationInfo info) : ProcessorPlugin (info, *this) {}
 
     ~ElsewhereDevice() override
     {
         notifyListenersOfDeletion();
+
+        for (auto& p : engineParams)
+            p->follow (nullptr);
 
         for (auto& p : params)
             p->reset();
@@ -61,10 +72,23 @@ public:
     BusLayout getBusses() const override                   { return BusLayout::singleStereoInOut(); }
     void deinitialise() override                           {}
 
-    /** Held while a device's sound-making state is rebuilt (initialise) and tried, never waited
-        for, by the audio thread: the engine can set a device up again for a new sample rate or
-        buffer size while audio is still running through it. */
+    /** For a device still made on Tracktion's interface (its own initialise and applyToBuffer):
+        held while its sound-making state is rebuilt, and tried, never waited for, by the audio
+        thread. Devices made on the engine's get this from ProcessorPlugin. */
     juce::SpinLock dspLock;
+
+    /** A device's audio as a juce::AudioBuffer, for the block it's given (sample 0 is the block's
+        first). It refers to the block's own memory. */
+    static juce::AudioBuffer<float> bufferOf (const engine::ProcessContext& c)
+    {
+        return { c.audio.channels, c.audio.numChannels, c.numSamples };
+    }
+
+    /** A message from the engine's MIDI as a juce::MidiMessage, with its time. */
+    static juce::MidiMessage messageOf (const engine::MidiBuffer::Message& m)
+    {
+        return { m.data, (int) m.size, m.time };
+    }
 
     void restorePluginStateFromValueTree (const juce::ValueTree& v) override
     {
@@ -78,11 +102,13 @@ public:
     static inline std::function<juce::File (const juce::File&)> importFileHook;
 
     //==============================================================================
-    /** A parameter, and a quick way to read its current value (safe on the audio thread). */
+    /** A parameter: the engine's side for the sound (get(), safe on the audio thread), and
+        Tracktion's for automation and the views (param()). */
     struct Param
     {
         te::ParameterWithStateValue* p = nullptr;
-        float get() const                           { return p->getCurrentValue(); }
+        engine::Parameter* e = nullptr;
+        float get() const                           { return e->get(); }
         te::AutomatableParameter& param() const     { return p->getParameter(); }
         operator float() const                      { return get(); }
     };
@@ -97,8 +123,16 @@ protected:
 
         auto p = std::make_unique<te::ParameterWithStateValue> (*this, id, juce::Identifier (id), name, defaultValue, range,
                                                                 toText, [] (const juce::String& s) { return s.getFloatValue(); });
+
+        auto e = std::make_unique<engine::Parameter> (id.toStdString(), name.toStdString(), defaultValue,
+                                                      engine::Parameter::Range { range.start, range.end, range.interval, range.skew, range.symmetricSkew },
+                                                      [toText] (float v) { return toText (v).toStdString(); });
+        e->follow (&CurrentValue::of (p->getParameter()));
+        listParameter (*e);
+
         params.push_back (std::move (p));
-        return { params.back().get() };
+        engineParams.push_back (std::move (e));
+        return { params.back().get(), engineParams.back().get() };
     }
 
     // Common value formats
@@ -126,6 +160,14 @@ protected:
     static juce::NormalisableRange<float> stepped (float lo, float hi)   { return { lo, hi, 1.0f }; }
 
     std::vector<std::unique_ptr<te::ParameterWithStateValue>> params;
+    std::vector<std::unique_ptr<engine::Parameter>> engineParams;   // the same, in the same order
+
+private:
+    /** Where a Tracktion parameter keeps the value it has now (what getCurrentValue() reads). */
+    struct CurrentValue : te::AutomatableParameter
+    {
+        static const std::atomic<float>& of (const te::AutomatableParameter& p)    { return p.*(&CurrentValue::currentValue); }
+    };
 };
 
 //==============================================================================

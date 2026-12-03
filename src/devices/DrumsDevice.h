@@ -126,11 +126,9 @@ public:
         return true;
     }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         for (auto& v : voices) v.active = false;
         roomFx.prepare (rate);
         crushHeldL = crushHeldR = 0.0f;
@@ -165,7 +163,7 @@ public:
         state.setProperty ("kit", DrumKits::kits()[(size_t) index].id, getUndoManager());
     }
 
-    void midiPanic() override
+    void allNotesOff() override
     {
         for (auto& v : voices) v.fadeOut = true;
     }
@@ -274,19 +272,14 @@ public:
         return sounds[(size_t) pad];
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr)
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        buf.clear (fc.bufferStartSample, fc.bufferNumSamples);
+        auto buf = bufferOf (fc);
+        buf.clear (0, fc.numSamples);
 
         // Snapshot the sounds (the UI thread may swap them)
         std::array<DrumSound::Ptr, numPads> current;
@@ -302,13 +295,14 @@ public:
         std::array<Hit, 128> hits;
         int numHits = 0;
 
-        if (fc.bufferForMidiMessages != nullptr)
+        if (fc.midi != nullptr)
         {
-            if (fc.bufferForMidiMessages->isAllNotesOff)
-                midiPanic();
+            if (fc.midi->allNotesOff)
+                allNotesOff();
 
-            for (auto& m : *fc.bufferForMidiMessages)
+            for (auto e : *fc.midi)
             {
+                const auto m = messageOf (e);
                 if (! m.isNoteOn() || numHits >= (int) hits.size())
                     continue;
 
@@ -316,7 +310,7 @@ public:
                 if (pad < 0 || pad >= numPads)
                     continue;
 
-                auto offset = juce::jlimit (0, fc.bufferNumSamples - 1, juce::roundToInt (m.getTimeStamp() * rate));
+                auto offset = juce::jlimit (0, fc.numSamples - 1, juce::roundToInt (m.getTimeStamp() * rate));
                 hits[(size_t) numHits++] = { offset, pad, m.getFloatVelocity() };
             }
         }
@@ -332,7 +326,7 @@ public:
 
         // Render in segments between hits
         int done = 0, h = 0;
-        while (done < fc.bufferNumSamples)
+        while (done < fc.numSamples)
         {
             while (h < numHits && hits[(size_t) h].offset <= done)
             {
@@ -340,16 +334,16 @@ public:
                 ++h;
             }
 
-            int end = h < numHits ? hits[(size_t) h].offset : fc.bufferNumSamples;
-            renderVoices (buf, fc.bufferStartSample + done, end - done, current);
+            int end = h < numHits ? hits[(size_t) h].offset : fc.numSamples;
+            renderVoices (buf, done, end - done, current);
             done = end;
         }
 
-        applyKitEffects (buf, fc.bufferStartSample, fc.bufferNumSamples);
+        applyKitEffects (buf, 0, fc.numSamples);
 
         auto vol = juce::Decibels::decibelsToGain (volume.get(), -60.0f);
         for (int ch = 0; ch < juce::jmin (2, buf.getNumChannels()); ++ch)
-            buf.applyGain (ch, fc.bufferStartSample, fc.bufferNumSamples, vol);
+            buf.applyGain (ch, 0, fc.numSamples, vol);
     }
 
     std::array<Pad, numPads> pads;

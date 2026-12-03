@@ -76,29 +76,22 @@ public:
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 920, 540 }; }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         envDb = 0.0f;
         rmsState = 0.0f;
         optoSlow = 0.0f;
         hpfZ[0] = hpfZ[1] = hpfX[0] = hpfX[1] = 0.0f;
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr)
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
+        auto buf = bufferOf (fc);
         const int numCh = juce::jmin (2, buf.getNumChannels());
         if (numCh == 0) return;
 
@@ -136,9 +129,9 @@ public:
 
         float maxGr = 0.0f, inPeak = 0.0f, outPeak = 0.0f;
 
-        for (int i = 0; i < fc.bufferNumSamples; ++i)
+        for (int i = 0; i < fc.numSamples; ++i)
         {
-            const int idx = fc.bufferStartSample + i;
+            const int idx = i;
 
             // Detector: linked stereo, sidechain filtered
             float det = 0.0f;

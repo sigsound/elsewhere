@@ -32,13 +32,10 @@ public:
         return r[juce::jlimit (0, 5, juce::roundToInt (v))];
     }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
-        tempoPosition = std::make_unique<te::tempo::Sequence::Position> (te::createPosition (edit.tempoSequence));
-        out.reserve (512);
+        rate = spec.sampleRate;
+        out.clear();
         sounding.clear();
         sounding.reserve (128);
         freeBeat = 0.0;
@@ -46,31 +43,23 @@ public:
         onReset();
     }
 
-    void deinitialise() override    { const juce::SpinLock::ScopedLockType dspGuard (dspLock); tempoPosition.reset(); }
-
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.bufferForMidiMessages == nullptr || tempoPosition == nullptr)
+        if (fc.midi == nullptr || ! fc.musical.valid)
             return;
 
-        auto& midi = *fc.bufferForMidiMessages;
-        const int n = fc.bufferNumSamples;
+        auto& midi = *fc.midi;
+        const int n = fc.numSamples;
 
         // Clock for this block
         Block blk;
         blk.numSamples = n;
-        blk.playing = fc.isPlaying;
-        tempoPosition->set (fc.editTime.getStart());
-        blk.beatsPerSample = tempoPosition->getTempo() / 60.0 / rate;
+        blk.playing = fc.playing;
+        blk.beatsPerSample = fc.musical.bpm / 60.0 / rate;
 
-        if (fc.isPlaying)
+        if (fc.playing)
         {
-            blk.startBeat = tempoPosition->getBeats().inBeats();
+            blk.startBeat = fc.musical.beats;
         }
         else
         {
@@ -79,18 +68,18 @@ public:
         }
 
         out.clear();
-        rendering = fc.isRendering;
+        rendering = fc.rendering;
 
         // Starting/stopping the transport, or an all-notes-off: silence what we're playing
-        const bool transportChanged = fc.isPlaying != wasPlaying;
-        wasPlaying = fc.isPlaying;
+        const bool transportChanged = fc.playing != wasPlaying;
+        wasPlaying = fc.playing;
 
-        if (midi.isAllNotesOff || transportChanged)
+        if (midi.allNotesOff || transportChanged)
         {
-            allNotesOff (0);
+            endAllNotes (0);
             onReset();
         }
-        else if (fc.isPlaying && std::abs (blk.startBeat - expectedNextBeat) > 1.0e-6)
+        else if (fc.playing && std::abs (blk.startBeat - expectedNextBeat) > 1.0e-6)
         {
             // The playhead jumped (play from the start, loop, click in the timeline): restart the pattern
             onReset();
@@ -98,7 +87,7 @@ public:
 
         expectedNextBeat = blk.endBeat();
 
-        process (midi, blk);
+        processMidi (midi, blk);
 
         // Note-offs due in this block (sample positions are relative to this block's start)
         for (int i = (int) sounding.size(); --i >= 0;)
@@ -115,11 +104,11 @@ public:
             }
         }
 
-        const bool allOff = midi.isAllNotesOff;
+        // What this effect played replaces what came in (and the all-notes-off has been dealt
+        // with here, so it goes no further)
         midi.clear();
-        midi.isAllNotesOff = allOff;
-        midi.mergeFromAndClear (out);
-        midi.sortByTimestamp();
+        midi.swapWith (out);
+        midi.sortByTime();
     }
 
     /** Current step (for the UI's playhead), -1 when idle. */
@@ -137,14 +126,14 @@ protected:
     };
 
     /** Implemented by each effect: read the incoming MIDI, emit() the result. */
-    virtual void process (const te::MidiMessageArray& in, const Block&) = 0;
+    virtual void processMidi (const engine::MidiBuffer& in, const Block&) = 0;
 
     /** Called on transport start/stop or all-notes-off. */
     virtual void onReset() {}
 
     void emit (const juce::MidiMessage& m, int sampleOffset)
     {
-        out.addMidiMessage (m, juce::jmax (0, sampleOffset) / rate, {});
+        out.add (m.getRawData(), (size_t) m.getRawDataSize(), juce::jmax (0, sampleOffset) / rate);
     }
 
     /** Plays a note and schedules its note-off. */
@@ -161,11 +150,11 @@ protected:
             }
 
         auto on = juce::MidiMessage::noteOn (channel, note, juce::jlimit (0.01f, 1.0f, velocity));
-        out.addMidiMessage (on, (juce::jmax (0, sampleOffset) + 0.01) / rate, {});   // just after a note-off at the same time
+        out.add (on.getRawData(), (size_t) on.getRawDataSize(), (juce::jmax (0, sampleOffset) + 0.01) / rate);   // just after a note-off at the same time
         sounding.push_back ({ note, channel, juce::jmax ((double) sampleOffset + 1.0, (double) sampleOffset + lengthSamples) });
     }
 
-    void allNotesOff (int sampleOffset)
+    void endAllNotes (int sampleOffset)
     {
         for (auto& s : sounding)
             emit (juce::MidiMessage::noteOff (s.channel, s.note), sampleOffset);
@@ -187,8 +176,7 @@ protected:
     std::vector<Sounding> sounding;
 
 private:
-    std::unique_ptr<te::tempo::Sequence::Position> tempoPosition;
-    te::MidiMessageArray out;
+    engine::MidiBuffer out;
     bool wasPlaying = false;
     double expectedNextBeat = -1.0;
 };
@@ -252,13 +240,14 @@ protected:
         currentStep = -1;
     }
 
-    void process (const te::MidiMessageArray& in, const Block& blk) override
+    void processMidi (const engine::MidiBuffer& in, const Block& blk) override
     {
         const bool latched = latch.get() > 0.5f;
         int firstNoteOffset = -1;
 
-        for (auto& m : in)
+        for (auto e : in)
         {
+            const auto m = messageOf (e);
             const int offset = juce::roundToInt (m.getTimeStamp() * rate);
 
             if (m.isNoteOn())

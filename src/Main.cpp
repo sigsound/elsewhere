@@ -448,14 +448,16 @@ public:
             return;
         }
 
-        // Dev aid: --engine-test <outDir> [--projects <dir>] checks Elsewhere's own engine (src/engine)
+        // Dev aid: --engine-test <outDir> [--projects <dir>] [--device-baseline <file>] checks Elsewhere's own engine (src/engine)
         // against JUCE and Tracktion, and quits
         if (commandLine.contains ("--engine-test"))
         {
             auto args = getCommandLineParameterArray();
             auto projects = args.indexOf ("--projects");
+            auto baseline = args.indexOf ("--device-baseline");
             setApplicationReturnValue (EngineTests::run (*engine, juce::File (args[args.indexOf ("--engine-test") + 1]),
-                                                         projects >= 0 ? juce::File (args[projects + 1]) : juce::File()) == 0 ? 0 : 1);
+                                                         projects >= 0 ? juce::File (args[projects + 1]) : juce::File(),
+                                                         baseline >= 0 ? juce::File (args[baseline + 1]) : juce::File()) == 0 ? 0 : 1);
             quit();
             return;
         }

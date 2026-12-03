@@ -1,0 +1,217 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+namespace elsewhere::engine
+{
+//==============================================================================
+/** A block of audio to work on in place: one pointer per channel, each at the block's first
+    sample. */
+struct AudioBlock
+{
+    float* const* channels = nullptr;   ///< null when there's no audio to work on at all
+    int numChannels = 0;
+    int numSamples = 0;
+
+    explicit operator bool() const noexcept     { return channels != nullptr; }
+    float* channel (int c) const noexcept       { return channels[c]; }
+};
+
+//==============================================================================
+/**
+    The MIDI in a block, in the order it arrived, each message with its time (in seconds from
+    the block's start) and the source that sent it (0 for none; see LiveMidi.h). Messages can be
+    any length.
+
+    It keeps its storage between blocks, so adding to it on the audio thread only allocates
+    when a block holds more MIDI than any before it.
+*/
+class MidiBuffer
+{
+public:
+    MidiBuffer();
+
+    struct Message
+    {
+        const uint8_t* data = nullptr;
+        uint32_t size = 0;
+        double time = 0.0;
+        uint32_t source = 0;
+
+        /** A byte of the message; 0 past its end. */
+        uint8_t byte (uint32_t i) const noexcept    { return i < size ? data[i] : 0; }
+
+        bool isNoteOn() const noexcept          { return (byte (0) & 0xf0) == 0x90 && byte (2) != 0; }
+        /** Note-offs, and note-ons with no velocity (which mean the same). */
+        bool isNoteOff() const noexcept         { return (byte (0) & 0xf0) == 0x80 || ((byte (0) & 0xf0) == 0x90 && byte (2) == 0); }
+    };
+
+    size_t size() const noexcept                { return events.size(); }
+    bool empty() const noexcept                 { return events.empty(); }
+    Message operator[] (size_t i) const noexcept;
+
+    struct Iterator
+    {
+        const MidiBuffer* buffer;
+        size_t index;
+
+        Message operator*() const noexcept              { return (*buffer)[index]; }
+        Iterator& operator++() noexcept                 { ++index; return *this; }
+        bool operator!= (const Iterator& o) const       { return index != o.index; }
+    };
+
+    Iterator begin() const noexcept             { return { this, 0 }; }
+    Iterator end() const noexcept               { return { this, events.size() }; }
+
+    //==============================================================================
+    void add (const uint8_t* data, size_t size, double time, uint32_t source = 0);
+    void add (const Message& m)                 { add (m.data, m.size, m.time, m.source); }
+
+    /** Empties it, and clears allNotesOff. */
+    void clear() noexcept;
+
+    /** Swaps contents (and allNotesOff) without copying. */
+    void swapWith (MidiBuffer&) noexcept;
+
+    /** Into time order, keeping the order of messages at the same time, except that a note-off
+        goes before a note-on at the same time. */
+    void sortByTime();
+
+    /** Everything that was sounding should stop (the transport jumped, or a panic). */
+    bool allNotesOff = false;
+
+    /** Goes up with every change, so whoever handed the buffer over can tell if it changed. */
+    uint64_t changes() const noexcept           { return changeCount; }
+
+private:
+    struct Event { double time; uint32_t source, offset, size; };
+    std::vector<Event> events;
+    std::vector<uint8_t> bytes;
+    uint64_t changeCount = 0;
+};
+
+//==============================================================================
+/** Where the song is at the start of a block, in beats, and its tempo there. */
+struct MusicalPosition
+{
+    bool valid = false;     ///< false when there's no song to follow
+    double bpm = 120.0;
+    double beats = 0.0;
+};
+
+/** Everything a processor gets for one block. */
+struct ProcessContext
+{
+    AudioBlock audio;
+    MidiBuffer* midi = nullptr;     ///< null when there's no MIDI to work on at all
+    int numSamples = 0;
+
+    /** The block's place in the song, in seconds. */
+    double startSeconds = 0.0, endSeconds = 0.0;
+    MusicalPosition musical;
+
+    bool playing = false;
+    bool rendering = false;         ///< part of an export or bounce rather than heard live
+};
+
+struct ProcessSpec
+{
+    double sampleRate = 48000.0;
+    int maxBlockSize = 512;
+};
+
+//==============================================================================
+/**
+    One of a processor's controls. Its value is read on the audio thread with get(), and is
+    whatever the control is set to now, automation and modulation included.
+
+    While Tracktion holds the song the value comes from Tracktion's parameter (follow()); later
+    the engine sets it itself.
+*/
+class Parameter
+{
+public:
+    struct Range
+    {
+        float start = 0.0f, end = 1.0f;
+        float interval = 0.0f;              ///< 0 for a continuous control
+        float skew = 1.0f;
+        bool symmetricSkew = false;
+    };
+
+    Parameter (std::string id, std::string name, float defaultValue, Range,
+               std::function<std::string (float)> toText = {});
+
+    const std::string& getId() const noexcept           { return id; }
+    const std::string& getName() const noexcept         { return name; }
+    float getDefault() const noexcept                   { return defaultValue; }
+    const Range& getRange() const noexcept              { return range; }
+    std::string toText (float v) const;
+
+    float get() const noexcept                          { return source != nullptr ? source->load() : value.load(); }
+    operator float() const noexcept                     { return get(); }
+
+    /** Sets the value (when it isn't following another). */
+    void set (float v) noexcept                         { value.store (v); }
+
+    /** Takes its value from somewhere else from now on (null to stop). */
+    void follow (const std::atomic<float>* s) noexcept  { source = s; }
+
+private:
+    std::string id, name;
+    float defaultValue;
+    Range range;
+    std::function<std::string (float)> textFunction;
+    std::atomic<float> value;
+    const std::atomic<float>* source = nullptr;
+};
+
+//==============================================================================
+/**
+    One thing that makes or changes sound: one of Elsewhere's devices now, later hosted plug-ins
+    and the mixer's own stages.
+
+    Threads: prepare() and release() on the main thread, never at the same time as process();
+    process(), reset() and allNotesOff() on the audio thread (or the thread rendering offline).
+    Whatever runs a processor makes sure of that, so a processor needs no locks of its own for it.
+*/
+class Processor
+{
+public:
+    virtual ~Processor() = default;
+
+    /** Before the first block, and again whenever the sample rate or block size changes. */
+    virtual void prepare (const ProcessSpec&) {}
+
+    /** It won't be processing for a while; let go of anything big. */
+    virtual void release() {}
+
+    /** Works on one block: changes the audio in place, and reads or rewrites the MIDI. */
+    virtual void process (ProcessContext&) {}
+
+    /** Clears delays, tails and voices, after a jump in the song. */
+    virtual void reset() {}
+
+    /** Stops every note now. */
+    virtual void allNotesOff() {}
+
+    /** Its controls, in the order the song keeps them. */
+    const std::vector<Parameter*>& parameters() const noexcept      { return parameterList; }
+
+protected:
+    /** Lists a control (which the processor owns). */
+    Parameter& listParameter (Parameter& p)                         { parameterList.push_back (&p); return p; }
+
+private:
+    std::vector<Parameter*> parameterList;
+};
+
+} // namespace elsewhere::engine

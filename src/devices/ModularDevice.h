@@ -240,55 +240,49 @@ public:
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = (float) info.sampleRate;
+        rate = (float) spec.sampleRate;
         // The patch runs at twice the sample rate, so FM, sync, wavefolding and the filter's
         // saturation stay clean of aliasing
-        sound.prepare (info.sampleRate, info.blockSizeSamples);
+        sound.prepare (spec.sampleRate, spec.maxBlockSize);
         scratch.setSize (2, ModularEngine::maxChunk);
     }
 
-    void midiPanic() override       { sound.allNotesOff(); }
+    void allNotesOff() override       { sound.allNotesOff(); }
 
     double getLatencySeconds() override     { return sound.isPrepared() ? sound.latencySamples() / rate : 0.0; }
 
     /** Listens to one output jack (voice 1) for the hover scope; -1 to stop. */
     void setProbe (int moduleId, int port)  { sound.setProbe (moduleId, port); }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || ! sound.isPrepared())
+        if (! fc.audio || ! sound.isPrepared())
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        buf.clear (fc.bufferStartSample, fc.bufferNumSamples);
+        auto buf = bufferOf (fc);
+        buf.clear (0, fc.numSamples);
         updateEngine();
 
         int done = 0;
-        if (fc.bufferForMidiMessages != nullptr)
+        if (fc.midi != nullptr)
         {
-            if (fc.bufferForMidiMessages->isAllNotesOff)
-                midiPanic();
+            if (fc.midi->allNotesOff)
+                allNotesOff();
 
-            for (auto& m : *fc.bufferForMidiMessages)
+            for (auto e : *fc.midi)
             {
-                auto pos = juce::jlimit (0, fc.bufferNumSamples, juce::roundToInt (m.getTimeStamp() * rate));
-                if (pos > done) { render (buf, fc.bufferStartSample + done, pos - done); done = pos; }
+                const auto m = messageOf (e);
+                auto pos = juce::jlimit (0, fc.numSamples, juce::roundToInt (m.getTimeStamp() * rate));
+                if (pos > done) { render (buf, done, pos - done); done = pos; }
                 handleMidi (m);
             }
         }
 
-        if (done < fc.bufferNumSamples)
-            render (buf, fc.bufferStartSample + done, fc.bufferNumSamples - done);
+        if (done < fc.numSamples)
+            render (buf, done, fc.numSamples - done);
     }
 
     /** The sound itself: the device builds its patch into it. */
@@ -418,7 +412,7 @@ private:
         else if (m.isNoteOff())                 sound.noteOff (m.getNoteNumber());
         else if (m.isPitchWheel())              sound.setPitchBend ((float) (m.getPitchWheelValue() - 8192) / 8192.0f);
         else if (m.isControllerOfType (1))      sound.setModWheel ((float) m.getControllerValue() / 127.0f);
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) midiPanic();
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) allNotesOff();
     }
 
     void render (juce::AudioBuffer<float>& buf, int start, int num)

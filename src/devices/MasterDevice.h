@@ -72,11 +72,9 @@ public:
 
     double getLatencySeconds() override                 { return limiter.getLatencySamples() / rate; }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         limiter.prepare (rate, 1.5);
         limiter.setReleaseMs (120.0f);
         inputMeter.prepare (rate);
@@ -94,21 +92,16 @@ public:
         fftFill = 0;
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || fc.destBuffer->getNumChannels() == 0)
+        if (! fc.audio || fc.audio.numChannels == 0)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        const int n = fc.bufferNumSamples;
-        float* L = buf.getWritePointer (0, fc.bufferStartSample);
-        float* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1, fc.bufferStartSample) : L;
+        auto buf = bufferOf (fc);
+        const int n = fc.numSamples;
+        float* L = buf.getWritePointer (0);
+        float* R = buf.getNumChannels() > 1 ? buf.getWritePointer (1) : L;
 
         if (analyzing.load())
             analyze (L, R, n);

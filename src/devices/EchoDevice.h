@@ -157,12 +157,9 @@ public:
     }
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
-        tempoPosition = std::make_unique<te::tempo::Sequence::Position> (te::createPosition (edit.tempoSequence));
+        rate = spec.sampleRate;
 
         // Room for the third head at the slowest speed, with the motor stumbling
         size = juce::nextPowerOfTwo ((int) (rate * 4.0));
@@ -225,50 +222,35 @@ public:
 
     void reset() override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
         if (! tape.empty())
             startAfresh();
     }
 
-    void deinitialise() override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        tempoPosition.reset();
-    }
-
-    void applyToBuffer (const te::PluginRenderContext& fc) override
-    {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || tape.empty())
+        if (! fc.audio || tape.empty())
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
+        auto buf = bufferOf (fc);
         const int numCh = juce::jmin (2, buf.getNumChannels());
         if (numCh == 0) return;
 
         // A mixdown starts with a blank tape and the machine as it always starts, so mixing
         // the same song down twice gives the same result
-        if (fc.isRendering && std::abs (fc.editTime.getStart().inSeconds() - renderedUpTo) > 1.0e-6)
+        if (fc.rendering && std::abs (fc.startSeconds - renderedUpTo) > 1.0e-6)
             startAfresh();
-        renderedUpTo = fc.isRendering ? fc.editTime.getEnd().inSeconds() : -1.0;
+        renderedUpTo = fc.rendering ? fc.endSeconds : -1.0;
 
-        float* left = buf.getWritePointer (0, fc.bufferStartSample);
-        float* right = numCh > 1 ? buf.getWritePointer (1, fc.bufferStartSample) : nullptr;
-        const int num = fc.bufferNumSamples;
+        float* left = buf.getWritePointer (0);
+        float* right = numCh > 1 ? buf.getWritePointer (1) : nullptr;
+        const int num = fc.numSamples;
         const float fs = (float) rate;
 
         // How long the tape takes to get from the record head to the first playback head
         double gapSeconds = time.get() * 0.001;
-        if (const int s = juce::roundToInt (sync.get()); s > 0 && tempoPosition != nullptr)
-        {
-            tempoPosition->set (fc.editTime.getStart());
-            gapSeconds = syncBeats (s) * 60.0 / juce::jmax (20.0, tempoPosition->getTempo());
-        }
+        if (const int s = juce::roundToInt (sync.get()); s > 0 && fc.musical.valid)
+            gapSeconds = syncBeats (s) * 60.0 / juce::jmax (20.0, fc.musical.bpm);
         gapSeconds = juce::jlimit (0.03, 1.0, gapSeconds);
         const double speedTarget = 1.0 / (gapSeconds * rate);
 
@@ -499,7 +481,6 @@ private:
     };
 
     double rate = 44100.0, renderedUpTo = -1.0;
-    std::unique_ptr<te::tempo::Sequence::Position> tempoPosition;
 
     // The tape: what was recorded each sample, and how far the tape had travelled by then
     // (in head gaps). A head plays the sample recorded when the tape was one, two or three

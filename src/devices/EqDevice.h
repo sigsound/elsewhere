@@ -164,40 +164,33 @@ public:
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1120, 720 }; }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         for (auto& stages : filters) for (auto& f : stages) f.reset();
         cachedHash = 0;
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr)
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
         updateCoefficientsIfNeeded();
 
-        auto& buf = *fc.destBuffer;
+        auto buf = bufferOf (fc);
         const int numCh = juce::jmin (2, buf.getNumChannels());
 
         if (spectrumMode.load() == (int) Spectrum::pre)
-            feedAnalyzer (buf, fc.bufferStartSample, fc.bufferNumSamples, numCh);
+            feedAnalyzer (buf, 0, fc.numSamples, numCh);
         const float out = juce::Decibels::decibelsToGain (outputGain.get());
 
         for (int ch = 0; ch < numCh; ++ch)
         {
-            auto* d = buf.getWritePointer (ch, fc.bufferStartSample);
+            auto* d = buf.getWritePointer (ch);
 
-            for (int i = 0; i < fc.bufferNumSamples; ++i)
+            for (int i = 0; i < fc.numSamples; ++i)
             {
                 float x = d[i];
 
@@ -211,7 +204,7 @@ public:
         }
 
         if (spectrumMode.load() == (int) Spectrum::post)
-            feedAnalyzer (buf, fc.bufferStartSample, fc.bufferNumSamples, numCh);
+            feedAnalyzer (buf, 0, fc.numSamples, numCh);
     }
 
     /** Response of one band at a frequency (UI thread), e.g. to shade the selected band. */

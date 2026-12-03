@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "Processor.h"
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
@@ -399,6 +400,55 @@ namespace
         c.check ("tempo: samples", toSamples (1.0, 48000.0) == 48000 && toSamples (0.5 / 48000.0, 48000.0) == 1 && toSamples (-1.0, 44100.0) == -44100
                                        && toSeconds ((int64_t) 24000, 48000.0) == 0.5);
     }
+
+    //==============================================================================
+    void processorChecks (Checks& c)
+    {
+        MidiBuffer b;
+        const uint8_t on60[] = { 0x90, 60, 100 }, off60[] = { 0x80, 60, 0 }, on62[] = { 0x90, 62, 90 },
+                      zeroOn[] = { 0x91, 64, 0 }, cc[] = { 0xb0, 1, 64 }, sysex[] = { 0xf0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xf7 };
+
+        b.add (on60, 3, 0.002, 7);
+        b.add (cc, 3, 0.001);
+        b.add (off60, 3, 0.002);
+        b.add (sysex, sizeof (sysex), 0.0);
+        b.add (on62, 3, 0.002);
+        b.add (zeroOn, 3, 0.002);
+        c.check ("midi: messages keep their bytes, time and source", b.size() == 6 && b[0].source == 7 && b[0].time == 0.002
+                   && b[3].size == sizeof (sysex) && b[3].data[10] == 0xf7 && b[1].data[1] == 1);
+        c.check ("midi: note-ons and note-offs, a note-on with no velocity being an off",
+                 b[0].isNoteOn() && ! b[0].isNoteOff() && b[2].isNoteOff() && b[5].isNoteOff() && ! b[5].isNoteOn() && ! b[1].isNoteOn());
+
+        b.sortByTime();
+        std::string order;
+        for (auto m : b)
+            order += std::to_string (m.data[0]) + "/" + std::to_string (m.size > 1 ? m.data[1] : 0) + " ";
+        c.check ("midi: sorted by time, note-offs before note-ons at the same time, otherwise in order",
+                 order == "240/1 176/1 128/60 145/64 144/60 144/62 ", order);
+
+        const auto before = b.changes();
+        MidiBuffer other;
+        other.allNotesOff = true;
+        other.add (cc, 3, 0.0);
+        b.swapWith (other);
+        c.check ("midi: swapping swaps the messages and all-notes-off, and counts as a change",
+                 b.size() == 1 && b.allNotesOff && other.size() == 6 && ! other.allNotesOff && b.changes() != before);
+        b.clear();
+        c.check ("midi: clearing empties it and clears all-notes-off", b.empty() && ! b.allNotesOff);
+
+        Parameter p ("cutoff", "Cutoff", 1000.0f, { 20.0f, 20000.0f, 0.0f, 0.3f }, [] (float v) { return std::to_string ((int) v) + " Hz"; });
+        const bool startsAtDefault = p.get() == 1000.0f;
+        p.set (440.0f);
+        std::atomic<float> elsewhere { 880.0f };
+        const bool setWorks = p.get() == 440.0f;
+        p.follow (&elsewhere);
+        const bool follows = p.get() == 880.0f;
+        elsewhere = 220.0f;
+        const bool followsChanges = p.get() == 220.0f;
+        p.follow (nullptr);
+        c.check ("parameter: starts at its default, takes a value, follows another and lets it go",
+                 startsAtDefault && setWorks && follows && followsChanges && p.get() == 440.0f && p.toText (440.0f) == "440 Hz");
+    }
 }
 
 int run (std::ostream& log)
@@ -409,6 +459,7 @@ int run (std::ostream& log)
     xmlChecks (c);
     valueChecks (c);
     tempoChecks (c);
+    processorChecks (c);
     return c.failures;
 }
 

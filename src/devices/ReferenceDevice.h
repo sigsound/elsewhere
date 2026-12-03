@@ -114,10 +114,9 @@ public:
     void resetMixMeasurement()              { resetMix = true; mixLufs = -120.0; }
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        rate = spec.sampleRate;
         mixMeter.prepare (rate);
         gain.reset (rate, 0.05);
         fade = isListeningToReference() ? 1.0f : 0.0f;
@@ -128,19 +127,17 @@ public:
         mixMeter.reset();
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked() || fc.destBuffer == nullptr || fc.bufferNumSamples == 0)
+        if (! fc.audio || fc.numSamples == 0)
             return;
 
         // Exports are always the mix
-        if (fc.isRendering)
+        if (fc.rendering)
             return;
 
-        auto& buf = *fc.destBuffer;
-        const int start = fc.bufferStartSample, n = fc.bufferNumSamples;
+        auto buf = bufferOf (fc);
+        const int start = 0, n = fc.numSamples;
         const int numCh = juce::jmin (2, buf.getNumChannels());
 
         if (numCh == 0)
@@ -155,7 +152,7 @@ public:
         // Measure the mix while it plays and is what you hear
         const bool wantReference = isListeningToReference();
 
-        if (fc.isPlaying && ! wantReference && fade <= 0.0f)
+        if (fc.playing && ! wantReference && fade <= 0.0f)
         {
             mixMeter.process (l, r, n);
 
@@ -171,7 +168,7 @@ public:
         // The reference, from the same point in the song (silent while stopped)
         const juce::SpinLock::ScopedTryLockType audioGuard (audioLock);
         const auto* src = audioGuard.isLocked() && audio != nullptr ? audio.get() : nullptr;
-        const double startSeconds = fc.editTime.getStart().inSeconds();
+        const double startSeconds = fc.startSeconds;
         const double step = src != nullptr ? src->sampleRate / rate : 0.0;
         double pos = startSeconds * (src != nullptr ? src->sampleRate : 0.0);
         gain.setTargetValue (juce::Decibels::decibelsToGain (getReferenceGainDb()));
@@ -185,7 +182,7 @@ public:
             const float g = gain.getNextValue();
             float refL = 0.0f, refR = 0.0f;
 
-            if (src != nullptr && fc.isPlaying && pos >= 0.0)
+            if (src != nullptr && fc.playing && pos >= 0.0)
             {
                 const auto i0 = (int) pos;
 

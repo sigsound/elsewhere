@@ -134,40 +134,25 @@ public:
     juce::Time lastRemoteMove;
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        fx.prepare (info.sampleRate);
-        scratch.setSize (1, juce::jmax (info.blockSizeSamples, 512) * 2);
-        tempoPosition = std::make_unique<te::tempo::Sequence::Position> (te::createPosition (edit.tempoSequence));
+        fx.prepare (spec.sampleRate);
+        scratch.setSize (1, juce::jmax (spec.maxBlockSize, 512) * 2);
     }
 
-    void deinitialise() override
+    void process (engine::ProcessContext& fc) override
     {
-        tempoPosition.reset();
-    }
-
-    void applyToBuffer (const te::PluginRenderContext& fc) override
-    {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked() || fc.destBuffer == nullptr || fc.bufferNumSamples == 0)
+        if (! fc.audio || fc.numSamples == 0)
             return;
 
-        auto& buf = *fc.destBuffer;
-        const int start = fc.bufferStartSample, n = fc.bufferNumSamples;
+        auto buf = bufferOf (fc);
+        const int start = 0, n = fc.numSamples;
         const int numCh = buf.getNumChannels();
 
         if (numCh == 0)
             return;
 
-        double bpm = 120.0;
-
-        if (tempoPosition != nullptr)
-        {
-            tempoPosition->set (fc.editTime.getStart());
-            bpm = tempoPosition->getTempo();
-        }
+        const double bpm = fc.musical.valid ? fc.musical.bpm : 120.0;
 
         fx.type.store (getEffect(), std::memory_order_relaxed);
         fx.x.store (x.get(), std::memory_order_relaxed);
@@ -191,7 +176,6 @@ public:
 private:
     PerformanceFx fx;
     juce::AudioBuffer<float> scratch;
-    std::unique_ptr<te::tempo::Sequence::Position> tempoPosition;
 };
 
 //==============================================================================

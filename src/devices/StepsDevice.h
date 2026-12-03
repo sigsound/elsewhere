@@ -176,10 +176,10 @@ public:
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1120, 620 }; }
 
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
         turn = 0;   // (so a mixdown rolls the same dice every time)
-        MidiEffectDevice::initialise (info);
+        MidiEffectDevice::prepare (spec);
     }
 
     void restorePluginStateFromValueTree (const juce::ValueTree& v) override
@@ -601,7 +601,7 @@ private:
         return (juce::uint32) (x >> 16);
     }
 
-    void process (const te::MidiMessageArray& in, const Block& blk) override
+    void processMidi (const engine::MidiBuffer& in, const Block& blk) override
     {
         // Pick up a changed pattern (never waiting: if it is being changed right now, next time)
         if (heard != version.load())
@@ -618,8 +618,9 @@ private:
         const bool followKeys = follow.get() > 0.5f;
         int firstKeyOffset = -1;
 
-        for (auto& m : in)
+        for (auto e : in)
         {
+            const auto m = messageOf (e);
             const int offset = juce::roundToInt (m.getTimeStamp() * rate);
 
             if (followKeys && m.isNoteOn())

@@ -256,48 +256,41 @@ public:
     }
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
-        engine.prepare (rate, info.blockSizeSamples);
-        right.assign ((size_t) juce::jmax (info.blockSizeSamples, 512) * 2, 0.0f);
+        rate = spec.sampleRate;
+        engine.prepare (rate, spec.maxBlockSize);
+        right.assign ((size_t) juce::jmax (spec.maxBlockSize, 512) * 2, 0.0f);
     }
 
-    void deinitialise() override {}
 
-    void midiPanic() override       { engine.allNotesOff(); }
+    void allNotesOff() override       { engine.allNotesOff(); }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || ! engine.isPrepared())
+        if (! fc.audio || ! engine.isPrepared())
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        buf.clear (fc.bufferStartSample, fc.bufferNumSamples);
+        auto buf = bufferOf (fc);
+        buf.clear (0, fc.numSamples);
         updateEngine();
 
         int done = 0;
-        if (fc.bufferForMidiMessages != nullptr)
+        if (fc.midi != nullptr)
         {
-            if (fc.bufferForMidiMessages->isAllNotesOff)
-                midiPanic();
-            for (auto& m : *fc.bufferForMidiMessages)
+            if (fc.midi->allNotesOff)
+                allNotesOff();
+            for (auto e : *fc.midi)
             {
-                auto pos = juce::jlimit (0, fc.bufferNumSamples, juce::roundToInt (m.getTimeStamp() * rate));
-                if (pos > done) { render (buf, fc.bufferStartSample + done, pos - done); done = pos; }
-                handleMidi (m, ! fc.isRendering && LiveMidi::isLive (m.mpeSourceID));
+                const auto m = messageOf (e);
+                auto pos = juce::jlimit (0, fc.numSamples, juce::roundToInt (m.getTimeStamp() * rate));
+                if (pos > done) { render (buf, done, pos - done); done = pos; }
+                handleMidi (m, ! fc.rendering && LiveMidi::isLive (e.source));
             }
         }
-        if (done < fc.bufferNumSamples)
-            render (buf, fc.bufferStartSample + done, fc.bufferNumSamples - done);
+        if (done < fc.numSamples)
+            render (buf, done, fc.numSamples - done);
     }
 
     /** The sound itself. */
@@ -390,7 +383,7 @@ private:
         else if (m.isSustainPedalOn())          engine.setSustainPedal (true);
         else if (m.isSustainPedalOff())         engine.setSustainPedal (false);
         else if (m.isAllNotesOff() || m.isAllSoundOff())
-            midiPanic();
+            allNotesOff();
     }
 
     void render (juce::AudioBuffer<float>& buf, int start, int num)

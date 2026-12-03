@@ -151,7 +151,9 @@ nothing that plays sound depends on Tracktion's objects.
 3. **Processors.** `engine::Processor`. `ElsewhereDevice` moves onto it, with a small adapter that
    presents any processor to Tracktion as a `te::Plugin`, so devices no longer depend on Tracktion's
    render context, parameters or MIDI buffer. Parameter ids, order and saved state don't change. Test:
-   `--device-test` renders are sample-identical before and after.
+   `--device-test` renders are sample-identical before and after. A device can move over on its own: one
+   still written on Tracktion's interface keeps working, so devices being built elsewhere at the same time
+   (the Amp, and Chorus, Phaser, Filter and Pitch) move over once they land.
 4. **The mixer's processors.** Elsewhere's own volume and pan, level meter, aux send and return, and
    Match Level, saved under the same plug-in types and parameter ids so projects open as they are. Shown
    to Tracktion through the processor adapter, which replaces Tracktion's versions in the plug-in menu and

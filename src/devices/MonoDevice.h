@@ -175,9 +175,9 @@ public:
         character = addParameter ("character", "Character", d.character, { 0.0f, 100.0f }, percentText);
 
         // Each parameter and the engine control it drives, by ID
-        for (auto& p : params)
+        for (auto& p : engineParams)
         {
-            auto* target = engine.params.find (p->getParameter().paramID.toRawUTF8());
+            auto* target = engine.params.find (p->getId().c_str());
             jassert (target != nullptr);
             if (target != nullptr)
                 links.push_back ({ p.get(), target });
@@ -269,50 +269,43 @@ public:
     }
 
     //==============================================================================
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
-        engine.prepare (rate, info.blockSizeSamples);
-        right.assign ((size_t) juce::jmax (info.blockSizeSamples, 512) * 2, 0.0f);
+        rate = spec.sampleRate;
+        engine.prepare (rate, spec.maxBlockSize);
+        right.assign ((size_t) juce::jmax (spec.maxBlockSize, 512) * 2, 0.0f);
     }
 
-    void deinitialise() override {}
 
-    void midiPanic() override       { engine.allNotesOff(); }
+    void allNotesOff() override       { engine.allNotesOff(); }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || ! engine.isPrepared())
+        if (! fc.audio || ! engine.isPrepared())
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        buf.clear (fc.bufferStartSample, fc.bufferNumSamples);
+        auto buf = bufferOf (fc);
+        buf.clear (0, fc.numSamples);
         updateEngine();
 
         int done = 0;
-        if (fc.bufferForMidiMessages != nullptr)
+        if (fc.midi != nullptr)
         {
-            if (fc.bufferForMidiMessages->isAllNotesOff)
-                midiPanic();
+            if (fc.midi->allNotesOff)
+                allNotesOff();
 
-            for (auto& m : *fc.bufferForMidiMessages)
+            for (auto e : *fc.midi)
             {
-                auto pos = juce::jlimit (0, fc.bufferNumSamples, juce::roundToInt (m.getTimeStamp() * rate));
-                if (pos > done) { render (buf, fc.bufferStartSample + done, pos - done); done = pos; }
+                const auto m = messageOf (e);
+                auto pos = juce::jlimit (0, fc.numSamples, juce::roundToInt (m.getTimeStamp() * rate));
+                if (pos > done) { render (buf, done, pos - done); done = pos; }
                 handleMidi (m);
             }
         }
 
-        if (done < fc.bufferNumSamples)
-            render (buf, fc.bufferStartSample + done, fc.bufferNumSamples - done);
+        if (done < fc.numSamples)
+            render (buf, done, fc.numSamples - done);
     }
 
     /** The sound itself. */
@@ -339,13 +332,13 @@ public:
 private:
     double rate = 44100.0;
     std::vector<float> right;       // for a mono buffer
-    std::vector<std::pair<te::ParameterWithStateValue*, float*>> links;
+    std::vector<std::pair<engine::Parameter*, float*>> links;
 
     /** The parameters as they are now (automation included) into the engine. */
     void updateEngine()
     {
         for (auto& [p, target] : links)
-            *target = p->getCurrentValue();
+            *target = p->get();
     }
 
     void handleMidi (const juce::MidiMessage& m)
@@ -357,7 +350,7 @@ private:
         else if (m.isSustainPedalOn())          engine.setSustainPedal (true);
         else if (m.isSustainPedalOff())         engine.setSustainPedal (false);
         else if (m.isAllNotesOff() || m.isAllSoundOff())
-            midiPanic();
+            allNotesOff();
     }
 
     void render (juce::AudioBuffer<float>& buf, int start, int num)

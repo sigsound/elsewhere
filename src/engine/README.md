@@ -17,12 +17,20 @@ So far:
 - `TempoMap.h`: the song's tempo and time signatures, turning seconds into beats, beats into seconds, and
   both into bars and beats, to the last bit the same as Elsewhere always has. It's read from the song and
   never changes; a new one is made when the tempo does.
+- `Processor.h`: one thing that makes or changes sound. A `Processor` is prepared for a sample rate and
+  block size, then works on blocks: audio in place, MIDI (`MidiBuffer`: any length of message, with its time
+  and source) read or rewritten, and where the song is (seconds, beats, tempo, playing, rendering). Its
+  controls are `Parameter`s. Elsewhere's devices are processors.
+- `adapters/ProcessorPlugin.h`: shows a processor to Tracktion as a `te::Plugin`, turning Tracktion's
+  set-up, blocks, MIDI and transport into the engine's and back.
 - `adapters/ValueTreeMirror.h`: keeps an engine tree in step with a live `juce::ValueTree`, such as a
   Tracktion edit's state, change by change. Nothing uses it yet: it's how the engine will see the song while
   Tracktion still holds it.
 
-`--engine-test <outDir> [--projects <dir>]` runs the engine's own tests (`CoreTests.cpp`, no frameworks),
+`--engine-test <outDir> [--projects <dir>] [--device-baseline <file>]` runs the engine's own tests (`CoreTests.cpp`, no frameworks),
 then checks it against JUCE and Tracktion (`adapters/EngineTests.cpp`): random trees and every project file
 under `--projects` read and write the same as JUCE reads and writes them, and a mirror of a live edit
 matches it through every kind of change, undo and redo. Tempo maps (random ones, each project's and the live
-edit's) are compared with Tracktion's at many points and must match exactly.
+edit's) are compared with Tracktion's at many points and must match exactly. Every one of Elsewhere's devices
+plays a set program and its output is fingerprinted into `devices.txt`; given the `devices.txt` of another
+build with `--device-baseline`, each device must match it bit for bit.
