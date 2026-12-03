@@ -31,7 +31,7 @@ public:
 
     static juce::StringArray modelNames()   { juce::StringArray a; for (auto& m : AmpCore::models()) a.add (m.name); return a; }
     static juce::StringArray cabNames()     { juce::StringArray a; for (int c = 0; c < numCabs; ++c) a.add (AmpCore::cabName (c)); return a; }
-    static inline const juce::Identifier customIrProp { "cabIr" }, presetNameID { "presetName" };
+    static inline const juce::Identifier customIrProp { "cabIr" }, presetNameID { "presetName" }, captureProp { "capture" };
 
     AmpDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
     {
@@ -164,6 +164,47 @@ public:
 
     bool isCustomIrMissing() const      { return customIrMissing.load(); }
 
+    //==============================================================================
+    /** Plays a .nam capture (copied into the project): switches to the capture model, and to no
+        cabinet if the capture has its own (or to a cabinet if it doesn't), as one undoable step. */
+    void loadCapture (const juce::File& file)
+    {
+        auto f = importFileHook ? importFileHook (file) : file;
+        juce::String path = f.getFullPathName();
+
+        if (auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File(); editFile != juce::File())
+            if (f.isAChildOf (editFile.getParentDirectory()))
+                path = f.getRelativePathFrom (editFile.getParentDirectory());
+
+        auto& um = edit.getUndoManager();
+        um.beginNewTransaction ("Load capture");
+        if (currentModel() != AmpCore::capture)
+            applySettings (AmpCore::homePreset (AmpCore::capture), &um);
+        state.setProperty (captureProp, path, &um);
+        state.removeProperty (presetNameID, nullptr);
+        rebuildCaptureIfNeeded (false);
+
+        const bool hasCab = captureIncludesCab.load();
+        if (hasCab && currentCab() != cabOff)
+            setValue (cab, (float) cabOff);
+        else if (! hasCab && currentCab() == cabOff)
+            setValue (cab, (float) AmpCore::info (AmpCore::capture).cab);
+    }
+
+    /** The capture's name (from the file, or the file's name), empty with none. */
+    juce::String getCaptureName() const
+    {
+        const juce::ScopedLock sl (captureLock);
+        return captureName;
+    }
+
+    /** Why the capture couldn't be played (missing, or not a capture), empty when it's fine. */
+    juce::String getCaptureProblem() const
+    {
+        const juce::ScopedLock sl (captureLock);
+        return captureProblem;
+    }
+
     /** The current cabinet IR (left channel), for display and tests. */
     std::vector<float> getCurrentIr() const
     {
@@ -182,6 +223,7 @@ public:
         pushParams();
         core.prepare (rate, juce::jmax (64, info.blockSizeSamples));
         rebuildIrIfNeeded (true);
+        rebuildCaptureIfNeeded (true);
     }
 
     void deinitialise() override    {}
@@ -275,7 +317,69 @@ private:
     IrKey builtKey;
     std::atomic<bool> customIrMissing { false };
 
-    void timerCallback() override   { rebuildIrIfNeeded (false); }
+    void timerCallback() override
+    {
+        rebuildIrIfNeeded (false);
+        rebuildCaptureIfNeeded (false);
+        core.tidyCapture();
+    }
+
+    // The capture: loaded here (off the audio thread) whenever its file, the rate or the block size changes
+    struct CaptureKey
+    {
+        juce::String file;
+        int rateHz = 0, block = 0;
+        bool operator== (const CaptureKey& o) const     { return file == o.file && rateHz == o.rateHz && block == o.block; }
+    };
+    CaptureKey builtCapture;
+    juce::CriticalSection captureLock;
+    juce::String captureName, captureProblem;
+    std::atomic<bool> captureIncludesCab { false };
+
+    void rebuildCaptureIfNeeded (bool immediate)
+    {
+        CaptureKey key { state.getProperty (captureProp).toString(), juce::roundToInt (rate), core.blockSize() };
+        if (key == builtCapture && ! immediate)
+            return;
+        builtCapture = key;
+
+        std::unique_ptr<amp::Capture> loaded;
+        juce::String name, problem;
+        if (key.file.isNotEmpty())
+        {
+            auto file = edit.filePathResolver ? edit.filePathResolver (key.file) : juce::File (key.file);
+            if (! file.existsAsFile())
+            {
+                name = file.getFileNameWithoutExtension();
+                problem = "missing";
+            }
+            else
+            {
+                std::string error;
+                loaded = amp::Capture::load (file.getFullPathName().toStdString(), rate, core.blockSize(), error);
+                if (loaded != nullptr)
+                {
+                    name = juce::String::fromUTF8 (loaded->name.c_str());
+                    captureIncludesCab = loaded->includesCabinet();
+                }
+                else
+                {
+                    name = file.getFileNameWithoutExtension();
+                    problem = "can't be played";
+                    DBG (error);
+                }
+            }
+        }
+
+        {
+            const juce::ScopedLock sl (captureLock);
+            captureName = name;
+            captureProblem = problem;
+        }
+
+        if (immediate) core.setCaptureNow (std::move (loaded));
+        else           core.setCapture (std::move (loaded));
+    }
 
     IrKey wantedKey() const
     {
@@ -594,7 +698,8 @@ public:
     AmpScreen (AmpDevice& d, bool isLarge) : amp (d), large (isLarge)
     {
         setTitle ("Amp screen");
-        setTooltip ("Drag the mic across the speaker. Drop an impulse response file here to use your own cabinet.");
+        setTooltip ("Drag the mic across the speaker. Drop an impulse response file here to use your own cabinet, "
+                    "or a .nam capture to play it.");
     }
 
     void setLevels (float inDb, float outDb)    { in = inDb; out = outDb; repaint (meterArea.toNearestInt().expanded (2)); }
@@ -630,7 +735,10 @@ public:
             text.removeFromTop (6.0f);
             g.setColour (Led::ink().withAlpha (0.7f));
             g.setFont (juce::FontOptions (11.5f));
-            g.drawFittedText (info.character, text.removeFromTop (64.0f).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
+            if (m == AmpCore::capture)
+                paintCaptureLines (g, text, 13.0f);
+            else
+                g.drawFittedText (info.character, text.removeFromTop (64.0f).toNearestInt(), juce::Justification::topLeft, 4, 1.0f);
             speakerArea = inner;
         }
         else
@@ -651,7 +759,10 @@ public:
                 g.setColour (Led::ink().withAlpha (0.7f));
                 g.setFont (juce::FontOptions (9.5f));
                 const float lines = text.getHeight() > 150.0f ? 4.0f : text.getHeight() > 95.0f ? 3.0f : 2.0f;
-                g.drawFittedText (info.character, text.removeFromTop (lines * 13.0f).toNearestInt(), juce::Justification::topLeft, (int) lines, 1.0f);
+                if (m == AmpCore::capture)
+                    paintCaptureLines (g, text, 11.0f);
+                else
+                    g.drawFittedText (info.character, text.removeFromTop (lines * 13.0f).toNearestInt(), juce::Justification::topLeft, (int) lines, 1.0f);
             }
 
             text.removeFromTop (4.0f);
@@ -700,6 +811,21 @@ private:
     juce::Rectangle<float> meterArea, speakerArea;
     juce::Point<float> centre;
     float radius = 0.0f;
+
+    /** The capture model's text: which capture (or how to get one), and the credit to the library that plays it. */
+    void paintCaptureLines (juce::Graphics& g, juce::Rectangle<float>& text, float lineHeight)
+    {
+        auto name = amp.getCaptureName();
+        auto problem = amp.getCaptureProblem();
+        const auto first = name.isEmpty() ? juce::String ("Drop a .nam capture here, or choose one from the model menu")
+                                          : name + (problem.isNotEmpty() ? " (" + problem + ")" : juce::String());
+        g.setColour (Led::ink().withAlpha (0.85f));
+        g.drawFittedText (first, text.removeFromTop (lineHeight * 2.0f).toNearestInt(), juce::Justification::topLeft, 2, 1.0f);
+        text.removeFromTop (2.0f);
+        g.setColour (Led::ink().withAlpha (0.55f));
+        g.setFont (juce::FontOptions (lineHeight * 0.78f, juce::Font::bold).withKerningFactor (0.08f));
+        g.drawText ("PLAYED BY NEURAL AMP MODELER", text.removeFromTop (lineHeight).toNearestInt(), juce::Justification::centredLeft, true);
+    }
 
     bool hasSpeaker() const
     {
@@ -885,14 +1011,14 @@ public:
     // Impulse response files dragged from the Finder
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        return files.size() == 1 && juce::File (files[0]).hasFileExtension ("wav;aif;aiff;flac");
+        return files.size() == 1 && juce::File (files[0]).hasFileExtension ("wav;aif;aiff;flac;nam");
     }
     void fileDragEnter (const juce::StringArray&, int, int) override    { screen.setDragOver (true); }
     void fileDragExit (const juce::StringArray&) override               { screen.setDragOver (false); }
     void filesDropped (const juce::StringArray& files, int, int) override
     {
         screen.setDragOver (false);
-        amp.loadCustomIr (juce::File (files[0]));
+        load (juce::File (files[0]));
     }
 
     // ... and from Elsewhere's browser
@@ -902,7 +1028,14 @@ public:
     void itemDropped (const SourceDetails& d) override
     {
         screen.setDragOver (false);
-        amp.loadCustomIr (fileFrom (d));
+        load (fileFrom (d));
+    }
+
+    /** A capture plays as the capture model; anything else is a cabinet impulse response. */
+    void load (const juce::File& f)
+    {
+        if (f.hasFileExtension ("nam")) amp.loadCapture (f);
+        else                            amp.loadCustomIr (f);
     }
 
 private:
@@ -934,7 +1067,7 @@ private:
         juce::File f;
         if (auto ft = dynamic_cast<juce::FileTreeComponent*> (d.sourceComponent.get()))
             f = ft->getSelectedFile();
-        return f.hasFileExtension ("wav;aif;aiff;flac") ? f : juce::File();
+        return f.hasFileExtension ("wav;aif;aiff;flac;nam") ? f : juce::File();
     }
 
     /** The current model's front panel: its switches, then its knobs, as the model names them. */
@@ -1141,8 +1274,14 @@ private:
             juce::PopupMenu::Item item;
             item.itemID = 1000 + (int) model;
             item.customComponent = new AmpUI::ModelItem (model, model == current);
-            item.action = [this, model] { amp.selectModel (model); };
+            if (model == AmpCore::capture)
+                item.action = [this] { if (amp.getCaptureName().isEmpty()) chooseCapture(); else amp.selectModel (AmpCore::capture); };
+            else
+                item.action = [this, model] { amp.selectModel (model); };
             m.addItem (std::move (item));
+
+            if (model == AmpCore::capture)
+                m.addItem (amp.getCaptureName().isEmpty() ? "Choose a capture..." : "Another capture...", [this] { chooseCapture(); });
         }
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&modelPill));
@@ -1233,6 +1372,17 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&cabPill));
     }
 
+    void chooseCapture()
+    {
+        chooser = std::make_unique<juce::FileChooser> ("Choose a capture", juce::File(), "*.nam");
+        chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [sp = SafePointer<AmpView> (this)] (const juce::FileChooser& fc)
+                              {
+                                  if (sp != nullptr && fc.getResult().existsAsFile())
+                                      sp->amp.loadCapture (fc.getResult());
+                              });
+    }
+
     void chooseIr()
     {
         chooser = std::make_unique<juce::FileChooser> ("Choose a cabinet impulse response", juce::File(), "*.wav;*.aif;*.aiff;*.flac");
@@ -1275,11 +1425,13 @@ private:
             readout.clear();
         screen.setReadout (readout);
 
-        auto text = AmpCore::info (amp.currentModel()).name + amp.getPresetName() + amp.getCustomIrName();
+        auto text = AmpCore::info (amp.currentModel()).name + amp.getPresetName() + amp.getCustomIrName()
+                  + amp.getCaptureName() + amp.getCaptureProblem();
         if (text != lastText)
         {
             lastText = text;
             updateText();
+            screen.repaint();
         }
     }
 

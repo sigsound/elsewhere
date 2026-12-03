@@ -182,6 +182,14 @@ else()
 endif()
 target_sources(Elsewhere PRIVATE ${ELSEWHERE_SOURCES})
 
+# Amp captures: Neural Amp Modeler's core (MIT) plays .nam files, on Eigen (MPL-2.0) and nlohmann/json (MIT)
+set(NAM_CORE ${CMAKE_CURRENT_SOURCE_DIR}/libs/NeuralAmpModelerCore)
+file(GLOB_RECURSE ELSEWHERE_NAM_SOURCES CONFIGURE_DEPENDS ${NAM_CORE}/NAM/*.cpp)
+target_sources(Elsewhere PRIVATE ${ELSEWHERE_NAM_SOURCES})
+target_include_directories(Elsewhere SYSTEM PRIVATE ${NAM_CORE} ${NAM_CORE}/NAM ${NAM_CORE}/Dependencies/eigen ${NAM_CORE}/Dependencies/nlohmann)
+target_compile_definitions(Elsewhere PRIVATE NAM_SAMPLE_FLOAT=1)
+source_group(NeuralAmpModelerCore FILES ${ELSEWHERE_NAM_SOURCES})
+
 # Plug-in hosting: Elsewhere's own hosts (src/host, src/clap, src/vst3, src/au) on the CLAP SDK's
 # headers (MIT) and the VST3 SDK's interfaces (MIT; listed before JUCE's copy so ours are used)
 target_include_directories(Elsewhere BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/clap/include ${CMAKE_CURRENT_SOURCE_DIR}/libs/vst3)

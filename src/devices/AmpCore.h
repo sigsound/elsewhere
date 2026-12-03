@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "AmpCapture.h"
 #include "AmpCircuits.h"
 #include "Downsampler.h"
 #include "SynthCore.h"
@@ -38,6 +39,7 @@ public:
         clean, crunch, lead, heavy, bass,                                       // the first Amp's models
         reverb4x10, tweed4x10, tweed1x12, classA2x12, plexi4x12, highGain4x12, tube8x10,
         reverb2x12, chorus2x12, flipTop1x15, british4x12,
+        capture,                                                                // a .nam capture, played by NAM
         numModels
     };
 
@@ -119,7 +121,7 @@ public:
     static const std::vector<Model>& menuOrder()
     {
         static const std::vector<Model> order { reverb4x10, reverb2x12, tweed4x10, tweed1x12, classA2x12, chorus2x12,
-                                                plexi4x12, british4x12, highGain4x12, tube8x10, flipTop1x15, clean, crunch, lead, heavy, bass };
+                                                plexi4x12, british4x12, highGain4x12, tube8x10, flipTop1x15, capture, clean, crunch, lead, heavy, bass };
         return order;
     }
     static const ModelInfo& info (int m)    { return models()[(size_t) dspmath::jlimit (0, (int) numModels - 1, m)]; }
@@ -172,6 +174,13 @@ public:
     //==============================================================================
     static constexpr float inputVolts = 2.0f;       // full scale in = 2 V at the input jack (a hot pickup peaks near 1 V)
 
+    AmpCore() = default;
+    ~AmpCore()
+    {
+        delete pendingCapture.exchange (nullptr);
+        delete trashCapture.exchange (nullptr);
+    }
+
     void prepare (double sampleRate, int maxBlockSize)
     {
         sr = sampleRate;
@@ -191,9 +200,35 @@ public:
         roomLine.setSize ((int) (0.08 * sr) + 8);
         for (auto& d : chorusLines) d.setSize ((int) (0.012 * sr) + 8);
         lastModel = -1;
-        latency = measureLatency() + Convolver::partition;
+        circuitLatency = measureLatency();
+        latency = circuitLatency + Convolver::partition;
+        captureDelay.setSize ((int) circuitLatency + 8);
+        captureKnobs = { -1.0f, -1.0f, -1.0f };
         reset();
     }
+
+    //==============================================================================
+    /** Hands over a capture to play when the model is `capture` (from any thread but the audio
+        thread). It must have been loaded for this sample rate and block size. Null removes it. */
+    void setCapture (std::unique_ptr<amp::Capture> c)
+    {
+        delete pendingCapture.exchange (new CaptureSwap { std::move (c) });
+        tidyCapture();
+    }
+
+    /** Frees a capture the audio thread has finished with (call now and then, off the audio thread). */
+    void tidyCapture()      { delete trashCapture.exchange (nullptr); }
+
+    /** Sets the capture before audio runs (prepare, tests). */
+    void setCaptureNow (std::unique_ptr<amp::Capture> c)
+    {
+        delete pendingCapture.exchange (nullptr);
+        captureNow = std::move (c);
+        if (captureNow != nullptr) captureNow->reset();
+    }
+
+    bool hasCapture() const noexcept    { return captureNow != nullptr; }
+    int blockSize() const noexcept      { return blockMax; }
 
     void reset()
     {
@@ -203,6 +238,9 @@ public:
         for (auto& d : down2) d.reset();
         for (auto& c : convolvers) c.reset();
         roomLine.clear();
+        captureDelay.clear();
+        for (auto& b : captureEq) b.reset();
+        if (captureNow != nullptr) captureNow->reset();
         for (auto& d : chorusLines) d.clear();
         chorusPhase = 0.0;
         gateEnv = { 0.0f, 0.0f }; gateGain = { 1.0f, 1.0f };
@@ -246,8 +284,17 @@ public:
 private:
     static constexpr int osStages = 2, osFactor = 4;
     static constexpr float cabLevel = 0.5f;
+    static constexpr float captureLevel = 0.5f;     // a capture at the trainer's loudness, to sit with the other models
 
-    double sr = 48000.0, osRate = 192000.0, latency = 0.0;
+    double sr = 48000.0, osRate = 192000.0, latency = 0.0, circuitLatency = 0.0;
+
+    // The capture model's player, handed over like the cabinet's IR
+    struct CaptureSwap { std::unique_ptr<amp::Capture> capture; };
+    std::unique_ptr<amp::Capture> captureNow;
+    std::atomic<CaptureSwap*> pendingCapture { nullptr }, trashCapture { nullptr };
+    DelayLine captureDelay;                 // lines the capture up with the circuit models' delay
+    std::array<Biquad, 3> captureEq;
+    std::array<float, 3> captureKnobs { -1.0f, -1.0f, -1.0f };      // where the tone controls were last worked out
     int blockMax = 512, lastModel = -1;
     std::array<Upsampler, 2> up1, up2;
     std::array<Downsampler, 2> down1, down2;
@@ -414,7 +461,7 @@ private:
         c.tank.prepare (sr);
 
         // Each model's home setting comes out at about the same level
-        static constexpr float levelsDb[] = { 1.7f, -4.2f, 15.8f, -13.7f, -13.5f, -9.4f, -7.9f, -1.9f, 3.0f, -12.8f, -4.4f };
+        static constexpr float levelsDb[] = { 1.7f, -4.2f, 15.8f, -13.7f, -13.5f, -9.4f, -7.9f, -1.9f, 3.0f, -12.8f, -4.4f, 0.0f };
         static_assert (std::size (levelsDb) == numModels - firstNewModel);
         c.level = std::pow (10.0f, levelsDb[m - firstNewModel] / 20.0f);
     }
@@ -740,6 +787,56 @@ private:
         finish (left, right, l, r, n, inP, true);
     }
 
+    /** A capture: the gate, the input level it was captured at, the capture itself (at its own
+        rate), simple tone controls, then the cabinet, mic and room as for any model. */
+    void processCapture (float* left, float* right, int n) noexcept
+    {
+        auto* mono = base[0].data();
+        float inP = 0.0f;
+        gate (left, right, mono, n, inP, true);
+
+        if (captureNow == nullptr)
+        {
+            std::fill (mono, mono + n, 0.0f);
+        }
+        else
+        {
+            // Our full scale is 2 V peak at the jack (+5.2 dBu for a sine); a calibrated capture says
+            // what its full scale was, so the same playing hits it as hard as it hit the real amp
+            constexpr double ourFullScaleDbu = 5.23;
+            const double calibrate = captureNow->calibrated ? (ourFullScaleDbu - captureNow->inputDbu) : 0.0;
+            const float in = (float) std::pow (10.0, (calibrate + (params.gain - 5.0f) * 2.4f) / 20.0);
+            for (int i = 0; i < n; ++i) mono[i] *= in;
+
+            captureNow->process (mono, mono, n);
+
+            // Tone, then the delay that lines it up with the other models
+            using T = Biquad::Type;
+            if (captureKnobs[0] != params.bass || captureKnobs[1] != params.mid || captureKnobs[2] != params.treble)
+            {
+                captureEq[0].set (T::lowShelf, 110, 0.7, (params.bass - 5.0f) * 2.4f, sr);
+                captureEq[1].set (T::bell, 700, 0.6, (params.mid - 5.0f) * 2.0f, sr);
+                captureEq[2].set (T::highShelf, 3000, 0.7, (params.treble - 5.0f) * 2.4f, sr);
+                captureKnobs = { params.bass, params.mid, params.treble };
+            }
+            const float trim = captureNow->outputTrim * captureLevel;
+            const float pad = (float) std::max (1.0, circuitLatency - captureNow->latencySamples());
+            for (int i = 0; i < n; ++i)
+            {
+                float x = mono[i] * trim;
+                for (auto& b : captureEq) x = b.process (x, 0);
+                captureDelay.push (x);
+                mono[i] = captureDelay.read (pad);
+            }
+        }
+
+        auto* r = base[1].data();
+        std::copy (mono, mono + n, r);
+        convolvers[0].process (mono, n);
+        convolvers[1].process (r, n);
+        finish (left, right, mono, r, n, inP, true);
+    }
+
     /** The solid state combo's chorus and vibrato, from base[0] (mono) to base[0] and [1]. */
     void chorus (float* l, float* r, int n) noexcept
     {
@@ -850,6 +947,23 @@ private:
     void processChunk (float* left, float* right, int n) noexcept
     {
         const int m = currentModel();
+
+        // A new capture, if one's waiting (once the last one swapped out has been freed)
+        if (trashCapture.load() == nullptr)
+            if (auto* swap = pendingCapture.exchange (nullptr))
+            {
+                std::swap (captureNow, swap->capture);
+                if (captureNow != nullptr) captureNow->reset();
+                captureDelay.clear();
+                trashCapture.store (swap);
+            }
+
+        if (m == capture)
+        {
+            lastModel = m;
+            processCapture (left, right, n);
+            return;
+        }
 
         if (m != lastModel)
         {
@@ -1117,6 +1231,12 @@ inline const std::vector<AmpCore::ModelInfo>& AmpCore::models()
           Scale::zeroToTen, cab4x12Firm,
           { knob ("volume2", "Normal"), knob ("gain", "Brilliant"), knob ("bass", "Bass"), knob ("treble", "Treble"),
             knob ("mid", "Middle"), knob ("presence", "Presence"), knob ("master", "Master") } },
+
+        { "Your capture", "A real amp, captured and played by Neural Amp Modeler",
+          "A capture of a real amp (a .nam file), played by Neural Amp Modeler. It's the amp at the settings it was captured "
+          "at: Input sets how hard you hit it, and the tone controls shape what comes out.",
+          Scale::zeroToTen, cab4x12Warm,
+          { knob ("gain", "Input"), knob ("bass", "Bass"), knob ("mid", "Middle"), knob ("treble", "Treble") } },
     };
     return all;
 }
@@ -1218,6 +1338,9 @@ inline const std::vector<AmpCore::Preset>& AmpCore::presets()
         { british4x12, "Cranked",       { { "volume2", 7.0f }, { "gain", 8.0f }, { "bass", 5.0f }, { "treble", 5.5f }, { "mid", 7.0f }, { "presence", 5.0f }, { "master", 10.0f } } },
         { british4x12, "Power chords",  { { "volume2", 8.5f }, { "gain", 5.0f }, { "bass", 6.0f }, { "treble", 5.0f }, { "mid", 6.5f }, { "presence", 4.0f }, { "master", 9.0f } } },
         { british4x12, "Lead",          { { "volume2", 6.0f }, { "gain", 10.0f }, { "bass", 4.5f }, { "treble", 5.0f }, { "mid", 8.0f }, { "presence", 5.5f }, { "master", 9.0f } } },
+
+        { capture, "Home",              { { "gain", 5.0f }, { "bass", 5.0f }, { "mid", 5.0f }, { "treble", 5.0f } } },
+        { capture, "Darker",            { { "gain", 5.0f }, { "bass", 5.5f }, { "mid", 5.0f }, { "treble", 3.5f } } },
     };
     return all;
 }

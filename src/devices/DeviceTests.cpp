@@ -1147,7 +1147,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 process (amp, b);
                 allFinite = allFinite && isFinite (b);
                 worstPeak = juce::jmax (worstPeak, b.getMagnitude (0, b.getNumSamples()));
-                if (tailRmsDb (b) < -50.0f) { allSound = false; silent << p.name << " "; }
+                if (tailRmsDb (b) < -50.0f && p.model != AmpCore::capture) { allSound = false; silent << p.name << " "; }   // (no capture loaded yet)
                 ++count;
             }
             check (r, count >= 2 * (AmpCore::numModels - AmpCore::firstNewModel), juce::String (count) + " factory presets, at least two for every new model");
@@ -1373,11 +1373,70 @@ int run (te::Engine& engine, const juce::File& outDir)
             check (r, ssClean < 0.01 && ssDirt > 0.2, "the Solid state 2x12 chorus is clean at home (THD " + juce::String (ssClean * 100, 2)
                                                        + " %) and buzzes with Distortion up (" + juce::String (ssDirt * 100, 1) + " %)");
 
+            // Captures: a .nam file played by Neural Amp Modeler's core
+            {
+                const auto examples = juce::File (__FILE__).getParentDirectory().getParentDirectory().getParentDirectory()
+                                          .getChildFile ("libs/NeuralAmpModelerCore/example_models");
+                const auto namFile = examples.getChildFile ("wavenet.nam");
+                auto level = [&] (double rate)
+                {
+                    std::string error;
+                    auto c = amp::Capture::load (namFile.getFullPathName().toStdString(), rate, 512, error);
+                    if (c == nullptr) return std::make_pair (-200.0f, false);
+                    std::vector<float> buf ((size_t) rate, 0.0f);
+                    bool finite = true;
+                    double sum = 0.0;
+                    for (int start = 0; start < (int) buf.size(); start += 512)
+                    {
+                        const int n = juce::jmin (512, (int) buf.size() - start);
+                        for (int i = 0; i < n; ++i) buf[(size_t) (start + i)] = 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (start + i) / rate);
+                        c->process (buf.data() + start, buf.data() + start, n);
+                    }
+                    for (size_t i = buf.size() / 2; i < buf.size(); ++i) { finite = finite && std::isfinite (buf[i]); sum += buf[i] * buf[i]; }
+                    return std::make_pair ((float) (10.0 * std::log10 (sum / (buf.size() / 2) + 1.0e-30)), finite);
+                };
+                const auto at48 = level (48000.0), at44 = level (44100.0), at96 = level (96000.0);
+                check (r, namFile.existsAsFile() && at48.second && at44.second && at96.second && at48.first > -80.0f,
+                       "a capture plays, finite and not silent (" + juce::String (at48.first, 1) + " dB at its own rate)");
+                check (r, std::abs (at44.first - at48.first) < 1.0f && std::abs (at96.first - at48.first) < 1.0f,
+                       "a capture sounds the same at other session rates (44.1 kHz " + juce::String (at44.first - at48.first, 2)
+                         + " dB, 96 kHz " + juce::String (at96.first - at48.first, 2) + " dB)");
+
+                // Through the device: chosen as the capture model, with the delay every other model has
+                const auto latencyBefore = amp.getLatencySeconds();
+                amp.loadCapture (namFile);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto b = guitarRiff (sr);
+                process (amp, b);
+                LoudnessMeter meter;
+                meter.prepare (sr);
+                meter.process (b.getReadPointer (0), b.getReadPointer (1), b.getNumSamples());
+                check (r, amp.currentModel() == AmpCore::capture && isFinite (b) && b.getMagnitude (0, b.getNumSamples()) > 1.0e-3f
+                            && amp.getCaptureProblem().isEmpty(),
+                       "loading a .nam file plays it as Your capture (" + amp.getCaptureName() + ", riff at "
+                         + juce::String (meter.getIntegrated(), 1) + " LUFS)");
+                check (r, std::abs (amp.getLatencySeconds() - latencyBefore) < 1.0e-12, "the capture model keeps the same delay as the others");
+                writeWav (outDir.getChildFile ("amp-your-capture.wav"), b);
+
+                // A file that's gone, and one that isn't a capture: silence and a note, not a crash
+                const auto notCapture = outDir.getChildFile ("not-a-capture.nam");
+                notCapture.replaceWithText ("{ \"hello\": 1 }");
+                amp.loadCapture (notCapture);
+                auto bad = guitarRiff (sr);
+                process (amp, bad);
+                const bool unreadable = amp.getCaptureProblem().isNotEmpty() && isFinite (bad);
+                amp.loadCapture (outDir.getChildFile ("no-such-capture.nam"));
+                auto gone = guitarRiff (sr);
+                process (amp, gone);
+                check (r, unreadable && amp.getCaptureProblem() == "missing" && gone.getMagnitude (0, gone.getNumSamples()) < 1.0e-6f,
+                       "a missing or unreadable capture is silent and says so");
+            }
+
             // Every new model's home setting comes out at about the same level (guitar riff, with its cab)
             {
                 float lo = 1.0e9f, hi = -1.0e9f;
                 juce::String levels;
-                for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
+                for (int m = AmpCore::firstNewModel; m < AmpCore::capture; ++m)
                 {
                     amp.selectModel ((AmpDevice::Model) m);
                     amp.initialise ({ te::TimePosition(), sr, block });
@@ -1394,13 +1453,13 @@ int run (te::Engine& engine, const juce::File& outDir)
                 check (r, hi - lo < 7.0f, "the new models' home settings sit within 7 LU of each other (" + levels.dropLastCharacters (2) + ")");
 
                 juce::String thds;
-                for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
+                for (int m = AmpCore::firstNewModel; m < AmpCore::capture; ++m)
                     thds << AmpCore::info (m).name << " " << juce::String (thdOf (render (AmpCore::homePreset ((AmpCore::Model) m), { { "reverb", 0.0f } }, 0.1f, 220.0), 220.0) * 100.0, 1) << " %, ";
                 r.log << "    distortion at home: " << thds.dropLastCharacters (2) << "\n";
             }
 
             // Pictures of the panel, for a few models, in both themes
-            for (auto m : { AmpCore::reverb4x10, AmpCore::chorus2x12, AmpCore::tube8x10 })
+            for (auto m : { AmpCore::reverb4x10, AmpCore::chorus2x12, AmpCore::tube8x10, AmpCore::british4x12, AmpCore::capture })
             {
                 amp.selectModel (m);
                 amp.loadPreset (AmpCore::homePreset (m));
