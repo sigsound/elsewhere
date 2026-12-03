@@ -18,7 +18,9 @@ namespace elsewhere::EngineTests
           exactly as JUCE writes it;
         - a mirror of a live edit stays the same as the edit through tracks, clips, notes,
           devices, automation, tempo, markers, groups, returns, raw changes, and undoing and
-          redoing all of them.
+          redoing all of them;
+        - tempo maps (random ones, each project's, and the live edit's) give exactly the beats,
+          seconds, bars, tempos and time signatures Tracktion's do.
 
         Files that don't match are written into outDir to compare. Returns the number of
         failures.

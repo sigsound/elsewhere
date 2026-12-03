@@ -8,7 +8,7 @@
 namespace elsewhere::engine::CoreTests
 {
     /** The engine on its own (no JUCE or Tracktion): the song tree, its operations and their
-        undoing, listeners, and reading and writing XML. Prints CHECK lines; returns the number
-        of failures. */
+        undoing, listeners, reading and writing XML, reading values, and the tempo map. Prints
+        CHECK lines; returns the number of failures. */
     int run (std::ostream& log);
 }

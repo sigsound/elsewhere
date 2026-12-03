@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
+#include "Values.h"
+
+#include <cmath>
 
 #include <random>
 
@@ -261,6 +265,140 @@ namespace
 
         c.check ("xml: 300 random trees read back the same as they were written", same);
     }
+
+    //==============================================================================
+    void valueChecks (Checks& c)
+    {
+        using namespace Values;
+
+        c.check ("values: numbers", toDouble ("0.5") == 0.5 && toDouble (" 12") == 12.0 && toDouble ("1e3") == 1000.0
+                                       && toDouble ("-2.5e-2") == -0.025 && toDouble ("+7") == 7.0 && toDouble (".25") == 0.25
+                                       && toDouble ("97.000000000000014") == 97.000000000000014);
+        c.check ("values: unreadable numbers are 0, and reading stops at the first stray character",
+                 toDouble ("abc") == 0.0 && toDouble ("") == 0.0 && toDouble ("3.5beats") == 3.5 && toDouble ("1e") == 1.0);
+        c.check ("values: nan and infinity", std::isnan (toDouble ("nan")) && toDouble ("  inf") == INFINITY && toDouble ("-Inf") == -INFINITY);
+        c.check ("values: only 18 significant digits count",
+                 toDouble ("1234567890123456789012") == toDouble ("1234567890123456780000") && toDouble ("0.1234567890123456789") == toDouble ("0.123456789012345678"));
+        c.check ("values: whole numbers", toInt ("4") == 4 && toInt ("4.0") == 4 && toInt (" -3x") == -3 && toInt ("") == 0 && toInt ("x1") == 0);
+        c.check ("values: switches", toBool ("1") && toBool ("true") && toBool (" YES ") && toBool ("2") && ! toBool ("0") && ! toBool ("false") && ! toBool (""));
+    }
+
+    //==============================================================================
+    bool near (double a, double b, double tolerance = 1.0e-9)    { return std::abs (a - b) <= tolerance; }
+
+    void tempoChecks (Checks& c)
+    {
+        {
+            TempoMap m;
+            c.check ("tempo: 120 BPM in 4/4 by default", m.toBeats (1.0) == 2.0 && m.toSeconds (4.0) == 2.0 && m.bpmAt (10.0) == 120.0
+                                                            && m.timeSignatureAt (0.0).numerator == 4);
+
+            auto bb = m.toBarsAndBeats (2.75);
+            c.check ("tempo: bars and beats", bb.bars == 1 && bb.beats == 1.5 && bb.numerator == 4 && m.toSeconds (BarsAndBeats { 1, 1.5, 4 }) == 2.75);
+            c.check ("tempo: before the start", m.toBeats (-1.0) == -2.0 && m.toBarsAndBeats (-0.5).bars == -1 && m.toBarsAndBeats (-0.5).beats == 3.0);
+        }
+
+        {
+            TempoMap m ({ { 0.0, 120.0, 0.0f } }, { { 0.0, 6, 8, false } });
+            c.check ("tempo: a beat follows the time signature (an eighth note in 6/8)", m.toSeconds (1.0) == 0.25 && m.toBarsAndBeats (1.5).bars == 1);
+
+            TempoMap q ({ { 0.0, 120.0, 0.0f } }, { { 0.0, 6, 8, false } }, {}, BeatLength::alwaysQuarterNote);
+            c.check ("tempo: or is always a quarter note", q.toSeconds (1.0) == 0.5);
+        }
+
+        {
+            // 120 for 8 beats, then a jump to 60
+            TempoMap m ({ { 0.0, 120.0, 1.0f }, { 8.0, 60.0, 0.0f } }, { {} });
+            c.check ("tempo: a change of tempo", m.toSeconds (8.0) == 4.0 && m.toSeconds (9.0) == 5.0 && m.bpmAt (4.5) == 60.0 && m.toBeats (5.0) == 9.0);
+        }
+
+        {
+            // A ramp from 60 to 120 over 8 beats: quicker than 60 and slower than 120 throughout
+            TempoMap m ({ { 0.0, 60.0, 0.0f }, { 8.0, 120.0, 0.0f } }, { {} });
+            const auto t = m.toSeconds (8.0);
+            c.check ("tempo: a ramp takes between the time of its two tempos", t > 4.0 && t < 8.0, std::to_string (t));
+            c.check ("tempo: a ramp is stepped four times a beat", m.sections().size() == 33);
+
+            bool rising = true;
+
+            for (size_t i = 1; i < 32; ++i)
+                rising = rising && m.sections()[i].bpm > m.sections()[i - 1].bpm;
+
+            c.check ("tempo: and rises the whole way", rising);
+        }
+
+        {
+            // 4/4, then 3/4 from beat 6: the new bars start at the next bar line, beat 8
+            TempoMap m ({ {} }, { { 0.0, 4, 4, false }, { 6.0, 3, 4, false } });
+            auto at8 = m.toBarsAndBeats (m.toSeconds (8.0));
+            auto at11 = m.toBarsAndBeats (m.toSeconds (11.0));
+            c.check ("tempo: a time signature change takes over at the next bar line",
+                     at8.bars == 2 && near (at8.beats, 0.0) && at8.numerator == 3 && at11.bars == 3 && near (at11.beats, 0.0));
+        }
+
+        {
+            // Out of order and doubled changes are put right, as they are when a project opens
+            TempoMap m ({ { 3.0, 100.0, 1.0f }, { 8.0, 90.0, 1.0f }, { 4.0, 80.0, 1.0f } }, { { 2.0, 4, 4, false }, { 0.0, 3, 4, false } });
+            c.check ("tempo: the first change is at the start, and none comes before the one before it",
+                     m.tempos()[0].beat == 0.0 && m.tempos()[2].beat == 8.0 && m.timeSigs()[1].beat == 1.0);
+        }
+
+        {
+            std::mt19937 rng (42);
+            std::uniform_real_distribution<double> u (0.0, 1.0);
+            double worst = 0.0;
+
+            for (int round = 0; round < 200; ++round)
+            {
+                std::vector<TempoChange> tempos { { 0.0, 20.0 + u (rng) * 280.0, (float) (u (rng) * 2.0 - 1.0) } };
+                double beat = 0.0;
+
+                for (int i = (int) (u (rng) * 6); --i >= 0;)
+                {
+                    beat += std::floor (u (rng) * 16.0) + 1.0;
+                    tempos.push_back ({ beat, 20.0 + u (rng) * 280.0, (float) (u (rng) * 2.0 - 1.0) });
+                }
+
+                TempoMap m (tempos, { { 0.0, 3 + (int) (u (rng) * 5), 4, false } });
+
+                for (int i = 0; i < 50; ++i)
+                {
+                    const auto b = u (rng) * 100.0 - 10.0;
+                    worst = std::max (worst, std::abs (m.toBeats (m.toSeconds (b)) - b));
+                }
+            }
+
+            c.check ("tempo: beats to seconds and back over 200 random tempo maps", worst < 1.0e-9, "worst " + std::to_string (worst));
+        }
+
+        {
+            Node edit ("EDIT");
+            auto& seq = edit.insert (std::make_unique<Node> ("TEMPOSEQUENCE"));
+            auto& t1 = seq.insert (std::make_unique<Node> ("TEMPO"));
+            t1.set ("startBeat", "0.0");
+            t1.set ("bpm", "90.0");
+            t1.set ("curve", "1.0");
+            auto& t2 = seq.insert (std::make_unique<Node> ("TEMPO"));
+            t2.set ("startBeat", "16.0");
+            t2.set ("bpm", "150.0");
+            auto& sig = seq.insert (std::make_unique<Node> ("TIMESIG"));
+            sig.set ("numerator", "7");
+            sig.set ("denominator", "8");
+            auto& pitches = edit.insert (std::make_unique<Node> ("PITCHSEQUENCE"));
+            pitches.insert (std::make_unique<Node> ("PITCH")).set ("startBeat", "5.0");
+
+            auto m = TempoMap::fromSong (edit);
+            c.check ("tempo: read from a song", m.tempos().size() == 2 && m.tempos()[0].bpm == 90.0 && m.tempos()[1].curve == 0.0f
+                                                && m.timeSigs()[0].numerator == 7 && m.timeSigs()[0].denominator == 8
+                                                && m.sections().size() == 3 && m.sections()[1].startBeat == 5.0);
+
+            auto empty = TempoMap::fromSong (Node ("EDIT"));
+            c.check ("tempo: a song without one is 120 BPM in 4/4", empty.bpmAt (0.0) == 120.0 && empty.timeSignatureAt (0.0).denominator == 4);
+        }
+
+        c.check ("tempo: samples", toSamples (1.0, 48000.0) == 48000 && toSamples (0.5 / 48000.0, 48000.0) == 1 && toSamples (-1.0, 44100.0) == -44100
+                                       && toSeconds ((int64_t) 24000, 48000.0) == 0.5);
+    }
 }
 
 int run (std::ostream& log)
@@ -269,6 +407,8 @@ int run (std::ostream& log)
     nodeChecks (c);
     opChecks (c);
     xmlChecks (c);
+    valueChecks (c);
+    tempoChecks (c);
     return c.failures;
 }
 

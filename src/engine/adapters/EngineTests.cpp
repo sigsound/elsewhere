@@ -4,6 +4,7 @@
 #include "EngineTests.h"
 #include "ValueTreeMirror.h"
 #include "../CoreTests.h"
+#include "../TempoMap.h"
 #include "../TreeXml.h"
 
 #include "../../Markers.h"
@@ -243,6 +244,179 @@ namespace
                 + " (files saved by older versions can be laid out differently)");
     }
 
+
+    //==============================================================================
+    /** Compares the engine's tempo map with Tracktion's at many points, exactly. */
+    struct TempoComparison
+    {
+        int points = 0, differences = 0;
+        juce::String first;
+
+        void compare (const engine::TempoMap& ours, const te::tempo::Sequence& theirs, std::mt19937& rng)
+        {
+            std::uniform_real_distribution<double> u (0.0, 1.0);
+            const auto& last = ours.sections().back();
+            const auto endSeconds = last.startSeconds + 30.0, endBeats = last.startBeat + 60.0;
+
+            auto differ = [this] (const juce::String& what, double a, double b)
+            {
+                ++points;
+
+                if (a == b || (std::isnan (a) && std::isnan (b)))
+                    return;
+
+                if (differences++ == 0)
+                    first = what + ": " + juce::String (a, 17) + " here, " + juce::String (b, 17) + " in Tracktion";
+            };
+
+            std::vector<double> seconds, beats;
+
+            for (auto& s : ours.sections())
+            {
+                seconds.insert (seconds.end(), { s.startSeconds, std::nextafter (s.startSeconds, -1.0e9), s.secondsOfFirstBar });
+                beats.insert (beats.end(), { s.startBeat, std::nextafter (s.startBeat, -1.0e9), s.startBeat + s.beatsUntilFirstBar });
+            }
+
+            for (int i = 0; i < 300; ++i)
+            {
+                seconds.push_back (u (rng) * (endSeconds + 10.0) - 10.0);
+                beats.push_back (u (rng) * (endBeats + 8.0) - 8.0);
+            }
+
+            for (auto t : seconds)
+            {
+                const auto pos = te::TimePosition::fromSeconds (t);
+                const auto at = " at " + juce::String (t, 6) + " s";
+                differ ("beats" + at, ours.toBeats (t), theirs.toBeats (pos).inBeats());
+                differ ("BPM" + at, ours.bpmAt (t), theirs.getBpmAt (pos));
+                differ ("beats per second" + at, ours.beatsPerSecondAt (t), theirs.getBeatsPerSecondAt (pos).v);
+
+                const auto sig = ours.timeSignatureAt (t);
+                const auto theirSig = theirs.getTimeSignatureAt (pos);
+                differ ("time signature" + at, sig.numerator * 1000 + sig.denominator, theirSig.numerator * 1000 + theirSig.denominator);
+
+                const auto bb = ours.toBarsAndBeats (t);
+                const auto theirBb = theirs.toBarsAndBeats (pos);
+                differ ("bar" + at, bb.bars, theirBb.bars);
+                differ ("beat in the bar" + at, bb.beats, theirBb.beats.inBeats());
+                differ ("beats in the bar" + at, bb.numerator, theirBb.numerator);
+
+                // And back: the place in bars and beats, and a little either side of it
+                for (auto nudge : { 0.0, 0.25, -0.5 })
+                {
+                    engine::BarsAndBeats b { bb.bars, std::max (0.0, bb.beats + nudge), bb.numerator };
+                    differ ("seconds of bar " + juce::String (b.bars) + " beat " + juce::String (b.beats, 6),
+                            ours.toSeconds (b), theirs.toTime (te::tempo::BarsAndBeats { b.bars, te::BeatDuration::fromBeats (b.beats), b.numerator }).inSeconds());
+                }
+            }
+
+            for (auto b : beats)
+                differ ("seconds at beat " + juce::String (b, 6), ours.toSeconds (b), theirs.toTime (te::BeatPosition::fromBeats (b)).inSeconds());
+        }
+    };
+
+    te::tempo::Sequence tracktionSequence (const engine::TempoMap& m, std::vector<double> keyBeats)
+    {
+        std::vector<te::tempo::TempoChange> tempos;
+        std::vector<te::tempo::TimeSigChange> sigs;
+        std::vector<te::tempo::KeyChange> keys { { te::BeatPosition(), {} } };
+
+        for (auto& t : m.tempos())
+            tempos.push_back ({ te::BeatPosition::fromBeats (t.beat), t.bpm, t.curve });
+
+        for (auto& t : m.timeSigs())
+            sigs.push_back ({ te::BeatPosition::fromBeats (t.beat), t.numerator, t.denominator, t.triplets });
+
+        std::sort (keyBeats.begin(), keyBeats.end());
+
+        for (auto b : keyBeats)
+            if (b > 0.0)
+                keys.push_back ({ te::BeatPosition::fromBeats (b), {} });
+
+        return te::tempo::Sequence (std::move (tempos), std::move (sigs), std::move (keys), te::tempo::LengthOfOneBeat::dependsOnTimeSignature);
+    }
+
+    /** Random tempo maps, with every kind of curve, jumps, changes on the same beat, between
+        beats and out of order, and odd time signatures, against Tracktion's own sequence. */
+    void tempoAgainstTracktion (Checks& c)
+    {
+        std::mt19937 rng (5150);
+        std::uniform_real_distribution<double> u (0.0, 1.0);
+        TempoComparison cmp;
+        const int rounds = 400;
+
+        auto curve = [&]
+        {
+            static const float curves[] = { 0.0f, 0.3f, -0.3f, 0.5f, -0.5f, 0.75f, -0.75f, 1.0f, -1.0f };
+            return u (rng) < 0.7 ? curves[(size_t) (u (rng) * std::size (curves))] : (float) (u (rng) * 2.0 - 1.0);
+        };
+
+        auto beat = [&] (double after)
+        {
+            const auto r = u (rng);
+            return r < 0.1 ? after : r < 0.2 ? after - 2.0 : after + (r < 0.7 ? std::floor (u (rng) * 16.0) + 1.0 : u (rng) * 12.0);
+        };
+
+        for (int round = 0; round < rounds; ++round)
+        {
+            std::vector<engine::TempoChange> tempos { { 0.0, 20.0 + u (rng) * 280.0, curve() } };
+            std::vector<engine::TimeSigChange> sigs { { 0.0, 1 + (int) (u (rng) * 12), 1 << (1 + (int) (u (rng) * 4)), u (rng) < 0.1 } };
+            std::vector<double> keys;
+
+            for (int i = (int) (u (rng) * 8); --i >= 0;)
+                tempos.push_back ({ beat (tempos.back().beat), 20.0 + u (rng) * 280.0, curve() });
+
+            for (int i = (int) (u (rng) * 4); --i >= 0;)
+                sigs.push_back ({ beat (sigs.back().beat), 1 + (int) (u (rng) * 12), 1 << (1 + (int) (u (rng) * 4)), u (rng) < 0.1 });
+
+            for (int i = (int) (u (rng) * 3); --i >= 0;)
+                keys.push_back (std::floor (u (rng) * 40.0));
+
+            engine::TempoMap ours (tempos, sigs, keys);
+            cmp.compare (ours, tracktionSequence (ours, keys), rng);
+        }
+
+        c.check ("tempo: " + juce::String (rounds) + " random tempo maps give exactly Tracktion's beats, seconds, bars, tempos and time signatures",
+                 cmp.differences == 0, juce::String (cmp.differences) + " of " + juce::String (cmp.points) + " differ" + (cmp.first.isNotEmpty() ? "; first: " + cmp.first : juce::String()));
+    }
+
+    /** Each project's tempo map, read from its file, against the one Tracktion makes of it. */
+    void projectTempos (Checks& c, te::Engine& engine, const juce::Array<juce::File>& files, const juce::File& scratch)
+    {
+        auto edit = te::createEmptyEdit (engine, scratch.getChildFile ("tempo.tracktionedit"));
+        std::mt19937 rng (1);
+        TempoComparison cmp;
+        int songs = 0, mismatched = 0;
+
+        for (auto& f : files)
+        {
+            auto tree = juce::ValueTree::fromXml (fileText (f));
+
+            if (! tree.hasType (te::IDs::EDIT))
+                continue;
+
+            auto tempoState = tree.getChildWithName (te::IDs::TEMPOSEQUENCE).createCopy();
+            auto pitchState = tree.getChildWithName (te::IDs::PITCHSEQUENCE).createCopy();
+
+            edit->pitchSequence.initialise (*edit, pitchState.isValid() ? pitchState : juce::ValueTree (te::IDs::PITCHSEQUENCE));
+            edit->tempoSequence.setState (tempoState.isValid() ? tempoState : juce::ValueTree (te::IDs::TEMPOSEQUENCE), false);
+
+            const auto before = cmp.differences;
+            cmp.compare (engine::TempoMap::fromSong (*engine::toNode (tree)), edit->tempoSequence.getInternalSequence(), rng);
+            ++songs;
+
+            if (cmp.differences != before)
+            {
+                ++mismatched;
+                c.note ("tempo differs: " + f.getFullPathName());
+            }
+        }
+
+        c.check ("tempo: each project's tempo map is exactly the one Tracktion makes", mismatched == 0,
+                 juce::String (songs - mismatched) + " of " + juce::String (songs) + " songs, " + juce::String (cmp.points) + " points"
+                   + (cmp.first.isNotEmpty() ? "; first: " + cmp.first : juce::String()));
+    }
+
     //==============================================================================
     void writeSine (const juce::File& f, double seconds)
     {
@@ -415,6 +589,13 @@ namespace
         p.save (false);
         c.check ("mirror: writes the same file the edit does",
                  engine::Xml::write (mirror.tree().root()) == juceText (edit.state));
+
+        edit.tempoSequence.updateTempoData();
+        TempoComparison cmp;
+        std::mt19937 rng (3);
+        cmp.compare (engine::TempoMap::fromSong (mirror.tree().root()), edit.tempoSequence.getInternalSequence(), rng);
+        c.check ("tempo: the mirror's tempo map is exactly the live edit's", cmp.differences == 0 && edit.tempoSequence.getNumTempos() == 2,
+                 juce::String (cmp.differences) + " of " + juce::String (cmp.points) + " differ" + (cmp.first.isNotEmpty() ? "; first: " + cmp.first : juce::String()));
         return editFile;
     }
 
@@ -498,6 +679,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     }
 
     projectFiles (c, files);
+    tempoAgainstTracktion (c);
+    projectTempos (c, engine, files, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
