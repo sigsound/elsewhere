@@ -21,6 +21,13 @@ So far:
   block size, then works on blocks: audio in place, MIDI (`MidiBuffer`: any length of message, with its time
   and source) read or rewritten, and where the song is (seconds, beats, tempo, playing, rendering). Its
   controls are `Parameter`s. Elsewhere's devices are processors.
+- `VolumeAndPan.h`: the volume and pan on every track, on the song's output and in clips: fader positions
+  and gains, pan laws, a gain that glides to each new setting, and the stage itself, which can also scale
+  note velocities and take a folder's level on top.
+- `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
+  in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
+- `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
+  `ELSEWHERE_TRACKTION_ENGINE` or building with `-DELSEWHERE_OWN_ENGINE=OFF` switch back to Tracktion).
 - `adapters/ProcessorPlugin.h`: shows a processor to Tracktion as a `te::Plugin`, turning Tracktion's
   set-up, blocks, MIDI and transport into the engine's and back.
 - `adapters/ValueTreeMirror.h`: keeps an engine tree in step with a live `juce::ValueTree`, such as a
@@ -33,4 +40,6 @@ under `--projects` read and write the same as JUCE reads and writes them, and a 
 matches it through every kind of change, undo and redo. Tempo maps (random ones, each project's and the live
 edit's) are compared with Tracktion's at many points and must match exactly. Every one of Elsewhere's devices
 plays a set program and its output is fingerprinted into `devices.txt`; given the `devices.txt` of another
-build with `--device-baseline`, each device must match it bit for bit.
+build with `--device-baseline`, each device must match it bit for bit. The engine's volume and pan plays
+beside Tracktion's through random settings, channel counts, folder levels and MIDI, and must match bit for
+bit.

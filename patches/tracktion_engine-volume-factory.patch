@@ -1,0 +1,81 @@
+diff --git a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+--- a/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
++++ b/modules/tracktion_engine/utilities/tracktion_EngineBehaviour.h
+@@ -45,8 +45,14 @@
+     //==============================================================================
+     // Plugin related settings:
+ 
+-    /// This will be called if the PluginManager doesn't know how to create a Plugin for the given info.
++    /// Asked when the PluginManager creates any Plugin but an ExternalPlugin or a rack, before the
++    /// built-in types, so the host can make its own version of a built-in type.
+     virtual Plugin::Ptr createCustomPlugin (PluginCreationInfo)                     { return {}; }
++
++    /// Asked for an Edit's master volume (isMasterVolume) and a clip's volume effect, which are
++    /// made outside the PluginManager. Return a VolumeAndPanPlugin (or a subclass), or nullptr
++    /// for the built-in one.
++    virtual Plugin::Ptr createVolumeAndPanPlugin (Edit&, const juce::ValueTree&, bool /*isMasterVolume*/)  { return {}; }
+ 
+     /// Gives the host a chance to do any extra configuration after a plugin is loaded
+     virtual void doAdditionalInitialisation (ExternalPlugin&)                       {}
+diff --git a/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp b/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
+--- a/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
++++ b/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
+@@ -352,6 +352,9 @@
+         if (rackType != nullptr)
+             return new RackInstance (PluginCreationInfo (ed, RackInstance::create (*rackType), true));
+     }
++
++    if (auto p = engine.getEngineBehaviour().createCustomPlugin (PluginCreationInfo (ed, createValueTree (IDs::PLUGIN, IDs::type, type), true)))
++        return p;
+ 
+     for (auto builtIn : builtInTypes)
+     {
+@@ -439,14 +442,14 @@
+     if (type == RackInstance::xmlTypeName)
+         return new RackInstance (info);
+ 
++    if (auto af = engine.getEngineBehaviour().createCustomPlugin (info))
++        return af;
++
+     for (auto builtIn : builtInTypes)
+         if (builtIn->type == type)
+             if (auto af = builtIn->create (info))
+                 return af;
+ 
+-    if (auto af = engine.getEngineBehaviour().createCustomPlugin (info))
+-        return af;
+-
+     TRACKTION_LOG_ERROR ("Failed to create plugin: " + type);
+     return {};
+ }
+diff --git a/modules/tracktion_engine/model/edit/tracktion_Edit.cpp b/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
+--- a/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
++++ b/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
+@@ -970,8 +970,11 @@
+         mvTree.addChild (masterVolState, -1, nullptr);
+     }
+ 
+-    masterVolumePlugin = new VolumeAndPanPlugin (*this, masterVolState, true);
++    masterVolumePlugin = dynamic_cast<VolumeAndPanPlugin*> (engine.getEngineBehaviour().createVolumeAndPanPlugin (*this, masterVolState, true).get());
+ 
++    if (masterVolumePlugin == nullptr)
++        masterVolumePlugin = new VolumeAndPanPlugin (*this, masterVolState, true);
++
+     masterFadeIn.referTo (mvTree, IDs::fadeIn, um);
+     masterFadeOut.referTo (mvTree, IDs::fadeOut, um);
+     masterFadeInType.referTo (mvTree, IDs::fadeInType, um, AudioFadeCurve::concave);
+diff --git a/modules/tracktion_engine/model/clips/tracktion_ClipEffects.cpp b/modules/tracktion_engine/model/clips/tracktion_ClipEffects.cpp
+--- a/modules/tracktion_engine/model/clips/tracktion_ClipEffects.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_ClipEffects.cpp
+@@ -752,7 +752,10 @@
+         state.addChild (volState, -1, nullptr);
+     }
+ 
+-    plugin = new VolumeAndPanPlugin (edit, volState, false);
++    plugin = dynamic_cast<VolumeAndPanPlugin*> (edit.engine.getEngineBehaviour().createVolumeAndPanPlugin (edit, volState, false).get());
++
++    if (plugin == nullptr)
++        plugin = new VolumeAndPanPlugin (edit, volState, false);
+ }
+ 
+ juce::ReferenceCountedObjectPtr<ClipEffect::ClipEffectRenderJob> VolumeEffect::createRenderJob (const AudioFile& sourceFile,

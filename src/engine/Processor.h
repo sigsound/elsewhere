@@ -81,6 +81,10 @@ public:
     /** Swaps contents (and allNotesOff) without copying. */
     void swapWith (MidiBuffer&) noexcept;
 
+    /** Scales the velocity of every note-on and note-off by a factor, rounding to the nearest
+        whole velocity (halves to even) and keeping it within 0 to 127. */
+    void multiplyVelocities (float factor) noexcept;
+
     /** Into time order, keeping the order of messages at the same time, except that a note-off
         goes before a note-on at the same time. */
     void sortByTime();
@@ -126,6 +130,7 @@ struct ProcessSpec
 {
     double sampleRate = 48000.0;
     int maxBlockSize = 512;
+    double startSeconds = 0.0;      ///< where in the song the first block will be
 };
 
 //==============================================================================

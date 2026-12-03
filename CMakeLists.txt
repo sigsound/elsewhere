@@ -225,7 +225,12 @@ option(ELSEWHERE_OWN_DEVICES "Use Elsewhere's own audio and MIDI device layer" O
 # launching with --juce-plugins. CLAP always uses Elsewhere's.
 option(ELSEWHERE_OWN_PLUGIN_HOSTS "Host VST3 and Audio Units with Elsewhere's own hosts" ON)
 
+# The pieces of Elsewhere's own engine that are finished (src/engine; see docs/own-engine.md). OFF
+# plays everything on Tracktion Engine, as does launching with --tracktion-engine.
+option(ELSEWHERE_OWN_ENGINE "Play with the finished pieces of Elsewhere's own engine" ON)
+
 target_compile_definitions(Elsewhere PRIVATE
+    ELSEWHERE_OWN_ENGINE=$<BOOL:${ELSEWHERE_OWN_ENGINE}>
     ELSEWHERE_OWN_DEVICES=$<BOOL:${ELSEWHERE_OWN_DEVICES}>
     ELSEWHERE_OWN_PLUGIN_HOSTS=$<BOOL:${ELSEWHERE_OWN_PLUGIN_HOSTS}>
     JUCE_PLUGINHOST_AU=$<BOOL:${APPLE}>

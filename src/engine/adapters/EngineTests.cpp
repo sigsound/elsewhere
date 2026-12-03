@@ -13,6 +13,8 @@
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
+#include "OwnEngine.h"
+#include "VolumeAndPanPlugin.h"
 
 #include <random>
 #include <sstream>
@@ -892,6 +894,225 @@ namespace
                    + baseline.getFullPathName(),
                  differ.isEmpty() && expected.size() > 0, differ.isEmpty() ? juce::String() : "differ: " + differ.joinIntoString (", "));
     }
+
+    /** The engine's volume and pan (adapters/VolumeAndPanPlugin) beside Tracktion's, in two
+        edits made alike: a track inside two folders working as VCAs, a volume on no track, and
+        the song's output. Each is played the same blocks (one to six channels, or none, at an
+        offset into the buffer, with MIDI) through random volumes, pans, pan laws, polarity,
+        velocity scaling, folder levels (all the way down too), being switched off, small and
+        large moves between blocks, and setting up again at other rates. Audio and MIDI must
+        match bit for bit. */
+    void volumeAndPanAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<te::Edit> edit;
+            juce::ReferenceCountedObjectPtr<te::FolderTrack> outer, inner;
+            juce::ReferenceCountedObjectPtr<te::AudioTrack> track;
+            juce::Array<te::VolumeAndPanPlugin::Ptr> volumes;     // the track's, one on no track, the output's
+            juce::Array<te::VCAPlugin*> vcas;
+        };
+
+        const bool wasOwn = engine::isOwn();
+
+        auto makeSide = [&] (bool own)
+        {
+            engine::setOwn (own);
+            Side s;
+            s.edit = te::createEmptyEdit (engine, outDir.getChildFile (own ? "volume-own.tracktionedit" : "volume-tracktion.tracktionedit"));
+            s.outer = s.edit->insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+            s.inner = s.edit->insertNewFolderTrack (te::TrackInsertPoint (s.outer.get(), nullptr), nullptr, false);
+
+            for (auto f : { s.outer, s.inner })
+            {
+                f->pluginList.insertPlugin (s.edit->getPluginCache().createNewPlugin (te::VCAPlugin::xmlTypeName, {}), 0, nullptr);
+                s.vcas.add (f->getVCAPlugin());
+            }
+
+            s.track = s.edit->insertNewAudioTrack (te::TrackInsertPoint (s.inner.get(), nullptr), nullptr);
+            s.volumes.add (s.track->getVolumePlugin());
+            s.volumes.add (dynamic_cast<te::VolumeAndPanPlugin*> (s.edit->getPluginCache().createNewPlugin (te::VolumeAndPanPlugin::xmlTypeName, {}).get()));
+            s.volumes.add (s.edit->getMasterVolumePlugin());
+            return s;
+        };
+
+        auto theirs = makeSide (false);
+        auto ours = makeSide (true);
+        engine::setOwn (wasOwn);
+
+        // Tracktion links tracks to their folders, and folders to their VCAs, once messages run
+        auto foldersWork = [] (Side& s)
+        {
+            s.vcas[0]->setVolumeDb (-12.0f);
+            s.vcas[1]->setVolumeDb (3.0f);
+            const bool linked = s.track->getParentFolderTrack() == s.inner.get() && s.inner->getParentFolderTrack() == s.outer.get();
+            return linked && std::abs (s.outer->getVcaDb ({}) + 12.0f) < 0.01f && std::abs (s.inner->getVcaDb ({}) - 3.0f) < 0.01f;
+        };
+
+        for (int wait = 0; wait < 50 && ! (foldersWork (theirs) && foldersWork (ours)); ++wait)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        if (! c.check ("volume and pan: both edits have the track inside two folders working as VCAs", foldersWork (theirs) && foldersWork (ours)))
+            return;
+
+        int ownCount = 0, theirCount = 0;
+
+        for (int k = 0; k < 3; ++k)
+        {
+            ownCount += dynamic_cast<VolumeAndPanPlugin*> (ours.volumes[k].get()) != nullptr ? 1 : 0;
+            theirCount += theirs.volumes[k] != nullptr && dynamic_cast<VolumeAndPanPlugin*> (theirs.volumes[k].get()) == nullptr ? 1 : 0;
+        }
+
+        if (! c.check ("volume and pan: the engine's plays the track fader, a new volume and the song's output, and Tracktion's when switched back",
+                       ownCount == 3 && theirCount == 3 && ours.vcas.size() == 2 && ! ours.vcas.contains (nullptr) && ! theirs.vcas.contains (nullptr),
+                       "own " + juce::String (ownCount) + ", Tracktion's " + juce::String (theirCount)))
+            return;
+
+        std::mt19937 rng (41);
+        std::uniform_real_distribution<float> u (0.0f, 1.0f);
+        auto pick = [&] (int n) { return (int) (u (rng) * (float) n) % n; };
+
+        constexpr int maxBlock = 512, offset = 5;
+        int blocks = 0, differ = 0, midiChecked = 0;
+        juce::String firstDiffer;
+
+        for (int round = 0; round < 600 && differ == 0; ++round)
+        {
+            const int which = round % 3;
+            auto& a = *theirs.volumes[which];
+            auto& b = *ours.volumes[which];
+
+            // Settings
+            const int law = pick (6) - 1;
+            const bool invert = pick (3) == 0, velocities = pick (2) == 0, ignoreFolders = pick (5) == 0, off = pick (12) == 0;
+
+            for (auto* p : { &a, &b })
+            {
+                p->panLaw = law;
+                p->polarity = invert;
+                p->applyToMidi = velocities;
+                p->ignoreVca = ignoreFolders;
+                p->setEnabled (! off);
+            }
+
+            auto setFolders = [&]
+            {
+                for (int f = 0; f < 2; ++f)
+                {
+                    const float db = pick (6) == 0 ? -100.0f : pick (4) == 0 ? 0.0f : -60.0f + u (rng) * 66.0f;
+                    theirs.vcas[f]->setVolumeDb (db);
+                    ours.vcas[f]->setVolumeDb (db);
+                }
+            };
+
+            auto move = [&] (bool small)
+            {
+                float pos = pick (8) == 0 ? 0.0f : pick (8) == 0 ? 1.0f : u (rng);
+                float pan = pick (5) == 0 ? 0.0f : pick (6) == 0 ? (pick (2) == 0 ? -1.0f : 1.0f) : u (rng) * 2.0f - 1.0f;
+
+                if (small)
+                {
+                    pos = juce::jlimit (0.0f, 1.0f, a.getSliderPos() + (u (rng) - 0.5f) * 1.0e-6f);
+                    pan = a.getPan();
+                }
+
+                for (auto* p : { &a, &b })
+                {
+                    p->volParam->setParameter (pos, juce::dontSendNotification);
+                    p->panParam->setParameter (pan, juce::dontSendNotification);
+                }
+            };
+
+            setFolders();
+            move (false);
+
+            const double rates[] = { 44100.0, 48000.0, 96000.0, 22050.0 };
+            const double sr = rates[pick (4)];
+            const double start = u (rng) * 30.0;
+
+            for (auto* p : { &a, &b })
+                p->initialise ({ te::TimePosition::fromSeconds (start), sr, maxBlock });
+
+            const int numChannels = pick (8) == 0 ? -1 : 1 + pick (6);     // -1 for no buffer at all
+            juce::AudioBuffer<float> bufA (std::max (numChannels, 1), maxBlock + 2 * offset), bufB (bufA);
+            double t = start;
+
+            for (int block = 0; block < 24; ++block, ++blocks)
+            {
+                const int n = 1 + pick (maxBlock);
+
+                if (block > 0 && pick (3) == 0)
+                    move (pick (3) == 0);
+
+                if (block > 0 && pick (6) == 0)
+                    setFolders();
+
+                for (int ch = 0; ch < bufA.getNumChannels(); ++ch)
+                    for (int i = 0; i < bufA.getNumSamples(); ++i)
+                        bufA.setSample (ch, i, u (rng) * 2.0f - 1.0f);
+
+                bufB.makeCopyOf (bufA, true);
+
+                te::MidiMessageArray midiA;
+
+                for (int m = pick (5); --m >= 0;)
+                {
+                    const auto at = (double) pick (n) / sr;
+                    const auto note = 30 + pick (60);
+                    const auto vel = (juce::uint8) pick (128);
+
+                    switch (pick (5))
+                    {
+                        case 0:  midiA.addMidiMessage (juce::MidiMessage::noteOn (1 + pick (16), note, vel), at, {}); break;
+                        case 1:  midiA.addMidiMessage (juce::MidiMessage::noteOff (1 + pick (16), note, vel), at, {}); break;
+                        case 2:  midiA.addMidiMessage (juce::MidiMessage::controllerEvent (1, 7, pick (128)), at, {}); break;
+                        case 3:  midiA.addMidiMessage (juce::MidiMessage::aftertouchChange (1, note, pick (128)), at, {}); break;
+                        default: midiA.addMidiMessage (juce::MidiMessage::noteOn (1, note, (juce::uint8) 127), at, {}); break;
+                    }
+                }
+
+                te::MidiMessageArray midiB;
+                midiB.mergeFrom (midiA);
+
+                const auto range = te::TimeRange (te::TimePosition::fromSeconds (t), te::TimePosition::fromSeconds (t + n / sr));
+                te::PluginRenderContext rcA (numChannels < 0 ? nullptr : &bufA, offset, n, &midiA, 0.0, range, true, false, false, false);
+                te::PluginRenderContext rcB (numChannels < 0 ? nullptr : &bufB, offset, n, &midiB, 0.0, range, true, false, false, false);
+                a.applyToBuffer (rcA);
+                b.applyToBuffer (rcB);
+                t += n / sr;
+
+                bool same = midiA.size() == midiB.size();
+
+                for (int ch = 0; same && ch < bufA.getNumChannels(); ++ch)
+                    same = std::memcmp (bufA.getReadPointer (ch), bufB.getReadPointer (ch), sizeof (float) * (size_t) bufA.getNumSamples()) == 0;
+
+                for (int i = 0; same && i < midiA.size(); ++i)
+                {
+                    auto& ma = midiA[i];
+                    auto& mb = midiB[i];
+                    same = ma.getRawDataSize() == mb.getRawDataSize() && ma.getTimeStamp() == mb.getTimeStamp()
+                             && std::memcmp (ma.getRawData(), mb.getRawData(), (size_t) ma.getRawDataSize()) == 0;
+                    ++midiChecked;
+                }
+
+                if (! same)
+                {
+                    ++differ;
+                    firstDiffer = "round " + juce::String (round) + " block " + juce::String (block) + " (" + juce::StringArray { "track", "loose", "output" }[which]
+                                    + ", " + juce::String (numChannels) + " channels, law " + juce::String (law) + (invert ? ", inverted" : "")
+                                    + (velocities ? ", velocities" : "") + (ignoreFolders ? ", no folders" : "") + (off ? ", off" : "") + ")";
+                    break;
+                }
+            }
+
+            for (auto* p : { &a, &b })
+                p->deinitialise();
+        }
+
+        c.check ("volume and pan: the engine's matches Tracktion's bit for bit over " + juce::String (blocks) + " blocks and "
+                   + juce::String (midiChecked) + " MIDI messages",
+                 differ == 0, firstDiffer);
+    }
 }
 
 //==============================================================================
@@ -924,6 +1145,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     projectTempos (c, engine, files, outDir);
     midiSortAgainstTracktion (c);
     deviceFingerprints (c, engine, outDir, deviceBaseline);
+    volumeAndPanAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

@@ -23,7 +23,9 @@ namespace elsewhere::EngineTests
           seconds, bars, tempos and time signatures Tracktion's do;
         - every one of Elsewhere's devices, played through a set program, is fingerprinted into
           outDir/devices.txt; with --device-baseline (the devices.txt of another build) each has
-          to match it bit for bit.
+          to match it bit for bit;
+        - the engine's volume and pan, beside Tracktion's, through random settings, channel counts,
+          folder levels and MIDI, matches it bit for bit.
 
         Files that don't match are written into outDir to compare. Returns the number of
         failures.

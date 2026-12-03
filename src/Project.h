@@ -816,8 +816,12 @@ public:
         return c;
     }
 
-    /** Elsewhere's own plugins (the live-session tap); implemented in Live.cpp. */
+    /** Elsewhere's own plugins: its devices, the live-session tap, and the engine's volume and pan
+        in place of Tracktion's (engine::isOwn()). In devices/Devices.cpp. */
     te::Plugin::Ptr createCustomPlugin (te::PluginCreationInfo) override;
+
+    /** The song's output fader and clips' volume effects, played by the engine (engine::isOwn()). */
+    te::Plugin::Ptr createVolumeAndPanPlugin (te::Edit&, const juce::ValueTree&, bool isMasterVolume) override;
 
     /** With no saved setup, open output only: combining the Mac's separate built-in mic and
         speakers into one device can deadlock CoreAudio at startup. Once an interface is chosen

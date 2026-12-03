@@ -127,7 +127,7 @@ protected:
         auto e = std::make_unique<engine::Parameter> (id.toStdString(), name.toStdString(), defaultValue,
                                                       engine::Parameter::Range { range.start, range.end, range.interval, range.skew, range.symmetricSkew },
                                                       [toText] (float v) { return toText (v).toStdString(); });
-        e->follow (&CurrentValue::of (p->getParameter()));
+        e->follow (&currentValueOf (p->getParameter()));
         listParameter (*e);
 
         params.push_back (std::move (p));
@@ -161,13 +161,6 @@ protected:
 
     std::vector<std::unique_ptr<te::ParameterWithStateValue>> params;
     std::vector<std::unique_ptr<engine::Parameter>> engineParams;   // the same, in the same order
-
-private:
-    /** Where a Tracktion parameter keeps the value it has now (what getCurrentValue() reads). */
-    struct CurrentValue : te::AutomatableParameter
-    {
-        static const std::atomic<float>& of (const te::AutomatableParameter& p)    { return p.*(&CurrentValue::currentValue); }
-    };
 };
 
 //==============================================================================

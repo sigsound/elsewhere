@@ -8,6 +8,18 @@
 
 namespace elsewhere
 {
+namespace detail
+{
+    struct CurrentValue : te::AutomatableParameter
+    {
+        static const std::atomic<float>& of (const te::AutomatableParameter& p)    { return p.*(&CurrentValue::currentValue); }
+    };
+}
+
+/** Where a Tracktion parameter keeps the value it has now (what getCurrentValue() reads), for an
+    engine::Parameter to follow. */
+inline const std::atomic<float>& currentValueOf (const te::AutomatableParameter& p)    { return detail::CurrentValue::of (p); }
+
 //==============================================================================
 /**
     Shows an engine::Processor to Tracktion as a te::Plugin, while Tracktion still plays the

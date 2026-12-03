@@ -5,7 +5,8 @@ plug-in hosting (`src/host`, `src/clap`, `src/vst3`, `src/au`). This step replac
 today: the song and everything in it, playing it, recording into it, rendering it and saving it. Step 4, the
 interface, follows on the same branch (`own-engine`).
 
-This is a plan for review. Nothing in it is built yet.
+This began as a plan for review. Steps 1 to 4 of the order of work below are built; `src/engine/README.md`
+says what's there.
 
 ## Where Tracktion is today
 
@@ -70,7 +71,8 @@ detection.
 `plugin-formats` (own plug-in hosts), `item-id-range` (collaboration), `gain-match` (Match Level),
 `modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
-`render-job-lifetime` (an exit crash). Each one goes away with the piece of Tracktion it patches.
+`render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
+Tracktion's). Each one goes away with the piece of Tracktion it patches.
 
 ## The engine's shape
 
@@ -154,11 +156,19 @@ nothing that plays sound depends on Tracktion's objects.
    `--device-test` renders are sample-identical before and after. A device can move over on its own: one
    still written on Tracktion's interface keeps working, so devices being built elsewhere at the same time
    (the Amp, and Chorus, Phaser, Filter and Pitch) move over once they land.
-4. **The mixer's processors.** Elsewhere's own volume and pan, level meter, aux send and return, and
-   Match Level, saved under the same plug-in types and parameter ids so projects open as they are. Shown
-   to Tracktion through the processor adapter, which replaces Tracktion's versions in the plug-in menu and
-   in projects. Test: renders match Tracktion's versions within rounding; parameter values and automation
-   carry over.
+4. **The mixer's processors.** Elsewhere's own volume and pan (`engine::VolumeAndPan`): every track's
+   fader, the song's output, clips' volume effects and Utility (Vol/Pan) in the plug-in menu. It's saved
+   under the same plug-in type and parameter ids, so projects open as they are, and it is still a
+   `te::VolumeAndPanPlugin` to the rest of the app (`adapters/VolumeAndPanPlugin.h`), so its settings,
+   automation and a folder working as a VCA carry over untouched. Tracktion makes it in place of its own
+   through `patches/tracktion_engine-volume-factory.patch`. This is the first piece behind
+   `--tracktion-engine`. Test: `--engine-test` plays Tracktion's and the engine's side by side through
+   random settings, channel counts, folder levels and MIDI, and they match bit for bit; the export,
+   mastering, device and routing test modes render the same on both engines.
+
+   The rest of the mixer moves with the pieces that make its sound. Aux send and return, and Match Level,
+   are done by Tracktion's graph nodes rather than by the plug-ins, so they move in step 6. The level
+   meter feeds the mixer's meters, which move in step 9.
 5. **The other effects become Elsewhere's devices.** Tracktion's effects in the plug-in menu (Simple EQ,
    Simple Compressor, Simple Reverb, Delay, Chorus, Phaser, Low/High Pass, Pitch Shift) leave the menu,
    and a project that uses one opens with Elsewhere's device in its place, its settings and automation
@@ -183,7 +193,7 @@ nothing that plays sound depends on Tracktion's objects.
    each old effect's settings land on the matching device's controls, automation follows them, and a
    project using every one of them opens, plays and saves on both engines.
 6. **The graph.** `engine::Graph`: nodes, summing, latency compensation, sidechain inputs, worker
-   threads, and the lock-free plan swap. Standalone, with no song yet. Test: synthetic graphs (delays,
+   threads, and the lock-free plan swap, with aux sends and returns and Match Level as its own nodes. Standalone, with no song yet. Test: synthetic graphs (delays,
    sends, feedback refused, latency lined up to the sample), and a stress run that swaps plans while
    rendering.
 7. **Offline rendering.** `engine::Plan` from the song tree: audio clips (gain, pan, fades, reverse,
@@ -198,7 +208,8 @@ nothing that plays sound depends on Tracktion's objects.
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.
 9. **Real-time playback.** The device layer's callback drives the engine's graph; `engine::Transport`
-   does play, stop, loop, punch, count-in, click and pre-roll; meters and the playhead read from it.
+   does play, stop, loop, punch, count-in, click and pre-roll; meters (the level meter becomes the
+   engine's) and the playhead read from it.
    Hosted plug-ins get the transport from the engine instead of `juce::AudioPlayHead`. Test: a real-time
    run on a test device matches an offline render of the same song; the record test's block sizes and
    rates; `--perf-test` on both engines.

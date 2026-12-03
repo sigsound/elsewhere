@@ -7,6 +7,7 @@
 #include "Tree.h"
 #include "TreeXml.h"
 #include "Values.h"
+#include "VolumeAndPan.h"
 
 #include <cmath>
 
@@ -448,6 +449,54 @@ namespace
         p.follow (nullptr);
         c.check ("parameter: starts at its default, takes a value, follows another and lets it go",
                  startsAtDefault && setWorks && follows && followsChanges && p.get() == 440.0f && p.toText (440.0f) == "440 Hz");
+
+        MidiBuffer v;
+        const uint8_t on[] = { 0x90, 60, 5 }, on2[] = { 0x92, 61, 3 }, off[] = { 0x80, 60, 100 }, loud[] = { 0x90, 62, 100 }, ctl[] = { 0xb0, 7, 100 };
+        for (auto* m : { on, on2, off, loud, ctl })
+            v.add (m, 3, 0.0);
+        v.multiplyVelocities (0.5f);
+        const bool halved = v[0].byte (2) == 2 && v[1].byte (2) == 2 && v[2].byte (2) == 50 && v[3].byte (2) == 50 && v[4].byte (2) == 100;
+        v.multiplyVelocities (3.0f);
+        c.check ("midi: velocities scale, halves rounding to even, within 0 to 127, controllers left alone",
+                 halved && v[2].byte (2) == 127 && v[3].byte (2) == 127 && v[4].byte (2) == 100);
+    }
+
+    void volumeAndPanChecks (Checks& c)
+    {
+        using namespace Fader;
+        const auto zero = positionFromDecibels (0.0f);
+        c.check ("fader: 0 dB sits where it always has, and positions, decibels and gains agree",
+                 std::abs (zero - 0.7408182f) < 1.0e-6f && positionFromDecibels (-100.0f) == 0.0f && decibelsFromPosition (0.0f) == -100.0f
+                   && std::abs (decibelsFromPosition (zero)) < 1.0e-5f && std::abs (gainFromPosition (zero) - 1.0f) < 1.0e-5f
+                   && std::abs (gainFromPosition (1.0f) - 1.9952623f) < 1.0e-5f && gainFromPosition (0.0f) == 0.0f);
+
+        float l, r, l3, r3;
+        gainsFromPositionAndPan (zero, -1.0f, PanLaw::linear, l, r);
+        gainsFromPositionAndPan (zero, 0.0f, PanLaw::centre3dB, l3, r3);
+        c.check ("pan: linear puts all of it on one side at twice the gain; equal power is 3 dB down in the middle",
+                 std::abs (l - 2.0f) < 1.0e-5f && std::abs (r) < 1.0e-6f && std::abs (l3 - 0.7071068f) < 1.0e-5f && std::abs (r3 - l3) < 1.0e-6f);
+
+        SmoothedGain g;
+        g.reset (1000.0, 0.015);    // 15 steps
+        g.setTarget (1.0f);
+        float ramp[20];
+        std::fill (std::begin (ramp), std::end (ramp), 1.0f);
+        g.apply (ramp, 20);
+        c.check ("smoothed gain: glides to a new value in a straight line over its ramp, then holds",
+                 std::abs (ramp[0] - 1.0f / 15.0f) < 1.0e-6f && std::abs (ramp[6] - 7.0f / 15.0f) < 1.0e-5f && ramp[14] == 1.0f && ramp[19] == 1.0f && ! g.isMoving());
+
+        VolumeAndPan vp;
+        vp.prepare ({ 1000.0, 64, 0.0 });
+        float left[4] = { 1, 1, 1, 1 }, right[4] = { 1, 1, 1, 1 }, third[4] = { 1, 1, 1, 1 };
+        float* chans[] = { left, right, third };
+        ProcessContext ctx;
+        ctx.audio = { chans, 3, 4 };
+        ctx.numSamples = 4;
+        vp.invertPolarity = true;
+        vp.process (ctx);
+        c.check ("volume and pan: inverting the polarity glides every channel from the gain to its inverse, channels past the second alongside",
+                 vp.parameters().size() == 2 && vp.parameters()[0]->getId() == "volume" && left[0] < 1.0f && left[0] > 0.0f
+                   && std::abs (left[0] - right[0]) < 1.0e-6f && std::abs (third[3] - left[3]) < 1.0e-6f);
     }
 }
 
@@ -460,6 +509,7 @@ int run (std::ostream& log)
     valueChecks (c);
     tempoChecks (c);
     processorChecks (c);
+    volumeAndPanChecks (c);
     return c.failures;
 }
 

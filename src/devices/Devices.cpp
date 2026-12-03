@@ -18,6 +18,8 @@
 #include "EchoDevice.h"
 #include "ReferenceDevice.h"
 #include "SomewhereControlDevice.h"
+#include "../engine/adapters/OwnEngine.h"
+#include "../engine/adapters/VolumeAndPanPlugin.h"
 
 namespace elsewhere
 {
@@ -73,6 +75,18 @@ te::Plugin::Ptr ElsewhereEngineBehaviour::createCustomPlugin (te::PluginCreation
     for (auto& d : DeviceRegistry::getAll())
         if (d.type == type)
             return d.create (info);
+
+    // Tracktion's built-in types that the engine plays
+    if (engine::isOwn() && type == te::VolumeAndPanPlugin::xmlTypeName)
+        return new VolumeAndPanPlugin (info, false);
+
+    return {};
+}
+
+te::Plugin::Ptr ElsewhereEngineBehaviour::createVolumeAndPanPlugin (te::Edit& edit, const juce::ValueTree& state, bool isMasterVolume)
+{
+    if (engine::isOwn())
+        return new VolumeAndPanPlugin (te::PluginCreationInfo (edit, state, false), isMasterVolume);
 
     return {};
 }
