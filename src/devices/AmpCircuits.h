@@ -369,6 +369,22 @@ inline float cathodeFollower (float x, float headroom) noexcept
     return headroom + over / (1.0f + over / (0.25f * headroom));
 }
 
+/** A transistor stage near its supply rails: straight up to about two thirds of the rail, then a
+    quick, smooth flattening against it (sharper than a valve, softer than a hard clip). */
+inline float solidStateRails (float x, float rail) noexcept
+{
+    const float u = x / rail;
+    return rail * u / std::sqrt (std::sqrt (1.0f + u * u * u * u));
+}
+
+/** Two silicon diodes back to back across the signal: nothing below about 0.5 V, then a hard knee. */
+inline float diodePair (float x) noexcept
+{
+    const float a = std::abs (x);
+    const float y = a < 0.4f ? a : 0.4f + 0.2f * std::tanh ((a - 0.4f) * 5.0f);
+    return x < 0.0f ? -y : y;
+}
+
 //==============================================================================
 /**
     The push-pull power stage: a long-tailed-pair phase inverter (two triode halves) driving two

@@ -36,7 +36,8 @@ public:
     enum Model
     {
         clean, crunch, lead, heavy, bass,                                       // the first Amp's models
-        glasshouse, prairie, ember, lantern, brickwork, furnace, freight,
+        reverb4x10, tweed4x10, tweed1x12, classA2x12, plexi4x12, highGain4x12, tube8x10,
+        reverb2x12, chorus2x12, flipTop1x15,
         numModels
     };
 
@@ -44,11 +45,12 @@ public:
     {
         cabOff, cab1x12, cab2x12, cab4x12, cabBass, cabCustom,                  // the first Amp's cabinets
         cab4x10Open, cab2x12Bright, cab4x12Warm, cab1x12Small, cab4x12Tight, cab8x10,
+        cab2x12Open, cab2x12Clean, cab1x15Closed,
         numCabs
     };
 
-    static constexpr Model firstNewModel = glasshouse;
-    static constexpr Model defaultModel = glasshouse;
+    static constexpr Model firstNewModel = reverb4x10;
+    static constexpr Model defaultModel = reverb4x10;
 
     //==============================================================================
     /** Every control, by the ID the device saves it under. Knobs run 0 to 10 whatever their faces say. */
@@ -58,6 +60,7 @@ public:
         float cab = cab2x12, mic = 30, room = 15, gate = -80, output = 0;
         float bright = 0, channel = 1, volume2 = 0, reverb = 3, speed = 5, intensity = 0;
         float cut = 3, tone = 6, resonance = 5, midfreq = 2, deep = 0, edge = 0;
+        float distortion = 0, effect = 0, depth = 5;
 
         float* find (const char* id) noexcept
         {
@@ -77,7 +80,8 @@ public:
                 { "volume2", &Params::volume2 }, { "reverb", &Params::reverb }, { "speed", &Params::speed },
                 { "intensity", &Params::intensity }, { "cut", &Params::cut }, { "tone", &Params::tone },
                 { "resonance", &Params::resonance }, { "midfreq", &Params::midfreq }, { "deep", &Params::deep },
-                { "edge", &Params::edge },
+                { "edge", &Params::edge }, { "distortion", &Params::distortion }, { "effect", &Params::effect },
+                { "depth", &Params::depth },
             };
             return all;
         }
@@ -100,8 +104,9 @@ public:
 
     struct ModelInfo
     {
-        const char* name;
-        const char* character;      // one line on how it sounds
+        const char* name;           // what it is: the era or kind of amp and its speakers
+        const char* tagline;        // a few words on how it sounds, for the model menu
+        const char* character;      // a sentence or two on how it sounds
         Scale scale;
         Cab cab;                    // the cabinet it comes with
         std::vector<Control> controls;
@@ -109,6 +114,14 @@ public:
     };
 
     static const std::vector<ModelInfo>& models();
+
+    /** The models in the order the model menu lists them: the new ones by kind, then the first Amp's. */
+    static const std::vector<Model>& menuOrder()
+    {
+        static const std::vector<Model> order { reverb4x10, reverb2x12, tweed4x10, tweed1x12, classA2x12, chorus2x12,
+                                                plexi4x12, highGain4x12, tube8x10, flipTop1x15, clean, crunch, lead, heavy, bass };
+        return order;
+    }
     static const ModelInfo& info (int m)    { return models()[(size_t) dspmath::jlimit (0, (int) numModels - 1, m)]; }
 
     /** A knob's number as its model's face shows it (0..10 inside). */
@@ -124,7 +137,8 @@ public:
     static const char* cabName (int c)
     {
         static const char* names[] = { "No Cab", "1x12 Open", "2x12", "4x12", "Bass 1x15", "Custom IR",
-                                       "4x10 Open", "2x12 Bright", "4x12 Warm", "1x12 Small", "4x12 Tight", "8x10 Bass" };
+                                       "4x10 Open", "2x12 Bright", "4x12 Warm", "1x12 Small", "4x12 Tight", "8x10 Bass",
+                                       "2x12 Open", "2x12 Clean", "1x15 Closed" };
         return names[dspmath::jlimit (0, (int) numCabs - 1, c)];
     }
 
@@ -175,6 +189,7 @@ public:
         legacyPrepare();
 
         roomLine.setSize ((int) (0.08 * sr) + 8);
+        for (auto& d : chorusLines) d.setSize ((int) (0.012 * sr) + 8);
         lastModel = -1;
         latency = measureLatency() + Convolver::partition;
         reset();
@@ -188,6 +203,8 @@ public:
         for (auto& d : down2) d.reset();
         for (auto& c : convolvers) c.reset();
         roomLine.clear();
+        for (auto& d : chorusLines) d.clear();
+        chorusPhase = 0.0;
         gateEnv = { 0.0f, 0.0f }; gateGain = { 1.0f, 1.0f };
         resetModel();
         legacyReset();
@@ -253,14 +270,22 @@ private:
         amp::SpringTank tank;
         amp::TremoloOscillator lfo;
         Biquad speakerLow, speakerHigh;                 // the speaker's pull on a loosely held output
+        Biquad brightShelf;                             // the solid state combo's bright switch
         float trimOut = 1.0f;           // the mixing network into the phase inverter
         float level = 1.0f;             // evens out how loud the models are
     };
 
     std::array<Circuit, numModels - firstNewModel> circuits;
     Circuit* cur = &circuits[0];
-    float knobs[24] {};       // last settings the filters were worked out for
+    static constexpr int numParams = 27;
+    float knobs[numParams] {};    // last settings the filters were worked out for
     float tremDepth = 0.0f;
+
+    // The solid state combo's chorus: the dry sound on one speaker, a moving copy on the other
+    std::array<DelayLine, 1> chorusLines;
+    double chorusPhase = 0.0;
+
+    static bool isReverbCombo (int m) noexcept      { return m == reverb4x10 || m == reverb2x12; }
 
     struct Smooth { float v = -1.0f; float step (float target) { v = v < 0.0f ? target : v + 0.25f * (target - v); return v; } };
     Smooth sGain, sVol2, sMaster;
@@ -273,19 +298,24 @@ private:
         amp::PowerCircuit p;
         switch (m)
         {
-            case glasshouse:   p.cutoffVolts = 65; p.biasVolts = -50; p.feedbackDb = 11; p.sag = 0.09; p.sagReleaseMs = 110;
+            case reverb4x10:   p.cutoffVolts = 65; p.biasVolts = -50; p.feedbackDb = 11; p.sag = 0.09; p.sagReleaseMs = 110;
                                p.inverter = { mediumMu, 330, 100e3, 2.2e3, false, 100e3, 60 }; break;
-            case prairie:      p.cutoffVolts = 62; p.biasVolts = -46; p.feedbackDb = 8; p.sag = 0.10; p.sagReleaseMs = 120;
+            case tweed4x10:      p.cutoffVolts = 62; p.biasVolts = -46; p.feedbackDb = 8; p.sag = 0.10; p.sagReleaseMs = 120;
                                p.inverter = { highMu, 330, 82e3, 1.5e3, false, 100e3, 60 }; p.presenceHz = 2000; break;
-            case ember:        p.cutoffVolts = 38; p.biasVolts = -17; p.cathodeBiased = true; p.feedbackDb = 0; p.sag = 0.22;
+            case tweed1x12:        p.cutoffVolts = 38; p.biasVolts = -17; p.cathodeBiased = true; p.feedbackDb = 0; p.sag = 0.22;
                                p.sagReleaseMs = 160; p.inverter = { highMu, 300, 56e3, 56e3, false, 100e3, 60 }; break;
-            case lantern:      p.cutoffVolts = 22; p.biasVolts = -10; p.cathodeBiased = true; p.feedbackDb = 0; p.sag = 0.12;
+            case classA2x12:      p.cutoffVolts = 22; p.biasVolts = -10; p.cathodeBiased = true; p.feedbackDb = 0; p.sag = 0.12;
                                p.sagReleaseMs = 100; p.inverter = { highMu, 300, 82e3, 1.5e3, false, 100e3, 60 }; break;
-            case brickwork:    p.cutoffVolts = 48; p.biasVolts = -37; p.feedbackDb = 9; p.sag = 0.03; p.sagReleaseMs = 60;
+            case plexi4x12:    p.cutoffVolts = 48; p.biasVolts = -37; p.feedbackDb = 9; p.sag = 0.03; p.sagReleaseMs = 60;
                                p.inverter = { highMu, 330, 82e3, 1.5e3, false, 100e3, 60 }; p.presenceHz = 1800; break;
-            case furnace:      p.cutoffVolts = 62; p.biasVolts = -48; p.feedbackDb = 14; p.sag = 0.04; p.sagReleaseMs = 60;
+            case highGain4x12:      p.cutoffVolts = 62; p.biasVolts = -48; p.feedbackDb = 14; p.sag = 0.04; p.sagReleaseMs = 60;
                                p.inverter = { highMu, 330, 82e3, 1.5e3, false, 100e3, 60 }; p.presenceHz = 2200; p.resonanceHz = 100; break;
-            case freight:      p.cutoffVolts = 70; p.biasVolts = -55; p.feedbackDb = 10; p.sag = 0.03; p.sagReleaseMs = 60;
+            case reverb2x12:   p.cutoffVolts = 82; p.biasVolts = -52; p.feedbackDb = 12; p.sag = 0.05; p.sagReleaseMs = 90;
+                               p.inverter = { mediumMu, 330, 100e3, 2.2e3, false, 100e3, 60 }; break;
+            case flipTop1x15:  p.cutoffVolts = 50; p.biasVolts = -38; p.feedbackDb = 9; p.sag = 0.09; p.sagReleaseMs = 130;
+                               p.inverter = { highMu, 300, 100e3, 1.5e3, false, 100e3, 60 }; p.transformerHz = 9000; break;
+            case chorus2x12:   p.feedbackDb = 40; break;       // transistors: no valves, the speaker held tight
+            case tube8x10:      p.cutoffVolts = 70; p.biasVolts = -55; p.feedbackDb = 10; p.sag = 0.03; p.sagReleaseMs = 60;
                                p.inverter = { highMu, 330, 82e3, 1.5e3, false, 100e3, 60 }; p.transformerHz = 11000; break;
             default: break;
         }
@@ -306,52 +336,61 @@ private:
     void prepareModel (int m, Circuit& c)
     {
         using namespace amp;
-        using amp::tubes::highMu; using amp::tubes::lowNoise; using amp::tubes::lowMu;
+        using amp::tubes::highMu; using amp::tubes::lowNoise; using amp::tubes::lowMu; using amp::tubes::mediumMu;
         const double f = osRate;
         c = Circuit();
 
         // Each model's circuit: the stages from input to phase inverter, with their parts' values
         switch (m)
         {
-            case glasshouse:
+            case reverb4x10:
+            case reverb2x12:
                 c.s1.prepare ({ highMu, 250, 100e3, 1.5e3, true, 34e3, 8 }, 15.0, f);           // input: 25 uF bypassed
                 c.s2.prepare ({ highMu, 250, 100e3, 1.5e3, true, 200e3, 60 }, 7.0, f);          // after the volume
                 c.mixer.prepare ({ highMu, 250, 100e3, 1.5e3, false, 300e3, 60 }, 7.0, f);      // reverb mixer (vibrato channel)
                 c.trimOut = 0.5f;
                 break;
-            case prairie:
+            case tweed4x10:
                 c.s1.prepare ({ lowNoise, 180, 100e3, 820, true, 34e3, 8 }, 8.0, f);            // bright input
                 c.s1b.prepare ({ lowNoise, 180, 100e3, 820, true, 34e3, 8 }, 8.0, f);           // normal input
                 c.s2.prepare ({ highMu, 300, 100e3, 820, false, 270e3, 60 }, 7.0, f);
                 c.trimOut = 0.9f;
                 break;
-            case ember:
+            case tweed1x12:
                 c.s1.prepare ({ lowNoise, 200, 100e3, 1.5e3, true, 34e3, 8 }, 8.0, f);
                 c.s2.prepare ({ highMu, 250, 100e3, 1.5e3, true, 250e3, 60 }, 7.0, f);
                 c.trimOut = 0.055f;     // into the split-load inverter, which gives back about one
                 break;
-            case lantern:
+            case classA2x12:
                 c.s1.prepare ({ highMu, 250, 220e3, 1.5e3, true, 34e3, 8 }, 9.0, f);
                 c.s2.prepare ({ highMu, 270, 220e3, 1.5e3, true, 250e3, 60 }, 9.0, f);
                 c.trimOut = 0.06f;
                 break;
-            case brickwork:
+            case plexi4x12:
                 c.s1.prepare ({ highMu, 260, 100e3, 820, true, 34e3, 8 }, 9.0, f);             // high treble input
                 c.s1b.prepare ({ highMu, 260, 100e3, 820, true, 34e3, 8 }, 9.0, f);            // normal input
                 c.s2.prepare ({ highMu, 280, 100e3, 820, true, 230e3, 60 }, 50.0, f, 285.0, 0.45); // partly bypassed cathode
                 c.trimOut = 0.45f;
                 break;
-            case furnace:
+            case highGain4x12:
                 c.s1.prepare ({ highMu, 300, 220e3, 1.8e3, true, 34e3, 8 }, 40.0, f, 90.0, 0.5);
                 c.s2.prepare ({ highMu, 300, 220e3, 39e3, false, 470e3, 60 }, 130.0, f);         // the cold clipper
                 c.s3.prepare ({ highMu, 300, 220e3, 1.5e3, true, 220e3, 60 }, 300.0, f, 350.0, 0.4);
                 c.s4.prepare ({ highMu, 300, 100e3, 1.5e3, true, 220e3, 60 }, 60.0, f);
                 c.trimOut = 0.35f;
                 break;
-            case freight:
+            case tube8x10:
                 c.s1.prepare ({ highMu, 250, 100e3, 1.5e3, true, 34e3, 8 }, 6.0, f);
                 c.s2.prepare ({ lowMu, 300, 47e3, 1.0e3, true, 250e3, 60 }, 6.0, f);
                 c.trimOut = 0.6f;
+                break;
+            case chorus2x12:
+                c.trimOut = 1.0f;       // no valves: the transistor stages are worked out in preamp()
+                break;
+            case flipTop1x15:
+                c.s1.prepare ({ mediumMu, 250, 100e3, 1.5e3, true, 34e3, 8 }, 8.0, f);         // two medium-mu stages
+                c.s2.prepare ({ mediumMu, 280, 100e3, 1.5e3, true, 250e3, 60 }, 8.0, f);
+                c.trimOut = 0.2f;
                 break;
             default: break;
         }
@@ -360,7 +399,8 @@ private:
         c.tank.prepare (sr);
 
         // Each model's home setting comes out at about the same level
-        static constexpr float levelsDb[] = { -2.0f, -5.0f, 14.0f, -10.0f, -6.0f, -4.0f, -3.0f };
+        static constexpr float levelsDb[] = { -0.6f, -4.2f, 14.0f, -13.7f, -13.5f, -5.4f, -4.2f, -0.6f, 0.0f, -12.8f };
+        static_assert (std::size (levelsDb) == numModels - firstNewModel);
         c.level = std::pow (10.0f, levelsDb[m - firstNewModel] / 20.0f);
     }
 
@@ -371,17 +411,17 @@ private:
         c.stack.reset();
         for (auto* f : { &c.vol1, &c.vol2, &c.tone, &c.cut, &c.emphasis }) f->reset();
         for (auto& b : c.eq) b.reset();
-        c.speakerLow.reset(); c.speakerHigh.reset();
+        c.speakerLow.reset(); c.speakerHigh.reset(); c.brightShelf.reset();
         c.power.reset(); c.tank.reset();
     }
 
     /** Works out the filters from the controls (when they've moved). */
     void updateControls (int m)
     {
-        float now[24];
+        float now[numParams];
         int k = 0;
         for (auto& [name, value] : Params::table())
-            if (k < 24) now[k++] = params.*value;
+            if (k < numParams) now[k++] = params.*value;
         if (std::equal (std::begin (now), std::end (now), std::begin (knobs)))
             return;
         std::copy (std::begin (now), std::end (now), std::begin (knobs));
@@ -395,13 +435,32 @@ private:
 
         switch (m)
         {
-            case glasshouse:
+            case reverb4x10:
+            case reverb2x12:
                 c.stack.set ({ 250e3, 250e3, 10e3, 100e3, 250e-12, 100e-9, 47e-9 }, t, md, b, f);
                 break;
-            case prairie:
+            case chorus2x12:
+            {
+                // Active tone controls around fixed turnovers, and a bright switch that lifts the top
+                using T = Biquad::Type;
+                c.eq[0].set (T::lowShelf, 120, 0.7, (b - 0.5) * 30.0, f);
+                c.eq[1].set (T::bell, 900, 0.7, (md - 0.5) * 24.0, f);
+                c.eq[2].set (T::highShelf, 3500, 0.7, (t - 0.5) * 30.0, f);
+                c.brightShelf.set (T::highShelf, 5000, 0.7, bright ? 6.0 : 0.0, sr);
+                break;
+            }
+            case flipTop1x15:
+            {
+                // Bass and treble that cut and boost around fixed points
+                using T = Biquad::Type;
+                c.eq[0].set (T::lowShelf, 90, 0.7, (b - 0.5) * 24.0, f);
+                c.eq[1].set (T::highShelf, 2500, 0.7, (t - 0.5) * 24.0, f);
+                break;
+            }
+            case tweed4x10:
                 c.stack.set ({ 250e3, 1e6, 25e3, 56e3, 250e-12, 20e-9, 20e-9 }, t, md, b, f);
                 break;
-            case ember:
+            case tweed1x12:
             {
                 // Tone: a 1 M pot and a 500 pF cap bleeding treble to ground, open at the top
                 const double tone = k01 (p.tone);
@@ -409,7 +468,7 @@ private:
                 c.tone.setAnalog (1.0, tauP * (0.06 + 1.3 * tone * tone), 1.0, tauP, f);
                 break;
             }
-            case lantern:
+            case classA2x12:
             {
                 // Treble and bass with the middle leg fixed, then Cut: R and C across the inverter's plates
                 c.stack.set ({ 1e6, 1e6, 10e3, 100e3, 50e-12, 22e-9, 22e-9 }, t, 0.5, b, f);
@@ -417,13 +476,13 @@ private:
                 c.cut.setAnalog (1.0, rc * cc, 1.0, (rc + ro) * cc, f);
                 break;
             }
-            case brickwork:
+            case plexi4x12:
                 c.stack.set ({ 220e3, 1e6, 25e3, 33e3, 470e-12, 22e-9, 22e-9 }, t, md, b, f);
                 break;
-            case furnace:
+            case highGain4x12:
                 c.stack.set ({ 250e3, 1e6, 25e3, 47e3, 470e-12, 22e-9, 22e-9 }, t, md, b, f);
                 break;
-            case freight:
+            case tube8x10:
             {
                 using T = Biquad::Type;
                 static constexpr double mids[] = { 220, 450, 800, 1600, 3000 };
@@ -444,7 +503,7 @@ private:
         const double res = speakerResonance (info (m).cab);
         c.speakerLow.set (Biquad::Type::bell, res, 1.6, 9.0 * damping, sr);
         c.speakerHigh.set (Biquad::Type::highShelf, 3500, 0.6, 5.0 * damping, sr);
-        tremDepth = m == glasshouse && p.channel > 0.5f ? 25.0f * (float) std::pow (k01 (p.intensity), 0.6) : 0.0f;
+        tremDepth = isReverbCombo (m) && p.channel > 0.5f ? 25.0f * (float) std::pow (k01 (p.intensity), 0.6) : 0.0f;
     }
 
     static double speakerResonance (Cab cab)
@@ -457,6 +516,9 @@ private:
             case cab1x12Small:  return 120;
             case cab4x12Tight:  return 90;
             case cab8x10:       return 65;
+            case cab2x12Open:   return 85;
+            case cab2x12Clean:  return 95;
+            case cab1x15Closed: return 60;
             case cabOff: case cab1x12: case cab2x12: case cab4x12: case cabBass: case cabCustom: case numCabs:
                 break;
         }
@@ -469,44 +531,64 @@ private:
         auto& c = *cur;
         switch (m)
         {
-            case glasshouse:
+            case reverb4x10:
+            case reverb2x12:
             {
                 const float v = c.stack.process (c.s1.process (x));
                 return c.s2.process (c.vol1.process (v));
             }
-            case prairie:
+            case tweed4x10:
             {
                 const float mix = 0.5f * (c.vol1.process (c.s1.process (x)) + c.vol2.process (c.s1b.process (x)));
                 const float v = amp::cathodeFollower (c.s2.process (mix), 32.0f);
                 return c.stack.process (v);
             }
-            case ember:
+            case tweed1x12:
             {
                 const float v = c.s2.process (c.vol1.process (c.s1.process (x)));
                 return c.tone.process (v);
             }
-            case lantern:
+            case classA2x12:
             {
                 const float v = amp::cathodeFollower (c.s2.process (c.vol1.process (c.s1.process (x))), 40.0f);
                 return c.stack.process (v);
             }
-            case brickwork:
+            case plexi4x12:
             {
                 const float mix = 0.5f * (c.vol1.process (c.s1.process (x)) + c.vol2.process (c.s1b.process (x)));
                 const float v = amp::cathodeFollower (c.s2.process (mix), 26.0f);
                 return c.stack.process (v);
             }
-            case furnace:
+            case highGain4x12:
             {
                 float v = c.vol1.process (c.s1.process (x));
                 v = c.s4.process (c.s3.process (c.s2.process (v)));
                 return c.stack.process (v);
             }
-            case freight:
+            case tube8x10:
             {
                 float v = c.vol1.process (c.s1.process (x));
                 for (auto& e : c.eq) v = e.process (v, 0);
                 return c.s2.process (v);
+            }
+            case chorus2x12:
+            {
+                // Transistor preamp: clean gain up to its rails, then the distortion circuit
+                // (diodes clipping hard after a lot of gain), the tone controls and the volume
+                float v = amp::solidStateRails (x * 8.0f, 11.0f);
+                const float d = (float) k01 (params.distortion);
+                if (d > 0.0f)
+                {
+                    const float g = 1.0f + 300.0f * d * d;
+                    v = amp::diodePair (v * g * 0.05f) * 6.0f;
+                }
+                for (int i = 0; i < 3; ++i) v = c.eq[(size_t) i].process (v, 0);
+                return c.vol1.process (v);
+            }
+            case flipTop1x15:
+            {
+                float v = c.s2.process (c.vol1.process (c.s1.process (x)));
+                return c.eq[1].process (c.eq[0].process (v, 0), 0);
             }
             default: break;
         }
@@ -520,10 +602,11 @@ private:
         auto& c = *cur;
         switch (m)
         {
-            case glasshouse:    return params.channel > 0.5f ? c.mixer.process (x * (1.0f / 24.0f)) * c.trimOut : x * c.trimOut;
-            case lantern:       return c.cut.process (x * c.trimOut);
-            case furnace:
-            case freight:       return c.vol2.process (x) * c.trimOut;      // the master volume
+            case reverb4x10:
+            case reverb2x12:    return params.channel > 0.5f ? c.mixer.process (x * (1.0f / 24.0f)) * c.trimOut : x * c.trimOut;
+            case classA2x12:       return c.cut.process (x * c.trimOut);
+            case highGain4x12:
+            case tube8x10:       return c.vol2.process (x) * c.trimOut;      // the master volume
             default:            return x * c.trimOut;
         }
     }
@@ -540,18 +623,21 @@ private:
         const bool bright = params.bright > 0.5f;
         switch (m)
         {
-            case glasshouse:  amp::setVolumePot (c.vol1, gPos, bright ? 120e-12 : 0.0, osRate); break;
-            case prairie:     amp::setVolumePot (c.vol1, gPos, 100e-12, osRate); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate); break;
-            case ember:       amp::setVolumePot (c.vol1, gPos, 0.0, osRate); break;
-            case lantern:     amp::setVolumePot (c.vol1, gPos, 0.0, osRate, 500e3); break;
-            case brickwork:   amp::setVolumePot (c.vol1, gPos, 470e-12, osRate); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate); break;
-            case furnace:     amp::setVolumePot (c.vol1, gPos, 470e-12, osRate); amp::setVolumePot (c.vol2, mPos, 0.0, osRate); break;
-            case freight:     amp::setVolumePot (c.vol1, gPos, 0.0, osRate); amp::setVolumePot (c.vol2, mPos, 0.0, osRate); break;
+            case reverb4x10:
+            case reverb2x12:  amp::setVolumePot (c.vol1, gPos, bright ? 120e-12 : 0.0, osRate); break;
+            case chorus2x12:  amp::setVolumePot (c.vol1, gPos, 0.0, osRate, 50e3); break;
+            case flipTop1x15: amp::setVolumePot (c.vol1, gPos, 0.0, osRate); break;
+            case tweed4x10:     amp::setVolumePot (c.vol1, gPos, 100e-12, osRate); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate); break;
+            case tweed1x12:       amp::setVolumePot (c.vol1, gPos, 0.0, osRate); break;
+            case classA2x12:     amp::setVolumePot (c.vol1, gPos, 0.0, osRate, 500e3); break;
+            case plexi4x12:   amp::setVolumePot (c.vol1, gPos, 470e-12, osRate); amp::setVolumePot (c.vol2, v2Pos, 0.0, osRate); break;
+            case highGain4x12:     amp::setVolumePot (c.vol1, gPos, 470e-12, osRate); amp::setVolumePot (c.vol2, mPos, 0.0, osRate); break;
+            case tube8x10:     amp::setVolumePot (c.vol1, gPos, 0.0, osRate); amp::setVolumePot (c.vol2, mPos, 0.0, osRate); break;
             default: break;
         }
 
         const float presence = (float) k01 (params.presence), resonance = (float) k01 (params.resonance);
-        const bool hasPresence = m == prairie || m == brickwork || m == furnace;
+        const bool hasPresence = m == tweed4x10 || m == plexi4x12 || m == highGain4x12;
 
         // 1. In, through the gate, to volts
         auto* mono = base[0].data();
@@ -567,8 +653,14 @@ private:
         down1[0].process (o, n);
         std::copy (o, o + n, mono);
 
-        // 3. Reverb (the vibrato channel of the reverb model)
-        if (m == glasshouse && params.channel > 0.5f)
+        // 3. Reverb (the vibrato channel of the reverb combos, and the solid state combo's)
+        if (m == chorus2x12)
+        {
+            const float wet = (float) amp::audioTaper (k01 (params.reverb)) * 1.2f;
+            for (int i = 0; i < n; ++i)
+                mono[i] += c.tank.process (mono[i] * (1.0f / 24.0f)) * 24.0f * wet;
+        }
+        else if (isReverbCombo (m) && params.channel > 0.5f)
         {
             const float wet = (float) amp::audioTaper (k01 (params.reverb)) * 1.6f;
             for (int i = 0; i < n; ++i)
@@ -585,8 +677,9 @@ private:
         for (int i = 0; i < n * osFactor; ++i)
         {
             const float lfo = tremDepth > 0.0f ? c.lfo.next (hz, osRate) : 0.0f;
-            c.power.set (hasPresence ? presence : 0.0f, m == furnace ? resonance : 0.0f, tremDepth * (0.5f * lfo - 0.5f));
-            o[i] = c.power.process (beforeInverter (m, o[i]));
+            c.power.set (hasPresence ? presence : 0.0f, m == highGain4x12 ? resonance : 0.0f, tremDepth * (0.5f * lfo - 0.5f));
+            o[i] = m == chorus2x12 ? amp::solidStateRails (o[i] * 4.0f, 1.0f) * 0.3f
+                                   : c.power.process (beforeInverter (m, o[i]));
         }
         down2[0].process (o, n);
         std::copy (o, o + n, mono);
@@ -597,11 +690,40 @@ private:
 
         auto* l = base[0].data();
         auto* r = base[1].data();
-        std::copy (mono, mono + n, r);
+        if (m == chorus2x12)
+            chorus (l, r, n);
+        else
+            std::copy (mono, mono + n, r);
         convolvers[0].process (l, n);
         convolvers[1].process (r, n);
 
         finish (left, right, l, r, n, inP);
+    }
+
+    /** The solid state combo's chorus and vibrato, from base[0] (mono) to base[0] and [1]. */
+    void chorus (float* l, float* r, int n) noexcept
+    {
+        auto& c = *cur;
+        const int mode = dspmath::jlimit (0, 2, (int) std::lround (params.effect));
+        // Chorus runs at its own fixed rate and depth; Speed and Depth set the vibrato
+        const double hz = mode == 1 ? 0.55 : 0.2 * std::pow (40.0, k01 (params.speed));
+        const double depthMs = mode == 1 ? 2.2 : 0.15 + 3.2 * k01 (params.depth);
+        const double centreMs = 6.0;
+        const double inc = hz / sr;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const float x = c.brightShelf.process (l[i], 0);
+            chorusLines[0].push (x);
+            const double s = std::sin (6.283185307179586 * chorusPhase);
+            chorusPhase += inc;
+            if (chorusPhase >= 1.0) chorusPhase -= 1.0;
+            const float moved = chorusLines[0].read ((float) ((centreMs + depthMs * s) * 0.001 * sr));
+
+            if (mode == 0)      { l[i] = x;     r[i] = x; }
+            else if (mode == 1) { l[i] = x;     r[i] = moved; }        // dry on one speaker, the moving copy on the other
+            else                { l[i] = moved; r[i] = moved; }        // vibrato: only the moving copy
+        }
     }
 
     //==============================================================================
@@ -864,51 +986,77 @@ inline const std::vector<AmpCore::ModelInfo>& AmpCore::models()
     using C = Control;
     auto knob = [] (const char* id, const char* label) { return C { id, label, C::knob, {} }; };
     auto toggle = [] (const char* id, const char* label, const char* off, const char* on) { return C { id, label, C::toggle, { off, on } }; };
+    const std::vector<C> reverbCombo { toggle ("channel", "Channel", "Normal", "Vibrato"), toggle ("bright", "Bright", "Off", "On"),
+                                       knob ("gain", "Volume"), knob ("treble", "Treble"), knob ("mid", "Middle"), knob ("bass", "Bass"),
+                                       knob ("reverb", "Reverb"), knob ("speed", "Speed"), knob ("intensity", "Intensity") };
     const std::vector<C> earlier { knob ("gain", "Gain"), knob ("bass", "Bass"), knob ("mid", "Mid"), knob ("treble", "Treble"),
                                    knob ("presence", "Presence"), knob ("master", "Master") };
 
     static const std::vector<ModelInfo> all {
-        { "Clean",  "The first Amp's clean model.",  Scale::zeroToTen, cab2x12, earlier, true },
-        { "Crunch", "The first Amp's crunch model.", Scale::zeroToTen, cab2x12, earlier, true },
-        { "Lead",   "The first Amp's lead model.",   Scale::zeroToTen, cab2x12, earlier, true },
-        { "Heavy",  "The first Amp's heavy model.",  Scale::zeroToTen, cab4x12, earlier, true },
-        { "Bass",   "The first Amp's bass model.",   Scale::zeroToTen, cabBass, earlier, true },
+        { "Clean",  "The first Amp's clean model",  "The first Amp's clean model.",  Scale::zeroToTen, cab2x12, earlier, true },
+        { "Crunch", "The first Amp's crunch model", "The first Amp's crunch model.", Scale::zeroToTen, cab2x12, earlier, true },
+        { "Lead",   "The first Amp's lead model",   "The first Amp's lead model.",   Scale::zeroToTen, cab2x12, earlier, true },
+        { "Heavy",  "The first Amp's heavy model",  "The first Amp's heavy model.",  Scale::zeroToTen, cab4x12, earlier, true },
+        { "Bass",   "The first Amp's bass model",   "The first Amp's bass model.",   Scale::zeroToTen, cabBass, earlier, true },
 
-        { "Glasshouse", "Glassy, deep clean with a spring reverb that drips and a tremolo that throbs. Breaks up late and sweetly.",
-          Scale::oneToTen, cab4x10Open,
-          { toggle ("channel", "Channel", "Normal", "Vibrato"), toggle ("bright", "Bright", "Off", "On"), knob ("gain", "Volume"),
-            knob ("treble", "Treble"), knob ("mid", "Middle"), knob ("bass", "Bass"),
-            knob ("reverb", "Reverb"), knob ("speed", "Speed"), knob ("intensity", "Intensity") } },
+        { "Silverface 4x10 combo", "Glassy clean, dripping reverb, throbbing tremolo",
+          "Glassy, deep clean with a spring reverb that drips and a tremolo that throbs. Breaks up late and sweetly.",
+          Scale::oneToTen, cab4x10Open, reverbCombo },
 
-        { "Prairie", "Loose, warm growl that breaks up early and gets fat and hairy. Two inputs to blend.",
+        { "Tweed 4x10 combo", "Loose, warm growl that breaks up early",
+          "Loose, warm growl that breaks up early and gets fat and hairy. Two inputs to blend.",
           Scale::oneToTwelve, cab4x10Open,
           { knob ("gain", "Bright"), knob ("volume2", "Normal"), knob ("treble", "Treble"), knob ("bass", "Bass"),
             knob ("mid", "Middle"), knob ("presence", "Presence") } },
 
-        { "Ember", "A small combo with one tone knob. Sweet when low; turned up it sags and squashes into a thick, gritty roar.",
+        { "Tweed 1x12 combo", "Small combo that sags into a gritty roar",
+          "A small combo with one tone knob. Sweet when low; turned up it sags and squashes into a thick, gritty roar.",
           Scale::oneToTwelve, cab1x12Small,
           { knob ("gain", "Volume"), knob ("tone", "Tone") } },
 
-        { "Lantern", "Chiming class A: a jangly, glassy top and a soft, compressed breakup. Cut tames the highs.",
+        { "Class A 2x12 combo", "Chiming top, soft compressed breakup",
+          "Chiming class A: a jangly, glassy top and a soft, compressed breakup. Cut tames the highs.",
           Scale::zeroToTen, cab2x12Bright,
           { knob ("gain", "Volume"), knob ("treble", "Treble"), knob ("bass", "Bass"), knob ("cut", "Cut") } },
 
-        { "Brickwork", "Big, bright crunch from a head with no master volume: chords stay open, leads sing when it's loud.",
+        { "Plexi 4x12 stack", "Big, open crunch when it's loud",
+          "Big, bright crunch from a head with no master volume: chords stay open, leads sing when it's loud.",
           Scale::zeroToTen, cab4x12Warm,
           { knob ("presence", "Presence"), knob ("bass", "Bass"), knob ("mid", "Middle"), knob ("treble", "Treble"),
             knob ("gain", "Loud"), knob ("volume2", "Normal") } },
 
-        { "Furnace", "Tight, saturated high gain for heavy rhythm and long-sustaining leads.",
+        { "High gain 4x12 stack", "Tight, saturated rhythm and long leads",
+          "Tight, saturated high gain for heavy rhythm and long-sustaining leads.",
           Scale::zeroToTen, cab4x12Tight,
           { knob ("gain", "Gain"), knob ("bass", "Low"), knob ("mid", "Mid"), knob ("treble", "High"),
             knob ("master", "Master"), knob ("resonance", "Resonance"), knob ("presence", "Presence") } },
 
-        { "Freight", "A big valve bass amp: deep, round lows and a growl when pushed, with a five-way mid selector.",
+        { "Tube 8x10 bass stack", "Deep, round lows and a growl when pushed",
+          "A big valve bass amp: deep, round lows and a growl when pushed, with a five-way mid selector.",
           Scale::zeroToTen, cab8x10,
           { knob ("gain", "Gain"), knob ("bass", "Bass"), knob ("mid", "Mid"),
             C { "midfreq", "Frequency", C::choice, { "220", "450", "800", "1.6k", "3k" } },
             knob ("treble", "Treble"), knob ("master", "Master"),
             toggle ("deep", "Deep", "Off", "On"), toggle ("edge", "Edge", "Off", "On") } },
+
+        { "Silverface 2x12 combo", "Loud, sparkling clean with headroom to spare",
+          "The same circuit as the 4x10 with four output valves and two twelves: loud, sparkling and clean almost all the way up, "
+          "with the spring reverb and tremolo.",
+          Scale::oneToTen, cab2x12Open, reverbCombo },
+
+        { "Solid state 2x12 chorus", "Crystal clean, with a wide stereo chorus",
+          "Transistors instead of valves: crystal clean at any volume, with a chorus that puts the dry sound on one speaker "
+          "and a moving copy on the other. Distortion is a hard, buzzy clip.",
+          Scale::zeroToTen, cab2x12Clean,
+          { toggle ("bright", "Bright", "Off", "On"), C { "effect", "Effect", C::choice, { "Off", "Chorus", "Vibrato" } },
+            knob ("gain", "Volume"), knob ("treble", "Treble"), knob ("mid", "Middle"), knob ("bass", "Bass"),
+            knob ("distortion", "Distortion"), knob ("reverb", "Reverb"), knob ("speed", "Speed"), knob ("depth", "Depth") } },
+
+        { "Flip-top 1x15 bass", "Round, warm, thumpy bass",
+          "A small valve bass combo with one fifteen in a closed box: round, warm and thumpy, the low end of countless records. "
+          "Pushed, it softens into a gentle growl.",
+          Scale::zeroToTen, cab1x15Closed,
+          { knob ("gain", "Volume"), knob ("bass", "Bass"), knob ("treble", "Treble") } },
     };
     return all;
 }
@@ -922,61 +1070,88 @@ inline const std::vector<AmpCore::Preset>& AmpCore::presets()
     auto twelve = [] (float face) { return (face - 1.0f) / 1.1f; };
 
     static const std::vector<Preset> all {
-        { glasshouse, "Home",           { { "channel", 1 }, { "bright", 0 }, { "gain", ten (4) }, { "treble", ten (6.5f) }, { "mid", ten (4) },
+        { reverb4x10, "Home",           { { "channel", 1 }, { "bright", 0 }, { "gain", ten (4) }, { "treble", ten (6.5f) }, { "mid", ten (4) },
                                           { "bass", ten (3.5f) }, { "reverb", ten (3) }, { "speed", ten (5) }, { "intensity", 0 } } },
-        { glasshouse, "Sparkle",        { { "channel", 1 }, { "bright", 1 }, { "gain", ten (3.5f) }, { "treble", ten (7) }, { "mid", ten (3) },
+        { reverb4x10, "Sparkle",        { { "channel", 1 }, { "bright", 1 }, { "gain", ten (3.5f) }, { "treble", ten (7) }, { "mid", ten (3) },
                                           { "bass", ten (3) }, { "reverb", ten (3.5f) }, { "intensity", 0 } } },
-        { glasshouse, "Drip",           { { "channel", 1 }, { "bright", 0 }, { "gain", ten (5) }, { "treble", ten (6.5f) }, { "mid", ten (5) },
+        { reverb4x10, "Drip",           { { "channel", 1 }, { "bright", 0 }, { "gain", ten (5) }, { "treble", ten (6.5f) }, { "mid", ten (5) },
                                           { "bass", ten (3) }, { "reverb", ten (7.5f) }, { "intensity", 0 } } },
-        { glasshouse, "Throb",          { { "channel", 1 }, { "bright", 0 }, { "gain", ten (4) }, { "treble", ten (6) }, { "mid", ten (4) },
+        { reverb4x10, "Throb",          { { "channel", 1 }, { "bright", 0 }, { "gain", ten (4) }, { "treble", ten (6) }, { "mid", ten (4) },
                                           { "bass", ten (4) }, { "reverb", ten (3) }, { "speed", ten (5.5f) }, { "intensity", ten (7) } } },
-        { glasshouse, "Slow pulse",     { { "channel", 1 }, { "gain", ten (3.5f) }, { "treble", ten (5) }, { "mid", ten (5) },
+        { reverb4x10, "Slow pulse",     { { "channel", 1 }, { "gain", ten (3.5f) }, { "treble", ten (5) }, { "mid", ten (5) },
                                           { "bass", ten (4) }, { "reverb", ten (4) }, { "speed", ten (2) }, { "intensity", ten (8) } } },
-        { glasshouse, "Turned up",      { { "channel", 1 }, { "bright", 0 }, { "gain", ten (8) }, { "treble", ten (5) }, { "mid", ten (6) },
+        { reverb4x10, "Turned up",      { { "channel", 1 }, { "bright", 0 }, { "gain", ten (8) }, { "treble", ten (5) }, { "mid", ten (6) },
                                           { "bass", ten (3) }, { "reverb", ten (2) }, { "intensity", 0 } } },
-        { glasshouse, "Normal channel", { { "channel", 0 }, { "bright", 0 }, { "gain", ten (4.5f) }, { "treble", ten (6) }, { "mid", ten (5) },
+        { reverb4x10, "Normal channel", { { "channel", 0 }, { "bright", 0 }, { "gain", ten (4.5f) }, { "treble", ten (6) }, { "mid", ten (5) },
                                           { "bass", ten (4) } } },
 
-        { prairie, "Home",              { { "gain", twelve (5) }, { "volume2", twelve (2) }, { "treble", twelve (7) }, { "bass", twelve (5) },
+        { tweed4x10, "Home",              { { "gain", twelve (5) }, { "volume2", twelve (2) }, { "treble", twelve (7) }, { "bass", twelve (5) },
                                           { "mid", twelve (7) }, { "presence", twelve (6) } } },
-        { prairie, "Both up",           { { "gain", twelve (9) }, { "volume2", twelve (7) }, { "treble", twelve (6) }, { "bass", twelve (4) },
+        { tweed4x10, "Both up",           { { "gain", twelve (9) }, { "volume2", twelve (7) }, { "treble", twelve (6) }, { "bass", twelve (4) },
                                           { "mid", twelve (8) }, { "presence", twelve (6) } } },
-        { prairie, "Edge",              { { "gain", twelve (3.5f) }, { "volume2", twelve (1) }, { "treble", twelve (8) }, { "bass", twelve (4) },
+        { tweed4x10, "Edge",              { { "gain", twelve (3.5f) }, { "volume2", twelve (1) }, { "treble", twelve (8) }, { "bass", twelve (4) },
                                           { "mid", twelve (6) }, { "presence", twelve (7) } } },
-        { prairie, "Harmonica",         { { "gain", twelve (1) }, { "volume2", twelve (8) }, { "treble", twelve (5) }, { "bass", twelve (6) },
+        { tweed4x10, "Harmonica",         { { "gain", twelve (1) }, { "volume2", twelve (8) }, { "treble", twelve (5) }, { "bass", twelve (6) },
                                           { "mid", twelve (9) }, { "presence", twelve (4) } } },
-        { prairie, "Bass player",       { { "gain", twelve (1) }, { "volume2", twelve (5) }, { "treble", twelve (4) }, { "bass", twelve (7) },
+        { tweed4x10, "Bass player",       { { "gain", twelve (1) }, { "volume2", twelve (5) }, { "treble", twelve (4) }, { "bass", twelve (7) },
                                           { "mid", twelve (6) }, { "presence", twelve (3) } } },
 
-        { ember, "Home",                { { "gain", twelve (5) }, { "tone", twelve (7) } } },
-        { ember, "Quiet room",          { { "gain", twelve (2.5f) }, { "tone", twelve (6) } } },
-        { ember, "Dirty",               { { "gain", twelve (8) }, { "tone", twelve (8) } } },
-        { ember, "All the way",         { { "gain", twelve (12) }, { "tone", twelve (9) } } },
-        { ember, "Dark",                { { "gain", twelve (4) }, { "tone", twelve (2.5f) } } },
+        { tweed1x12, "Home",                { { "gain", twelve (5) }, { "tone", twelve (7) } } },
+        { tweed1x12, "Quiet room",          { { "gain", twelve (2.5f) }, { "tone", twelve (6) } } },
+        { tweed1x12, "Dirty",               { { "gain", twelve (8) }, { "tone", twelve (8) } } },
+        { tweed1x12, "All the way",         { { "gain", twelve (12) }, { "tone", twelve (9) } } },
+        { tweed1x12, "Dark",                { { "gain", twelve (4) }, { "tone", twelve (2.5f) } } },
 
-        { lantern, "Home",              { { "gain", 4.0f }, { "treble", 6.0f }, { "bass", 5.0f }, { "cut", 3.0f } } },
-        { lantern, "Jangle",            { { "gain", 3.0f }, { "treble", 8.0f }, { "bass", 4.0f }, { "cut", 2.0f } } },
-        { lantern, "Pushed",            { { "gain", 7.5f }, { "treble", 6.0f }, { "bass", 5.0f }, { "cut", 5.0f } } },
-        { lantern, "Wide open",         { { "gain", 10.0f }, { "treble", 5.0f }, { "bass", 6.0f }, { "cut", 6.5f } } },
-        { lantern, "Soft",              { { "gain", 3.5f }, { "treble", 3.5f }, { "bass", 6.0f }, { "cut", 7.0f } } },
+        { classA2x12, "Home",              { { "gain", 4.0f }, { "treble", 6.0f }, { "bass", 5.0f }, { "cut", 3.0f } } },
+        { classA2x12, "Jangle",            { { "gain", 3.0f }, { "treble", 8.0f }, { "bass", 4.0f }, { "cut", 2.0f } } },
+        { classA2x12, "Pushed",            { { "gain", 7.5f }, { "treble", 6.0f }, { "bass", 5.0f }, { "cut", 5.0f } } },
+        { classA2x12, "Wide open",         { { "gain", 10.0f }, { "treble", 5.0f }, { "bass", 6.0f }, { "cut", 6.5f } } },
+        { classA2x12, "Soft",              { { "gain", 3.5f }, { "treble", 3.5f }, { "bass", 6.0f }, { "cut", 7.0f } } },
 
-        { brickwork, "Home",            { { "presence", 5.0f }, { "bass", 4.0f }, { "mid", 7.0f }, { "treble", 6.0f }, { "gain", 6.5f }, { "volume2", 3.0f } } },
-        { brickwork, "Everything on ten", { { "presence", 6.0f }, { "bass", 5.0f }, { "mid", 8.0f }, { "treble", 6.0f }, { "gain", 10.0f }, { "volume2", 8.0f } } },
-        { brickwork, "Edge of breakup", { { "presence", 5.0f }, { "bass", 4.0f }, { "mid", 6.0f }, { "treble", 6.5f }, { "gain", 4.0f }, { "volume2", 2.0f } } },
-        { brickwork, "Rhythm",          { { "presence", 4.0f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 5.0f }, { "gain", 7.5f }, { "volume2", 5.0f } } },
-        { brickwork, "Dark and loud",   { { "presence", 2.0f }, { "bass", 6.0f }, { "mid", 6.0f }, { "treble", 3.5f }, { "gain", 3.0f }, { "volume2", 9.0f } } },
+        { plexi4x12, "Home",            { { "presence", 5.0f }, { "bass", 4.0f }, { "mid", 7.0f }, { "treble", 6.0f }, { "gain", 6.5f }, { "volume2", 3.0f } } },
+        { plexi4x12, "Everything on ten", { { "presence", 6.0f }, { "bass", 5.0f }, { "mid", 8.0f }, { "treble", 6.0f }, { "gain", 10.0f }, { "volume2", 8.0f } } },
+        { plexi4x12, "Edge of breakup", { { "presence", 5.0f }, { "bass", 4.0f }, { "mid", 6.0f }, { "treble", 6.5f }, { "gain", 4.0f }, { "volume2", 2.0f } } },
+        { plexi4x12, "Rhythm",          { { "presence", 4.0f }, { "bass", 5.0f }, { "mid", 7.0f }, { "treble", 5.0f }, { "gain", 7.5f }, { "volume2", 5.0f } } },
+        { plexi4x12, "Dark and loud",   { { "presence", 2.0f }, { "bass", 6.0f }, { "mid", 6.0f }, { "treble", 3.5f }, { "gain", 3.0f }, { "volume2", 9.0f } } },
 
-        { furnace, "Home",              { { "gain", 6.0f }, { "bass", 6.0f }, { "mid", 4.5f }, { "treble", 6.0f }, { "master", 7.0f }, { "resonance", 6.0f }, { "presence", 5.0f } } },
-        { furnace, "Chug",              { { "gain", 8.0f }, { "bass", 7.0f }, { "mid", 3.0f }, { "treble", 6.5f }, { "master", 7.5f }, { "resonance", 7.5f }, { "presence", 6.0f } } },
-        { furnace, "Lead",              { { "gain", 7.5f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 5.5f }, { "master", 7.0f }, { "resonance", 4.0f }, { "presence", 4.5f } } },
-        { furnace, "Crunch",            { { "gain", 3.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.0f }, { "master", 8.0f }, { "resonance", 5.0f }, { "presence", 5.0f } } },
-        { furnace, "Wall",              { { "gain", 10.0f }, { "bass", 6.5f }, { "mid", 2.0f }, { "treble", 7.0f }, { "master", 8.0f }, { "resonance", 8.0f }, { "presence", 7.0f } } },
+        { highGain4x12, "Home",              { { "gain", 6.0f }, { "bass", 6.0f }, { "mid", 4.5f }, { "treble", 6.0f }, { "master", 7.0f }, { "resonance", 6.0f }, { "presence", 5.0f } } },
+        { highGain4x12, "Chug",              { { "gain", 8.0f }, { "bass", 7.0f }, { "mid", 3.0f }, { "treble", 6.5f }, { "master", 7.5f }, { "resonance", 7.5f }, { "presence", 6.0f } } },
+        { highGain4x12, "Lead",              { { "gain", 7.5f }, { "bass", 5.0f }, { "mid", 6.5f }, { "treble", 5.5f }, { "master", 7.0f }, { "resonance", 4.0f }, { "presence", 4.5f } } },
+        { highGain4x12, "Crunch",            { { "gain", 3.0f }, { "bass", 5.0f }, { "mid", 6.0f }, { "treble", 6.0f }, { "master", 8.0f }, { "resonance", 5.0f }, { "presence", 5.0f } } },
+        { highGain4x12, "Wall",              { { "gain", 10.0f }, { "bass", 6.5f }, { "mid", 2.0f }, { "treble", 7.0f }, { "master", 8.0f }, { "resonance", 8.0f }, { "presence", 7.0f } } },
 
-        { freight, "Home",              { { "gain", 4.0f }, { "bass", 6.0f }, { "mid", 5.0f }, { "midfreq", 2 }, { "treble", 5.0f }, { "master", 8.0f }, { "deep", 0 }, { "edge", 0 } } },
-        { freight, "Growl",             { { "gain", 7.5f }, { "bass", 5.5f }, { "mid", 7.0f }, { "midfreq", 2 }, { "treble", 5.5f }, { "master", 9.0f }, { "deep", 0 }, { "edge", 0 } } },
-        { freight, "Deep",              { { "gain", 3.5f }, { "bass", 6.5f }, { "mid", 4.0f }, { "midfreq", 1 }, { "treble", 3.5f }, { "master", 8.0f }, { "deep", 1 }, { "edge", 0 } } },
-        { freight, "Pick attack",       { { "gain", 4.5f }, { "bass", 5.0f }, { "mid", 6.0f }, { "midfreq", 3 }, { "treble", 6.0f }, { "master", 8.0f }, { "deep", 0 }, { "edge", 1 } } },
-        { freight, "Scooped",           { { "gain", 5.0f }, { "bass", 7.0f }, { "mid", 2.5f }, { "midfreq", 1 }, { "treble", 6.5f }, { "master", 8.0f }, { "deep", 1 }, { "edge", 1 } } },
+        { tube8x10, "Home",              { { "gain", 4.0f }, { "bass", 6.0f }, { "mid", 5.0f }, { "midfreq", 2 }, { "treble", 5.0f }, { "master", 8.0f }, { "deep", 0 }, { "edge", 0 } } },
+        { tube8x10, "Growl",             { { "gain", 7.5f }, { "bass", 5.5f }, { "mid", 7.0f }, { "midfreq", 2 }, { "treble", 5.5f }, { "master", 9.0f }, { "deep", 0 }, { "edge", 0 } } },
+        { tube8x10, "Deep",              { { "gain", 3.5f }, { "bass", 6.5f }, { "mid", 4.0f }, { "midfreq", 1 }, { "treble", 3.5f }, { "master", 8.0f }, { "deep", 1 }, { "edge", 0 } } },
+        { tube8x10, "Pick attack",       { { "gain", 4.5f }, { "bass", 5.0f }, { "mid", 6.0f }, { "midfreq", 3 }, { "treble", 6.0f }, { "master", 8.0f }, { "deep", 0 }, { "edge", 1 } } },
+        { tube8x10, "Scooped",           { { "gain", 5.0f }, { "bass", 7.0f }, { "mid", 2.5f }, { "midfreq", 1 }, { "treble", 6.5f }, { "master", 8.0f }, { "deep", 1 }, { "edge", 1 } } },
+
+        { reverb2x12, "Home",           { { "channel", 1 }, { "bright", 1 }, { "gain", ten (4) }, { "treble", ten (6) }, { "mid", ten (4.5f) },
+                                          { "bass", ten (3.5f) }, { "reverb", ten (3) }, { "speed", ten (5) }, { "intensity", 0 } } },
+        { reverb2x12, "Surf",           { { "channel", 1 }, { "bright", 1 }, { "gain", ten (5) }, { "treble", ten (7.5f) }, { "mid", ten (5) },
+                                          { "bass", ten (3) }, { "reverb", ten (8.5f) }, { "intensity", 0 } } },
+        { reverb2x12, "Pedal platform", { { "channel", 0 }, { "bright", 0 }, { "gain", ten (3.5f) }, { "treble", ten (5.5f) }, { "mid", ten (5) },
+                                          { "bass", ten (4) } } },
+        { reverb2x12, "Shimmer",        { { "channel", 1 }, { "bright", 1 }, { "gain", ten (3) }, { "treble", ten (6.5f) }, { "mid", ten (3) },
+                                          { "bass", ten (3.5f) }, { "reverb", ten (4) }, { "speed", ten (6.5f) }, { "intensity", ten (4) } } },
+        { reverb2x12, "Turned up",      { { "channel", 1 }, { "bright", 0 }, { "gain", ten (9) }, { "treble", ten (5) }, { "mid", ten (6) },
+                                          { "bass", ten (3) }, { "reverb", ten (2) }, { "intensity", 0 } } },
+
+        { chorus2x12, "Home",           { { "bright", 1 }, { "effect", 1 }, { "gain", 4.0f }, { "treble", 6.0f }, { "mid", 5.0f }, { "bass", 5.0f },
+                                          { "distortion", 0 }, { "reverb", 2.5f }, { "speed", 3.0f }, { "depth", 4.0f } } },
+        { chorus2x12, "Dry and clean",  { { "bright", 0 }, { "effect", 0 }, { "gain", 4.0f }, { "treble", 5.5f }, { "mid", 5.0f }, { "bass", 5.0f },
+                                          { "distortion", 0 }, { "reverb", 0 } } },
+        { chorus2x12, "Vibrato",        { { "bright", 1 }, { "effect", 2 }, { "gain", 4.0f }, { "treble", 6.0f }, { "mid", 5.0f }, { "bass", 5.0f },
+                                          { "distortion", 0 }, { "reverb", 2.0f }, { "speed", 5.5f }, { "depth", 3.5f } } },
+        { chorus2x12, "Wash",           { { "bright", 1 }, { "effect", 1 }, { "gain", 3.5f }, { "treble", 6.5f }, { "mid", 4.0f }, { "bass", 4.5f },
+                                          { "distortion", 0 }, { "reverb", 6.0f } } },
+        { chorus2x12, "Buzz",           { { "bright", 0 }, { "effect", 0 }, { "gain", 4.0f }, { "treble", 5.0f }, { "mid", 6.0f }, { "bass", 5.0f },
+                                          { "distortion", 6.0f }, { "reverb", 1.5f } } },
+
+        { flipTop1x15, "Home",          { { "gain", 4.0f }, { "bass", 6.0f }, { "treble", 4.5f } } },
+        { flipTop1x15, "Thump",         { { "gain", 3.5f }, { "bass", 7.5f }, { "treble", 2.5f } } },
+        { flipTop1x15, "Fingers",       { { "gain", 5.0f }, { "bass", 6.0f }, { "treble", 5.5f } } },
+        { flipTop1x15, "Pushed",        { { "gain", 8.5f }, { "bass", 5.5f }, { "treble", 5.0f } } },
     };
     return all;
 }
@@ -1048,6 +1223,19 @@ inline std::vector<float> AmpCore::makeCabIr (int cabIndex, float micPos, double
         case cab8x10: seed = 113; breakupDb = 4.0f;
                       shape = { { T::highPass, 40, 0.9f, 0 }, { T::bell, 70, 1.3f, 5 }, { T::bell, 600, 0.9f, -2 },
                                 { T::bell, 2200, 1.3f, 2 + presDb }, { T::lowPass, 3800 * lpScale, 0.7f, 0 }, { T::lowPass, 4500 * lpScale, 0.6f, 0 } }; break;
+
+        // Two twelves, open back, heavy ceramic speakers: big, tight lows, a scooped middle, a clear top
+        case cab2x12Open: seed = 127; openBack = true;
+                      shape = { { T::highPass, 70, 0.8f, 0 }, { T::bell, 90, 1.3f, 4 }, { T::bell, 500, 0.8f, -2.5f },
+                                { T::bell, 2800, 1.3f, 3.5f + presDb }, { T::lowPass, 6400 * lpScale, 0.7f, 0 }, { T::lowPass, 7400 * lpScale, 0.6f, 0 } }; break;
+        // Two twelves, open back, made for clean sounds: flat, wide and smooth on top
+        case cab2x12Clean: seed = 131; openBack = true; breakupDb = 3.5f;
+                      shape = { { T::highPass, 75, 0.75f, 0 }, { T::bell, 100, 1.3f, 2.5f }, { T::bell, 2400, 1.0f, 2 + presDb },
+                                { T::lowPass, 7000 * lpScale, 0.7f, 0 }, { T::lowPass, 8200 * lpScale, 0.6f, 0 } }; break;
+        // One fifteen in a closed box: a round low thump, little above 3 kHz
+        case cab1x15Closed: seed = 149; breakupDb = 3.5f;
+                      shape = { { T::highPass, 45, 0.9f, 0 }, { T::bell, 70, 1.2f, 5 }, { T::bell, 700, 0.9f, -1.5f },
+                                { T::bell, 1600, 1.4f, 1.5f + presDb }, { T::lowPass, 2800 * lpScale, 0.7f, 0 }, { T::lowPass, 3400 * lpScale, 0.6f, 0 } }; break;
 
         case cabOff: case cabCustom: case numCabs:
             return { 1.0f };

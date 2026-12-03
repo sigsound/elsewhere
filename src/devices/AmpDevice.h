@@ -15,7 +15,7 @@ namespace elsewhere
     The sound is AmpCore's (plain C++); this is its home in the engine: the parameters, the
     cabinet impulse responses (built here off the audio thread, or read from a file), presets,
     and the views. The first Amp's five models and cabinets keep their numbers, defaults and
-    sound, so projects made with them open and play as before; a new Amp starts on Glasshouse.
+    sound, so projects made with them open and play as before; a new Amp starts on the Silverface 4x10 combo.
 */
 class AmpDevice : public ElsewhereDevice,
                   private juce::Timer
@@ -71,6 +71,10 @@ public:
                                   [] (float v) { return juce::String (AmpCore::midFreqName (juce::roundToInt (v))); });
         deep      = addParameter ("deep", "Deep", 0.0f, stepped (0, 1), switchText ("Off", "On"));
         edge      = addParameter ("edge", "Edge", 0.0f, stepped (0, 1), switchText ("Off", "On"));
+        distortion = addParameter ("distortion", "Distortion", 0.0f, knob, knobText);
+        effect    = addParameter ("effect", "Effect", 0.0f, stepped (0, 2),
+                                  [] (float v) { auto i = juce::roundToInt (v); return juce::String (i == 1 ? "Chorus" : i == 2 ? "Vibrato" : "Off"); });
+        depth     = addParameter ("depth", "Depth", 5.0f, knob, knobText);
 
         // A new Amp (not one being loaded, pasted or undone back) starts on the first of the new models
         if (info.isNewPlugin && ! hasAnySettings())
@@ -104,7 +108,7 @@ public:
     Param* findParam (const juce::String& id)
     {
         for (auto* p : { &model, &gain, &bassK, &mid, &treble, &presence, &master, &cab, &mic, &room, &gate, &output,
-                         &bright, &channel, &volume2, &reverb, &speed, &intensity, &cut, &tone, &resonance, &midFreq, &deep, &edge })
+                         &bright, &channel, &volume2, &reverb, &speed, &intensity, &cut, &tone, &resonance, &midFreq, &deep, &edge, &distortion, &effect, &depth })
             if (p->param().paramID == id)
                 return p;
         return nullptr;
@@ -205,7 +209,7 @@ public:
     float takeInputPeak()       { return core.takeInputPeak(); }
 
     Param model, gain, bassK, mid, treble, presence, master, cab, mic, room, gate, output;
-    Param bright, channel, volume2, reverb, speed, intensity, cut, tone, resonance, midFreq, deep, edge;
+    Param bright, channel, volume2, reverb, speed, intensity, cut, tone, resonance, midFreq, deep, edge, distortion, effect, depth;
 
 private:
     AmpCore core;
@@ -218,6 +222,7 @@ private:
         p.cab = cab; p.mic = mic; p.room = room; p.gate = gate; p.output = output;
         p.bright = bright; p.channel = channel; p.volume2 = volume2; p.reverb = reverb; p.speed = speed; p.intensity = intensity;
         p.cut = cut; p.tone = tone; p.resonance = resonance; p.midfreq = midFreq; p.deep = deep; p.edge = edge;
+        p.distortion = distortion; p.effect = effect; p.depth = depth;
     }
 
     bool hasAnySettings() const
