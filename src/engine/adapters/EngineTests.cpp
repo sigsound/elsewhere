@@ -14,6 +14,8 @@
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
 #include "OwnEngine.h"
+#include "../../Modulators.h"
+#include "../../OldEffects.h"
 #include "VolumeAndPanPlugin.h"
 
 #include <random>
@@ -1113,6 +1115,187 @@ namespace
                    + juce::String (midiChecked) + " MIDI messages",
                  differ == 0, firstDiffer);
     }
+
+    /** A project made with Tracktion's EQ, compressor, reverb, delay, 4OSC and Sampler, with
+        settings, automation and an LFO on them, saved and opened again: each opens as the
+        Elsewhere device in its place, with the settings and automation translated and the LFO
+        still on its control; the Sampler's track goes quiet and is named; it plays; and saved
+        and opened once more, nothing changes. */
+    void oldEffectsOpenAsDevices (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto file = outDir.getChildFile ("old-effects/old-effects.tracktionedit");
+        file.getParentDirectory().createDirectory();
+        juce::StringArray ids;
+
+        // Plug-ins and parameters are let go of before their edit
+        {
+        auto edit = te::createEmptyEdit (engine, file);
+        auto& um = edit->getUndoManager();
+        edit->ensureNumberOfAudioTracks (2);
+
+        auto synthTrack = te::getAudioTracks (*edit)[0];
+        auto keysTrack = te::getAudioTracks (*edit)[1];
+        synthTrack->setName ("Synth");
+        keysTrack->setName ("Piano Keys");
+
+        for (auto* t : { synthTrack, keysTrack })
+            if (auto clip = t->insertMIDIClip ("notes", { te::TimePosition(), te::TimePosition::fromSeconds (4.0) }, nullptr))
+                for (int n = 0; n < 6; ++n)
+                    clip->getSequence().addNote (48 + n * 4, te::BeatPosition::fromBeats (n * 0.5), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+
+        auto add = [&] (te::AudioTrack& t, const char* type) -> te::Plugin::Ptr
+        {
+            auto p = edit->getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, -1, nullptr);
+            return p;
+        };
+        auto param = [] (te::Plugin& p, const char* id) { return p.getAutomatableParameterByID (id); };
+
+        auto osc = add (*synthTrack, "4osc");
+        osc->state.setProperty ("filterType", 1, nullptr);
+        osc->state.setProperty ("filterFreq", 80.0f, nullptr);
+        osc->state.setProperty ("filterResonance", 40.0f, nullptr);
+        osc->state.setProperty ("ampAttack", 0.05f, nullptr);
+        osc->state.setProperty ("waveShape2", 5, nullptr);
+        osc->state.setProperty ("voiceMode", 0, nullptr);
+        osc->state.setProperty ("legato", 120.0f, nullptr);
+
+        auto eq = add (*synthTrack, "4bandEq");
+        param (*eq, "Low-pass freq")->setParameter (120.0f, juce::sendNotificationSync);
+        param (*eq, "Low-pass gain")->setParameter (6.0f, juce::sendNotificationSync);
+        param (*eq, "Mid gain 1")->setParameter (-4.0f, juce::sendNotificationSync);
+
+        auto comp = add (*synthTrack, "compressor");
+        param (*comp, "ratio")->setParameter (0.25f, juce::sendNotificationSync);
+        param (*comp, "threshold")->setParameter (0.25f, juce::sendNotificationSync);
+        param (*comp, "attack")->setParameter (20.0f, juce::sendNotificationSync);
+        param (*comp, "release")->setParameter (150.0f, juce::sendNotificationSync);
+        param (*comp, "output gain")->setParameter (3.0f, juce::sendNotificationSync);
+
+        auto rev = add (*synthTrack, "reverb");
+        param (*rev, "room size")->setParameter (0.7f, juce::sendNotificationSync);
+        param (*rev, "damping")->setParameter (0.2f, juce::sendNotificationSync);
+        param (*rev, "wet level")->setParameter (0.5f, juce::sendNotificationSync);
+        param (*rev, "dry level")->setParameter (0.4f, juce::sendNotificationSync);
+
+        auto del = add (*synthTrack, "delay");
+        param (*del, "feedback")->setParameter (-12.0f, juce::sendNotificationSync);
+        param (*del, "mix proportion")->setParameter (0.4f, juce::sendNotificationSync);
+        del->state.setProperty ("length", 300, nullptr);
+
+        add (*keysTrack, "sampler");
+
+        // Automation on the reverb's room and the EQ's low shelf; an LFO on the threshold
+        auto& roomCurve = param (*rev, "room size")->getCurve();
+        roomCurve.addPoint (te::TimePosition(), 0.2f, 0.0f, &um);
+        roomCurve.addPoint (te::TimePosition::fromSeconds (2.0), 0.9f, 0.0f, &um);
+        param (*eq, "Low-pass gain")->getCurve().addPoint (te::TimePosition::fromSeconds (1.0), -10.0f, 0.0f, &um);
+
+        if (auto lfo = Modulators::addLFO (*synthTrack))
+            param (*comp, "threshold")->addModifier (*lfo, 0.4f);
+
+        ids = { osc->itemID.toString(), eq->itemID.toString(), comp->itemID.toString(), rev->itemID.toString(), del->itemID.toString() };
+        te::EditFileOperations (*edit).save (true, true, false);
+        osc = eq = comp = rev = del = nullptr;
+        }
+
+        // Opened again
+        juce::StringArray quiet;
+        auto opened = Project::loadEdit (engine, file, &quiet);
+
+        if (! c.check ("old effects: the project opens", opened != nullptr))
+            return;
+
+        auto synth = te::getAudioTracks (*opened)[0];
+        auto keys = te::getAudioTracks (*opened)[1];
+        auto find = [&] (const char* type) -> te::Plugin*
+        {
+            for (auto p : synth->pluginList)
+                if (p->getPluginType() == type)
+                    return p;
+            return nullptr;
+        };
+
+        auto* poly = find ("elsewherePoly");
+        auto* newEq = find ("elsewhereEQ");
+        auto* newComp = find ("elsewhereCompressor");
+        auto* newRev = find ("elsewhereReverb");
+        auto* echo = find ("elsewhereEcho");
+        juce::StringArray newIds;
+
+        for (auto* p : { poly, newEq, newComp, newRev, echo })
+            newIds.add (p != nullptr ? p->itemID.toString() : juce::String());
+
+        if (! c.check ("old effects: 4OSC, the EQ, compressor, reverb and delay open as Poly, EQ, Compressor, Reverb and Tape Echo, in their places with their ids",
+                       newIds == ids && dynamic_cast<ElsewhereDevice*> (newEq) != nullptr, newIds.joinIntoString (" ") + " vs " + ids.joinIntoString (" ")))
+            return;
+
+        auto near = [] (te::Plugin* p, const char* id, float expected, float tolerance = 0.01f)
+        {
+            return std::abs ((float) p->state[id] - expected) <= tolerance;
+        };
+
+        c.check ("old effects: the EQ's shelf and bell settings land on its bands",
+                 near (newEq, "b2freq", 120.0f) && near (newEq, "b2gain", 6.0f) && near (newEq, "b4gain", -4.0f) && near (newEq, "b7freq", 17000.0f));
+        c.check ("old effects: the compressor's ratio, threshold, times and output gain, with nothing automatic",
+                 near (newComp, "ratio", 4.0f) && near (newComp, "threshold", -12.04f) && near (newComp, "attack", 20.0f)
+                   && near (newComp, "release", 150.0f) && near (newComp, "makeup", 3.0f) && near (newComp, "autogain", 0.0f) && near (newComp, "knee", 0.0f));
+        c.check ("old effects: the reverb's room, damping and levels become decay, high-frequency damping and dry/wet",
+                 near (newRev, "decay", 0.4f * std::pow (25.0f, 0.7f)) && near (newRev, "damping", 20000.0f * std::pow (0.05f, 0.2f), 1.0f)
+                   && near (newRev, "mix", 100.0f * 1.5f / 2.3f));
+        c.check ("old effects: the delay's length, feedback and mix become one clean head's time, intensity and echo",
+                 near (echo, "time", 300.0f) && near (echo, "intensity", std::pow (10.0f, -12.0f / 20.0f) / 1.25f * 100.0f)
+                   && near (echo, "wow", 0.0f) && near (echo, "dry", 1.0f));
+        c.check ("old effects: 4OSC becomes Poly's Quad, with its filter, square wave, envelope and mono glide",
+                 near (poly, "model", 1.0f) && near (poly, "qlp", 440.0f * std::pow (2.0f, 11.0f / 12.0f), 0.5f) && near (poly, "qlpres", 4.0f)
+                   && near (poly, "q2wave", 1.0f) && near (poly, "qaa", 0.05f) && near (poly, "vmode", 2.0f) && near (poly, "glide", 0.12f));
+
+        {
+        auto decay = newRev->getAutomatableParameterByID ("decay");
+        auto shelf = newEq->getAutomatableParameterByID ("b2gain");
+        const bool curves = decay != nullptr && decay->getCurve().getNumPoints() == 2
+                              && std::abs (decay->getCurve().getPointValue (1) - 0.4f * std::pow (25.0f, 0.9f)) < 0.01f
+                              && shelf != nullptr && shelf->getCurve().getNumPoints() == 1 && std::abs (shelf->getCurve().getPointValue (0) + 10.0f) < 0.01f;
+        c.check ("old effects: automation follows its control, its values translated", curves);
+
+        auto threshold = newComp->getAutomatableParameterByID ("threshold");
+        c.check ("old effects: an LFO on a control is still on it", threshold != nullptr && threshold->getModifiers().size() == 1);
+        }
+
+        c.check ("old effects: the Sampler is removed and its track named as quiet, keeping its notes",
+                 quiet == juce::StringArray { "Piano Keys" } && keys->pluginList.findFirstPluginOfType<te::SamplerPlugin>() == nullptr
+                   && ! keys->getClips().isEmpty());
+
+        // It plays
+        auto rendered = outDir.getChildFile ("old-effects/render.wav");
+        juce::BigInteger which;
+        which.setBit (synth->getIndexInEditTrackList());
+        te::Renderer::renderToFile ("Test", rendered, *opened, te::TimeRange (te::TimePosition(), te::TimePosition::fromSeconds (3.0)), which, true, false, {}, true);
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (rendered));
+        float peak = 0.0f;
+        bool finite = reader != nullptr;
+
+        if (reader != nullptr)
+        {
+            juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+            reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+
+            for (int ch = 0; ch < b.getNumChannels(); ++ch)
+                for (int i = 0; i < b.getNumSamples(); ++i)
+                    finite = finite && std::isfinite (b.getSample (ch, i)), peak = std::max (peak, std::abs (b.getSample (ch, i)));
+        }
+
+        c.check ("old effects: the translated project plays (peak " + juce::String (peak, 3) + ")", finite && peak > 0.001f && peak < 8.0f);
+
+        // Saved and opened once more, it's already Elsewhere's
+        te::EditFileOperations (*opened).save (true, true, false);
+        opened.reset();
+        auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
+        auto again = OldEffects::upgrade (state);
+        c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
+    }
 }
 
 //==============================================================================
@@ -1146,6 +1329,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiSortAgainstTracktion (c);
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     volumeAndPanAgainstTracktion (c, engine, outDir);
+    oldEffectsOpenAsDevices (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

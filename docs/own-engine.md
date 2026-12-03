@@ -192,6 +192,26 @@ nothing that plays sound depends on Tracktion's objects.
    devices, which both engines play. Old projects will sound a little different; that's intended. Test:
    each old effect's settings land on the matching device's controls, automation follows them, and a
    project using every one of them opens, plays and saves on both engines.
+
+   Done in two PRs. The first (`src/OldEffects.h`) translates the EQ, compressor, reverb, delay and 4OSC,
+   drops the Sampler, takes them out of the menu and gives return tracks Elsewhere's devices; Chorus,
+   Phaser, Low/High Pass and Pitch Shift follow once their devices land. How each control carries over:
+
+   - **EQ**: the low shelf, the two bells and the high shelf land on the Low, Mid, Upper Mid and High
+     bands with the same frequencies, gains and Qs. Its phase invert has nowhere to go.
+   - **Compressor**: threshold, ratio, attack, release, and its output gain as make-up, with a hard knee
+     and no automatic gain. Its sidechain trigger and sidechain gain have nowhere to go.
+   - **Reverb**: room size sets the decay (0.4 s to 10 s) and size, damping sets the high-frequency
+     damping, and its wet and dry levels become one dry/wet balance. No predelay, motion or cuts.
+   - **Delay**: one clean tape head at its length (40 to 600 ms), its feedback as intensity and its mix
+     as the echo level beside the dry signal.
+   - **4OSC**: Poly's Quad model: its first two sounding oscillators (a random wave becomes noise), its
+     filter as Quad's low- or high-pass with its envelope and key tracking, both envelopes, mono and
+     legato as mono with glide, its level, velocity, distortion as overdrive and its chorus. Its third
+     and fourth oscillators, LFOs, mod envelopes, reverb and delay have nowhere to go.
+
+   Automation and modulation stay on the control they were on, with their values translated; on a
+   control with nowhere to go they're removed with it.
 6. **The graph.** `engine::Graph`: nodes, summing, latency compensation, sidechain inputs, worker
    threads, and the lock-free plan swap, with aux sends and returns and Match Level as its own nodes. Standalone, with no song yet. Test: synthetic graphs (delays,
    sends, feedback refused, latency lined up to the sample), and a stress run that swaps plans while

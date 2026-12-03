@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "LegacyNames.h"
+#include "OldEffects.h"
 #include "History.h"
 #include "HiddenFiles.h"
 #include "io/adapters/DeviceLayer.h"
@@ -88,7 +89,7 @@ public:
         }
 
         if (source.existsAsFile())
-            edit = loadEdit (engine, source);
+            edit = loadEdit (engine, source, &quietTracks);
 
         if (edit == nullptr)
         {
@@ -184,6 +185,9 @@ public:
 
     /** Opened as an empty project because the file couldn't be read: it won't save. */
     bool isUnreadable() const           { return unreadable; }
+
+    /** Tracks that played through a Sampler, which was removed as the project opened. */
+    const juce::StringArray& getQuietTracks() const     { return quietTracks; }
 
     /** The answer was "open the last saved one": the unsaved changes go into the history, where
         Version History finds them, and this session keeps its own recovery copy from now on. */
@@ -405,15 +409,23 @@ public:
         return edit;
     }
 
-    /** Loads an edit file, translating names saved before the rename (see LegacyNames.h). */
-    static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file)
+    /** Loads an edit file, translating names saved before the rename (see LegacyNames.h) and
+        effects from before Elsewhere had its own (see OldEffects.h). Tracks that went quiet
+        because their Sampler was removed are added to quietTracks if given. */
+    static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file, juce::StringArray* quietTracks = nullptr)
     {
         auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
 
         if (! state.isValid())
             return {};
 
-        return te::Edit::createEdit ({ engine, Legacy::upgradeIdentifiers (state), te::ProjectItemID::createNewID (te::ProjectID{}),
+        state = Legacy::upgradeIdentifiers (state);
+        auto report = OldEffects::upgrade (state);
+
+        if (quietTracks != nullptr)
+            quietTracks->addArray (report.quietTracks);
+
+        return te::Edit::createEdit ({ engine, state, te::ProjectItemID::createNewID (te::ProjectID{}),
                                        te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(),
                                        [file] { return file; }, {} });
     }
@@ -700,6 +712,7 @@ private:
     std::unique_ptr<te::Edit> edit;
     juce::Time lastSaveTime;
     bool recoveryPending = false, openedFromRecovery = false, unreadable = false;
+    juce::StringArray quietTracks;
     juce::Time backedUpModTime;     // the project file as it was when it last went into the history
 
     /** Notes that something in the project changed, so the recovery copy is only rewritten

@@ -4688,7 +4688,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         // Swap the kit for a drum plug-in style instrument: notes follow the General MIDI map
         um.beginNewTransaction ("instrument");
         kit->deleteFromParent();
-        EngineHelpers::insertBuiltInPlugin (*track, te::FourOscPlugin::xmlTypeName, 0);
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewherePoly"), 0, nullptr);
         bool gm = false;
         for (auto n : section->getSequence().getNotes()) gm = gm || n->getNoteNumber() == 38 || n->getNoteNumber() == 42;
         check (r, gm, "with another instrument, notes use the General MIDI drum map (for Sitala, MT Power Drum Kit ...)");

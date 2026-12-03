@@ -1490,14 +1490,17 @@ void MainComponent::checkProjectAudio()
 
     juce::String intro;
 
+    if (auto quiet = OldEffects::describeQuietTracks (project->getQuietTracks()); quiet.isNotEmpty())
+        intro << quiet << "\n\n";
+
     if (copied > 0)
         intro << "Copied " << copied << (copied == 1 ? " audio file" : " audio files")
               << " this project uses from other folders into its Samples folder, so it keeps working if the project is moved.\n\n";
 
     if (ProjectAudio::findMissing (*project).isEmpty())
     {
-        if (copied > 0)
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Project Audio", intro.trim());
+        if (intro.isNotEmpty())
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, copied > 0 ? "Project Audio" : "Sampler Removed", intro.trim());
 
         return;
     }

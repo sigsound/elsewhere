@@ -44,10 +44,10 @@ namespace elsewhere
     Dropping or importing the folder (or the files in it) makes:
       - a drum track playing Beat.mid through Elsewhere Drums, each pad loaded with its sound,
         so the beat can be edited as MIDI;
-      - a MIDI track playing Keys.mid through a Sampler loaded with the keys' sound (pitched
-        from C4, as on the phone); keys in several sounds get a track per sound, from its own
-        MIDI file, and play from their stem when there are no such files; keys played by one
-        of its synths get that Elsewhere device, on the same patch with the same settings;
+      - a MIDI track with Keys.mid: keys played by one of its synths get that Elsewhere device,
+        on the same patch with the same settings; keys in several sounds get a track per sound,
+        from its own MIDI file. Keys played on a sample pad have no instrument (sampling is
+        Somewhere's job), so they play from their stem and the MIDI track is there to edit;
       - an audio track per stem, exactly as exported.
     The MIDI tracks play when every sound they need was found; then the stems are muted.
     Otherwise the stems play and the MIDI track is muted, so the beat never plays twice.
@@ -478,8 +478,9 @@ namespace SomewhereBeat
             }
         }
 
-        // A MIDI track playing a file through a Sampler with one sound; false when the sound isn't found
-        auto addKeys = [&] (const juce::File& midi, int pad, const juce::String& sound, const juce::String& trackName) -> std::pair<te::AudioTrack*, bool>
+        // A MIDI track with a file, played by the synth that played it on the phone; false when
+        // a sample pad played it, as the stem then plays it instead
+        auto addKeys = [&] (const juce::File& midi, int pad, const juce::String& trackName) -> std::pair<te::AudioTrack*, bool>
         {
             auto* track = detail::newTrack (edit, after, trackName);
             bool plays = false;
@@ -490,29 +491,7 @@ namespace SomewhereBeat
             after = track;
 
             if (auto* synth = beat.synthFor (pad))
-            {
                 plays = detail::addSynth (edit, *track, *synth);
-            }
-            else if (auto p = EngineHelpers::insertBuiltInPlugin (*track, te::SamplerPlugin::xmlTypeName, 0))
-            {
-                if (auto* sampler = dynamic_cast<te::SamplerPlugin*> (p.get()))
-                {
-                    if (auto f = soundFor (beat, pad, sound); f.existsAsFile())
-                    {
-                        auto local = copy ? copy (f) : f;
-
-                        if (sampler->addSound (detail::pathFor (edit, local), sound, 0.0, 0.0, 0.0f).isEmpty())
-                        {
-                            sampler->setSoundParams (sampler->getNumSounds() - 1, 60, 0, 127);
-                            plays = true;
-                        }
-                    }
-                    else
-                    {
-                        r.missing.add (sound.isNotEmpty() ? sound : juce::String ("the keys' sound"));
-                    }
-                }
-            }
 
             if (auto* mc = detail::addMidi (*track, midi, start))
                 detail::lastWholeBeat (*mc, beat.steps);
@@ -546,7 +525,7 @@ namespace SomewhereBeat
                 for (auto pad : beat.keysPads)
                 {
                     auto name = soundName (pad);
-                    auto [track, plays] = addKeys (beat.keysMidiBySound.at (pad), pad, name, "Keys " + name + " (" + beat.name + ")");
+                    auto [track, plays] = addKeys (beat.keysMidiBySound.at (pad), pad, "Keys " + name + " (" + beat.name + ")");
 
                     if (track != nullptr)
                         r.keysBySound.add (track);
@@ -558,10 +537,10 @@ namespace SomewhereBeat
             }
             else
             {
-                auto [track, plays] = addKeys (beat.keysMidi, beat.keysPad, beat.keysSound, "Keys (" + beat.name + ")");
+                auto [track, plays] = addKeys (beat.keysMidi, beat.keysPad, "Keys (" + beat.name + ")");
                 r.keys = track;
 
-                // One sampler can't play notes in several sounds: the stem has them right
+                // One synth can't play notes in several sounds: the stem has them right
                 r.mixedKeys = beat.keysPads.size() > 1;
                 r.keysPlay = plays && ! r.mixedKeys;
             }
@@ -598,6 +577,9 @@ namespace SomewhereBeat
 
         if (r.drums != nullptr) r.drums->setMute (! r.drumsPlay && ! r.stems.isEmpty());
         if (r.keys != nullptr)  r.keys->setMute (! r.keysPlay && ! r.stems.isEmpty());
+
+        for (auto* t : r.keysBySound)
+            t->setMute (! r.keysPlay && ! r.stems.isEmpty());
         for (auto* t : r.keysBySound)  t->setMute (! r.keysPlay && ! r.stems.isEmpty());
         return r;
     }

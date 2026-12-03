@@ -133,18 +133,16 @@ namespace Mixing
             track->pluginList.insertPlugin (ret, 0, nullptr);
         }
 
-        if (auto fx = edit.getPluginCache().createNewPlugin (isReverb ? te::ReverbPlugin::xmlTypeName : te::DelayPlugin::xmlTypeName, {}))
+        // Elsewhere's Reverb or Tape Echo, fully wet as a return should be
+        if (auto fx = edit.getPluginCache().createNewPlugin (isReverb ? "elsewhereReverb" : "elsewhereEcho", {}))
         {
             track->pluginList.insertPlugin (fx, 1, nullptr);
 
-            // Returns should be 100% wet
             for (auto param : fx->getAutomatableParameters())
             {
-                auto n = param->getParameterName().toLowerCase();
-
-                if (n.contains ("wet") || n.contains ("mix"))
+                if (param->paramID == "mix" || param->paramID == "echo")
                     param->setParameter (param->getValueRange().getEnd(), juce::sendNotification);
-                else if (n.contains ("dry"))
+                else if (param->paramID == "dry")
                     param->setParameter (param->getValueRange().getStart(), juce::sendNotification);
             }
         }

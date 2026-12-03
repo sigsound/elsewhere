@@ -388,11 +388,14 @@ int run (te::Engine& engine, const juce::File& outDir)
                 log.check (std::abs (p.getEdit().tempoSequence.toBeats (r.drums->getClips().getFirst()->getPosition().getEnd()).inBeats() - 4.0) < 0.01,
                            "the MIDI clip lasts the whole beat (16 steps), not just to its last note");
 
-            auto* sampler = r.keys != nullptr ? r.keys->pluginList.findFirstPluginOfType<te::SamplerPlugin>() : nullptr;
-            if (sampler != nullptr) sampler->flushPendingUpdates();
-            log.check (sampler != nullptr && sampler->getNumSounds() == 1 && sampler->getKeyNote (0) == 60
-                       && sampler->getSoundFile (0).getFile().isAChildOf (p.getFolder()), "the keys play the phone's sound, from C4, copied into the project");
-            log.check (r.keysPlay && r.keys != nullptr && ! r.keys->isMuted (false) && r.stems[2]->isMuted (false), "the keys play as MIDI and their stem is muted");
+            int keyNotes = 0;
+            if (r.keys != nullptr)
+                for (auto c : r.keys->getClips())
+                    if (auto* mc = dynamic_cast<te::MidiClip*> (c))
+                        keyNotes += mc->getSequence().getNumNotes();
+            log.check (r.keys != nullptr && keyNotes > 0 && r.keys->pluginList.findFirstPluginOfType<te::SamplerPlugin>() == nullptr,
+                       "keys played on a sample pad: a Keys track with the notes and no Sampler (sampling stays in Somewhere)");
+            log.check (! r.keysPlay && r.keys != nullptr && r.keys->isMuted (false) && ! r.stems[2]->isMuted (false), "so their stem plays and the Keys track is muted");
         }
 
         // Keys in two sounds (pads 3 and 5): a track per sound from its own file, else the stem
@@ -431,15 +434,11 @@ int run (te::Engine& engine, const juce::File& outDir)
                 auto [p, r] = importMixed ("Split Keys");
                 juce::StringArray sounds;
                 for (auto* t : r.keysBySound)
-                    if (auto* sm = t->pluginList.findFirstPluginOfType<te::SamplerPlugin>())
-                    {
-                        sm->flushPendingUpdates();
-                        sounds.add (sm->getSoundFile (0).getFile().getFileNameWithoutExtension());
-                    }
-                log.check (r.keysBySound.size() == 2 && r.keysPlay && ! r.mixedKeys && r.stems.getLast()->isMuted (false)
+                    sounds.add (t->getName());
+                log.check (r.keysBySound.size() == 2 && ! r.keysPlay && ! r.mixedKeys && ! r.stems.getLast()->isMuted (false)
                            && sounds.joinIntoString ("|").contains ("Piano") && sounds.joinIntoString ("|").contains ("Marimba")
-                           && ! r.keysBySound[0]->isMuted (false) && ! r.keysBySound[1]->isMuted (false),
-                           "with a file per sound: a Keys track for each sound (" + sounds.joinIntoString (", ") + "), the stem muted");
+                           && r.keysBySound[0]->isMuted (false) && r.keysBySound[1]->isMuted (false),
+                           "with a file per sound: a muted Keys track for each sound (" + sounds.joinIntoString (", ") + "), the stem playing");
                 log.check (r.keysBySound.size() == 2 && r.keysBySound[1]->getName().contains ("Marimba"), "each named for its sound");
             }
         }
@@ -484,14 +483,11 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 auto [p, r] = importBeat (both, "Haze And Piano");
                 HazeDevice* haze = nullptr;
-                te::SamplerPlugin* piano = nullptr;
                 for (auto* t : r.keysBySound)
-                {
                     if (auto* h = hazeOn (t)) haze = h;
-                    if (auto* sm = t->pluginList.findFirstPluginOfType<te::SamplerPlugin>()) piano = sm;
-                }
-                log.check (r.keysBySound.size() == 2 && haze != nullptr && haze->getPatchIndex() == 1 && piano != nullptr && r.keysPlay
-                           && r.stems.getLast()->isMuted (false), "Haze next to a sampled sound: a Haze track and a Sampler track, the stem muted");
+                log.check (r.keysBySound.size() == 2 && haze != nullptr && haze->getPatchIndex() == 1 && ! r.keysPlay
+                           && ! r.stems.getLast()->isMuted (false) && r.keysBySound[0]->isMuted (false) && r.keysBySound[1]->isMuted (false),
+                           "Haze next to a sampled sound: a Haze track and a Keys track to edit, both muted, the stem playing");
             }
 
             // keysSynths: two synths at once, one with a control moved on the phone
@@ -562,7 +558,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 juce::Array<juce::File> stems;
                 for (auto& s : b2->stems) stems.add (p.importAudioFile (s.file));
                 auto r = SomewhereBeat::build (p.getEdit(), *b2, stems, {}, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); });
-                log.check (r.missing.isEmpty() && r.drumsPlay && r.keysPlay, "a beat's own Sounds folder is enough, with nothing else sent");
+                log.check (r.missing.isEmpty() && r.drumsPlay && ! r.keysPlay, "a beat's own Sounds folder is enough for its drums, with nothing else sent (its sampled keys play from their stem)");
             }
         }
 
