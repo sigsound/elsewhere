@@ -1,0 +1,273 @@
+# Elsewhere's own engine
+
+Step 3 of building Elsewhere on its own code. Steps 1 and 2 are done: audio and MIDI devices (`src/io`) and
+plug-in hosting (`src/host`, `src/clap`, `src/vst3`, `src/au`). This step replaces what Tracktion Engine does
+today: the song and everything in it, playing it, recording into it, rendering it and saving it. Step 4, the
+interface, follows on the same branch (`own-engine`).
+
+This is a plan for review. Nothing in it is built yet.
+
+## Where Tracktion is today
+
+Tracktion isn't one seam the way the device layer was. It's the app's data model as well as its audio
+engine, and about 120 source files use it directly, the views included.
+
+**The song.** A project file (`.elsewhere`, or `.tandem` from before the rename) is a Tracktion edit written
+as XML, with Elsewhere's own properties and nodes inside it: `elsewhereBus`, `elsewhereReturnBus`,
+`elsewhereHidden`, the drum-section properties (`td*`), mastering and live-session properties,
+`ELSEWHERE_TAKES` on tracks, `ELSEWHERE_COMMENTS` on the root, and the devices' own state on their `PLUGIN`
+nodes. The app builds tracks and clips through `te::Edit` calls (`insertNewAudioTrack`, `insertMIDIClip`,
+`te::duplicateClip` and so on), but several important features work on the raw tree and rely on the engine
+creating and deleting its objects as the tree changes:
+
+- collaboration (`Collab.h`) records and replays raw tree operations, addressed by path, with no undo;
+- track duplication, takes, comments, `ProjectAudio` (which rewrites clip sources) and the Tandem-name
+  upgrade (`LegacyNames.h`) all edit the tree directly;
+- each collaborator gets their own range of item ids (`patches/tracktion_engine-item-id-range.patch`).
+
+Undo is the engine's `juce::UndoManager` (about 120 transactions). Selection is `te::SelectionManager`.
+View state (`EditViewState`) is keyed by `te::EditItemID`.
+
+**Time.** The interface treats a song as one tempo and one time signature; the DAWproject importer and
+exporter read and write full tempo and time-signature maps. Beats and seconds convert through
+`te::TempoSequence`. Loop, punch, count-in and click are the engine's; pre-roll is Elsewhere's own.
+
+**Transport.** `te::TransportControl`, driven from `EngineHelpers` (`Common.h`), the transport bar, the
+arrangement ruler, presence sync, the phone link and the engine's Mackie Control support. The views poll
+`getPosition()` on a timer.
+
+**Playing.** Tracktion builds and runs the playback graph; Elsewhere never touches it. What the app relies
+on: audio clips with gain, pan, fades (automatic edge fades on), reverse, pitch, loop ranges, warp markers,
+follow-tempo stretching (Signalsmith Stretch; SoundTouch is off) and stretched proxy files; MIDI clips
+including MPE; plug-in chains; volume and pan, meters, sends and returns, folder submixes, sidechains and the
+master chain; latency compensation; automation curves and LFO modifiers on any parameter; "Match Level"
+(`patches/tracktion_engine-gain-match.patch`).
+
+**Plug-ins.** Elsewhere's 17 devices subclass `te::Plugin` through `ElsewhereDevice`
+(`src/devices/DeviceBase.h`), with parameters as `te::ParameterWithStateValue`. Their DSP cores (`PolyEngine.h`,
+`HazeEngine.h`, `Dsp.h` and the rest) already use no JUCE or Tracktion types. External plug-ins come through
+`te::ExternalPlugin` and `src/HostedFormat.cpp`. The app also uses Tracktion's own effects: volume and pan,
+level meter, aux send and return, reverb and delay (added to new return tracks), equaliser, compressor,
+chorus, phaser, low pass, pitch shift and sampler (in the plug-in menu), and 4OSC (still opens in old
+projects). There are no racks.
+
+**Clip launching.** `ClipSlot`, scenes, `LaunchHandle`, launch quantisation and the playback context's sync
+point (`SessionView.h`), with `SessionRecorder.h` writing what was played into the arrangement.
+
+**Recording.** Wave and MIDI input devices, the phone's virtual MIDI input, automatic monitoring, arming by
+target track, punch and loop recording, takes (`Takes.h`, built on the engine's loop takes), retrospective
+MIDI capture, and the engine's recording file pattern (`Samples/Recorded/%track%_Take_%take%`).
+
+**Rendering.** Export, stems, export batches and mastering go through `te::RenderQueue` and
+`te::RenderSpecification` (WAV, AIFF, FLAC, Ogg, MP3 through a `lame` binary; normalise, LUFS, true-peak
+limit, tails). Bounce uses `te::Renderer::renderToFile`; freeze is `Track::individualFreeze`; imports
+measure headroom with `te::Renderer::measureStatistics`.
+
+**Audio files.** `te::AudioFile`, `te::SmartThumbnail` for waveforms, the warp time manager's transient
+detection.
+
+**The patches** (`patches/tracktion_engine-*.patch`): `device-provider` (own device layer),
+`plugin-formats` (own plug-in hosts), `item-id-range` (collaboration), `gain-match` (Match Level),
+`modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
+`proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
+`render-job-lifetime` (an exit crash). Each one goes away with the piece of Tracktion it patches.
+
+## The engine's shape
+
+The same pattern as `src/io` and `src/host`: plain C++20 cores with no JUCE or Tracktion types, in
+`namespace elsewhere::engine`, and thin adapters at the edges in `src/engine/adapters`, which are the only
+place framework types meet the engine.
+
+```
+src/engine/
+  Tree.h          the song as a tree of typed nodes, read and written as today's XML
+  Song.h          typed views over the tree: tracks, clips, notes, plug-ins, curves
+  History.h       undo and redo as tree operations; collaboration replays the same operations
+  TempoMap.h      tempo and time-signature maps; beats, seconds and samples
+  Processor.h     one thing that makes or changes sound: a device, a hosted plug-in, a mixer stage
+  Graph.h         the render graph: nodes, summing, latency compensation, worker threads
+  Plan.h          turns a song into a graph (on the main thread), swapped into the audio thread
+  Transport.h     play, stop, record, loop, punch, count-in, click, pre-roll, launch sync
+  Sources.h       audio-file playback: reading, streaming from disk, stretching, warp
+  Recorder.h      capturing inputs to disk and into the song
+  Launcher.h      clip slots, scenes and quantised launching
+  Render.h        offline rendering: export, stems, bounce, freeze, measuring
+  adapters/       the bridges to JUCE and Tracktion while they're still here
+```
+
+How the pieces fit:
+
+- **The song is a tree.** `engine::Tree` holds nodes with a type, properties and children, the same
+  structure the project file already has. Every change is an operation (set a property, add, remove or
+  move a child), which is what undo, collaboration and change notifications all work from. `engine::Song`
+  gives typed access (a `Track`, a `Clip`, a `TempoMap`) over the tree, the way the app's code wants it,
+  without hiding the tree from the features that rightly work on it directly.
+- **Playing a song is a plan.** On the main thread, a change to the song rebuilds the parts of a render
+  plan it affects: which files and notes play when, through which processors, summed where, with how
+  much delay to line up latencies. The plan is immutable once built and reaches the audio thread through
+  a lock-free swap, so the audio thread never waits on the main thread and never sees a half-made change.
+- **Everything that sounds is a `Processor`.** One interface for Elsewhere's devices, hosted plug-ins
+  (`host::Plugin` fits behind it as it is), and the mixer's own stages: prepare, process a block of audio
+  and timed MIDI with the transport's position, parameters, state, latency and tail. `host::Transport`
+  and `host::MidiMessage` become the engine's types, so the hosts don't change.
+- **Real time and offline are the same graph.** The device layer's callback drives it in real time; a
+  render thread drives it as fast as it can for export, bounce and freeze. That's what lets each piece be
+  checked by rendering the same song both ways.
+- **Threads** follow the hosts' rules: the main thread owns the song and builds plans; the audio thread
+  (and graph workers) only process; disk reading and writing have their own threads with lock-free
+  queues either side. Nothing on the audio thread allocates, locks or touches the tree.
+
+What stays outside the engine: `src/io` (devices), `src/host` and the format hosts (plug-ins), and the
+device DSP cores. The engine uses them; it doesn't wrap them in anything new.
+
+## Running on either engine
+
+As with `--juce-devices` and `--juce-plugins`, every piece the engine takes over can be switched back to
+Tracktion:
+
+- launch with `--tracktion-engine`, or set `ELSEWHERE_TRACKTION_ENGINE`;
+- or build with `-DELSEWHERE_OWN_ENGINE=OFF`.
+
+`engine::isOwn()` answers it, in the same way as `DeviceLayer::isOwn()` and `PluginFormats::ownHosts()`.
+Whatever the engine doesn't do yet always runs on Tracktion, so the switch only ever covers finished pieces.
+Both engines read and write the same project files throughout, so a project saved on one opens on the
+other. The fallback stays until the last PR, which removes Tracktion.
+
+## Order of work
+
+Each step is one PR into `own-engine` (a few may be two), and the app works fully after every one. The
+first steps build the foundations behind Tracktion without changing what anyone hears; rendering comes
+before real-time playback because it's the easiest to check; the song model is replaced last, once
+nothing that plays sound depends on Tracktion's objects.
+
+1. **Tree and file format.** `engine::Tree`, its operations, and an XML reader and writer that read every
+   project as it is and write it back unchanged. An adapter mirrors a `juce::ValueTree` into an
+   `engine::Tree` and keeps it up to date from the edit's changes (the same operations collaboration
+   already records). Nothing uses the mirror yet. Test: every project the test modes make, plus any
+   folder of projects given on the command line, reads and writes back identical.
+2. **Tempo map.** `engine::TempoMap` from the song tree: tempo and time-signature changes, curves, bars
+   and beats, seconds and samples. Test: conversions match `te::TempoSequence` over many points on
+   generated tempo maps and the DAWproject test files.
+3. **Processors.** `engine::Processor`. `ElsewhereDevice` moves onto it, with a small adapter that
+   presents any processor to Tracktion as a `te::Plugin`, so devices no longer depend on Tracktion's
+   render context, parameters or MIDI buffer. Parameter ids, order and saved state don't change. Test:
+   `--device-test` renders are sample-identical before and after.
+4. **The mixer's processors.** Elsewhere's own volume and pan, level meter, aux send and return, and
+   Match Level, saved under the same plug-in types and parameter ids so projects open as they are. Shown
+   to Tracktion through the processor adapter, which replaces Tracktion's versions in the plug-in menu and
+   in projects. Test: renders match Tracktion's versions within rounding; parameter values and automation
+   carry over.
+5. **The other effects.** The reverb, delay, equaliser, compressor, chorus, phaser, low pass, pitch shift,
+   sampler and 4OSC in projects today. This needs a decision (below). Possibly two PRs.
+6. **The graph.** `engine::Graph`: nodes, summing, latency compensation, sidechain inputs, worker
+   threads, and the lock-free plan swap. Standalone, with no song yet. Test: synthetic graphs (delays,
+   sends, feedback refused, latency lined up to the sample), and a stress run that swaps plans while
+   rendering.
+7. **Offline rendering.** `engine::Plan` from the song tree: audio clips (gain, pan, fades, reverse,
+   pitch, loop ranges, warp and follow-tempo through Signalsmith Stretch, which is MIT and moves out of
+   Tracktion's tree into `libs`), MIDI clips with MPE, plug-in chains, folders, sends, returns,
+   sidechains, the master chain, automation curves and LFO modifiers. `engine::Render` does export,
+   stems, batches, mastering renders, bounce and headroom measuring, with the same formats and options.
+   Audio files are read through an `engine::AudioReader` interface, with JUCE's readers behind it for
+   now. Probably two PRs: clips and mixing first, then automation, modifiers and warp. Test: each test
+   project rendered by both engines and compared (below).
+8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
+   by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
+   `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.
+9. **Real-time playback.** The device layer's callback drives the engine's graph; `engine::Transport`
+   does play, stop, loop, punch, count-in, click and pre-roll; meters and the playhead read from it.
+   Hosted plug-ins get the transport from the engine instead of `juce::AudioPlayHead`. Test: a real-time
+   run on a test device matches an offline render of the same song; the record test's block sizes and
+   rates; `--perf-test` on both engines.
+10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
+    arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
+    file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and
+    `--takes-test` pass on both engines.
+11. **Clip launching.** `engine::Launcher`: slots, scenes, launch quantisation and the sync point, and the
+    session recorder. Test: launch timing against the bar in an offline render; `--live-test`.
+12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
+    all on the engine's own reading and rendering.
+13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from
+    step 1 turns round: the engine's tree is the song, and Tracktion's edit becomes a mirror kept up to
+    date from it, for the code not moved yet and for `--tracktion-engine`. Collaboration moves onto the
+    engine's operations; item-id ranges become the engine's. Then the app moves off `te::` types one area
+    at a time (import and export, mixing and routing, takes, drums, devices' tempo positions, then the
+    views), several PRs.
+14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
+    which the engine handles today), MIDI input and output straight through `src/io`.
+15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
+    credit and `docs/LICENSING.md` are updated.
+
+Steps 1 to 3 and 6 don't depend on each other's results and could go in any order; 7 needs 1 to 6; 9 needs
+7 and 8; 10 and 11 need 9; 13 needs everything that plays sound.
+
+## Existing projects
+
+Projects keep opening unchanged because the engine reads and writes the file Elsewhere already saves:
+
+- **Same file.** The project stays the same XML, node types, property names and values. The engine reads
+  properties it doesn't use yet and writes them back as they were, so nothing is lost on the way through.
+- **Same ids.** Item ids, plug-in types (`elsewherePoly`, `volume`, `auxsend` and so on), parameter ids and
+  parameter order (automation is kept by position, as with the hosts).
+- **Same plug-in state.** Devices save the same properties; hosted plug-ins keep the state format the hosts
+  already match.
+- **Same file paths.** Clip sources resolve as they do now (relative paths, `Samples/…` beside the project,
+  the "Arrived" fallback), and new recordings get the same names.
+- **Both directions.** While the fallback exists, a project saved by either engine opens in the other, and
+  collaborators on different builds can share a folder.
+- **Old names.** The Tandem-name upgrade, snapshot choice and recovery copies keep working on the tree.
+
+The round-trip test from step 1 runs in every later test mode, and before the model switch (step 13) it
+also runs on Nicholas's own project folder.
+
+## Testing
+
+Each piece has its own test mode taking an output folder, like `--device-test`:
+
+```
+Elsewhere --engine-test <outDir> [--suite tree|tempo|graph|render|transport|record|launch] [--projects <dir>]
+```
+
+It writes a report and any rendered files into `<outDir>` and exits non-zero on a failure. The core suites
+need no Tracktion; the comparison suites run both engines.
+
+- **Round trips.** Projects read and written back identical (step 1 on).
+- **Against Tracktion.** The same conversion, render or recording done by both engines and compared. MIDI,
+  devices and mixing must match to the sample; resampled or stretched audio within a set level (about
+  -90 dB of difference) and to the sample in timing. Differences are written out as audio so they can be
+  heard.
+- **Real time against offline.** The same song played through a test device and rendered offline must
+  match.
+- **The existing test modes** (`--export-test`, `--mastering-test`, `--routing-test`, `--record-test`,
+  `--takes-test`, `--midi-lanes-test`, `--project-audio-test`, the importers and the plug-in tests) run on
+  both engines once the piece they cover has moved.
+- **Builds** with `cmake --build build --target Elsewhere -j8`, on the Mac and in Windows CI, with the
+  fallback both on and off.
+
+## Where step 4 picks up
+
+Step 4 replaces JUCE's interface with Elsewhere's own. By then the views no longer talk to Tracktion: they
+read the song through `engine::Song`, the transport and meters through the engine, waveforms from the
+engine's thumbnails, and plug-in editors through the hosts' native views (`PluginEditorView.mm`), which are
+already Elsewhere's. What's still JUCE then: the components themselves, windows, menus, drawing, text,
+`EditViewState` and the selection, and the non-interface parts the engine reaches through adapters
+(audio-file readers and writers, files, threads, the `lame` encoder).
+
+Step 13 moves each view off `te::` types. Doing that mechanically, without redesigning the views, keeps
+step 3 about sound and step 4 about the interface, at the cost of touching the views twice. The other
+choice is to rewrite each view as it moves off Tracktion, which merges the end of step 3 into step 4.
+
+## Decisions for Nicholas
+
+- **Tracktion's built-in effects** (step 5). They're in existing projects. Either rewrite each one to
+  sound close, under the same type and parameters, or open them as Elsewhere's own devices (Tracktion's
+  reverb as Elsewhere's reverb, its equaliser as the EQ, and so on), translating their settings when a
+  project opens. The second gives fewer devices to keep up and one sound for Elsewhere, but old projects
+  would sound a little different.
+- **Step 13 and the views**: move them mechanically first, or rewrite them as they move (above).
+- **Audio-file formats.** Reading and writing WAV, AIFF, FLAC, Ogg and MP3 stays with JUCE behind an
+  adapter during this step. Replacing it means Elsewhere's own WAV and AIFF code plus libFLAC and
+  libvorbis (both BSD). Is that part of this step, step 4, or later?
+- **One switch or several.** The plan uses one `--tracktion-engine` switch for everything finished. Separate
+  switches per piece (rendering, playback, recording) would make it easier to pin down a problem, at the
+  cost of more combinations to test.
