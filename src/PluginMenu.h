@@ -21,7 +21,9 @@ namespace PluginMenu
     };
 
     /** The engine's own plug-ins offered beside Elsewhere's devices. (Its 4OSC synth isn't offered:
-        Elsewhere's synths replace it. Projects that already use it still open and play it.) */
+        Elsewhere's synths replace it. Projects that already use it still open and play it. Nor
+        are its chorus, phaser, low/high pass and pitch shift: Elsewhere's Chorus, Phaser, Filter
+        and Pitch replace them, and older projects open with those in their place.) */
     inline std::vector<BuiltIn> getBuiltIns()
     {
         return {
@@ -30,10 +32,6 @@ namespace PluginMenu
             { "Simple Compressor",    te::CompressorPlugin::xmlTypeName,  false },
             { "Simple Reverb",        te::ReverbPlugin::xmlTypeName,      false },
             { "Delay",        te::DelayPlugin::xmlTypeName,       false },
-            { "Chorus",       te::ChorusPlugin::xmlTypeName,      false },
-            { "Phaser",       te::PhaserPlugin::xmlTypeName,      false },
-            { "Low/High Pass",te::LowPassPlugin::xmlTypeName,     false },
-            { "Pitch Shift",  te::PitchShiftPlugin::xmlTypeName,  false },
             { "Utility (Vol/Pan)", te::VolumeAndPanPlugin::xmlTypeName, false },
         };
     }

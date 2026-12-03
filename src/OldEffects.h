@@ -20,8 +20,9 @@ namespace elsewhere
     and modifier assignments and MIDI controller mappings on the two old controls that were
     automatable (the filter's frequency and the pitch shifter's semitones).
 
-    Collaboration edits arriving from someone else aren't translated, so both sides of a shared
-    session keep the same devices.
+    The old effects aren't offered in the plug-in menu any more. Collaboration edits arriving
+    from someone else aren't translated, so both sides of a shared session keep the same
+    devices.
 */
 namespace Legacy
 {

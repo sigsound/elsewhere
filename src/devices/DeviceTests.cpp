@@ -32,6 +32,7 @@
 #include "../ArrangementView.h"
 #include "../AudioEditor.h"
 #include "../Project.h"
+#include "../PluginMenu.h"
 #include <tracktion_engine/testing/tracktion_EnginePlayer.h>
 #include "DeviceTests.h"
 #include <set>
@@ -4590,6 +4591,13 @@ int run (te::Engine& engine, const juce::File& outDir)
                 if (e.type == t && ! e.hidden && ! e.isInstrument && ! e.isMidiEffect)
                     found.add (e.name);
         check (r, found.size() == 4, "Chorus, Phaser, Filter and Pitch are offered as audio effects (" + found.joinIntoString (", ") + ")");
+
+        juce::StringArray old;
+        for (auto& b : PluginMenu::getBuiltIns())
+            for (auto* t : { "chorus", "phaser", "lowpass", "pitchShifter" })
+                if (b.xmlType == t)
+                    old.add (b.name);
+        check (r, old.isEmpty(), "the engine's old chorus, phaser, low/high pass and pitch shift are no longer offered" + (old.isEmpty() ? juce::String() : " (" + old.joinIntoString (", ") + ")"));
     }
 
     //==============================================================================
