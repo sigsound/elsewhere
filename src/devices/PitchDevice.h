@@ -15,8 +15,8 @@ namespace elsewhere
     of semitones, so an instrument after it follows. PitchEngine makes the sound; this is its
     parameters and its panel.
 
-    It can stand in for the engine's old built-in pitch shifter ("pitchShifter") in older
-    projects: its `semitonesUp` (-24 to 24, not always whole) is Semitones plus Fine; it always
+    Older projects open with it in place of the engine's old built-in pitch shifter ("pitchShifter")
+    (OldEffects.h does it): its `semitonesUp` (-24 to 24, not always whole) is Semitones plus Fine; it always
     moved MIDI notes passing through (Notes on); and its `mode` chose a time-stretching
     library, which comes across as Character (Tight for the percussive ones, Smooth for the
     rest). Its library-specific options (formants, mid/side) have no counterpart here.

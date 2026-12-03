@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "LegacyNames.h"
+#include "OldEffects.h"
 #include "History.h"
 #include "HiddenFiles.h"
 #include "io/adapters/DeviceLayer.h"
@@ -405,7 +406,8 @@ public:
         return edit;
     }
 
-    /** Loads an edit file, translating names saved before the rename (see LegacyNames.h). */
+    /** Loads an edit file, translating names saved before the rename (see LegacyNames.h) and
+        the old built-in effects into Elsewhere's devices (see OldEffects.h). */
     static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file)
     {
         auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
@@ -413,7 +415,10 @@ public:
         if (! state.isValid())
             return {};
 
-        return te::Edit::createEdit ({ engine, Legacy::upgradeIdentifiers (state), te::ProjectItemID::createNewID (te::ProjectID{}),
+        state = Legacy::upgradeIdentifiers (state);
+        Legacy::upgradeOldEffects (state);
+
+        return te::Edit::createEdit ({ engine, state, te::ProjectItemID::createNewID (te::ProjectID{}),
                                        te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(),
                                        [file] { return file; }, {} });
     }

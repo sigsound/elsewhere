@@ -31,6 +31,7 @@
 #include "../SessionView.h"
 #include "../ArrangementView.h"
 #include "../AudioEditor.h"
+#include "../Project.h"
 #include <tracktion_engine/testing/tracktion_EnginePlayer.h>
 #include "DeviceTests.h"
 #include <set>
@@ -4589,6 +4590,153 @@ int run (te::Engine& engine, const juce::File& outDir)
                 if (e.type == t && ! e.hidden && ! e.isInstrument && ! e.isMidiEffect)
                     found.add (e.name);
         check (r, found.size() == 4, "Chorus, Phaser, Filter and Pitch are offered as audio effects (" + found.joinIntoString (", ") + ")");
+    }
+
+    //==============================================================================
+    r.log << "Older projects: the engine's chorus, phaser, low/high pass and pitch shifter open as Elsewhere's devices\n";
+    {
+        const auto file = outDir.getChildFile ("old-effects.tracktionedit");
+        const auto twice = outDir.getChildFile ("old-effects-saved.tracktionedit");
+        juce::String pitchMapping;
+
+        {
+            auto old = te::createEmptyEdit (engine, file);
+            old->ensureNumberOfAudioTracks (1);
+            auto track = te::getAudioTracks (*old).getFirst();
+            auto add = [&] (const char* type)
+            {
+                auto p = old->getPluginCache().createNewPlugin (type, {});
+                track->pluginList.insertPlugin (p, -1, nullptr);
+                return p;
+            };
+
+            auto chorus = add ("chorus");
+            chorus->state.setProperty ("depthMs", 6.0f, nullptr);
+            chorus->state.setProperty ("speedHz", 2.5f, nullptr);
+            chorus->state.setProperty ("width", 0.8f, nullptr);
+            chorus->state.setProperty ("mixProportion", 0.3f, nullptr);
+            add ("chorus");                                  // (left as it was made)
+
+            auto phaser = add ("phaser");
+            phaser->state.setProperty ("depth", 4.0f, nullptr);
+            phaser->state.setProperty ("rate", 0.2f, nullptr);
+            phaser->state.setProperty ("feedback", 0.5f, nullptr);
+
+            auto filter = add ("lowpass");
+            filter->state.setProperty ("mode", "highpass", nullptr);
+            auto& freq = filter->getAutomatableParameterByID ("frequency")->getCurve();
+            freq.addPoint (te::TimePosition::fromSeconds (0.0), 200.0f, 0.0f, nullptr);
+            freq.addPoint (te::TimePosition::fromSeconds (2.0), 5000.0f, 0.0f, nullptr);
+            filter->setEnabled (false);
+
+            auto pitch = add ("pitchShifter");
+            pitch->state.setProperty ("semitonesUp", -4.3f, nullptr);
+            pitch->state.setProperty ("mode", 11, nullptr);     // (the percussive stretch mode)
+            auto semis = pitch->getAutomatableParameterByID ("semitones up");
+            semis->getCurve().addPoint (te::TimePosition::fromSeconds (0.0), 0.0f, 0.0f, nullptr);
+            semis->getCurve().addPoint (te::TimePosition::fromSeconds (1.0), 7.0f, 0.0f, nullptr);
+
+            pitchMapping = semis->getFullName();
+            old->state.getOrCreateChildWithName (te::IDs::CONTROLLERMAPPINGS, nullptr)
+               .appendChild (juce::ValueTree (te::IDs::MAP, { { te::IDs::id, 21 }, { te::IDs::channel, 1 },
+                                                              { te::IDs::param, pitchMapping },
+                                                              { te::IDs::pluginID, pitch->itemID.toString() } }), nullptr);
+            te::EditFileOperations (*old).writeToFile (file, false);
+        }
+
+        auto loaded = Project::loadEdit (engine, file);
+        check (r, loaded != nullptr, "the project opens");
+        if (loaded != nullptr)
+        {
+            auto track = te::getAudioTracks (*loaded).getFirst();
+            // (the effects, after the track's own volume and meter)
+            auto effectsOf = [] (te::AudioTrack& t)
+            {
+                juce::Array<te::Plugin*> list;
+                for (auto* p : t.pluginList)
+                    if (p->getPluginType() != te::VolumeAndPanPlugin::xmlTypeName && p->getPluginType() != te::LevelMeterPlugin::xmlTypeName)
+                        list.add (p);
+                return list;
+            };
+            const auto effects = effectsOf (*track);
+            auto at = [&] (int i) { return effects[i]; };
+            auto value = [] (te::Plugin* p, const char* id) { auto a = p->getAutomatableParameterByID (id); return a != nullptr ? a->getCurrentValue() : -999.0f; };
+            auto near = [] (float a, float b) { return std::abs (a - b) < 0.01f; };
+
+            check (r, effects.size() == 5
+                        && at (0)->getPluginType() == juce::String (ChorusDevice::xmlTypeName)
+                        && at (1)->getPluginType() == juce::String (ChorusDevice::xmlTypeName)
+                        && at (2)->getPluginType() == juce::String (PhaserDevice::xmlTypeName)
+                        && at (3)->getPluginType() == juce::String (FilterDevice::xmlTypeName)
+                        && at (4)->getPluginType() == juce::String (PitchDevice::xmlTypeName),
+                   "each old effect is now the matching Elsewhere device, in the same place in the chain");
+
+            if (effects.size() == 5 && dynamic_cast<PitchDevice*> (at (4)) != nullptr)
+            {
+                auto* ch = at (0);
+                check (r, near (value (ch, "depth"), 6.0f) && near (value (ch, "rate"), 2.5f) && near (value (ch, "delay"), 20.0f)
+                            && near (value (ch, "voices"), 1.0f) && near (value (ch, "width"), 80.0f) && near (value (ch, "feedback"), 0.0f)
+                            && near (value (ch, "mix"), 30.0f),
+                       "Chorus: depth, speed, width and mix land on Depth, Rate, Width and Mix, at Delay 20 ms with one voice and no feedback");
+                auto* ch2 = at (1);
+                check (r, near (value (ch2, "depth"), 3.0f) && near (value (ch2, "rate"), 1.0f) && near (value (ch2, "width"), 50.0f) && near (value (ch2, "mix"), 50.0f),
+                       "Chorus: one left at its old defaults opens with those defaults");
+
+                auto* ph = at (2);
+                const double lowest = PhaserEngine::positionToHz (PhaserEngine::phase, value (ph, "manual") * 0.01 - value (ph, "range") * 0.5 / PhaserEngine::phaseOctaves);
+                check (r, near (value (ph, "mode"), 1.0f) && near (value (ph, "range"), 4.0f) && near (value (ph, "rate"), 0.2f)
+                            && near (value (ph, "colour"), 50.0f) && near (value (ph, "stages"), 0.0f) && near (value (ph, "stereo"), 0.0f)
+                            && near (value (ph, "mix"), 50.0f) && std::abs (value (ph, "output") - 3.01f) < 0.02f && value (ph, "hold") < 0.5f,
+                       "Phaser: Phase mode with 4 stages, Range, Rate and Colour from depth, rate and feedback, mixed at full level");
+                check (r, std::abs (lowest - 100.0) < 1.0, "Phaser: the sweep starts at 100 Hz, as it did (" + juce::String (lowest, 1) + " Hz)");
+
+                auto* fl = dynamic_cast<FilterDevice*> (at (3));
+                auto& curve = fl->frequency.param().getCurve();
+                check (r, near (value (fl, "filterType"), 1.0f) && near (value (fl, "slope"), 0.0f)
+                            && near (value (fl, "resonance"), FilterEngine::defaultQ) && near (value (fl, "mix"), 100.0f),
+                       "Filter: high pass, 12 dB an octave, Resonance where it starts");
+                check (r, curve.getNumPoints() == 2 && near (curve.getPointValue (0), 200.0f) && near (curve.getPointValue (1), 5000.0f),
+                       "Filter: the frequency's automation comes across to Frequency");
+                check (r, ! fl->isEnabled(), "Filter: switched off, as the old one was");
+
+                auto* pi = dynamic_cast<PitchDevice*> (at (4));
+                auto& pc = pi->semitones.param().getCurve();
+                // (the saved values: Semitones is automated, so it plays its curve)
+                check (r, near ((float) pi->state["semitones"], -4.0f) && near ((float) pi->state["cents"], -30.0f) && near (value (pi, "character"), 0.0f)
+                            && near (value (pi, "notes"), 1.0f) && near (value (pi, "mix"), 100.0f),
+                       "Pitch: -4.3 semitones is -4 st and -30 ct, the percussive mode is Tight, and Notes is on");
+                check (r, pc.getNumPoints() == 2 && near (pc.getPointValue (1), 7.0f), "Pitch: the semitones' automation comes across to Semitones");
+
+                auto map = loaded->state.getChildWithName (te::IDs::CONTROLLERMAPPINGS).getChild (0);
+                check (r, map[te::IDs::param].toString() == pi->semitones.param().getFullName(),
+                       "Pitch: a MIDI controller assigned to the old semitones now moves Semitones (" + map[te::IDs::param].toString() + ")");
+
+                te::EditFileOperations (*loaded).writeToFile (twice, false);
+                const auto saved = twice.loadFileAsString();
+                check (r, ! saved.contains ("type=\"chorus\"") && ! saved.contains ("type=\"phaser\"") && ! saved.contains ("type=\"lowpass\"")
+                            && ! saved.contains ("type=\"pitchShifter\"") && ! saved.contains ("semitonesUp") && ! saved.contains ("mixProportion"),
+                       "saved again, the project holds only the new devices");
+
+                auto again = Project::loadEdit (engine, twice);
+                auto t2 = again != nullptr ? te::getAudioTracks (*again).getFirst() : nullptr;
+                const auto effects2 = t2 != nullptr ? effectsOf (*t2) : juce::Array<te::Plugin*>();
+                bool same = effects2.size() == 5;
+                for (int i = 0; same && i < 5; ++i)
+                    for (auto* a : at (i)->getAutomatableParameters())
+                        if (auto b = effects2[i]->getAutomatableParameterByID (a->paramID); b == nullptr || ! near (a->getCurrentValue(), b->getCurrentValue()))
+                            same = false;
+                check (r, same, "and opened once more, every device and setting is as it was");
+
+                // It plays: a second of a sine through the translated chain
+                auto mix = sine (330.0, 0.5f, 1.0);
+                for (int i = 0; i < 5; ++i)
+                {
+                    at (i)->initialise ({ te::TimePosition(), sr, block });
+                    process (*at (i), mix);
+                }
+                check (r, isFinite (mix) && mix.getMagnitude (0, mix.getNumSamples()) > 0.01f, "the translated chain plays");
+            }
+        }
     }
 
     //==============================================================================

@@ -15,7 +15,7 @@ namespace elsewhere
     the sweep and play the notches by hand. PhaserEngine makes the sound; this is its
     parameters and its panel.
 
-    It can stand in for the engine's old built-in phaser ("phaser") in older projects: that
+    Older projects open with it in place of the engine's old built-in phaser ("phaser") (OldEffects.h does it): that
     was four all-pass stages (Phase mode, Stages 4) swept from 100 Hz up `depth` octaves and
     back at `rate` Hz (Range and Rate; Manual centres the sweep, so it goes where 100 Hz sits
     `depth`/2 octaves below the centre), with `feedback` fed round the stages (Colour) and the

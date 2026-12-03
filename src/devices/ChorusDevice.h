@@ -14,7 +14,7 @@ namespace elsewhere
     keeps lengthening and shortening, so they drift in and out of tune with the original and
     each other. ChorusEngine makes the sound; this is its parameters and its panel.
 
-    It can stand in for the engine's old built-in chorus ("chorus") in older projects: its
+    Older projects open with it in place of the engine's old built-in chorus ("chorus") (OldEffects.h does it): its
     depthMs, speedHz and mixProportion are Depth, Rate and Mix; it always read 20 ms back
     (Delay 20) with one voice per side (Voices 1), the right side `width` of half a cycle behind
     the left (Width, as a percentage), and no feedback.

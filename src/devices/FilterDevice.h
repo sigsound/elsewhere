@@ -14,8 +14,8 @@ namespace elsewhere
     drive and mix, made to be swept. FilterEngine makes the sound; this is its parameters and
     its panel.
 
-    It can stand in for the engine's old built-in low/high-pass filter ("lowpass") in older
-    projects: its `frequency` is Frequency (the same 10 Hz to 22 kHz), its `mode` ("lowpass" or
+    Older projects open with it in place of the engine's old built-in low/high-pass filter ("lowpass") (OldEffects.h
+    does it): its `frequency` is Frequency (the same 10 Hz to 22 kHz), its `mode` ("lowpass" or
     "highpass") is Type, and it was 12 dB an octave at a Q of 0.71, which is Slope 12 dB with
     Resonance where it starts.
 */

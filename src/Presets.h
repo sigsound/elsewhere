@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "LegacyNames.h"
+#include "OldEffects.h"
 
 namespace elsewhere
 {
@@ -83,6 +84,7 @@ namespace Library
             return false;
 
         auto v = Legacy::upgradeIdentifiers (juce::ValueTree::fromXml (*xml));
+        Legacy::upgradeOldEffects (v);
 
         if (! v.isValid() || v[te::IDs::type].toString() != p.state[te::IDs::type].toString())
             return false;
