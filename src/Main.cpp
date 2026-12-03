@@ -18,6 +18,8 @@
 #include "PluginWindow.h"
 #include "Mixing.h"
 #include "PluginScanner.h"
+#include "HostedFormat.h"
+#include "HostTests.h"
 #include "Presets.h"
 #include "Comments.h"
 #include "devices/DeviceTests.h"
@@ -37,6 +39,8 @@
 #include "Showcase.h"
 #include "SomewhereBeat.h"
 #include "devices/SomewhereControlDevice.h"
+#include "io/adapters/AudioMidiSettings.h"
+#include "io/adapters/DeviceLayerTests.h"
 
 namespace elsewhere
 {
@@ -217,12 +221,13 @@ public:
         // (dev snapshot runs too, so they work while you have Elsewhere open)
         auto args = getCommandLineParameterArray();
         return args.contains (PluginScanner::scanArg) || args.contains ("--snapshot") || args.contains ("--collab-test") || args.contains ("--net-test")
-                || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test")
+                || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test") || args.contains ("--clap-test") || args.contains ("--vst3-test") || args.contains ("--au-test")
                 || args.contains ("--somewhere-test") || args.contains ("--render-kits")
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
                 || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
-                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test");
+                || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test")
+                || args.contains ("--io-test");
     }
 
     void initialise (const juce::String& commandLine) override
@@ -248,13 +253,14 @@ public:
         // Automated test runs get their own settings (~/Library/Elsewhere Test), so they can never
         // touch your recent projects, audio setup or plug-in list
         isTestRun = commandLine.contains ("--snapshot") || commandLine.contains ("--showcase") || commandLine.contains ("--collab-test") || commandLine.contains ("--net-test")
-                     || commandLine.contains ("--live-test") || commandLine.contains ("--device-test") || commandLine.contains ("--plugin-test")
+                     || commandLine.contains ("--live-test") || commandLine.contains ("--device-test") || commandLine.contains ("--plugin-test") || commandLine.contains ("--clap-test") || commandLine.contains ("--vst3-test") || commandLine.contains ("--au-test")
                      || commandLine.contains ("--somewhere-test") || commandLine.contains ("--render-kits")
                      || commandLine.contains ("--dawproject-test") || commandLine.contains ("--aaf-test")
                      || commandLine.contains ("--import-test") || commandLine.contains ("--ableton-test")
                      || commandLine.contains ("--cubase-test") || commandLine.contains ("--project-audio-test")
                      || commandLine.contains ("--takes-test") || commandLine.contains ("--midi-lanes-test") || commandLine.contains ("--routing-test") || commandLine.contains ("--surfaces-test") || commandLine.contains ("--export-test")
-                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test");   // a normal window for Somewhere tests: use with --open <copy>
+                     || commandLine.contains ("--mastering-test") || commandLine.contains ("--accessibility-test") || commandLine.contains ("--update-test")
+                     || commandLine.contains ("--io-test");   // a normal window for Somewhere tests: use with --open <copy>
 
         // Dev aid: --perf-test <project.elsewhere> <outDir> [buffer] [seconds] times audio callbacks
         // on its own engine (no audio device) and quits
@@ -321,6 +327,21 @@ public:
             setApplicationReturnValue (PluginTests::run (*engine, juce::File (args[args.indexOf ("--plugin-test") + 1])) == 0 ? 0 : 1);
             quit();
             return;
+        }
+
+        // Dev aid: --clap-test, --vst3-test or --au-test <outDir> checks hosting that format with the
+        // installed Surge XT and quits
+        for (auto [flag, format] : { std::pair { "--clap-test", PluginFormats::clap },
+                                     std::pair { "--vst3-test", PluginFormats::vst3 },
+                                     std::pair { "--au-test", PluginFormats::audioUnit } })
+        {
+            if (commandLine.contains (flag))
+            {
+                auto args = getCommandLineParameterArray();
+                setApplicationReturnValue (HostTests::run (*engine, juce::File (args[args.indexOf (flag) + 1]), format) == 0 ? 0 : 1);
+                quit();
+                return;
+            }
         }
 
         // Dev aid: --render-kits <outDir> writes the synthesised drum kits as FLAC files (for the
@@ -411,6 +432,17 @@ public:
         {
             auto args = getCommandLineParameterArray();
             setApplicationReturnValue (DeviceTests::run (*engine, juce::File (args[args.indexOf ("--device-test") + 1])) == 0 ? 0 : 1);
+            quit();
+            return;
+        }
+
+        // Dev aid: --io-test <outDir> checks the audio and MIDI device layer (src/io) and the
+        // engine running on it, and quits
+        if (commandLine.contains ("--io-test"))
+        {
+            auto args = getCommandLineParameterArray();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (500);   // let the device open
+            setApplicationReturnValue (DeviceLayerTests::run (*engine, juce::File (args[args.indexOf ("--io-test") + 1])) == 0 ? 0 : 1);
             quit();
             return;
         }
@@ -1375,6 +1407,16 @@ public:
         o.escapeKeyTriggersCloseButton = true;
         o.useNativeTitleBar = true;
         o.resizable = true;
+
+        if (DeviceLayer::isOwn())
+        {
+            // The interface, then the engine's MIDI ports (from Elsewhere's device layer)
+            auto* settings = new AudioMidiSettings (*engine);
+            settings->setSize (560, juce::jmax (420, settings->idealHeight()));
+            o.content.setOwned (settings);
+            o.launchAsync();
+            return;
+        }
 
         // min == max hides the per-channel checkboxes: all channels are always open, and each
         // track picks its own input

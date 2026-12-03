@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "HostedFormat.h"
 
 namespace elsewhere
 {
@@ -12,7 +13,7 @@ namespace elsewhere
     Crash-safe plug-in scanning.
 
     Each plug-in is loaded in a separate short-lived copy of Elsewhere
-    (`Elsewhere --scan-plugin <format> <resultFile> <identifierFile>`), so a plug-in that
+    (`Elsewhere --scan-plugin <format> <resultFile> <identifierFile>`; format is VST3, AudioUnit or CLAP), so a plug-in that
     crashes or hangs during scanning only takes down that helper process. The plug-in
     is then reported as failed and skipped, and Elsewhere keeps running.
 */
@@ -34,7 +35,7 @@ namespace PluginScanner
         auto identifier = juce::File (args[index + 3]).loadFileAsString();
 
         juce::AudioPluginFormatManager formats;
-        juce::addDefaultFormatsToManager (formats);
+        PluginFormats::addTo (formats);
 
         for (auto* format : formats.getFormats())
         {
@@ -95,20 +96,23 @@ namespace PluginScanner
             if (! child.start (cmd, 0))
                 return false;
 
-            // Poll so the scan can be cancelled from the plug-in manager
-            for (int waited = 0; waited < timeoutMs; waited += 100)
-            {
-                if (child.waitForProcessToFinish (100))
-                    break;
+            // Poll so the scan can be cancelled from the plug-in manager. (Don't ask isRunning()
+            // once it has finished: asking again after the helper is reaped resets its exit code
+            // to 0, and a failed scan would pass.)
+            bool finished = false;
 
-                if (shouldExit())
+            for (int waited = 0; waited < timeoutMs && ! finished; waited += 100)
+            {
+                finished = child.waitForProcessToFinish (100);
+
+                if (! finished && shouldExit())
                 {
                     child.kill();
                     return true;
                 }
             }
 
-            if (child.isRunning())
+            if (! finished)
             {
                 child.kill();   // hung: treat as failed
                 hung = true;

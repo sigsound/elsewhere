@@ -7,6 +7,8 @@
 #include "LegacyNames.h"
 #include "History.h"
 #include "HiddenFiles.h"
+#include "io/adapters/DeviceLayer.h"
+#include "HostedFormat.h"
 
 namespace elsewhere
 {
@@ -778,6 +780,22 @@ public:
     explicit ElsewhereEngineBehaviour (bool openAudioDevice = true) : openAudio (openAudioDevice) {}
 
     bool autoInitialiseDeviceManager() override     { return openAudio; }
+
+    /** Audio and MIDI come from Elsewhere's own device layer (src/io), unless this is a build
+        or launch that asks for JUCE's (see DeviceLayer::isOwn). */
+    bool addSystemAudioIODeviceTypes() override     { return ! DeviceLayer::isOwn(); }
+
+    void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types) override
+    {
+        if (DeviceLayer::isOwn())
+            DeviceLayer::addAudioDeviceTypes (types);
+    }
+
+    MidiPortProvider* getMidiPortProvider() override    { return DeviceLayer::isOwn() ? &DeviceLayer::midiPorts() : nullptr; }
+
+    /** VST3 and Audio Units through Elsewhere's own hosts (unless PluginFormats::ownHosts() says
+        otherwise), and CLAP. */
+    void addPluginFormats (juce::AudioPluginFormatManager& m) override     { PluginFormats::addTo (m); }
 
     /** Added to recording file names so collaborators' takes never clash. */
     static juce::String& recordingTag()     { static juce::String tag; return tag; }
