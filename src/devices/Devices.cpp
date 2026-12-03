@@ -16,6 +16,10 @@
 #include "MidiEffects.h"
 #include "StepsDevice.h"
 #include "EchoDevice.h"
+#include "ChorusDevice.h"
+#include "PhaserDevice.h"
+#include "FilterDevice.h"
+#include "PitchDevice.h"
 #include "ReferenceDevice.h"
 #include "SomewhereControlDevice.h"
 
@@ -53,6 +57,14 @@ const std::vector<DeviceRegistry::Entry>& DeviceRegistry::getAll()
           [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new ReverbDevice (i); } },
         { EchoDevice::xmlTypeName,       "Tape Echo",  "Tape loop echo with three playback heads, wow and flutter, and wear that makes every repeat decay differently", false,
           [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new EchoDevice (i); } },
+        { ChorusDevice::xmlTypeName,     "Chorus",     "One to three drifting voices of the sound, spread across the stereo field", false,
+          [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new ChorusDevice (i); } },
+        { PhaserDevice::xmlTypeName,     "Phaser",     "Slow, deep sweeps of moving notches, from a short delay or a chain of all-pass filters; hold the sweep to play it by hand", false,
+          [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new PhaserDevice (i); } },
+        { FilterDevice::xmlTypeName,     "Filter",     "Low, high or band pass filter, 12 to 48 dB an octave, with resonance and drive, made to be swept", false,
+          [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new FilterDevice (i); } },
+        { PitchDevice::xmlTypeName,      "Pitch",      "Moves a sound up or down by up to two octaves without changing its length", false,
+          [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new PitchDevice (i); } },
         { ReferenceDevice::xmlTypeName,  "Reference",  "A finished song to compare your mix with, at matched loudness; press R to switch", false,
           [] (te::PluginCreationInfo i) -> te::Plugin::Ptr { return new ReferenceDevice (i); } },
         { SomewhereControlDevice::xmlTypeName, "Somewhere Control", "Performance effects played from an XY pad, on Somewhere's FX screen or with the mouse: filter, delay, stutter, tape stop, bitcrush, wash and lo-fi", false,
