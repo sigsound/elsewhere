@@ -89,6 +89,15 @@ public:
         goes before a note-on at the same time. */
     void sortByTime();
 
+    /** Adds another buffer's messages (each moved later by timeOffset seconds) into their
+        places in time, as sortByTime() would order them, with messages already here first among
+        equals. If this buffer was in time order it stays so. Doesn't allocate unless it needs
+        more room than it has. */
+    void mergeFrom (const MidiBuffer& other, double timeOffset = 0.0);
+
+    /** Makes room for this many messages and bytes, so adding up to them won't allocate. */
+    void reserve (size_t numEvents, size_t numBytes);
+
     /** Everything that was sounding should stop (the transport jumped, or a panic). */
     bool allNotesOff = false;
 
@@ -207,6 +216,10 @@ public:
 
     /** Stops every note now. */
     virtual void allNotesOff() {}
+
+    /** How many samples late its output is (as when it looks ahead). Read when a graph is
+        compiled; whoever changes it compiles again. */
+    virtual int getLatencySamples() const { return 0; }
 
     /** Its controls, in the order the song keeps them. */
     const std::vector<Parameter*>& parameters() const noexcept      { return parameterList; }

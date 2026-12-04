@@ -1,0 +1,823 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "Graph.h"
+#include "VolumeAndPan.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#if defined (__x86_64__) || defined (_M_X64)
+ #include <immintrin.h>
+#endif
+
+namespace elsewhere::engine
+{
+//==============================================================================
+Graph::Node& Graph::add (Node n)
+{
+    nodes.push_back (std::move (n));
+    return nodes.back();
+}
+
+void Graph::connect (Connection c)
+{
+    connections.push_back (std::move (c));
+}
+
+float SendLevel::gain (float faderPosition, bool invertPhase, bool trackHeard) noexcept
+{
+    if (! trackHeard)
+        return 0.0f;
+
+    auto g = Fader::gainFromPosition (faderPosition);
+    return invertPhase ? -g : g;
+}
+
+//==============================================================================
+namespace
+{
+    void pause() noexcept
+    {
+       #if defined (__x86_64__) || defined (_M_X64)
+        _mm_pause();
+       #elif defined (__aarch64__)
+        asm volatile ("yield");
+       #endif
+    }
+
+    /** Audio for a number of channels, each maxBlockSize long. */
+    struct Channels
+    {
+        std::vector<float> storage;
+        std::vector<float*> pointers;
+        int size = 0;
+
+        void allocate (int numChannels, int maxBlockSize)
+        {
+            size = numChannels;
+            storage.assign ((size_t) std::max (0, numChannels) * (size_t) maxBlockSize, 0.0f);
+            pointers.resize ((size_t) std::max (0, numChannels));
+
+            for (int c = 0; c < numChannels; ++c)
+                pointers[(size_t) c] = storage.data() + (size_t) c * (size_t) maxBlockSize;
+        }
+
+        void clear (int numSamples) noexcept
+        {
+            for (auto* p : pointers)
+                std::fill (p, p + numSamples, 0.0f);
+        }
+    };
+
+    void copyMidi (MidiBuffer& to, const MidiBuffer& from)
+    {
+        to.clear();
+        to.mergeFrom (from);
+    }
+
+    constexpr size_t midiEventsToReserve = 512, midiBytesToReserve = 4096;
+}
+
+//==============================================================================
+/** Delays audio and MIDI by a whole number of samples. */
+struct Plan::DelayLine
+{
+    int delay = 0, numChannels = 0, maxBlockSize = 0;
+    double sampleRate = 48000.0;
+    std::vector<std::vector<float>> rings;
+    int writePos = 0;
+    MidiBuffer pending, spare;      // MIDI on its way, timed from the start of the next block
+
+    DelayLine (int d, int channels, int maxBlock, double rate)
+        : delay (d), numChannels (channels), maxBlockSize (maxBlock), sampleRate (rate)
+    {
+        rings.assign ((size_t) channels, std::vector<float> ((size_t) (d + maxBlock), 0.0f));
+        pending.reserve (midiEventsToReserve, midiBytesToReserve);
+        spare.reserve (midiEventsToReserve, midiBytesToReserve);
+    }
+
+    bool sameAs (int d, int channels, int maxBlock, double rate) const noexcept
+    {
+        return d == delay && channels == numChannels && maxBlock == maxBlockSize && rate == sampleRate;
+    }
+
+    /** Delays a block in place. */
+    void process (float* const* audio, int channels, int numSamples, MidiBuffer& midi) noexcept
+    {
+        const auto size = (int) (rings.empty() ? 0 : rings[0].size());
+
+        for (int c = 0; c < std::min (channels, numChannels); ++c)
+        {
+            auto& ring = rings[(size_t) c];
+            auto* d = audio[c];
+            int w = writePos;
+            int r = writePos - delay;
+            if (r < 0) r += size;
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                ring[(size_t) w] = d[i];
+                d[i] = ring[(size_t) r];
+                if (++w == size) w = 0;
+                if (++r == size) r = 0;
+            }
+        }
+
+        if (size > 0)
+            writePos = (writePos + numSamples) % size;
+
+        // MIDI: what came in goes on its way, and what's due this block comes out
+        const auto delaySeconds = delay / sampleRate;
+        const auto blockSeconds = numSamples / sampleRate;
+        pending.mergeFrom (midi, delaySeconds);
+        midi.clear();
+        spare.clear();
+
+        for (auto m : pending)
+        {
+            if (m.time < blockSeconds)
+                midi.add (m);
+            else
+                spare.add (m.data, m.size, m.time - blockSeconds, m.source);
+        }
+
+        pending.swapWith (spare);
+    }
+};
+
+/** A send's level from the last block. */
+struct Plan::SendState
+{
+    float lastGain = 0.0f;
+};
+
+/** Match Level's measurements. */
+struct Plan::MatchState
+{
+    float in = 0.0f, out = 0.0f, gain = 1.0f;
+};
+
+struct Plan::Input
+{
+    int source = -1;
+    int fromId = 0, ordinal = 0;    // which connection it is, to find it again in the next plan
+    bool sidechain = false;
+    std::function<float()> level;
+    std::shared_ptr<SendState> send;
+    int delay = 0;
+    std::shared_ptr<DelayLine> delayLine;
+    Channels scratch;
+    MidiBuffer scratchMidi;
+};
+
+struct Plan::NodeState
+{
+    int id = 0;
+    std::shared_ptr<Processor> processor;
+    int numChannels = 0, sidechainChannels = 0;
+    bool matchLevel = false;
+    std::atomic<float>* matchLevelDb = nullptr;
+    std::shared_ptr<MatchState> match;
+
+    Channels audio;     // its own channels, then its sidechain channels
+    MidiBuffer midi;
+    std::vector<std::unique_ptr<Input>> inputs;
+    std::vector<int> dependents;
+    int numSources = 0;
+    int latency = 0;
+};
+
+Plan::Plan() = default;
+Plan::~Plan() = default;
+
+//==============================================================================
+std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec, const Plan* previous,
+                                     Prepared& prepared, std::string& error)
+{
+    error.clear();
+    const auto& nodes = graph.getNodes();
+    const auto n = (int) nodes.size();
+
+    auto indexOf = [&] (int id)
+    {
+        for (int i = 0; i < n; ++i)
+            if (nodes[(size_t) i].id == id)
+                return i;
+
+        return -1;
+    };
+
+    for (int i = 0; i < n; ++i)
+    {
+        if (nodes[(size_t) i].id == 0)
+            return error = "a node has no id", nullptr;
+
+        if (indexOf (nodes[(size_t) i].id) != i)
+            return error = "two nodes have the id " + std::to_string (nodes[(size_t) i].id), nullptr;
+    }
+
+    if (indexOf (graph.getOutput()) < 0)
+        return error = "the graph has no output", nullptr;
+
+    for (auto& c : graph.getConnections())
+    {
+        if (indexOf (c.from) < 0 || indexOf (c.to) < 0)
+            return error = "a connection from " + std::to_string (c.from) + " to " + std::to_string (c.to) + " has nowhere to go", nullptr;
+
+        if (c.from == c.to)
+            return error = "node " + std::to_string (c.from) + " feeds back into itself", nullptr;
+
+        if (c.sidechain && nodes[(size_t) indexOf (c.to)].sidechainChannels <= 0)
+            return error = "node " + std::to_string (c.to) + " has no sidechain to connect to", nullptr;
+    }
+
+    // Order: whatever's ready first, and among those the one added first, so the same graph
+    // always compiles the same way
+    std::vector<std::vector<int>> sourcesOf ((size_t) n), dependentsOf ((size_t) n);
+
+    for (auto& c : graph.getConnections())
+    {
+        const auto from = indexOf (c.from), to = indexOf (c.to);
+        auto& s = sourcesOf[(size_t) to];
+
+        if (std::find (s.begin(), s.end(), from) == s.end())
+        {
+            s.push_back (from);
+            dependentsOf[(size_t) from].push_back (to);
+        }
+    }
+
+    std::vector<int> waiting ((size_t) n), order, positionOf ((size_t) n, -1);
+
+    for (int i = 0; i < n; ++i)
+        waiting[(size_t) i] = (int) sourcesOf[(size_t) i].size();
+
+    std::vector<bool> placed ((size_t) n, false);
+
+    while ((int) order.size() < n)
+    {
+        int next = -1;
+
+        for (int i = 0; i < n && next < 0; ++i)
+            if (! placed[(size_t) i] && waiting[(size_t) i] == 0)
+                next = i;
+
+        if (next < 0)
+        {
+            for (int i = 0; i < n; ++i)
+                if (! placed[(size_t) i])
+                    return error = "the graph feeds back into itself (through node " + std::to_string (nodes[(size_t) i].id) + ")", nullptr;
+        }
+
+        placed[(size_t) next] = true;
+        positionOf[(size_t) next] = (int) order.size();
+        order.push_back (next);
+
+        for (auto d : dependentsOf[(size_t) next])
+            --waiting[(size_t) d];
+    }
+
+    // Prepare processors that aren't prepared for this rate and block size
+    auto& list = prepared.list;
+    list.erase (std::remove_if (list.begin(), list.end(), [] (auto& e) { return e.first.expired(); }), list.end());
+
+    for (auto& node : nodes)
+    {
+        if (node.processor == nullptr)
+            continue;
+
+        auto it = std::find_if (list.begin(), list.end(), [&] (auto& e) { return e.first.lock() == node.processor; });
+
+        if (it != list.end() && it->second.sampleRate == spec.sampleRate && it->second.maxBlockSize == spec.maxBlockSize)
+            continue;
+
+        node.processor->prepare (spec);
+
+        if (it != list.end())
+            it->second = spec;
+        else
+            list.push_back ({ node.processor, spec });
+    }
+
+    // Build
+    std::unique_ptr<Plan> plan (new Plan());
+    plan->spec = spec;
+    plan->outputIndex = positionOf[(size_t) indexOf (graph.getOutput())];
+
+    auto previousNode = [&] (int id) -> const NodeState*
+    {
+        if (previous != nullptr)
+            for (auto& p : previous->order)
+                if (p->id == id)
+                    return p.get();
+
+        return nullptr;
+    };
+
+    for (auto i : order)
+    {
+        const auto& node = nodes[(size_t) i];
+        auto state = std::make_unique<NodeState>();
+        state->id = node.id;
+        state->processor = node.processor;
+        state->numChannels = std::max (0, node.numChannels);
+        state->sidechainChannels = std::max (0, node.sidechainChannels);
+        state->matchLevel = node.matchLevel && node.processor != nullptr;
+        state->matchLevelDb = node.matchLevelDb;
+        state->audio.allocate (state->numChannels + state->sidechainChannels, spec.maxBlockSize);
+        state->midi.reserve (midiEventsToReserve, midiBytesToReserve);
+        state->numSources = (int) sourcesOf[(size_t) i].size();
+
+        for (auto d : dependentsOf[(size_t) i])
+            state->dependents.push_back (positionOf[(size_t) d]);
+
+        std::sort (state->dependents.begin(), state->dependents.end());
+
+        const auto* before = previousNode (node.id);
+
+        if (state->matchLevel)
+            state->match = before != nullptr && before->match != nullptr ? before->match : std::make_shared<MatchState>();
+
+        // Inputs, in the order they were connected
+        int maxLatency = 0;
+
+        for (auto& c : graph.getConnections())
+        {
+            if (c.to != node.id)
+                continue;
+
+            auto input = std::make_unique<Input>();
+            input->source = positionOf[(size_t) indexOf (c.from)];
+            input->fromId = c.from;
+            input->sidechain = c.sidechain;
+            input->level = c.level;
+
+            for (auto& other : state->inputs)
+                if (other->fromId == c.from && other->sidechain == c.sidechain)
+                    ++input->ordinal;
+
+            maxLatency = std::max (maxLatency, plan->order[(size_t) input->source]->latency);
+            state->inputs.push_back (std::move (input));
+        }
+
+        state->latency = maxLatency + (node.processor != nullptr ? std::max (0, node.processor->getLatencySamples()) : 0);
+
+        for (auto& input : state->inputs)
+        {
+            const auto& source = *plan->order[(size_t) input->source];
+            input->delay = maxLatency - source.latency;
+
+            const Input* was = nullptr;
+
+            if (before != nullptr)
+                for (auto& b : before->inputs)
+                    if (b->fromId == input->fromId && b->sidechain == input->sidechain && b->ordinal == input->ordinal)
+                        was = b.get();
+
+            if (input->level)
+            {
+                if (was != nullptr && was->send != nullptr)
+                    input->send = was->send;
+                else
+                    (input->send = std::make_shared<SendState>())->lastGain = input->level();
+            }
+
+            if (input->delay > 0)
+            {
+                if (was != nullptr && was->delayLine != nullptr && was->delayLine->sameAs (input->delay, source.numChannels, spec.maxBlockSize, spec.sampleRate))
+                    input->delayLine = was->delayLine;
+                else
+                    input->delayLine = std::make_shared<DelayLine> (input->delay, source.numChannels, spec.maxBlockSize, spec.sampleRate);
+            }
+
+            if (input->level || input->delayLine != nullptr)
+            {
+                input->scratch.allocate (source.numChannels, spec.maxBlockSize);
+                input->scratchMidi.reserve (midiEventsToReserve, midiBytesToReserve);
+            }
+        }
+
+        plan->order.push_back (std::move (state));
+    }
+
+    plan->latency = plan->order[(size_t) plan->outputIndex]->latency;
+    plan->slots.reset (new std::atomic<uint64_t>[(size_t) std::max (1, n)]);
+    plan->pending.reset (new std::atomic<int>[(size_t) std::max (1, n)]);
+
+    for (int i = 0; i < n; ++i)
+    {
+        plan->slots[(size_t) i].store (0);
+        plan->pending[(size_t) i].store (0);
+    }
+
+    return plan;
+}
+
+//==============================================================================
+static float meanSquare (const float* const* audio, int numChannels, int numSamples) noexcept
+{
+    double sum = 0.0;
+
+    for (int c = 0; c < numChannels; ++c)
+        for (int i = 0; i < numSamples; ++i)
+            sum += (double) audio[c][i] * audio[c][i];
+
+    const auto n = (double) numSamples * numChannels;
+    return n > 0 ? (float) (sum / n) : 0.0f;
+}
+
+void Plan::processNode (int index, const ProcessContext& block) noexcept
+{
+    auto& node = *order[(size_t) index];
+    const auto numSamples = block.numSamples;
+    auto** channels = node.audio.pointers.data();
+
+    node.audio.clear (numSamples);
+    node.midi.clear();
+
+    // Sum the inputs, in the order they were connected
+    for (auto& input : node.inputs)
+    {
+        auto& source = *order[(size_t) input->source];
+        const float* const* audio = source.audio.pointers.data();
+        const MidiBuffer* midi = &source.midi;
+        const auto sourceChannels = source.numChannels;
+
+        if (input->level || input->delayLine != nullptr)
+        {
+            auto** scratch = input->scratch.pointers.data();
+
+            for (int c = 0; c < sourceChannels; ++c)
+                std::copy (audio[c], audio[c] + numSamples, scratch[c]);
+
+            copyMidi (input->scratchMidi, source.midi);
+
+            if (input->level)
+            {
+                // A send's level changes at the start of a block (as it always has: the glide
+                // Tracktion set up for it never ran)
+                const auto gain = input->level();
+                auto& last = input->send->lastGain;
+                float apply = gain;
+
+                if (gain != last && asGoodAsEqual (gain, last))
+                    apply = last;
+
+                if (gain == last && gain == 0.0f)
+                {
+                    for (int c = 0; c < sourceChannels; ++c)
+                        std::fill (scratch[c], scratch[c] + numSamples, 0.0f);
+                }
+                else if (gain != last || gain != 1.0f)
+                {
+                    for (int c = 0; c < sourceChannels; ++c)
+                        for (int i = 0; i < numSamples; ++i)
+                            scratch[c][i] *= apply;
+                }
+
+                last = gain;
+            }
+
+            if (input->delayLine != nullptr)
+                input->delayLine->process (scratch, sourceChannels, numSamples, input->scratchMidi);
+
+            audio = scratch;
+            midi = &input->scratchMidi;
+        }
+
+        const auto first = input->sidechain ? node.numChannels : 0;
+        const auto count = std::min (sourceChannels, input->sidechain ? node.sidechainChannels : node.numChannels);
+
+        for (int c = 0; c < count; ++c)
+        {
+            auto* d = channels[first + c];
+            const auto* s = audio[c];
+
+            for (int i = 0; i < numSamples; ++i)
+                d[i] += s[i];
+        }
+
+        if (! input->sidechain)
+            node.midi.mergeFrom (*midi);
+    }
+
+    if (node.processor == nullptr)
+        return;
+
+    const float inputMeanSquare = node.matchLevel ? meanSquare (channels, node.numChannels, numSamples) : 0.0f;
+
+    ProcessContext ctx = block;
+    ctx.audio = { channels, node.numChannels + node.sidechainChannels, numSamples };
+    ctx.midi = &node.midi;
+    ctx.numSamples = numSamples;
+    node.processor->process (ctx);
+
+    // Match Level: brought back to the level of what went in, as it has always been
+    if (node.matchLevel && numSamples > 0 && spec.sampleRate > 0)
+    {
+        auto& m = *node.match;
+        const auto blockSeconds = numSamples / spec.sampleRate;
+        const auto keep = (float) std::exp (-blockSeconds / 1.5);
+        m.in  = m.in  * keep + inputMeanSquare * (1.0f - keep);
+        m.out = m.out * keep + meanSquare (channels, node.numChannels, numSamples) * (1.0f - keep);
+
+        constexpr float floor = 1.0e-7f;
+        auto target = m.gain;
+
+        if (m.in > floor && m.out > floor)
+            target = std::clamp (std::sqrt (m.in / m.out), 0.063f, 15.85f);
+
+        const auto start = m.gain;
+        m.gain = target;
+
+        for (int c = 0; c < node.numChannels; ++c)
+            for (int i = 0; i < numSamples; ++i)
+                channels[c][i] *= start + (target - start) * ((float) i / (float) numSamples);
+
+        if (node.matchLevelDb != nullptr)
+            node.matchLevelDb->store (target > 0.0f ? std::max (-100.0f, std::log10 (target) * 20.0f) : -100.0f, std::memory_order_relaxed);
+    }
+}
+
+//==============================================================================
+Player::Player (int numWorkers)
+{
+    workerBlock.reset (new std::atomic<uint64_t>[(size_t) std::max (1, numWorkers)]);
+
+    for (int i = 0; i < std::max (1, numWorkers); ++i)
+        workerBlock[(size_t) i].store (0);
+
+    for (int i = 0; i < numWorkers; ++i)
+        workers.emplace_back ([this, i] { workerLoop (i); });
+}
+
+Player::~Player()
+{
+    quit.store (true);
+    block.fetch_add (1);
+    wake.notify_all();
+
+    for (auto& w : workers)
+        w.join();
+
+    delete next.exchange (nullptr);
+    delete active.exchange (nullptr);
+
+    for (auto& r : retired)
+        delete r.exchange (nullptr);
+}
+
+bool Player::setGraph (const Graph& graph, const ProcessSpec& spec, std::string& error)
+{
+    collectGarbage();
+    auto plan = Plan::compile (graph, spec, latest, prepared, error);
+
+    if (plan == nullptr)
+        return false;
+
+    setPlan (std::move (plan));
+    return true;
+}
+
+void Player::setPlan (std::unique_ptr<Plan> plan)
+{
+    collectGarbage();
+    latest = plan.get();
+
+    // A plan handed over before that never started is the main thread's to delete
+    delete next.exchange (plan.release(), std::memory_order_acq_rel);
+}
+
+void Player::collectGarbage()
+{
+    for (int s = 0; s < retireSlots; ++s)
+    {
+        auto* plan = retired[s].load (std::memory_order_acquire);
+
+        if (plan == nullptr)
+            continue;
+
+        // A worker still in a block from before the plan was retired might be using it
+        const auto at = retiredAt[s].load();
+        bool inUse = false;
+
+        for (size_t w = 0; w < workers.size(); ++w)
+        {
+            const auto b = workerBlock[w].load();
+            inUse = inUse || (b != 0 && b < at);
+        }
+
+        if (inUse)
+            continue;
+
+        retired[s].store (nullptr, std::memory_order_release);
+        delete plan;
+        ++deleted;
+    }
+}
+
+//==============================================================================
+void Player::process (ProcessContext& ctx) noexcept
+{
+    // Take a new plan if there is one and somewhere to put the old
+    if (next.load (std::memory_order_acquire) != nullptr)
+    {
+        auto* current = active.load (std::memory_order_relaxed);
+        int slot = -1;
+
+        for (int s = 0; s < retireSlots && slot < 0 && current != nullptr; ++s)
+            if (retired[s].load (std::memory_order_acquire) == nullptr)
+                slot = s;
+
+        if (current == nullptr || slot >= 0)
+        {
+            if (auto* plan = next.exchange (nullptr, std::memory_order_acq_rel))
+            {
+                active.store (plan, std::memory_order_release);
+                swaps.fetch_add (1, std::memory_order_relaxed);
+
+                if (current != nullptr)
+                {
+                    retiredAt[slot].store (block.load() + 1);
+                    retired[slot].store (current, std::memory_order_release);
+                }
+            }
+        }
+    }
+
+    auto* plan = active.load (std::memory_order_relaxed);
+
+    if (plan == nullptr || plan->outputIndex < 0)
+    {
+        for (int c = 0; c < ctx.audio.numChannels && ctx.audio; ++c)
+            std::fill (ctx.audio.channel (c), ctx.audio.channel (c) + ctx.numSamples, 0.0f);
+
+        if (ctx.midi != nullptr)
+            ctx.midi->clear();
+
+        return;
+    }
+
+    if (ctx.midi != nullptr)
+        ctx.midi->clear();
+
+    const auto maxBlock = std::max (1, plan->spec.maxBlockSize);
+    const auto rate = plan->spec.sampleRate;
+
+    for (int done = 0; done < ctx.numSamples;)
+    {
+        const auto numSamples = std::min (maxBlock, ctx.numSamples - done);
+        ProcessContext piece = ctx;
+        piece.numSamples = numSamples;
+        piece.startSeconds = ctx.startSeconds + done / rate;
+        piece.endSeconds = piece.startSeconds + numSamples / rate;
+
+        if (ctx.musical.valid)
+            piece.musical.beats = ctx.musical.beats + (done / rate) * ctx.musical.bpm / 60.0;
+
+        piece.audio = {};
+        piece.midi = nullptr;
+        processPiece (*plan, piece);
+
+        // The output node's sound and MIDI
+        auto& out = *plan->order[(size_t) plan->outputIndex];
+
+        for (int c = 0; c < ctx.audio.numChannels && ctx.audio; ++c)
+        {
+            auto* d = ctx.audio.channel (c) + done;
+
+            if (c < out.numChannels)
+                std::copy (out.audio.pointers[(size_t) c], out.audio.pointers[(size_t) c] + numSamples, d);
+            else
+                std::fill (d, d + numSamples, 0.0f);
+        }
+
+        if (ctx.midi != nullptr)
+            ctx.midi->mergeFrom (out.midi, done / rate);
+
+        done += numSamples;
+    }
+}
+
+void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
+{
+    const auto n = plan.getNumNodes();
+
+    if (workers.empty() || n < 2)
+    {
+        for (int i = 0; i < n; ++i)
+            plan.processNode (i, piece);
+
+        return;
+    }
+
+    // Set the block up: nodes with nothing to wait for are ready
+    plan.writeIndex.store (0, std::memory_order_relaxed);
+    plan.done.store (0, std::memory_order_relaxed);
+
+    for (int i = 0; i < n; ++i)
+    {
+        plan.slots[(size_t) i].store (0, std::memory_order_relaxed);
+        plan.pending[(size_t) i].store (plan.order[(size_t) i]->numSources, std::memory_order_relaxed);
+    }
+
+    for (int i = 0; i < n; ++i)
+        if (plan.order[(size_t) i]->numSources == 0)
+            plan.slots[(size_t) plan.writeIndex.fetch_add (1, std::memory_order_relaxed)].store ((uint64_t) i + 1, std::memory_order_relaxed);
+
+    const auto number = block.load (std::memory_order_relaxed) + 1;
+    pieceContext = piece;
+    plan.readIndex.store ((number & 0xffffffffu) << 32, std::memory_order_release);
+    block.store (number, std::memory_order_seq_cst);
+    wake.notify_all();
+
+    // Help until every node is done
+    while (plan.done.load (std::memory_order_acquire) < n)
+        if (helpOnce (plan, number) != Help::worked)
+            pause();
+}
+
+Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
+{
+    const auto n = (uint64_t) plan.getNumNodes();
+    auto r = plan.readIndex.load (std::memory_order_acquire);
+
+    if ((r >> 32) != (number & 0xffffffffu))
+        return Help::finished;
+
+    const auto index = r & 0xffffffffu;
+
+    if (index >= n)
+        return Help::finished;
+
+    if (index >= plan.writeIndex.load (std::memory_order_acquire))
+        return Help::waiting;
+
+    if (! plan.readIndex.compare_exchange_weak (r, r + 1, std::memory_order_acq_rel))
+        return Help::waiting;
+
+    uint64_t slot;
+
+    while ((slot = plan.slots[(size_t) index].load (std::memory_order_acquire)) == 0)
+        pause();
+
+    const auto node = (int) slot - 1;
+    plan.processNode (node, pieceContext);
+
+    for (auto d : plan.order[(size_t) node]->dependents)
+        if (plan.pending[(size_t) d].fetch_sub (1, std::memory_order_acq_rel) == 1)
+            plan.slots[(size_t) plan.writeIndex.fetch_add (1, std::memory_order_acq_rel)].store ((uint64_t) d + 1, std::memory_order_release);
+
+    plan.done.fetch_add (1, std::memory_order_acq_rel);
+    return Help::worked;
+}
+
+void Player::workerLoop (int index)
+{
+    uint64_t seen = 0;
+
+    while (! quit.load())
+    {
+        auto number = block.load (std::memory_order_acquire);
+
+        if (number == seen)
+        {
+            // Spin a little (blocks come every few milliseconds), then sleep until woken
+            for (int i = 0; i < 4000 && number == seen; ++i)
+            {
+                pause();
+                number = block.load (std::memory_order_acquire);
+            }
+
+            if (number == seen)
+            {
+                std::unique_lock<std::mutex> lock (wakeLock);
+                wake.wait_for (lock, std::chrono::milliseconds (1));
+                continue;
+            }
+        }
+
+        seen = number;
+        workerBlock[(size_t) index].store (number);
+
+        if (! quit.load() && block.load() == number)
+            if (auto* plan = active.load (std::memory_order_acquire))
+                for (;;)
+                {
+                    const auto h = helpOnce (*plan, number);
+
+                    if (h == Help::finished)
+                        break;
+
+                    if (h == Help::waiting)
+                        pause();
+                }
+
+        workerBlock[(size_t) index].store (0);
+    }
+}
+
+} // namespace elsewhere::engine

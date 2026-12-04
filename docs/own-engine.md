@@ -87,8 +87,9 @@ src/engine/
   History.h       undo and redo as tree operations; collaboration replays the same operations
   TempoMap.h      tempo and time-signature maps; beats, seconds and samples
   Processor.h     one thing that makes or changes sound: a device, a hosted plug-in, a mixer stage
-  Graph.h         the render graph: nodes, summing, latency compensation, worker threads
-  Plan.h          turns a song into a graph (on the main thread), swapped into the audio thread
+  Graph.h         the render graph: nodes, summing, latency compensation, worker threads, and its
+                  compiled plans, swapped into the audio thread
+  SongGraph.h     turns a song into a graph (on the main thread)
   Transport.h     play, stop, record, loop, punch, count-in, click, pre-roll, launch sync
   Sources.h       audio-file playback: reading, streaming from disk, stretching, warp
   Recorder.h      capturing inputs to disk and into the song
@@ -223,7 +224,18 @@ nothing that plays sound depends on Tracktion's objects.
    threads, and the lock-free plan swap, with aux sends and returns and Match Level as its own nodes. Standalone, with no song yet. Test: synthetic graphs (delays,
    sends, feedback refused, latency lined up to the sample), and a stress run that swaps plans while
    rendering.
-7. **Offline rendering.** `engine::Plan` from the song tree: audio clips (gain, pan, fades, reverse,
+
+   Done (`src/engine/Graph.h`). A graph is nodes and connections; a send is a connection with a level
+   (`SendLevel::gain` works it out as before: the send's fader as a gain, inverted with its phase,
+   nothing while the track isn't heard), and a return is the node they arrive at. Match Level is a
+   node setting, the same sums as `patches/tracktion_engine-gain-match.patch`. A node sums its inputs in
+   the order they were connected, so the output doesn't depend on which thread did what. Two things are
+   kept as Tracktion does them so step 7's renders can be compared: a send's level changes at the start
+   of a block rather than gliding (Tracktion sets up a glide, but it never runs), and a delay line keeps
+   what's in it when a new plan replaces the old. Whether the order of sums matches Tracktion's to the
+   bit is settled in step 7, where both render the same songs. Real-time priority for the worker threads
+   comes with step 9.
+7. **Offline rendering.** A graph from the song tree (`SongGraph.h`): audio clips (gain, pan, fades, reverse,
    pitch, loop ranges, warp and follow-tempo through Signalsmith Stretch, which is MIT and moves out of
    Tracktion's tree into `libs`), MIDI clips with MPE, plug-in chains, folders, sends, returns,
    sidechains, the master chain, automation curves and LFO modifiers. `engine::Render` does export,

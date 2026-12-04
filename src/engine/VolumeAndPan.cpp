@@ -67,7 +67,7 @@ namespace Fader
 }
 
 //==============================================================================
-static bool asGoodAsEqual (float a, float b) noexcept
+bool asGoodAsEqual (float a, float b) noexcept
 {
     if (! (std::isfinite (a) && std::isfinite (b)))
         return a == b;

@@ -10,6 +10,10 @@
 
 namespace elsewhere::engine
 {
+/** Whether two values are as good as equal: within the smallest normal float of each other, or
+    within a float's precision of the larger. */
+bool asGoodAsEqual (float a, float b) noexcept;
+
 //==============================================================================
 /**
     Faders. A fader's position runs from 0 (silent) to 1 (+6 dB), with 0 dB at about 0.74; the

@@ -24,6 +24,15 @@ So far:
 - `VolumeAndPan.h`: the volume and pan on every track, on the song's output and in clips: fader positions
   and gains, pan laws, a gain that glides to each new setting, and the stage itself, which can also scale
   note velocities and take a folder's level on top.
+- `Graph.h`: what plays, and playing it. A `Graph` is nodes (each running a processor, or only summing)
+  and the connections between them; audio and MIDI travel together, a connection can carry a send's
+  level, and a sidechain connection lands in a node's sidechain channels. `Plan::compile` turns a graph
+  into something the audio thread can run: nodes in an order they can be processed, feedback refused,
+  and every input delayed so that all that reaches a node lines up with its slowest input, to the
+  sample. Match Level is a node setting. A `Player` runs plans, with worker threads taking nodes that
+  don't depend on each other, and swaps in a new plan between blocks without the audio thread ever
+  waiting; delays, send levels and Match Level carry on from one plan to the next, and old plans are
+  deleted on the main thread. Nothing uses it yet: step 7 builds plans from the song.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
@@ -42,4 +51,7 @@ edit's) are compared with Tracktion's at many points and must match exactly. Eve
 plays a set program and its output is fingerprinted into `devices.txt`; given the `devices.txt` of another
 build with `--device-baseline`, each device must match it bit for bit. The engine's volume and pan plays
 beside Tracktion's through random settings, channel counts, folder levels and MIDI, and must match bit for
-bit.
+bit. The graph is checked on its own: exact sums, feedback and bad connections refused, random graphs
+with latencies whose every path lines up to the sample, sends, sidechains, Match Level, the same output to
+the bit with any number of worker threads, and a thousand plans swapped in while playing that sound exactly
+as playing one.

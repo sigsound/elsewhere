@@ -12,3 +12,11 @@ namespace elsewhere::engine::CoreTests
         CHECK lines; returns the number of failures. */
     int run (std::ostream& log);
 }
+
+namespace elsewhere::engine::GraphTests
+{
+    /** The render graph on its own: summing, latency compensation, sends, sidechains, Match
+        Level, worker threads and swapping plans while playing. Prints CHECK lines; returns the
+        number of failures. */
+    int run (std::ostream& log);
+}

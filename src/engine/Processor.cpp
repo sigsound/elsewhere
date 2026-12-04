@@ -66,6 +66,58 @@ void MidiBuffer::multiplyVelocities (float factor) noexcept
     ++changeCount;
 }
 
+static bool goesBefore (const MidiBuffer::Message& a, const MidiBuffer::Message& b) noexcept
+{
+    if (a.time == b.time)
+        return a.isNoteOff() && b.isNoteOn();
+
+    return a.time < b.time;
+}
+
+void MidiBuffer::mergeFrom (const MidiBuffer& other, double timeOffset)
+{
+    if (other.events.empty())
+        return;
+
+    const auto firstNew = events.size();
+
+    for (auto& e : other.events)
+    {
+        const auto offset = bytes.size();
+        bytes.insert (bytes.end(), other.bytes.begin() + e.offset, other.bytes.begin() + e.offset + e.size);
+        events.push_back ({ e.time + timeOffset, e.source, (uint32_t) offset, e.size });
+    }
+
+    // Insertion of each new message into its place (in place, and stable)
+    for (auto i = firstNew; i < events.size(); ++i)
+    {
+        const auto e = events[i];
+        const Message m { bytes.data() + e.offset, e.size, e.time, e.source };
+        auto j = i;
+
+        while (j > 0)
+        {
+            const auto& p = events[j - 1];
+
+            if (! goesBefore (m, { bytes.data() + p.offset, p.size, p.time, p.source }))
+                break;
+
+            events[j] = events[j - 1];
+            --j;
+        }
+
+        events[j] = e;
+    }
+
+    ++changeCount;
+}
+
+void MidiBuffer::reserve (size_t numEvents, size_t numBytes)
+{
+    events.reserve (numEvents);
+    bytes.reserve (numBytes);
+}
+
 void MidiBuffer::sortByTime()
 {
     std::stable_sort (events.begin(), events.end(), [this] (const Event& a, const Event& b)

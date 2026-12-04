@@ -1,0 +1,222 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include "Processor.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace elsewhere::engine
+{
+//==============================================================================
+/**
+    What plays: nodes, each one running a processor (or just summing what comes in), and the
+    connections between them. It's only a description, made and changed on the main thread;
+    Plan::compile turns it into something the audio thread can run.
+
+    A node sums everything connected to it, in the order the connections were made, then runs
+    its processor on the result. A node can feed any number of others. Audio and MIDI travel
+    together along each connection.
+
+    A **send** is a connection with a level: the sound is scaled on its way along it, and the
+    node it comes from carries on unchanged, so an aux send is a connection from the point on a
+    track it's taken from (before or after the fader) to the return. A **sidechain** connection
+    lands in the node's sidechain channels, after its own, where its processor can listen to it
+    without it being part of the sound.
+*/
+class Graph
+{
+public:
+    struct Node
+    {
+        int id = 0;                                 ///< any number but 0, unique in the graph
+        std::shared_ptr<Processor> processor;       ///< null for a node that only sums
+        int numChannels = 2;
+        int sidechainChannels = 0;
+
+        /** Match Level: the processor's output is brought back to the level of what went in,
+            followed over about a second and a half, within ±24 dB. */
+        bool matchLevel = false;
+        /** Where Match Level says what gain it's applying, in dB (optional). */
+        std::atomic<float>* matchLevelDb = nullptr;
+    };
+
+    struct Connection
+    {
+        int from = 0, to = 0;
+        bool sidechain = false;
+
+        /** A send's level, read once a block on the audio thread; empty for none. A change
+            takes effect at the start of a block, as it always has (see SendLevel). */
+        std::function<float()> level;
+    };
+
+    Node& add (Node);
+    void connect (Connection);
+    void connect (int from, int to)                 { connect (Connection { from, to, false, {} }); }
+
+    /** The node whose output is the graph's. */
+    void setOutput (int id)                         { output = id; }
+
+    const std::vector<Node>& getNodes() const noexcept              { return nodes; }
+    const std::vector<Connection>& getConnections() const noexcept  { return connections; }
+    int getOutput() const noexcept                  { return output; }
+
+private:
+    std::vector<Node> nodes;
+    std::vector<Connection> connections;
+    int output = 0;
+};
+
+//==============================================================================
+/** A send's level as Elsewhere has always worked it out: the send's fader position as a
+    gain, upside down if its phase is inverted, and nothing at all while its track isn't
+    heard. */
+namespace SendLevel
+{
+    float gain (float faderPosition, bool invertPhase, bool trackHeard) noexcept;
+}
+
+//==============================================================================
+/**
+    A graph compiled to run: nodes in the order they can be processed, the buffers they work
+    in, and the delays that line up their latencies.
+
+    Each node's output is late by the most latency of anything feeding it plus its processor's
+    own, and every input that reaches a node sooner than that is delayed to match, audio and
+    MIDI alike, so everything arriving at a node lines up to the sample.
+
+    Built on the main thread and never changed after; the Player swaps it in. Whatever has to
+    carry on from one plan to the next (what's in a delay, a send's last level, Match Level's
+    measurements) is shared with the plan it replaces, so a new plan picks up exactly where the
+    old one left off.
+*/
+class Plan
+{
+public:
+    ~Plan();
+
+    /** Compiles a graph for a sample rate and largest block, preparing any processor that
+        isn't already prepared for them. Refuses (with the reason in `error`) a graph that
+        feeds back into itself, connects to a node it doesn't have, or has no output.
+
+        `previous` is the plan this one will replace, whose carried-on state it shares, or
+        null. `prepared` tracks which processors have been prepared (see Player); pass the
+        same one for every plan of one player. */
+    struct Prepared;
+    static std::unique_ptr<Plan> compile (const Graph&, const ProcessSpec&, const Plan* previous,
+                                          Prepared&, std::string& error);
+
+    /** How late the graph's output is, in samples. */
+    int getLatencySamples() const noexcept      { return latency; }
+    int getNumNodes() const noexcept            { return (int) order.size(); }
+    const ProcessSpec& getSpec() const noexcept { return spec; }
+
+    struct Prepared
+    {
+        /** Processors prepared so far and what for. Main thread only. */
+        std::vector<std::pair<std::weak_ptr<Processor>, ProcessSpec>> list;
+    };
+
+private:
+    friend class Player;
+    struct Impl;
+    struct NodeState;
+    struct Input;
+    struct DelayLine;
+    struct SendState;
+    struct MatchState;
+
+    Plan();
+    ProcessSpec spec;
+    int latency = 0;
+    std::vector<std::unique_ptr<NodeState>> order;
+    int outputIndex = -1;
+
+    // Scheduling, per block
+    std::unique_ptr<std::atomic<uint64_t>[]> slots;
+    std::unique_ptr<std::atomic<int>[]> pending;
+    std::atomic<uint64_t> readIndex { 0 }, writeIndex { 0 };
+    std::atomic<int> done { 0 };
+
+    void processNode (int index, const ProcessContext&) noexcept;
+};
+
+//==============================================================================
+/**
+    Runs plans: on the audio thread (or the thread rendering offline), with worker threads
+    helping on nodes that don't depend on each other.
+
+    setPlan() hands a new plan over without the audio thread ever waiting; it starts at the
+    next block. Old plans are deleted on the main thread (collectGarbage(), which setPlan()
+    calls too), never on the audio thread. However many workers there are, the output is the
+    same to the bit: every node always sums its inputs in the same order.
+
+    Threads: the constructor, setPlan(), collectGarbage() and the destructor on the main
+    thread; process() on one audio thread at a time.
+*/
+class Player
+{
+public:
+    explicit Player (int numWorkers = 0);
+    ~Player();
+
+    /** Compiles a graph against the plan playing now (or about to), and hands it over. */
+    bool setGraph (const Graph&, const ProcessSpec&, std::string& error);
+
+    /** Hands a compiled plan over; it plays from the next block. */
+    void setPlan (std::unique_ptr<Plan>);
+
+    /** Deletes plans the audio thread has finished with. */
+    void collectGarbage();
+
+    /** The latest plan handed over (main thread). */
+    const Plan* getLatestPlan() const noexcept  { return latest; }
+
+    /** Plays a block: the graph's output into ctx.audio (silence for channels it doesn't
+        have) and its MIDI into ctx.midi, if given. With no plan, silence. Blocks longer than
+        the plan's largest are played in pieces. */
+    void process (ProcessContext& ctx) noexcept;
+
+    /** How many plans have been swapped in and deleted, for tests. */
+    int getSwapCount() const noexcept           { return swaps.load(); }
+    int getDeletedCount() const noexcept        { return deleted; }
+
+    Plan::Prepared& getPrepared() noexcept      { return prepared; }
+
+private:
+    static constexpr int retireSlots = 8;
+
+    std::atomic<Plan*> next { nullptr }, active { nullptr };
+    std::atomic<Plan*> retired[retireSlots] {};
+    std::atomic<uint64_t> retiredAt[retireSlots] {};
+    const Plan* latest = nullptr;
+    Plan::Prepared prepared;
+    int deleted = 0;
+    std::atomic<int> swaps { 0 };
+
+    // Workers
+    std::vector<std::thread> workers;
+    std::unique_ptr<std::atomic<uint64_t>[]> workerBlock;   // the block each worker is in, 0 when idle
+    std::atomic<uint64_t> block { 0 };
+    std::atomic<bool> quit { false };
+    std::mutex wakeLock;
+    std::condition_variable wake;   // notified without the lock, so the audio thread never waits
+
+    enum class Help { worked, waiting, finished };
+
+    void processPiece (Plan&, const ProcessContext&) noexcept;
+    void workerLoop (int index);
+    Help helpOnce (Plan&, uint64_t blockNumber) noexcept;
+    ProcessContext pieceContext;    // the piece being played; read only by whoever has taken one of its nodes
+};
+
+} // namespace elsewhere::engine

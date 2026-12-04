@@ -510,7 +510,7 @@ int run (std::ostream& log)
     tempoChecks (c);
     processorChecks (c);
     volumeAndPanChecks (c);
-    return c.failures;
+    return c.failures + GraphTests::run (log);
 }
 
 } // namespace elsewhere::engine::CoreTests
