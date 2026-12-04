@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Graph.h"
+#include "TempoMap.h"
 #include "VolumeAndPan.h"
 
 #include <algorithm>
@@ -75,7 +76,7 @@ namespace
     void copyMidi (MidiBuffer& to, const MidiBuffer& from)
     {
         to.clear();
-        to.mergeFrom (from);
+        to.append (from);
     }
 
     constexpr size_t midiEventsToReserve = 512, midiBytesToReserve = 4096;
@@ -129,20 +130,23 @@ struct Plan::DelayLine
         if (size > 0)
             writePos = (writePos + numSamples) % size;
 
-        // MIDI: what came in goes on its way, and what's due this block comes out
-        const auto delaySeconds = delay / sampleRate;
-        const auto blockSeconds = numSamples / sampleRate;
-        pending.mergeFrom (midi, delaySeconds);
+        // MIDI: what came in goes on its way, and what's due this block comes out (anything
+        // due by the very end of it), latest first, as delayed MIDI always has. Whether it
+        // came with allNotesOff isn't passed on.
+        const auto delaySeconds = (double) delay / sampleRate;
+        const auto blockSeconds = (double) numSamples / sampleRate;
+        pending.append (midi, delaySeconds);
+        pending.allNotesOff = false;
         midi.clear();
         spare.clear();
 
-        for (auto m : pending)
-        {
-            if (m.time < blockSeconds)
+        for (auto i = pending.size(); i-- > 0;)
+            if (auto m = pending[i]; m.time <= blockSeconds)
                 midi.add (m);
-            else
+
+        for (auto m : pending)
+            if (m.time > blockSeconds)
                 spare.add (m.data, m.size, m.time - blockSeconds, m.source);
-        }
 
         pending.swapWith (spare);
     }
@@ -194,6 +198,24 @@ Plan::Plan() = default;
 Plan::~Plan() = default;
 
 //==============================================================================
+void Plan::prepare (const std::shared_ptr<Processor>& processor, const ProcessSpec& spec, Prepared& prepared)
+{
+    auto& list = prepared.list;
+    list.erase (std::remove_if (list.begin(), list.end(), [] (auto& e) { return e.first.expired(); }), list.end());
+
+    auto it = std::find_if (list.begin(), list.end(), [&] (auto& e) { return e.first.lock() == processor; });
+
+    if (it != list.end() && it->second.sampleRate == spec.sampleRate && it->second.maxBlockSize == spec.maxBlockSize)
+        return;
+
+    processor->prepare (spec);
+
+    if (it != list.end())
+        it->second = spec;
+    else
+        list.push_back ({ processor, spec });
+}
+
 std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec, const Plan* previous,
                                      Prepared& prepared, std::string& error)
 {
@@ -281,26 +303,9 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
     }
 
     // Prepare processors that aren't prepared for this rate and block size
-    auto& list = prepared.list;
-    list.erase (std::remove_if (list.begin(), list.end(), [] (auto& e) { return e.first.expired(); }), list.end());
-
     for (auto& node : nodes)
-    {
-        if (node.processor == nullptr)
-            continue;
-
-        auto it = std::find_if (list.begin(), list.end(), [&] (auto& e) { return e.first.lock() == node.processor; });
-
-        if (it != list.end() && it->second.sampleRate == spec.sampleRate && it->second.maxBlockSize == spec.maxBlockSize)
-            continue;
-
-        node.processor->prepare (spec);
-
-        if (it != list.end())
-            it->second = spec;
-        else
-            list.push_back ({ node.processor, spec });
-    }
+        if (node.processor != nullptr)
+            prepare (node.processor, spec, prepared);
 
     // Build
     std::unique_ptr<Plan> plan (new Plan());
@@ -437,6 +442,7 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
 
     node.audio.clear (numSamples);
     node.midi.clear();
+    int inputsWithMidi = 0;
 
     // Sum the inputs, in the order they were connected
     for (auto& input : node.inputs)
@@ -501,11 +507,21 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
         }
 
         if (! input->sidechain)
-            node.midi.mergeFrom (*midi);
+        {
+            inputsWithMidi += midi->empty() ? 0 : 1;
+            node.midi.append (*midi);
+        }
     }
+
+    // MIDI from more than one place is put in time order (from one, it's already in order)
+    if (inputsWithMidi > 1)
+        node.midi.sortForMixing();
 
     if (node.processor == nullptr)
         return;
+
+    if (block.jumped)
+        node.midi.allNotesOff = true;
 
     const float inputMeanSquare = node.matchLevel ? meanSquare (channels, node.numChannels, numSamples) : 0.0f;
 
@@ -513,6 +529,16 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
     ctx.audio = { channels, node.numChannels + node.sidechainChannels, numSamples };
     ctx.midi = &node.midi;
     ctx.numSamples = numSamples;
+
+    // Where in the song this output belongs: earlier by however late it is. (The end is
+    // measured from the start, as it always has been, so times come out the same to the bit.)
+    const auto lateBy = node.latency > 0 ? (double) -node.latency / spec.sampleRate : 0.0;
+    ctx.startSeconds = block.startSeconds + lateBy;
+    ctx.endSeconds = (block.startSeconds + (block.endSeconds - block.startSeconds)) + lateBy;
+
+    if (block.tempo != nullptr)
+        ctx.musical = { true, block.tempo->bpmAt (ctx.startSeconds), block.tempo->toBeats (ctx.startSeconds) };
+
     node.processor->process (ctx);
 
     // Match Level: brought back to the level of what went in, as it has always been
@@ -671,12 +697,19 @@ void Player::process (ProcessContext& ctx) noexcept
     {
         const auto numSamples = std::min (maxBlock, ctx.numSamples - done);
         ProcessContext piece = ctx;
-        piece.numSamples = numSamples;
-        piece.startSeconds = ctx.startSeconds + done / rate;
-        piece.endSeconds = piece.startSeconds + numSamples / rate;
 
-        if (ctx.musical.valid)
-            piece.musical.beats = ctx.musical.beats + (done / rate) * ctx.musical.bpm / 60.0;
+        // A block played in pieces: each piece's place, worked out from the block's
+        if (numSamples < ctx.numSamples)
+        {
+            piece.numSamples = numSamples;
+            piece.startSeconds = ctx.startSeconds + done / rate;
+            piece.endSeconds = piece.startSeconds + numSamples / rate;
+            piece.startSample = ctx.startSample + done;
+            piece.jumped = ctx.jumped && done == 0;
+
+            if (ctx.musical.valid)
+                piece.musical.beats = ctx.musical.beats + (done / rate) * ctx.musical.bpm / 60.0;
+        }
 
         piece.audio = {};
         piece.midi = nullptr;
@@ -696,7 +729,7 @@ void Player::process (ProcessContext& ctx) noexcept
         }
 
         if (ctx.midi != nullptr)
-            ctx.midi->mergeFrom (out.midi, done / rate);
+            ctx.midi->append (out.midi, done / rate);
 
         done += numSamples;
     }

@@ -12,6 +12,8 @@
 
 namespace elsewhere::engine
 {
+class TempoMap;
+
 //==============================================================================
 /** A block of audio to work on in place: one pointer per channel, each at the block's first
     sample. */
@@ -86,8 +88,18 @@ public:
     void multiplyVelocities (float factor) noexcept;
 
     /** Into time order, keeping the order of messages at the same time, except that a note-off
-        goes before a note-on at the same time. */
+        goes before a note-on at the same time. Doesn't allocate. */
     void sortByTime();
+
+    /** Into time order the way the MIDI from several places is put together where they meet:
+        note-offs ahead of everything else at the same time, and otherwise no promise about the
+        order of messages at the same time (though always the same one for the same messages in
+        the same order). */
+    void sortForMixing();
+
+    /** Adds another buffer's messages after these (each moved later by timeOffset seconds),
+        in the order they're in, and takes on its allNotesOff. */
+    void append (const MidiBuffer& other, double timeOffset = 0.0);
 
     /** Adds another buffer's messages (each moved later by timeOffset seconds) into their
         places in time, as sortByTime() would order them, with messages already here first among
@@ -127,12 +139,26 @@ struct ProcessContext
     MidiBuffer* midi = nullptr;     ///< null when there's no MIDI to work on at all
     int numSamples = 0;
 
-    /** The block's place in the song, in seconds. */
+    /** The block's place in the song, in seconds. While the song is stopped both are where
+        it's stopped. A processor whose output is late (its own latency, or what feeds it)
+        is given the place that output belongs at: earlier by that much. */
     double startSeconds = 0.0, endSeconds = 0.0;
     MusicalPosition musical;
 
+    /** The block's first sample's place in the song, in samples (as it is before any
+        processor's lateness is allowed for). */
+    int64_t startSample = 0;
+
     bool playing = false;
     bool rendering = false;         ///< part of an export or bounce rather than heard live
+
+    /** The song moved somewhere new, or started playing, at this block, so whatever was
+        sounding should stop: a graph gives every processor its MIDI with allNotesOff set. */
+    bool jumped = false;
+
+    /** The song's tempo map, from which a graph works out each processor's musical position;
+        null to leave `musical` as it's given. */
+    const TempoMap* tempo = nullptr;
 };
 
 struct ProcessSpec

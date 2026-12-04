@@ -20,3 +20,11 @@ namespace elsewhere::engine::GraphTests
         number of failures. */
     int run (std::ostream& log);
 }
+
+namespace elsewhere::engine::SongTests
+{
+    /** Songs on their own: MIDI clips, the delays that line up what's late, a song wired into a
+        graph (tracks, folders, tracks sent to tracks, sends and returns, what's heard) and
+        rendered. Prints CHECK lines; returns the number of failures. */
+    int run (std::ostream& log);
+}

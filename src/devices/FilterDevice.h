@@ -60,6 +60,8 @@ public:
     /** The filter's gain at a frequency, in dB, as it is set now. */
     double getResponseDb (double hz) const      { return FilterEngine::magnitudeDb (getParams(), hz, uiRate.load()); }
 
+    bool playsOnEngine() const override                     { return false; }
+
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         const juce::SpinLock::ScopedLockType dspGuard (dspLock);

@@ -59,6 +59,8 @@ public:
         return p;
     }
 
+    bool playsOnEngine() const override                     { return false; }
+
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         const juce::SpinLock::ScopedLockType dspGuard (dspLock);

@@ -17,6 +17,8 @@
 #include "../../Modulators.h"
 #include "../../OldEffects.h"
 #include "VolumeAndPanPlugin.h"
+#include "SongFromEdit.h"
+#include "../Render.h"
 
 #include <random>
 #include <sstream>
@@ -1296,6 +1298,401 @@ namespace
         auto again = OldEffects::upgrade (state);
         c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
     }
+    //==============================================================================
+    /** Songs rendered by Tracktion and by the engine, which should come out the same to the bit. */
+    void songsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("songs");
+        folder.createDirectory();
+
+        struct Case
+        {
+            juce::String name;
+            std::function<void (te::Edit&)> make;
+            double seconds = 4.0, tail = 0.0, start = 0.0;
+            double sampleRate = 48000.0;
+            int blockSize = 512;
+        };
+
+        auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
+        {
+            auto p = t.edit.getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, -1, nullptr);
+            return p;
+        };
+
+        auto addAtStart = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
+        {
+            auto p = t.edit.getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, 0, nullptr);
+            return p;
+        };
+
+        auto notes = [] (te::AudioTrack& t, double from, double to, int root, int seed, bool controllers = false)
+        {
+            auto clip = t.insertMIDIClip ("notes", { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, nullptr);
+
+            if (clip == nullptr)
+                return clip;
+
+            std::mt19937 rng ((unsigned) seed);
+            auto& seq = clip->getSequence();
+
+            for (int n = 0; n < 14; ++n)
+            {
+                const auto beat = n * 0.5 + (double) (rng() % 4) * 0.125;
+                seq.addNote (root + (int) (rng() % 12), te::BeatPosition::fromBeats (beat),
+                             te::BeatDuration::fromBeats (0.25 + (double) (rng() % 5) * 0.25), 30 + (int) (rng() % 98), 0, nullptr);
+            }
+
+            // Two notes at once, and one that starts as another of the same pitch ends
+            seq.addNote (root, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+            seq.addNote (root + 7, te::BeatPosition::fromBeats (1.0), te::BeatDuration::fromBeats (1.0), 90, 0, nullptr);
+            seq.addNote (root, te::BeatPosition::fromBeats (2.0), te::BeatDuration::fromBeats (0.5), 80, 0, nullptr);
+
+            if (controllers)
+            {
+                seq.addControllerEvent (te::BeatPosition::fromBeats (0.0), 1, 20 << 7, nullptr);
+                seq.addControllerEvent (te::BeatPosition::fromBeats (1.5), 1, 100 << 7, nullptr);
+                seq.addControllerEvent (te::BeatPosition::fromBeats (2.5), te::MidiControllerEvent::pitchWheelType, 0x3000, nullptr);
+                seq.addControllerEvent (te::BeatPosition::fromBeats (3.0), 74, 90 << 7, nullptr);
+            }
+
+            return clip;
+        };
+
+        auto tracks = [] (te::Edit& e, int n)
+        {
+            e.ensureNumberOfAudioTracks (n);
+            return te::getAudioTracks (e);
+        };
+
+        std::vector<Case> cases;
+
+        cases.push_back ({ "one instrument", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1)[0];
+            notes (*t, 0.0, 4.0, 48, 1);
+            addAtStart (*t, "elsewherePoly");
+        } });
+
+        cases.push_back ({ "instruments and their controllers, a clip starting partway in", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+            notes (*t[0], 0.0, 4.0, 40, 2, true);
+            addAtStart (*t[0], "elsewhereHaze");
+            if (auto clip = notes (*t[1], 0.75, 3.5, 55, 3, true))
+                clip->setOffset (te::TimeDuration::fromSeconds (0.6));
+            addAtStart (*t[1], "elsewhereMono");
+            notes (*t[2], 0.3, 2.2, 60, 4);
+            notes (*t[2], 2.2, 4.0, 62, 5);
+            addAtStart (*t[2], "elsewherePoly");
+        } });
+
+        cases.push_back ({ "effects, fader and pan", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1)[0];
+            notes (*t, 0.0, 3.0, 48, 6);
+            addAtStart (*t, "elsewherePoly");
+            add (*t, "elsewhereEQ");
+            add (*t, "elsewhereCompressor");
+            add (*t, "elsewhereChorus");
+            add (*t, "elsewhereEcho");
+            add (*t, "elsewhereReverb");
+
+            if (auto vp = t->getVolumePlugin())
+            {
+                vp->setVolumeDb (-4.5f);
+                vp->setPan (-0.3f);
+            }
+        }, 4.0, 2.0 });
+
+        cases.push_back ({ "devices that are late: an amp, pitch and the master", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 3.0, 45, 7);
+            addAtStart (*t[0], "elsewhereMono");
+            add (*t[0], "elsewhereAmp");
+            notes (*t[1], 0.0, 3.0, 60, 8);
+            addAtStart (*t[1], "elsewherePoly");
+            add (*t[1], "elsewherePitch");
+            add (*t[1], "elsewhereFilter");
+            add (*t[1], "elsewherePhaser");
+            e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereMaster", {}), -1, nullptr);
+        } });
+
+        cases.push_back ({ "a submix folder in a folder, and tracks sent to another", [&] (te::Edit& e)
+        {
+            auto outer = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (outer.get(), nullptr), nullptr, true);
+            auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            auto b = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+            auto d = e.insertNewAudioTrack (te::TrackInsertPoint (outer.get(), sub.get()), nullptr);
+            auto bus = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, outer.get()), nullptr);
+            auto via = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, bus.get()), nullptr);
+
+            notes (*a, 0.0, 3.0, 48, 9);   addAtStart (*a, "elsewherePoly");
+            notes (*b, 0.5, 3.0, 55, 10);  addAtStart (*b, "elsewhereHaze");
+            notes (*d, 0.0, 3.0, 36, 11);  addAtStart (*d, "elsewhereMono");
+            add (*sub, "elsewhereCompressor");
+            add (*sub, "elsewhereReverb");
+
+            if (auto vp = sub->getVolumePlugin())
+                vp->setVolumeDb (-3.0f);
+
+            notes (*via, 0.0, 3.0, 64, 12);
+            addAtStart (*via, "elsewherePoly");
+            add (*via, "elsewherePitch");
+            via->getOutput().setOutputToTrack (bus.get());
+            d->getOutput().setOutputToTrack (bus.get());
+            add (*bus, "elsewhereEcho");
+        }, 4.0, 1.0 });
+
+        cases.push_back ({ "sends and returns", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 4);
+            notes (*t[0], 0.0, 3.0, 50, 13);
+            addAtStart (*t[0], "elsewherePoly");
+            notes (*t[1], 0.0, 3.0, 62, 14);
+            addAtStart (*t[1], "elsewhereHaze");
+            add (*t[1], "elsewherePitch");
+
+            for (auto [track, level] : { std::pair { t[0], -6.0f }, std::pair { t[1], -2.0f } })
+                if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*track, te::AuxSendPlugin::xmlTypeName).get()))
+                    s->setGainDb (level);
+
+            // The second track also sends to a second bus, before its fader
+            auto second = e.getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
+            t[1]->pluginList.insertPlugin (second, 1, nullptr);
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (second.get()))
+            {
+                s->busNumber = 1;
+                s->setGainDb (-9.0f);
+            }
+
+            if (auto r = dynamic_cast<te::AuxReturnPlugin*> (addAtStart (*t[2], te::AuxReturnPlugin::xmlTypeName).get()))
+                r->busNumber = 0;
+
+            add (*t[2], "elsewhereReverb");
+
+            if (auto r = dynamic_cast<te::AuxReturnPlugin*> (addAtStart (*t[3], te::AuxReturnPlugin::xmlTypeName).get()))
+                r->busNumber = 1;
+
+            add (*t[3], "elsewhereEcho");
+        }, 4.0, 1.5 });
+
+        cases.push_back ({ "muted and soloed", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 4);
+
+            for (int i = 0; i < 4; ++i)
+            {
+                notes (*t[i], 0.0, 3.0, 40 + i * 7, 20 + i);
+                addAtStart (*t[i], i % 2 == 0 ? "elsewherePoly" : "elsewhereMono");
+            }
+
+            add (*t[1], "elsewhereAmp");
+            add (*t[3], "elsewhereEcho");
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[0], te::AuxSendPlugin::xmlTypeName).get()))
+                s->setGainDb (-3.0f);
+
+            addAtStart (*t[2], te::AuxReturnPlugin::xmlTypeName);
+            t[0]->setMute (true);
+            t[1]->setSolo (true);
+            t[2]->setSoloIsolate (true);
+        }, 4.0, 1.0 });
+
+        cases.push_back ({ "the song's own chain and fader", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 3.0, 48, 30);
+            addAtStart (*t[0], "elsewherePoly");
+            notes (*t[1], 0.0, 3.0, 60, 31);
+            addAtStart (*t[1], "elsewhereHaze");
+
+            for (auto type : { "elsewhereEQ", "elsewhereCompressor", "elsewhereMaster" })
+                e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin (type, {}), -1, nullptr);
+
+            if (auto master = e.getMasterVolumePlugin())
+            {
+                master->setVolumeDb (-2.5f);
+                master->setPan (0.2f);
+            }
+        }, 4.0, 1.0 });
+
+        cases.push_back ({ "tempo and time signature changes, a render from partway in", [&] (te::Edit& e)
+        {
+            auto& tempo = e.tempoSequence;
+            tempo.getTempos()[0]->setBpm (96.0);
+            tempo.insertTempo (te::BeatPosition::fromBeats (3.0), 140.0, 0.0f);
+            tempo.insertTempo (te::BeatPosition::fromBeats (6.0), 110.0, 0.4f);
+            tempo.insertTimeSig (te::BeatPosition::fromBeats (4.0));
+
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 5.0, 48, 40, true);
+            addAtStart (*t[0], "elsewherePoly");
+            add (*t[0], "elsewhereEcho");
+            notes (*t[1], 1.0, 5.0, 36, 41);
+            addAtStart (*t[1], "elsewhereMono");
+            add (*t[1], "elsewhereAmp");
+        }, 5.5, 1.0, 1.3 });
+
+        cases.push_back ({ "clip levels, a muted clip, another channel, a muted folder, a device switched off, a track switched out", [&] (te::Edit& e)
+        {
+            auto group = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+            auto inGroup = e.insertNewAudioTrack (te::TrackInsertPoint (group.get(), nullptr), nullptr);
+            auto t = tracks (e, 4);
+            notes (*inGroup, 0.0, 3.0, 50, 60);
+            addAtStart (*inGroup, "elsewherePoly");
+            group->setMute (true);
+
+            auto quiet = notes (*t[1], 0.0, 1.5, 48, 61, true);
+            auto muted = notes (*t[1], 1.5, 3.0, 55, 62);
+            if (quiet != nullptr) quiet->setVolumeDb (-9.0f);
+            if (muted != nullptr) muted->setMuted (true);
+            addAtStart (*t[1], "elsewhereHaze");
+
+            if (auto other = notes (*t[2], 0.0, 3.0, 43, 63, true))
+                other->setMidiChannel (te::MidiChannel (5));
+            addAtStart (*t[2], "elsewhereMono");
+            add (*t[2], "elsewhereReverb")->setEnabled (false);
+            add (*t[2], "elsewhereChorus");
+
+            notes (*t[3], 0.0, 3.0, 60, 64);
+            addAtStart (*t[3], "elsewherePoly");
+            t[3]->setProcessing (false);
+        }, 3.5, 0.5 });
+
+        cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 3.0, 48, 50, true);
+            addAtStart (*t[0], "elsewhereHaze");
+            add (*t[0], "elsewhereReverb");
+            notes (*t[1], 0.2, 3.0, 57, 51);
+            addAtStart (*t[1], "elsewherePoly");
+            add (*t[1], "elsewherePitch");
+        }, 3.5, 1.0, 0.0, 44100.0, 300 });
+
+        juce::WavAudioFormat wav;
+
+        for (size_t index = 0; index < cases.size(); ++index)
+        {
+            auto& k = cases[index];
+            const auto label = "song " + k.name;
+            const auto stem = "song-" + juce::String ((int) index + 1);
+
+            // Tracktion's render of one copy of the song
+            juce::AudioBuffer<float> expected;
+            {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + "-tracktion.tracktionedit"));
+            k.make (*edit);
+
+            auto file = folder.getChildFile (stem + "-tracktion.wav");
+            te::Renderer::Parameters p (*edit);
+            p.destFile = file;
+            p.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
+            p.audioFormat = &wav;
+            p.bitDepth = 32;
+            p.blockSizeForAudio = k.blockSize;
+            p.sampleRateForAudio = k.sampleRate;
+            p.time = { te::TimePosition::fromSeconds (k.start), te::TimePosition::fromSeconds (k.seconds) };
+            p.endAllowance = te::TimeDuration::fromSeconds (k.tail);
+            p.useMasterPlugins = true;
+            p.canRenderInMono = false;
+            p.ditheringEnabled = false;
+            p.checkNodesForAudio = false;
+            file.deleteFile();
+            te::Renderer::renderToFile ("Test", p);
+
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+
+            if (std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file)); reader != nullptr)
+            {
+                expected.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+                reader->read (&expected, 0, expected.getNumSamples(), 0, true, true);
+            }
+            }
+
+            // And the engine's, of another
+            std::vector<std::vector<float>> got (2);
+            juce::String whyNot;
+            std::string error;
+            bool rendered = false;
+            {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + "-engine.tracktionedit"));
+            k.make (*edit);
+            engine::Song song;
+            engine::TempoMap tempo;
+
+            if (engine::songFromEdit (*edit, song, tempo, whyNot))
+            {
+                engine::Render::Options o;
+                o.sampleRate = k.sampleRate;
+                o.blockSize = k.blockSize;
+                o.startSeconds = k.start;
+                o.endSeconds = k.seconds;
+                o.tailSeconds = k.tail;
+
+                rendered = engine::Render::render (song, tempo, o, [&] (const float* const* ch, int numChannels, int n)
+                {
+                    for (int i = 0; i < numChannels && i < 2; ++i)
+                        got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
+                    return true;
+                }, error);
+            }
+            }
+
+            if (! c.check (label + ": the engine plays it", rendered, whyNot + juce::String (error)))
+                continue;
+
+            const auto length = (int) got[0].size();
+            int firstDifference = -1;
+            float largest = 0.0f, peak = 0.0f;
+
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < std::min (length, expected.getNumSamples()); ++i)
+                {
+                    const auto a = ch < expected.getNumChannels() ? expected.getSample (ch, i) : 0.0f;
+                    const auto b = got[(size_t) ch][(size_t) i];
+                    peak = std::max (peak, std::abs (a));
+
+                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    {
+                        if (firstDifference < 0 || i < firstDifference)
+                            firstDifference = i;
+
+                        largest = std::max (largest, std::abs (a - b));
+                    }
+                }
+
+            const bool same = length == expected.getNumSamples() && expected.getNumChannels() == 2 && firstDifference < 0;
+            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                     same && peak > 0.001f,
+                     same ? juce::String() : juce::String (length) + " vs " + juce::String (expected.getNumSamples()) + " samples, first differs at "
+                                                + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9));
+
+            if (! same)
+            {
+                juce::AudioBuffer<float> b (2, length);
+
+                for (int ch = 0; ch < 2; ++ch)
+                    b.copyFrom (ch, 0, got[(size_t) ch].data(), length);
+
+                auto f = folder.getChildFile (stem + "-engine.wav");
+                f.deleteFile();
+
+                std::unique_ptr<juce::OutputStream> out (f.createOutputStream());
+
+                if (out != nullptr)
+                    if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (k.sampleRate).withNumChannels (2).withBitsPerSample (32)))
+                        w->writeFromAudioSampleBuffer (b, 0, length);
+            }
+        }
+    }
 }
 
 //==============================================================================
@@ -1330,6 +1727,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
+    songsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

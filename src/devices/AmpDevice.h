@@ -215,6 +215,8 @@ public:
     /** Builds one of the built-in cabinet impulse responses. */
     static std::vector<float> makeCabIr (Cab c, float micPos, double sr)     { return AmpCore::makeCabIr (c, micPos, sr); }
 
+    bool playsOnEngine() const override                     { return false; }
+
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         // (The engine can do this while audio is still running through the device)

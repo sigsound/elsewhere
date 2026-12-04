@@ -126,6 +126,11 @@ public:
         std::vector<std::pair<std::weak_ptr<Processor>, ProcessSpec>> list;
     };
 
+    /** Prepares a processor unless it's already prepared for this rate and block size (as
+        compile() does for each one in a graph), for whatever needs one prepared sooner, as
+        a processor's latency can depend on it. */
+    static void prepare (const std::shared_ptr<Processor>&, const ProcessSpec&, Prepared&);
+
 private:
     friend class Player;
     struct Impl;

@@ -1,0 +1,763 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "SongGraph.h"
+
+#include <algorithm>
+#include <climits>
+#include <map>
+#include <optional>
+#include <unordered_set>
+
+namespace elsewhere::engine
+{
+namespace
+{
+    /** A device on a track that isn't heard: passed by, though its lateness still counts. */
+    struct PassedBy : Processor
+    {
+        explicit PassedBy (int l) : latency (l) {}
+        int getLatencySamples() const override  { return latency; }
+        int latency;
+    };
+
+    /** A track that isn't heard. */
+    struct Silence : Processor
+    {
+        void process (ProcessContext& ctx) override
+        {
+            for (int c = 0; c < ctx.audio.numChannels; ++c)
+                std::fill (ctx.audio.channel (c), ctx.audio.channel (c) + ctx.numSamples, 0.0f);
+
+            if (ctx.midi != nullptr)
+                ctx.midi->clear();
+        }
+    };
+
+    //==============================================================================
+    /**
+        The song's wiring as a tree of steps, worked on (sends found for their returns, sums
+        within sums taken as one, late inputs delayed) in the same order songs always have
+        been, so the sums end up in the same order, before it becomes a Graph.
+    */
+    struct Step
+    {
+        enum class Kind
+        {
+            clips,      // a track's clips
+            device,     // a device (passed by on a track that isn't heard)
+            pass,       // passes its input on as it is
+            silence,    // a track that isn't heard
+            send,       // an aux send: passes its input on, and is found by its bus's returns
+            receive,    // an aux return: its input, and what's sent to its bus
+            sum,        // its inputs added together, in order
+            gain,       // a send's sound on its way to a return, at the send's level
+            delay       // its input, late by a number of samples
+        };
+
+        Kind kind = Kind::pass;
+        Step* input = nullptr;
+        std::vector<Step*> inputs;              // a sum's
+
+        const Song::Device* device = nullptr;
+        bool heard = true;
+        int ownLatency = 0;
+        std::shared_ptr<Processor> clips;
+        int bus = 0;
+        std::function<float()> level;
+        bool receiveWired = false;
+        int delay = 0;
+
+        std::optional<int> knownLatency;        // a sum remembers its lateness once asked
+
+        std::vector<Step*> directInputs() const
+        {
+            if (kind == Kind::sum)      return inputs;
+            if (kind == Kind::clips)    return {};
+            if (input != nullptr)       return { input };
+            return {};
+        }
+    };
+
+    struct Builder
+    {
+        const Song& song;
+        ProcessSpec spec;
+        Plan::Prepared* prepared = nullptr;
+        std::vector<std::unique_ptr<Step>> steps;
+        std::map<int, const Song::Track*> tracks;
+        std::string error;
+
+        explicit Builder (const Song& s) : song (s)
+        {
+            for (auto& t : song.tracks)
+                tracks[t.id] = &t;
+        }
+
+        Step* make (Step::Kind k, Step* input = nullptr)
+        {
+            steps.push_back (std::make_unique<Step>());
+            steps.back()->kind = k;
+            steps.back()->input = input;
+            return steps.back().get();
+        }
+
+        //==============================================================================
+        /** How late a step's output is. A sum works it out once and remembers it, even if
+            what feeds it changes later (as it always has). */
+        static int latencyOf (Step& s)
+        {
+            switch (s.kind)
+            {
+                case Step::Kind::clips:     return 0;
+                case Step::Kind::device:    return std::max (0, latencyOf (*s.input) + s.ownLatency);
+                case Step::Kind::delay:     return latencyOf (*s.input) + s.delay;
+                case Step::Kind::receive:   return s.input != nullptr ? std::max (0, latencyOf (*s.input)) : 0;
+                case Step::Kind::sum:
+                {
+                    if (s.knownLatency)
+                        return *s.knownLatency;
+
+                    int l = s.inputs.empty() ? 0 : INT_MIN;
+
+                    for (auto* in : s.inputs)
+                        l = std::max (l, latencyOf (*in));
+
+                    s.knownLatency = l;
+                    return l;
+                }
+                case Step::Kind::pass:
+                case Step::Kind::silence:
+                case Step::Kind::send:
+                case Step::Kind::gain:      return latencyOf (*s.input);
+            }
+
+            return 0;
+        }
+
+        /** The same, worked out afresh all the way through. */
+        static int freshLatencyOf (const Step& s)
+        {
+            switch (s.kind)
+            {
+                case Step::Kind::sum:
+                {
+                    int l = s.inputs.empty() ? 0 : INT_MIN;
+
+                    for (auto* in : s.inputs)
+                        l = std::max (l, freshLatencyOf (*in));
+
+                    return l;
+                }
+                case Step::Kind::clips:     return 0;
+                case Step::Kind::device:    return std::max (0, freshLatencyOf (*s.input) + s.ownLatency);
+                case Step::Kind::delay:     return freshLatencyOf (*s.input) + s.delay;
+                case Step::Kind::receive:   return s.input != nullptr ? std::max (0, freshLatencyOf (*s.input)) : 0;
+                case Step::Kind::pass:
+                case Step::Kind::silence:
+                case Step::Kind::send:
+                case Step::Kind::gain:      return freshLatencyOf (*s.input);
+            }
+
+            return 0;
+        }
+
+        //==============================================================================
+        const Song::Track* trackWithId (int id) const
+        {
+            auto i = tracks.find (id);
+            return i != tracks.end() ? i->second : nullptr;
+        }
+
+        bool isPartOfSubmix (const Song::Track& t) const
+        {
+            for (auto* f = trackWithId (t.folder); f != nullptr; f = trackWithId (f->folder))
+                if (f->kind == Song::Track::Kind::folder && f->submix)
+                    return true;
+
+            return false;
+        }
+
+        bool isInside (const Song::Track& t, const Song::Track& folder) const
+        {
+            for (auto* f = trackWithId (t.folder); f != nullptr; f = trackWithId (f->folder))
+                if (f == &folder)
+                    return true;
+
+            return false;
+        }
+
+        /** Whether a track has sound to send anywhere: every track that plays clips does, and a
+            submix folder with any such track inside it. */
+        bool hasOutput (const Song::Track& t) const
+        {
+            if (t.kind == Song::Track::Kind::audio)
+                return true;
+
+            if (! t.submix)
+                return false;
+
+            for (auto& other : song.tracks)
+                if (other.kind == Song::Track::Kind::audio && isInside (other, t))
+                    return true;
+
+            return false;
+        }
+
+        //==============================================================================
+        Step* devicesOf (const std::vector<Song::Device>& devices, bool heard, Step* node)
+        {
+            for (auto& d : devices)
+            {
+                if (d.kind == Song::Device::Kind::send)
+                {
+                    auto* s = make (Step::Kind::send, node);
+                    s->bus = d.bus;
+                    s->level = d.level;
+                    node = s;
+                }
+                else if (d.kind == Song::Device::Kind::receive)
+                {
+                    auto* r = make (Step::Kind::receive, node);
+                    r->bus = d.bus;
+                    node = r;
+                }
+                else
+                {
+                    if (d.processor == nullptr)
+                        continue;
+
+                    // Asking how late what comes in is (as setting a device up always has)
+                    // is when a sum first works out its own
+                    latencyOf (*node);
+
+                    Plan::prepare (d.processor, spec, *prepared);
+
+                    auto* p = make (Step::Kind::device, node);
+                    p->device = &d;
+                    p->heard = heard;
+                    p->ownLatency = d.processor->getLatencySamples();
+                    node = p;
+                }
+            }
+
+            return node;
+        }
+
+        Step* silencedUnless (bool heard, Step* node)
+        {
+            return make (heard ? Step::Kind::pass : Step::Kind::silence, node);
+        }
+
+        Step* nodeForTrack (const Song::Track& t)
+        {
+            if (t.kind == Song::Track::Kind::audio)
+            {
+                if (! t.plays || isPartOfSubmix (t))
+                    return nullptr;
+
+                return nodeForAudioTrack (t);
+            }
+
+            if (! t.submix || isPartOfSubmix (t) || ! hasOutput (t))
+                return nullptr;
+
+            return nodeForSubmix (t);
+        }
+
+        Step* nodeForAudioTrack (const Song::Track& t)
+        {
+            // Its clips, silenced if it isn't heard
+            auto* clips = make (Step::Kind::clips);
+            clips->clips = t.clips;
+            Step* node = silencedUnless (t.heard, clips);
+
+            // Tracks sending their sound to this one: tracks playing clips, then submix folders
+            std::vector<const Song::Track*> inputs;
+
+            for (auto& other : song.tracks)
+                if (other.kind == Song::Track::Kind::audio && ! isPartOfSubmix (other) && &other != &t && other.output == t.id)
+                    inputs.push_back (&other);
+
+            for (auto& other : song.tracks)
+                if (other.kind == Song::Track::Kind::folder && ! isPartOfSubmix (other) && hasOutput (other) && other.output == t.id)
+                    inputs.push_back (&other);
+
+            if (! inputs.empty())
+            {
+                auto* sum = make (Step::Kind::sum);
+                sum->inputs.push_back (node);
+
+                for (auto* in : inputs)
+                    if (auto* n = nodeForTrack (*in))
+                        sum->inputs.push_back (n);
+
+                node = sum;
+            }
+
+            node = devicesOf (t.devices, t.heard, node);
+            return silencedUnless (t.heard, node);
+        }
+
+        Step* nodeForSubmix (const Song::Track& folder)
+        {
+            std::vector<const Song::Track*> audio, folders;
+
+            for (auto& t : song.tracks)
+            {
+                if (t.folder != folder.id)
+                    continue;
+
+                (t.kind == Song::Track::Kind::audio ? audio : folders).push_back (&t);
+            }
+
+            if (audio.empty() && folders.empty())
+                return nullptr;
+
+            auto* sum = make (Step::Kind::sum);
+
+            // Folders inside it first: a submix in its own right, or the tracks directly in it
+            for (auto* f : folders)
+            {
+                if (! f->plays)
+                    continue;
+
+                if (f->submix)
+                {
+                    if (auto* n = nodeForSubmix (*f))
+                        sum->inputs.push_back (n);
+                }
+                else
+                {
+                    for (auto& t : song.tracks)
+                        if (t.folder == f->id && t.kind == Song::Track::Kind::audio)
+                            sum->inputs.push_back (nodeForAudioTrack (t));
+                }
+            }
+
+            // Then the tracks directly in it
+            for (auto* t : audio)
+                if (t->plays)
+                    sum->inputs.push_back (nodeForAudioTrack (*t));
+
+            if (sum->inputs.empty())
+                return nullptr;
+
+            auto* node = devicesOf (folder.devices, folder.heard, sum);
+            return silencedUnless (folder.heard, node);
+        }
+
+        Step* nodeForSong()
+        {
+            auto* sum = make (Step::Kind::sum);
+
+            for (auto& t : song.tracks)
+            {
+                if (! hasOutput (t) || trackWithId (t.output) != nullptr)
+                    continue;
+
+                if (auto* n = nodeForTrack (t))
+                    sum->inputs.push_back (n);
+            }
+
+            return devicesOf (song.output, true, sum);
+        }
+
+        //==============================================================================
+        static std::vector<Step*> postOrder (Step& root)
+        {
+            std::vector<Step*> order;
+            std::unordered_set<Step*> visited;
+
+            std::function<void (Step&)> visit = [&] (Step& s)
+            {
+                if (! visited.insert (&s).second)
+                    return;
+
+                for (auto* in : s.directInputs())
+                    visit (*in);
+
+                order.push_back (&s);
+            };
+
+            visit (root);
+            return order;
+        }
+
+        static bool reaches (Step& from, const Step& target)
+        {
+            std::unordered_set<Step*> visited;
+            std::function<bool (Step&)> visit = [&] (Step& s)
+            {
+                if (&s == &target)
+                    return true;
+
+                if (! visited.insert (&s).second)
+                    return false;
+
+                for (auto* in : s.directInputs())
+                    if (visit (*in))
+                        return true;
+
+                return false;
+            };
+
+            return visit (from);
+        }
+
+        enum class Changed { nothing, wiring, stepsRemoved };
+
+        /** Sums within a sum are taken into it: their inputs go on the end. */
+        bool takeInSums (Step& sum)
+        {
+            std::vector<Step*> added, removed;
+
+            for (auto* in : sum.inputs)
+            {
+                if (in->kind == Step::Kind::sum)
+                {
+                    added.insert (added.end(), in->inputs.begin(), in->inputs.end());
+                    removed.push_back (in);
+                }
+            }
+
+            if (removed.empty())
+                return false;
+
+            sum.inputs.insert (sum.inputs.end(), added.begin(), added.end());
+            sum.inputs.erase (std::remove_if (sum.inputs.begin(), sum.inputs.end(),
+                                              [&] (Step* s) { return std::find (removed.begin(), removed.end(), s) != removed.end(); }),
+                              sum.inputs.end());
+            return true;
+        }
+
+        /** Inputs that arrive sooner than the latest are delayed to match, and go on the end. */
+        bool delayEarlyInputs (Step& sum)
+        {
+            const auto latest = latencyOf (sum);
+            std::vector<Step*> delayed;
+
+            for (auto& in : sum.inputs)
+            {
+                const auto l = latencyOf (*in);
+                const auto toAdd = latest - l;
+
+                if (toAdd <= 0)
+                    continue;
+
+                auto* d = make (Step::Kind::delay, in);
+                d->delay = toAdd;
+                delayed.push_back (d);
+                in = nullptr;
+                sum.knownLatency.reset();
+            }
+
+            if (delayed.empty())
+                return false;
+
+            sum.inputs.insert (sum.inputs.end(), delayed.begin(), delayed.end());
+            sum.inputs.erase (std::remove (sum.inputs.begin(), sum.inputs.end(), nullptr), sum.inputs.end());
+            return true;
+        }
+
+        /** A return gets what's sent to its bus: its own input first, then each send, the
+            latest first. A send fed by the return itself is left out. */
+        void wireReturn (Step& r, const std::vector<Step*>& all)
+        {
+            std::vector<Step*> sends;
+
+            for (auto* s : all)
+                if (s->kind == Step::Kind::send && s->bus == r.bus)
+                    sends.push_back (s);
+
+            sends.erase (std::remove_if (sends.begin(), sends.end(), [&] (Step* s) { return reaches (*s, r); }), sends.end());
+
+            if (! sends.empty())
+            {
+                latencyOf (r);
+
+                auto* sum = make (Step::Kind::sum);
+
+                if (r.input != nullptr)
+                    sum->inputs.push_back (r.input);
+
+                for (auto i = sends.size(); i-- > 0;)
+                {
+                    auto* g = make (Step::Kind::gain, sends[i]);
+                    g->level = sends[i]->level;
+                    sum->inputs.push_back (g);
+                }
+
+                r.input = sum;
+            }
+
+            r.receiveWired = true;
+        }
+
+        void workOn (Step& root)
+        {
+            for (;;)
+            {
+                bool again = false;
+                const auto all = postOrder (root);
+
+                for (auto* s : all)
+                {
+                    auto changed = Changed::nothing;
+
+                    if (s->kind == Step::Kind::sum)
+                    {
+                        const bool tookIn = takeInSums (*s);
+                        const bool delayed = delayEarlyInputs (*s);
+                        changed = tookIn ? Changed::stepsRemoved : (delayed ? Changed::wiring : Changed::nothing);
+                    }
+                    else if (s->kind == Step::Kind::receive && ! s->receiveWired)
+                    {
+                        wireReturn (*s, all);
+                        changed = Changed::wiring;
+                    }
+
+                    if (changed == Changed::nothing)
+                        continue;
+
+                    again = true;
+
+                    if (changed == Changed::stepsRemoved)
+                        break;
+                }
+
+                if (! again)
+                    return;
+            }
+        }
+
+        /** Whether every sum's remembered lateness is still right, so everything lines up. */
+        bool linesUp (Step& root)
+        {
+            for (auto* s : postOrder (root))
+                if (s->kind == Step::Kind::sum && s->knownLatency && *s->knownLatency != freshLatencyOf (*s))
+                    return false;
+
+            return true;
+        }
+
+        //==============================================================================
+        Graph graph;
+        std::map<Step*, int> ids;
+        int nextId = 1;
+
+        static int channelsOf (const Step& s)
+        {
+            switch (s.kind)
+            {
+                case Step::Kind::clips:     return 0;
+                case Step::Kind::device:    return 2;
+                case Step::Kind::receive:   return s.input != nullptr ? channelsOf (*s.input) : 0;
+                case Step::Kind::sum:
+                {
+                    int c = 0;
+
+                    for (auto* in : s.inputs)
+                        c = std::max (c, channelsOf (*in));
+
+                    return c;
+                }
+                case Step::Kind::pass:
+                case Step::Kind::silence:
+                case Step::Kind::send:
+                case Step::Kind::gain:
+                case Step::Kind::delay:     return channelsOf (*s.input);
+            }
+
+            return 0;
+        }
+
+        Graph::Node& addNode (std::shared_ptr<Processor> p, int channels)
+        {
+            Graph::Node n;
+            n.id = nextId++;
+            n.processor = std::move (p);
+            n.numChannels = channels;
+            return graph.add (std::move (n));
+        }
+
+        void connectInto (Step& s, int target)
+        {
+            if (s.kind == Step::Kind::gain)
+                graph.connect (Graph::Connection { idOf (*s.input), target, false, s.level });
+            else
+                graph.connect (idOf (s), target);
+        }
+
+        int idOf (Step& s)
+        {
+            if (auto i = ids.find (&s); i != ids.end())
+                return i->second;
+
+            int id = 0;
+
+            switch (s.kind)
+            {
+                case Step::Kind::clips:
+                    id = addNode (s.clips, 0).id;
+                    break;
+
+                case Step::Kind::device:
+                {
+                    const auto in = idOf (*s.input);
+
+                    if (s.heard)
+                    {
+                        auto& n = addNode (s.device->processor, 2);
+                        n.matchLevel = s.device->matchLevel;
+                        n.matchLevelDb = s.device->matchLevelDb;
+                        id = n.id;
+                    }
+                    else
+                    {
+                        id = addNode (std::make_shared<PassedBy> (s.ownLatency), 2).id;
+                    }
+
+                    graph.connect (in, id);
+                    break;
+                }
+
+                case Step::Kind::silence:
+                    id = addNode (std::make_shared<Silence>(), channelsOf (*s.input)).id;
+                    connectInto (*s.input, id);
+                    break;
+
+                case Step::Kind::delay:
+                    id = addNode (std::make_shared<Delay> (s.delay), channelsOf (*s.input)).id;
+                    connectInto (*s.input, id);
+                    break;
+
+                case Step::Kind::receive:
+                    id = s.input != nullptr ? idOf (*s.input) : addNode ({}, 0).id;
+                    break;
+
+                case Step::Kind::sum:
+                    id = addNode ({}, channelsOf (s)).id;
+
+                    for (auto* in : s.inputs)
+                        connectInto (*in, id);
+
+                    break;
+
+                case Step::Kind::pass:
+                case Step::Kind::send:
+                case Step::Kind::gain:
+                    id = idOf (*s.input);
+                    break;
+            }
+
+            ids[&s] = id;
+            return id;
+        }
+    };
+}
+
+//==============================================================================
+std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& spec, Plan::Prepared& prepared, std::string& error)
+{
+    error.clear();
+
+    for (auto& t : song.tracks)
+    {
+        if (t.id == 0)
+        {
+            error = "a track has no id";
+            return {};
+        }
+    }
+
+    Builder b (song);
+    b.spec = spec;
+    b.prepared = &prepared;
+    auto* root = b.nodeForSong();
+    b.workOn (*root);
+
+    if (! b.linesUp (*root))
+    {
+        error = "what's late in this song doesn't line up the way it always has";
+        return {};
+    }
+
+    b.graph.setOutput (b.idOf (*root));
+    return std::make_unique<Graph> (std::move (b.graph));
+}
+
+//==============================================================================
+Delay::Delay (int samples) : delay (std::max (0, samples))
+{
+    pending.reserve (512, 4096);
+    spare.reserve (512, 4096);
+}
+
+void Delay::prepare (const ProcessSpec& spec)
+{
+    sampleRate = spec.sampleRate;
+    rings.assign (8, std::vector<float> ((size_t) delay + (size_t) spec.maxBlockSize, 0.0f));
+    writePos = 0;
+    pending.clear();
+}
+
+void Delay::reset()
+{
+    for (auto& r : rings)
+        std::fill (r.begin(), r.end(), 0.0f);
+
+    pending.clear();
+}
+
+void Delay::process (ProcessContext& ctx)
+{
+    const auto numSamples = ctx.numSamples;
+    const auto size = (int) (rings.empty() ? 0 : rings[0].size());
+
+    if (size > 0)
+    {
+        for (int c = 0; c < std::min (ctx.audio.numChannels, (int) rings.size()); ++c)
+        {
+            auto& ring = rings[(size_t) c];
+            auto* d = ctx.audio.channel (c);
+            int w = writePos, r = writePos - delay;
+
+            if (r < 0)
+                r += size;
+
+            for (int i = 0; i < numSamples; ++i)
+            {
+                ring[(size_t) w] = d[i];
+                d[i] = ring[(size_t) r];
+
+                if (++w == size) w = 0;
+                if (++r == size) r = 0;
+            }
+        }
+
+        writePos = (writePos + numSamples) % size;
+    }
+
+    if (ctx.midi == nullptr)
+        return;
+
+    auto& midi = *ctx.midi;
+    const auto blockSeconds = (double) numSamples / sampleRate;
+    pending.append (midi, (double) delay / sampleRate);
+    pending.allNotesOff = false;
+    midi.clear();
+    spare.clear();
+
+    for (auto i = pending.size(); i-- > 0;)
+        if (auto m = pending[i]; m.time <= blockSeconds)
+            midi.add (m);
+
+    for (auto m : pending)
+        if (m.time > blockSeconds)
+            spare.add (m.data, m.size, m.time - blockSeconds, m.source);
+
+    pending.swapWith (spare);
+}
+
+} // namespace elsewhere::engine

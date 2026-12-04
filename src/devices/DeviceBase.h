@@ -67,6 +67,11 @@ public:
     /** Pad names, in note order, for a device played from pads; empty otherwise. */
     virtual juce::StringArray getPadNames() const                   { return {}; }
 
+    /** Whether the device makes its sound through the engine's interface (process()), so the
+        engine can play it directly. One still made on Tracktion's (its own initialise and
+        applyToBuffer) says no, and is played through that until it moves over. */
+    virtual bool playsOnEngine() const                      { return true; }
+
     //==============================================================================
     int getNumOutputChannelsGivenInputs (int n) override   { return juce::jmin (n, 2); }
     BusLayout getBusses() const override                   { return BusLayout::singleStereoInOut(); }

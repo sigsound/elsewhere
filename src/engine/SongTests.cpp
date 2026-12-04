@@ -1,0 +1,307 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "CoreTests.h"
+#include "MidiClips.h"
+#include "Render.h"
+#include "SongGraph.h"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <vector>
+
+namespace elsewhere::engine::SongTests
+{
+namespace
+{
+    struct Checks
+    {
+        std::ostream& log;
+        int failures = 0;
+
+        void check (const std::string& what, bool ok, const std::string& detail = {})
+        {
+            log << "CHECK " << what << ": " << (ok ? "OK" : "FAIL") << (detail.empty() ? "" : "  (" + detail + ")") << std::endl;
+            if (! ok) ++failures;
+        }
+    };
+
+    /** Plays a level on every channel while the song plays, and a click at one sample in the song. */
+    struct Source : Processor
+    {
+        Source (float l, int64_t at = -1, int64_t until = INT64_MAX) : level (l), clickAt (at), stopAt (until) {}
+
+        void process (ProcessContext& ctx) override
+        {
+            for (int ch = 0; ch < ctx.audio.numChannels; ++ch)
+                for (int i = 0; i < ctx.numSamples; ++i)
+                {
+                    const auto here = ctx.startSample + i;
+                    ctx.audio.channel (ch)[i] = ! ctx.playing || here >= stopAt ? 0.0f : (here == clickAt ? 1.0f : (clickAt >= 0 ? 0.0f : level));
+                }
+        }
+
+        float level;
+        int64_t clickAt, stopAt;
+    };
+
+    /** Multiplies what goes through it. */
+    struct Times : Processor
+    {
+        explicit Times (float g) : gain (g) {}
+
+        void process (ProcessContext& ctx) override
+        {
+            for (int ch = 0; ch < ctx.audio.numChannels; ++ch)
+                for (int i = 0; i < ctx.numSamples; ++i)
+                    ctx.audio.channel (ch)[i] *= gain;
+        }
+
+        float gain;
+    };
+
+    Song::Device device (std::shared_ptr<Processor> p)
+    {
+        Song::Device d;
+        d.processor = std::move (p);
+        return d;
+    }
+
+    Song::Track track (int id, std::vector<Song::Device> devices)
+    {
+        Song::Track t;
+        t.id = id;
+        t.devices = std::move (devices);
+        return t;
+    }
+
+    /** A song rendered at 1 kHz, its left channel. */
+    std::vector<float> render (const Song& song, double seconds, double tail = 0.0, int blockSize = 64, double start = 0.0)
+    {
+        Render::Options o;
+        o.sampleRate = 1000.0;
+        o.blockSize = blockSize;
+        o.startSeconds = start;
+        o.endSeconds = seconds;
+        o.tailSeconds = tail;
+        std::vector<float> out;
+        std::string error;
+
+        Render::render (song, TempoMap(), o, [&] (const float* const* ch, int, int n)
+        {
+            out.insert (out.end(), ch[0], ch[0] + n);
+            return true;
+        }, error);
+
+        return out;
+    }
+
+    //==============================================================================
+    void midiClipChecks (Checks& c)
+    {
+        MidiClips::Clip clip;
+        clip.startSeconds = 1.0;
+        clip.endSeconds = 3.0;
+        clip.gain = 0.5f;
+        clip.add ({ 0xb0, 7, 90 }, 0.0);
+        clip.add ({ 0x90, 60, 101 }, 0.25);
+        clip.add ({ 0x80, 60, 0 }, 1.0);
+
+        MidiClips clips ({ clip }, TempoMap());
+        clips.prepare ({ 1000.0, 100, 0.0 });
+
+        auto play = [&] (int64_t from, int blocks, bool jumpFirst)
+        {
+            std::vector<std::pair<double, std::vector<uint8_t>>> heard;
+            MidiBuffer midi;
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                midi.clear();
+                ProcessContext ctx;
+                ctx.midi = &midi;
+                ctx.numSamples = 100;
+                ctx.startSample = from + b * 100;
+                ctx.startSeconds = (double) ctx.startSample / 1000.0;
+                ctx.endSeconds = ctx.startSeconds + 0.1;
+                ctx.playing = true;
+                ctx.jumped = jumpFirst && b == 0;
+                clips.process (ctx);
+
+                for (auto m : midi)
+                    heard.push_back ({ ctx.startSeconds + m.time, std::vector<uint8_t> (m.data, m.data + m.size) });
+            }
+
+            return heard;
+        };
+
+        auto heard = play (0, 40, true);
+        // At the clip's start its scene is set as well, just after: the controller again
+        bool inOrder = heard.size() == 4
+                        && heard[0].second == std::vector<uint8_t> { 0xb0, 7, 90 } && std::abs (heard[0].first - 1.0) < 1.0e-6
+                        && heard[1].second == std::vector<uint8_t> { 0xb0, 7, 90 } && std::abs (heard[1].first - 1.0001) < 1.0e-6
+                        && heard[2].second == std::vector<uint8_t> { 0x90, 60, 50 } && std::abs (heard[2].first - 1.25) < 1.0e-6
+                        && heard[3].second[0] == 0x80 && heard[3].second[1] == 60 && std::abs (heard[3].first - 2.0) < 1.0e-6;
+        std::string list;
+
+        for (auto& [t, m] : heard)
+        {
+            list += std::to_string (t) + ":";
+            for (auto b : m) list += " " + std::to_string (b);
+            list += "; ";
+        }
+
+        c.check ("midi clips: a clip's messages at their times, velocities at its level", inOrder, inOrder ? "" : list);
+
+        heard = play (1500, 2, true);
+        bool scene = heard.size() >= 2 && heard[0].second == std::vector<uint8_t> { 0xb0, 7, 90 }
+                       && heard[1].second == std::vector<uint8_t> { 0x90, 60, 50 } && heard[1].first > 1.5 && heard[1].first < 1.501;
+        c.check ("midi clips: jumping into a held note sets the scene: the controller, then the note, just after the jump", scene,
+                 std::to_string (heard.size()) + " messages");
+
+        clip.mute = true;
+        MidiClips muted ({ clip }, TempoMap());
+        muted.prepare ({ 1000.0, 100, 0.0 });
+        MidiBuffer midi;
+        ProcessContext ctx;
+        ctx.midi = &midi;
+        ctx.numSamples = 100;
+        ctx.startSample = 1200;
+        ctx.startSeconds = 1.2;
+        ctx.endSeconds = 1.3;
+        ctx.playing = true;
+        muted.process (ctx);
+        c.check ("midi clips: a muted clip plays nothing", midi.empty());
+    }
+
+    void delayChecks (Checks& c)
+    {
+        Delay delay (37);
+        delay.prepare ({ 1000.0, 64, 0.0 });
+        std::vector<float> out;
+        MidiBuffer midi;
+        double noteAt = -1.0;
+
+        for (int b = 0; b < 4; ++b)
+        {
+            float buffer[64] = {};
+            float* chans[] = { buffer };
+
+            if (b == 0)
+            {
+                buffer[10] = 1.0f;
+                const uint8_t on[] = { 0x90, 60, 100 };
+                midi.add (on, 3, 0.010);
+            }
+
+            ProcessContext ctx;
+            ctx.audio = { chans, 1, 64 };
+            ctx.midi = &midi;
+            ctx.numSamples = 64;
+            delay.process (ctx);
+            out.insert (out.end(), buffer, buffer + 64);
+
+            for (auto m : midi)
+                noteAt = b * 0.064 + m.time;
+
+            midi.clear();
+        }
+
+        c.check ("delay: sound and MIDI come out the set number of samples later", delay.getLatencySamples() == 37 && out[47] == 1.0f
+                   && std::count (out.begin(), out.end(), 0.0f) == (long) out.size() - 1 && std::abs (noteAt - 0.047) < 1.0e-9);
+    }
+
+    void songChecks (Checks& c)
+    {
+        {
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.25f)) }));
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.125f)) }));
+            auto out = render (song, 1.0);
+            c.check ("song: tracks are summed into the song's output, which is as long as the song",
+                     out.size() == 1000 && out[0] == 0.375f && out[999] == 0.375f, std::to_string (out.size()));
+        }
+        {
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.25f)) }));
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.125f)) }));
+            song.tracks[1].heard = false;
+            song.output.push_back (device (std::make_shared<Times> (2.0f)));
+            auto out = render (song, 0.5);
+            c.check ("song: a track that isn't heard is silent; the song's own chain plays on the sum", out.size() == 500 && out[100] == 0.5f);
+        }
+        {
+            // A submix folder with two tracks, one of them sent to another track instead
+            Song song;
+            auto folder = track (1, { device (std::make_shared<Times> (4.0f)) });
+            folder.kind = Song::Track::Kind::folder;
+            folder.submix = true;
+            song.tracks.push_back (folder);
+            auto a = track (2, { device (std::make_shared<Source> (0.25f)) });
+            a.folder = 1;
+            song.tracks.push_back (a);
+            auto b = track (3, { device (std::make_shared<Source> (0.0625f)) });
+            b.folder = 1;
+            b.output = 4;
+            song.tracks.push_back (b);
+            song.tracks.push_back (track (4, { device (std::make_shared<Times> (2.0f)) }));
+            auto out = render (song, 0.5);
+            c.check ("song: a submix folder plays what's in it through its devices, even a track set to go to another",
+                     out.size() == 500 && out[200] == (0.25f + 0.0625f) * 4.0f, out.empty() ? "" : std::to_string (out[200]));
+        }
+        {
+            Song song;
+            auto a = track (1, { device (std::make_shared<Source> (0.25f)) });
+            Song::Device send;
+            send.kind = Song::Device::Kind::send;
+            send.bus = 3;
+            send.level = [] { return 0.5f; };
+            a.devices.push_back (send);
+            song.tracks.push_back (a);
+
+            Song::Device receive;
+            receive.kind = Song::Device::Kind::receive;
+            receive.bus = 3;
+            song.tracks.push_back (track (2, { receive, device (std::make_shared<Times> (2.0f)) }));
+            auto out = render (song, 0.5);
+            c.check ("song: a send's share reaches the return on its bus, and plays through what follows it",
+                     out.size() == 500 && out[200] == 0.25f + 0.25f * 0.5f * 2.0f, out.empty() ? "" : std::to_string (out[200]));
+        }
+        {
+            // A click on two tracks, one of them late: they line up, and the render lines up with the song
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)) }));
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (37)) }));
+            auto out = render (song, 1.0);
+            c.check ("song: what's late is lined up, and cut from the front of the render",
+                     out.size() == 1000 && out[300] == 2.0f && std::count (out.begin(), out.end(), 0.0f) == 999);
+        }
+        {
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.25f, -1, 1000)) }));
+            auto out = render (song, 1.0, 2.0, 64, 0.5);
+            c.check ("song: rendering from partway in, a tail stops as soon as it's quiet", out.size() == 500 && out[0] == 0.25f && out[499] == 0.25f,
+                     std::to_string (out.size()));
+        }
+        {
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.25f)) }));
+            song.tracks.push_back (track (0, {}));
+            std::string error;
+            Plan::Prepared prepared;
+            c.check ("song: a track without an id is refused", SongGraph::build (song, {}, prepared, error) == nullptr && ! error.empty(), error);
+        }
+    }
+}
+
+int run (std::ostream& log)
+{
+    Checks c { log };
+    midiClipChecks (c);
+    delayChecks (c);
+    songChecks (c);
+    return c.failures;
+}
+
+} // namespace elsewhere::engine::SongTests

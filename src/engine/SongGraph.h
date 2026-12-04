@@ -1,0 +1,116 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include "Graph.h"
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace elsewhere::engine
+{
+//==============================================================================
+/**
+    A song as the engine plays it: its tracks, what plays on each, and where each one's sound
+    goes. Made on the main thread from wherever the song is kept, and turned into a Graph by
+    SongGraph.
+*/
+struct Song
+{
+    /** One of the things in a track's chain (or the song's output's), in order. */
+    struct Device
+    {
+        enum class Kind
+        {
+            processor,  ///< a device: the sound goes through it
+            send,       ///< an aux send: a copy goes to its bus, the sound carries on
+            receive     ///< an aux return: what's sent to its bus joins the sound here
+        };
+
+        Kind kind = Kind::processor;
+        std::shared_ptr<Processor> processor;   ///< for a device
+        bool matchLevel = false;                ///< see Graph::Node
+        std::atomic<float>* matchLevelDb = nullptr;
+
+        int bus = 0;                            ///< for a send or return
+        std::function<float()> level;           ///< a send's level (see SendLevel)
+    };
+
+    struct Track
+    {
+        int id = 0;                 ///< any number but 0, unique in the song
+
+        /** A track that plays clips, or a folder of tracks. A folder with devices of its own
+            is a submix: its tracks play through them. Without, it only groups them. */
+        enum class Kind { audio, folder };
+        Kind kind = Kind::audio;
+        bool submix = false;
+
+        int folder = 0;             ///< the folder it's directly in; 0 for none
+
+        /** Where its sound goes: another track (one that plays clips), or 0 for the song's
+            output. A folder that isn't a submix has no sound of its own to send anywhere. */
+        int output = 0;
+
+        bool plays = true;          ///< false for a track switched out of playing altogether
+        bool heard = true;          ///< false while it's muted, or another track is soloed
+
+        /** What starts its chain: its clips (MidiClips), or null for none. */
+        std::shared_ptr<Processor> clips;
+        std::vector<Device> devices;
+    };
+
+    std::vector<Track> tracks;      ///< in the song's order, each folder before what's in it
+    std::vector<Device> output;     ///< the song's output's chain, ending with its fader
+};
+
+//==============================================================================
+/**
+    Turns a Song into a Graph, wired as songs have always been played:
+
+    - each track's clips, then (for a track other tracks send their sound to) those tracks
+      summed in after them, then its devices in order, its fader among them;
+    - a submix folder sums the tracks in it (folders first) and plays the result through
+      its own devices;
+    - every aux return gets what's sent to its bus, the latest send first;
+    - and the song's output sums every track that isn't sent anywhere else, then plays its
+      own chain.
+
+    A track that isn't heard plays silence, and its devices are passed by; its sends send
+    nothing. Anything that sounds late is lined up, and the sums are taken in the very order
+    they always have been, so a song comes out the same to the bit.
+*/
+namespace SongGraph
+{
+    /** The graph for a song, or nothing with the reason in `error`. Its processors are
+        prepared for the spec first (how late each one is can depend on it), and noted in
+        `prepared`; pass the Player's (Player::getPrepared()) so it doesn't do it again. */
+    std::unique_ptr<Graph> build (const Song&, const ProcessSpec&, Plan::Prepared&, std::string& error);
+}
+
+//==============================================================================
+/** Delays its sound and MIDI by a whole number of samples, as the graph lines up what's late
+    (MIDI that's due by the end of a block comes out in it, latest first; whether what went in
+    asked for all notes off isn't passed on). */
+class Delay : public Processor
+{
+public:
+    explicit Delay (int samples);
+
+    void prepare (const ProcessSpec&) override;
+    void process (ProcessContext&) override;
+    void reset() override;
+    int getLatencySamples() const override      { return delay; }
+
+private:
+    int delay = 0;
+    double sampleRate = 48000.0;
+    std::vector<std::vector<float>> rings;
+    int writePos = 0;
+    MidiBuffer pending, spare;
+};
+
+} // namespace elsewhere::engine

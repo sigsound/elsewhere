@@ -243,6 +243,23 @@ nothing that plays sound depends on Tracktion's objects.
    Audio files are read through an `engine::AudioReader` interface, with JUCE's readers behind it for
    now. Probably two PRs: clips and mixing first, then automation, modifiers and warp. Test: each test
    project rendered by both engines and compared (below).
+
+   In parts: 7a MIDI clips and mixing, 7b audio clips, 7c rendering to files and exports switching
+   over, 7d automation and modifiers, 7e warp.
+
+   7a is done. `MidiClips` plays a track's MIDI clips; `SongGraph` wires a `Song` (tracks, folders and
+   submixes, tracks sent to tracks, devices, sends and returns, mute, solo and solo-isolate, the song's
+   own chain and fader) into a `Graph`; `Render` plays it offline the way an export always has (a
+   run-up before the start, the output's lateness cut from the front, a tail that stops once it's quiet,
+   blocks cut where the tempo changes). While Tracktion still holds songs, `adapters/SongFromEdit.h`
+   describes an edit as a `Song`, sharing its devices; a device still on Tracktion's interface is played
+   through it. Songs with anything 7a doesn't cover are refused with the reason. To come out the same
+   to the bit, the engine keeps several of Tracktion's habits: sums are taken in the order Tracktion's
+   graph ends up with after it flattens and lines up its nodes (inputs that are late moved to the end),
+   MIDI from several inputs is sorted with the same (unstable) sort, MIDI in a track keeps choc's stable
+   sort, and a block that jumps tells every device to let go of its notes. Nothing plays through it yet:
+   exports switch over in 7c. One known difference: the engine prepares devices with the render's start
+   as where the song is, Tracktion with 0; no device uses it.
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.

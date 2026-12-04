@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Processor.h"
+#include "StableSort.h"
 
 #include <algorithm>
 #include <cstring>
@@ -112,6 +113,38 @@ void MidiBuffer::mergeFrom (const MidiBuffer& other, double timeOffset)
     ++changeCount;
 }
 
+void MidiBuffer::sortForMixing()
+{
+    std::sort (events.begin(), events.end(), [this] (const Event& a, const Event& b)
+    {
+        if (a.time < b.time) return true;
+        if (b.time < a.time) return false;
+
+        const Message ma { bytes.data() + a.offset, a.size, a.time, a.source };
+        const Message mb { bytes.data() + b.offset, b.size, b.time, b.source };
+        return ma.isNoteOff() && ! mb.isNoteOff();
+    });
+
+    ++changeCount;
+}
+
+void MidiBuffer::append (const MidiBuffer& other, double timeOffset)
+{
+    allNotesOff = allNotesOff || other.allNotesOff;
+
+    if (other.events.empty())
+        return;
+
+    for (auto& e : other.events)
+    {
+        const auto offset = bytes.size();
+        bytes.insert (bytes.end(), other.bytes.begin() + e.offset, other.bytes.begin() + e.offset + e.size);
+        events.push_back ({ timeOffset != 0.0 ? e.time + timeOffset : e.time, e.source, (uint32_t) offset, e.size });
+    }
+
+    ++changeCount;
+}
+
 void MidiBuffer::reserve (size_t numEvents, size_t numBytes)
 {
     events.reserve (numEvents);
@@ -120,7 +153,7 @@ void MidiBuffer::reserve (size_t numEvents, size_t numBytes)
 
 void MidiBuffer::sortByTime()
 {
-    std::stable_sort (events.begin(), events.end(), [this] (const Event& a, const Event& b)
+    sorting::stable_sort (events.begin(), events.end(), [this] (const Event& a, const Event& b)
     {
         if (a.time == b.time)
         {

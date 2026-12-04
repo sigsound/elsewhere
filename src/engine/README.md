@@ -32,18 +32,31 @@ So far:
   sample. Match Level is a node setting. A `Player` runs plans, with worker threads taking nodes that
   don't depend on each other, and swaps in a new plan between blocks without the audio thread ever
   waiting; delays, send levels and Match Level carry on from one plan to the next, and old plans are
-  deleted on the main thread. Nothing uses it yet: step 7 builds plans from the song.
+  deleted on the main thread.
+- `MidiClips.h`: a track's MIDI clips played into its chain: each clip's notes and controllers at their
+  times, its level on the velocities, and on a jump or at a clip's start the controllers, program and
+  held notes it should be in the middle of.
+- `SongGraph.h`: a `Song` (tracks and folders, what's in them, their devices, sends and returns, what's
+  heard, the song's output chain) and the `Graph` it plays as, wired, lined up and summed in the order
+  songs have always been played, so they come out the same to the bit.
+- `Render.h`: plays a song's graph offline, from a run-up before the start, through any tail, cutting
+  blocks where the tempo changes, as an export always has.
+- `StableSort.h`: a stable sort that doesn't allocate, which MIDI is sorted with so equal times keep the
+  order they've always had.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
   `ELSEWHERE_TRACKTION_ENGINE` or building with `-DELSEWHERE_OWN_ENGINE=OFF` switch back to Tracktion).
 - `adapters/ProcessorPlugin.h`: shows a processor to Tracktion as a `te::Plugin`, turning Tracktion's
   set-up, blocks, MIDI and transport into the engine's and back.
+- `adapters/SongFromEdit.h`: describes the song in a Tracktion edit as a `Song`, sharing its devices,
+  while Tracktion still holds songs. Anything the engine doesn't play yet (audio clips, automation,
+  modulation, hosted plug-ins, racks) is refused with the reason.
 - `adapters/ValueTreeMirror.h`: keeps an engine tree in step with a live `juce::ValueTree`, such as a
   Tracktion edit's state, change by change. Nothing uses it yet: it's how the engine will see the song while
   Tracktion still holds it.
 
-`--engine-test <outDir> [--projects <dir>] [--device-baseline <file>]` runs the engine's own tests (`CoreTests.cpp`, no frameworks),
+`--engine-test <outDir> [--projects <dir>] [--device-baseline <file>]` runs the engine's own tests (`CoreTests.cpp`, `GraphTests.cpp` and `SongTests.cpp`, no frameworks),
 then checks it against JUCE and Tracktion (`adapters/EngineTests.cpp`): random trees and every project file
 under `--projects` read and write the same as JUCE reads and writes them, and a mirror of a live edit
 matches it through every kind of change, undo and redo. Tempo maps (random ones, each project's and the live
@@ -54,4 +67,8 @@ beside Tracktion's through random settings, channel counts, folder levels and MI
 bit. The graph is checked on its own: exact sums, feedback and bad connections refused, random graphs
 with latencies whose every path lines up to the sample, sends, sidechains, Match Level, the same output to
 the bit with any number of worker threads, and a thousand plans swapped in while playing that sound exactly
-as playing one.
+as playing one. Songs (instruments and their controllers, effect chains, devices that are late, folders
+in folders, submixes, tracks sent to tracks, sends and returns, mute, solo and solo-isolate, the song's
+own chain and fader, tempo and time-signature changes, other rates and block sizes) are rendered by
+Tracktion and by the engine and must match to the bit; any that don't are written out beside Tracktion's
+in `songs/`.
