@@ -193,6 +193,10 @@ source_group(NeuralAmpModelerCore FILES ${ELSEWHERE_NAM_SOURCES})
 # Plug-in hosting: Elsewhere's own hosts (src/host, src/clap, src/vst3, src/au) on the CLAP SDK's
 # headers (MIT) and the VST3 SDK's interfaces (MIT; listed before JUCE's copy so ours are used)
 target_include_directories(Elsewhere BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/clap/include ${CMAKE_CURRENT_SOURCE_DIR}/libs/vst3)
+
+# Signalsmith Stretch (MIT), for stretched clips (src/engine/Stretch.h). Tracktion finds it here too,
+# ahead of its own copy, so both stretch with the same code.
+target_include_directories(Elsewhere SYSTEM PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/libs/signalsmith)
 source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR}/src PREFIX Source FILES ${ELSEWHERE_SOURCES})
 
 # Show the icon files in Xcode's navigator (under "Resources") so they're easy to find and

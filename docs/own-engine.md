@@ -297,6 +297,20 @@ nothing that plays sound depends on Tracktion's objects.
    its parameters are moved to each piece's time (for Elsewhere's own devices by the adapter, which
    they follow), and its modulators are played through the adapter. They move into the engine with
    the song model. Still refused: automation on sends and returns.
+
+   7e is done. A clip that follows the tempo, is warped by markers, or is transposed or slowed with its
+   pitch kept has always played from a file of its stretched sound, made in the background. The engine
+   now makes those files itself (`Stretch.h`): each segment of the clip is read from the file (round its
+   loop or on into the rest), stretched through Signalsmith Stretch, which has moved out of Tracktion's
+   tree into `libs/signalsmith` (Tracktion builds from the same copy), lined up by dropping the
+   stretcher's lateness, and crossfaded into its neighbours, block by block, as before. The files come
+   out the same to the bit as Tracktion's. Tracktion still works out the segments (from the tempo, the
+   clip's loop and its warp markers) and when a file needs making again; with the engine switched off it
+   makes them itself (`patches/tracktion_engine-stretch-renderer.patch` lets the app take this over).
+   One small difference: a stretch of more than double randomises its phases, from a fixed seed in the
+   engine where Tracktion's changed every time, so the engine's files are now the same from one run to
+   the next. Still refused: clips stretched as they play, with their stretched file switched off (the
+   app never does this).
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.

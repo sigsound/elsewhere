@@ -312,6 +312,13 @@ namespace
 }
 
 //==============================================================================
+void Clips::applyFade (float* const* channels, int numChannels, int from, int num, Curve curve, float startAlpha, float endAlpha)
+{
+    if (num > 0)
+        applyCurve (channels, numChannels, from, num, curve, startAlpha, endAlpha);
+}
+
+//==============================================================================
 void Clips::Midi::add (const uint8_t* data, size_t size, double seconds)
 {
     events.push_back ({ seconds, (uint32_t) bytes.size(), (uint32_t) size, -1 });

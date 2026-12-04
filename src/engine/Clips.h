@@ -82,6 +82,10 @@ public:
     /** How a fade's level moves over it. */
     enum class Curve { linear = 1, convex, concave, sCurve };
 
+    /** Multiplies part of each channel by a fade's curve, from one point along it (0 to 1) to
+        another, as clips' fades always have been. */
+    static void applyFade (float* const* channels, int numChannels, int from, int num, Curve, float startAlpha, float endAlpha);
+
     struct Audio
     {
         /** Where the clip sits in the song, and how much more of the song it's looked at for

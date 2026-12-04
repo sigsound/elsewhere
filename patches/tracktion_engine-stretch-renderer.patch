@@ -1,0 +1,42 @@
+diff --git a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
+@@ -515,9 +515,18 @@
+         TimeStretcher::Mode mode;
+         TimeStretcher::ElastiqueProOptions options;
+ 
+-        /** Renders this audio segment list to an AudioFile. */
++        /** Renders this audio segment list to an AudioFile, with the renderer below if one
++            is set, otherwise with renderWithTracktion(). */
+         bool render (Engine&, const AudioFile&, AudioFileWriter&, juce::ThreadPoolJob* const&, std::atomic<float>& progress) const;
+ 
++        /** Renders this audio segment list to an AudioFile with Tracktion's own time-stretchers. */
++        bool renderWithTracktion (Engine&, const AudioFile&, AudioFileWriter&, juce::ThreadPoolJob* const&, std::atomic<float>& progress) const;
++
++        /** Lets the host render stretched proxies itself. Set it before any clip plays. */
++        using Renderer = std::function<bool (const ProxyRenderingInfo&, const AudioFile& source, AudioFileWriter&,
++                                             juce::ThreadPoolJob* const&, std::atomic<float>& progress)>;
++        static inline Renderer renderer;
++
+     private:
+         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ProxyRenderingInfo)
+     };
+diff --git a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+@@ -2327,6 +2327,15 @@
+ bool AudioClipBase::ProxyRenderingInfo::render (Engine& engine, const AudioFile& sourceFile, AudioFileWriter& writer,
+                                                 juce::ThreadPoolJob* const& job, std::atomic<float>& progress) const
+ {
++    if (renderer)
++        return renderer (*this, sourceFile, writer, job, progress);
++
++    return renderWithTracktion (engine, sourceFile, writer, job, progress);
++}
++
++bool AudioClipBase::ProxyRenderingInfo::renderWithTracktion (Engine& engine, const AudioFile& sourceFile, AudioFileWriter& writer,
++                                                             juce::ThreadPoolJob* const& job, std::atomic<float>& progress) const
++{
+     CRASH_TRACER
+ 
+     if (audioSegmentList->getSegments().isEmpty() || ! sourceFile.isValid())

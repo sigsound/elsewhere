@@ -40,6 +40,9 @@ So far:
   at its speed, round its loop, resampled to the song's rate, at its gain and pan, faded in and out on
   its curves, with a short fade wherever playback jumps or stops.
 - `AudioReader.h`: what audio clips read their files through, so the core needs no file formats.
+- `Stretch.h`: a clip's sound stretched to follow the tempo or its warp markers, or transposed or slowed
+  with its pitch kept, rendered once into the file the clip plays from. Each segment of the clip goes
+  through Signalsmith Stretch (`libs/signalsmith`), with short crossfades between them.
 - `Lagrange.h`: the five-point resampler audio clips are played through.
 - `SongGraph.h`: a `Song` (tracks and folders, what's in them, their devices, sends and returns, what's
   heard, the song's output chain) and the `Graph` it plays as, wired, lined up and summed in the order
@@ -63,6 +66,10 @@ So far:
   track's modulators play in its chain where Tracktion plays them. Anything the engine doesn't play yet
   (audio that follows the tempo, automation on sends, sidechains, hosted plug-ins, racks) is refused
   with the reason.
+- `adapters/StretchedClips.h`: has the engine's `Stretch` make clips' stretched files (and warped
+  copies) in Tracktion's place while the engine plays; Tracktion still works out the segments and when a
+  file needs making again.
+- `adapters/FileReader.h`: an audio file read as Tracktion's file cache reads it, for clips and `Stretch`.
 - `adapters/RenderQueue.h`: runs exports, stems, batches and mastering's renders one after another,
   each played by the engine when it can and by Tracktion when it can't (the reason is logged), and
   written exactly as renders always have been.

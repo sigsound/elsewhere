@@ -18,6 +18,7 @@
 #include "../../OldEffects.h"
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
+#include "StretchedClips.h"
 #include "../Render.h"
 
 #include <random>
@@ -1938,6 +1939,183 @@ namespace
             }
         }
     }
+
+    //==============================================================================
+    /** Each kind of stretched clip's file, made by Tracktion and by the engine, compared. */
+    void stretchedClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("stretched");
+        folder.createDirectory();
+
+        const auto stereo48 = writeTone (folder.getChildFile ("stereo48.wav"), 48000.0, 2, 24, 6.0, 31);
+        const auto mono44 = writeTone (folder.getChildFile ("mono44.wav"), 44100.0, 1, 16, 6.0, 32);
+        const auto float48 = writeTone (folder.getChildFile ("float48.wav"), 48000.0, 2, 32, 6.0, 33);
+
+        struct Case
+        {
+            juce::String name;
+            juce::File file;
+            std::function<void (te::Edit&, te::WaveAudioClip&)> make;
+        };
+
+        auto follow = [] (te::WaveAudioClip& clip, double fileBpm)
+        {
+            clip.getLoopInfo().setBpm (fileBpm, te::AudioFile (clip.edit.engine, clip.getOriginalFile()).getInfo());
+            clip.setAutoTempo (true);
+        };
+
+        std::vector<Case> cases;
+
+        cases.push_back ({ "follows a faster tempo", stereo48, [&] (te::Edit&, te::WaveAudioClip& clip)
+        {
+            follow (clip, 100.0);
+        } });
+
+        cases.push_back ({ "follows a slower tempo, round a loop", stereo48, [&] (te::Edit& e, te::WaveAudioClip& clip)
+        {
+            e.tempoSequence.getTempo (0)->setBpm (80.0);
+            follow (clip, 100.0);
+            clip.setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.0), te::BeatPosition::fromBeats (3.0) });
+        } });
+
+        cases.push_back ({ "follows a tempo that changes partway, transposed, with Signalsmith's lighter setting", mono44, [&] (te::Edit& e, te::WaveAudioClip& clip)
+        {
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 140.0, 0.0f);
+            follow (clip, 110.0);
+            clip.setPitchChange (-3.0f);
+            clip.setTimeStretchMode (te::TimeStretcher::signalsmithCheaper);
+        } });
+
+        cases.push_back ({ "transposed with its timing kept", float48, [&] (te::Edit&, te::WaveAudioClip& clip)
+        {
+            clip.setAutoTempo (false);
+            clip.setPitchChange (5.0f);
+        } });
+
+        cases.push_back ({ "slower with its pitch kept", stereo48, [&] (te::Edit&, te::WaveAudioClip& clip)
+        {
+            clip.setAutoTempo (false);
+            clip.setTimeStretchMode (te::TimeStretcher::signalsmithDefault);
+            clip.setSpeedRatio (0.7);
+        } });
+
+        cases.push_back ({ "warped by markers", mono44, [&] (te::Edit&, te::WaveAudioClip& clip)
+        {
+            follow (clip, 120.0);
+            clip.setWarpTime (true);
+            auto& warp = clip.getWarpTimeManager();
+            warp.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (1.4)));
+            warp.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (2.5), te::TimePosition::fromSeconds (2.6)));
+        } });
+
+        juce::WavAudioFormat wav;
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        auto read = [&] (const juce::File& f)
+        {
+            juce::AudioBuffer<float> b;
+
+            if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (f)); r != nullptr)
+            {
+                b.setSize ((int) r->numChannels, (int) r->lengthInSamples);
+                r->read (&b, 0, b.getNumSamples(), 0, true, true);
+            }
+
+            return b;
+        };
+
+        for (size_t index = 0; index < cases.size(); ++index)
+        {
+            auto& k = cases[index];
+            const auto label = "stretched clip " + k.name;
+            const auto stem = "stretch-" + juce::String ((int) index + 1);
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + ".tracktionedit"));
+            edit->filePathResolver = [folder] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
+            edit->tempoSequence.getTempo (0)->setBpm (120.0);
+            edit->ensureNumberOfAudioTracks (1);
+            auto track = te::getAudioTracks (*edit).getFirst();
+            auto clip = track->insertWaveClip ("clip", k.file, { { te::TimePosition::fromSeconds (0.5), te::TimeDuration::fromSeconds (4.0) } }, false);
+
+            if (clip == nullptr)
+            {
+                c.check (label + ": made", false);
+                continue;
+            }
+
+            k.make (*edit, *clip);
+
+            if (! c.check (label + ": is stretched", clip->usesTimeStretchedProxy()))
+                continue;
+
+            auto info = clip->createProxyRenderingInfo();
+
+            // A warped clip's file is first made from its warp markers, as the warp render
+            // makes it
+            if (clip->getWarpTime())
+            {
+                const auto mode = clip->getTimeStretchMode();
+                info = std::make_unique<te::AudioClipBase::ProxyRenderingInfo>();
+                info->audioSegmentList = te::AudioSegmentList::create (*clip);
+                info->clipTime = { {}, clip->getWarpTimeManager().getWarpEndMarkerTime() };
+                info->speedRatio = 1.0;
+                info->mode = mode != te::TimeStretcher::disabled && mode != te::TimeStretcher::ara ? mode : te::TimeStretcher::defaultMode;
+            }
+
+            const te::AudioFile source (engine, k.file);
+            const auto fileInfo = source.getInfo();
+            std::atomic<float> progress { 0.0f };
+            juce::ThreadPoolJob* noJob = nullptr;
+            bool ok[2] = {};
+
+            for (int which = 0; which < 2; ++which)
+            {
+                auto out = folder.getChildFile (stem + (which == 0 ? "-tracktion.wav" : "-engine.wav"));
+                out.deleteFile();
+                te::AudioFileWriter writer (te::AudioFile (engine, out), &wav, fileInfo.numChannels, fileInfo.sampleRate, 32, {}, 0);
+
+                ok[which] = writer.isOpen()
+                              && (which == 0 ? info->renderWithTracktion (engine, source, writer, noJob, progress)
+                                             : engine::StretchedClips::render (engine, *info, source, writer, noJob, progress));
+            }
+
+            const auto expected = read (folder.getChildFile (stem + "-tracktion.wav"));
+            const auto got = read (folder.getChildFile (stem + "-engine.wav"));
+            int firstDiffer = -1;
+            float most = 0.0f, peak = 0.0f;
+
+            if (expected.getNumChannels() == got.getNumChannels() && expected.getNumSamples() == got.getNumSamples())
+            {
+                for (int ch = 0; ch < got.getNumChannels(); ++ch)
+                    for (int i = 0; i < got.getNumSamples(); ++i)
+                    {
+                        const auto a = expected.getSample (ch, i), b = got.getSample (ch, i);
+                        peak = std::max (peak, std::abs (a));
+
+                        if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                        {
+                            if (firstDiffer < 0 || i < firstDiffer)
+                                firstDiffer = i;
+
+                            most = std::max (most, std::abs (a - b));
+                        }
+                    }
+            }
+            else
+            {
+                firstDiffer = 0;
+            }
+
+            c.check (label + ": both make it (" + juce::String (info->audioSegmentList->getSegments().size()) + " segments)", ok[0] && ok[1]);
+            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                     ok[0] && ok[1] && firstDiffer < 0 && peak > 0.01f,
+                     juce::String (got.getNumSamples()) + " vs " + juce::String (expected.getNumSamples()) + " samples"
+                       + (firstDiffer >= 0 ? ", first differs at " + juce::String (firstDiffer) + ", by up to " + juce::String (most, 9) : juce::String()));
+        }
+    }
 }
 
 //==============================================================================
@@ -1973,6 +2151,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     songsAgainstTracktion (c, engine, outDir);
+    stretchedClipsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
