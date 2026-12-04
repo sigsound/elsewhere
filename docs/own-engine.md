@@ -193,9 +193,10 @@ nothing that plays sound depends on Tracktion's objects.
    each old effect's settings land on the matching device's controls, automation follows them, and a
    project using every one of them opens, plays and saves on both engines.
 
-   Done in two PRs. The first (`src/OldEffects.h`) translates the EQ, compressor, reverb, delay and 4OSC,
-   drops the Sampler, takes them out of the menu and gives return tracks Elsewhere's devices; Chorus,
-   Phaser, Low/High Pass and Pitch Shift follow once their devices land. How each control carries over:
+   Done (`src/OldEffects.h`). The EQ, compressor, reverb, delay and 4OSC translation, dropping the
+   Sampler and the return tracks came first; Chorus, Phaser, Low/High Pass and Pitch Shift came with
+   their devices. Utility (Vol/Pan) is the one engine plug-in left in the menu, and it's Elsewhere's
+   own since step 4. How each control carries over:
 
    - **EQ**: the low shelf, the two bells and the high shelf land on the Low, Mid, Upper Mid and High
      bands with the same frequencies, gains and Qs. Its phase invert has nowhere to go.
@@ -209,6 +210,12 @@ nothing that plays sound depends on Tracktion's objects.
      filter as Quad's low- or high-pass with its envelope and key tracking, both envelopes, mono and
      legato as mono with glide, its level, velocity, distortion as overdrive and its chorus. Its third
      and fourth oscillators, LFOs, mod envelopes, reverb and delay have nowhere to go.
+   - **Chorus**: depth, rate and mix, with one voice a side reading 20 ms back and its width as the
+     stereo spread.
+   - **Phaser**: Phase mode with four stages, its sweep range and rate, and feedback as colour.
+   - **Low/High Pass**: Filter's low or high pass at 12 dB an octave, at the same frequency.
+   - **Pitch Shift**: semitones and fine as Semitones and cents; its stretch mode becomes Tight or
+     Smooth character. Options specific to those modes have nowhere to go.
 
    Automation and modulation stay on the control they were on, with their values translated; on a
    control with nowhere to go they're removed with it.

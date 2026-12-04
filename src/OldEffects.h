@@ -20,6 +20,10 @@ namespace elsewhere
     | Simple Reverb (`reverb`)          | Reverb    |
     | Delay (`delay`)                   | Tape Echo |
     | 4OSC (`4osc`)                     | Poly      |
+    | Chorus (`chorus`)                 | Chorus    |
+    | Phaser (`phaser`)                 | Phaser    |
+    | Low/High Pass (`lowpass`)         | Filter    |
+    | Pitch Shift (`pitchShifter`)      | Pitch     |
 
     The Sampler (`sampler`) is removed: sampling is Somewhere's job. Its track keeps its notes
     and goes quiet, and the report names the track so the app can say so.

@@ -263,11 +263,14 @@ namespace DeviceUI
             timer.startTimerHz (10);
         }
 
+        /** The parameter's value for the first button (for a choice that doesn't start at 0). */
+        int firstValue = 0;
+
         void paint (juce::Graphics& g) override
         {
             auto r = getLocalBounds().toFloat();
             auto w = r.getWidth() / (float) names.size();
-            auto current = juce::roundToInt (param->getCurrentValue());
+            auto current = juce::roundToInt (param->getCurrentValue()) - firstValue;
 
             for (int i = 0; i < names.size(); ++i)
             {
@@ -285,7 +288,7 @@ namespace DeviceUI
         {
             auto i = juce::jlimit (0, names.size() - 1, e.x * names.size() / juce::jmax (1, getWidth()));
             param->parameterChangeGestureBegin();
-            param->setParameter ((float) i, juce::sendNotification);
+            param->setParameter ((float) (i + firstValue), juce::sendNotification);
             param->parameterChangeGestureEnd();
             repaint();
         }

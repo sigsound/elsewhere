@@ -21,15 +21,11 @@ namespace PluginMenu
     };
 
     /** The engine's own plug-ins still offered beside Elsewhere's devices. Its EQ, compressor,
-        reverb, delay, 4OSC and Sampler aren't: projects that used them open with Elsewhere's
-        devices in their place (see OldEffects.h). */
+        reverb, delay, chorus, phaser, low/high pass, pitch shift, 4OSC and Sampler aren't:
+        projects that used them open with Elsewhere's devices in their place (see OldEffects.h). */
     inline std::vector<BuiltIn> getBuiltIns()
     {
         return {
-            { "Chorus",       te::ChorusPlugin::xmlTypeName,      false },
-            { "Phaser",       te::PhaserPlugin::xmlTypeName,      false },
-            { "Low/High Pass",te::LowPassPlugin::xmlTypeName,     false },
-            { "Pitch Shift",  te::PitchShiftPlugin::xmlTypeName,  false },
             { "Utility (Vol/Pan)", te::VolumeAndPanPlugin::xmlTypeName, false },
         };
     }
