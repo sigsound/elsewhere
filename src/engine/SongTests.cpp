@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
-#include "MidiClips.h"
+#include "AudioReader.h"
+#include "Clips.h"
 #include "Render.h"
 #include "SongGraph.h"
 
@@ -100,7 +101,7 @@ namespace
     //==============================================================================
     void midiClipChecks (Checks& c)
     {
-        MidiClips::Clip clip;
+        Clips::Midi clip;
         clip.startSeconds = 1.0;
         clip.endSeconds = 3.0;
         clip.gain = 0.5f;
@@ -108,7 +109,8 @@ namespace
         clip.add ({ 0x90, 60, 101 }, 0.25);
         clip.add ({ 0x80, 60, 0 }, 1.0);
 
-        MidiClips clips ({ clip }, TempoMap());
+        Clips clips { TempoMap() };
+        clips.add (clip);
         clips.prepare ({ 1000.0, 100, 0.0 });
 
         auto play = [&] (int64_t from, int blocks, bool jumpFirst)
@@ -161,7 +163,8 @@ namespace
                  std::to_string (heard.size()) + " messages");
 
         clip.mute = true;
-        MidiClips muted ({ clip }, TempoMap());
+        Clips muted { TempoMap() };
+        muted.add (clip);
         muted.prepare ({ 1000.0, 100, 0.0 });
         MidiBuffer midi;
         ProcessContext ctx;
@@ -173,6 +176,108 @@ namespace
         ctx.playing = true;
         muted.process (ctx);
         c.check ("midi clips: a muted clip plays nothing", midi.empty());
+    }
+
+    //==============================================================================
+    /** A file whose every channel holds a ramp, sample i at `step` * i (or one level throughout). */
+    struct FakeFile : AudioReader
+    {
+        FakeFile (int ch, double rate, int64_t len, float s, float l = 0.0f) : numChannels (ch), sampleRate (rate), length (len), step (s), level (l) {}
+
+        int getNumChannels() const override         { return numChannels; }
+        double getSampleRate() const override       { return sampleRate; }
+        int64_t getLengthInSamples() const override { return length; }
+
+        bool read (const int*, float* const* dest, int num, int64_t start, int numSamples) override
+        {
+            for (int c = 0; c < num; ++c)
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const auto at = start + i;
+                    dest[c][i] = at < 0 || at >= length ? 0.0f : (step != 0.0f ? step * (float) at : level);
+                }
+
+            return true;
+        }
+
+        int numChannels;
+        double sampleRate;
+        int64_t length;
+        float step, level;
+    };
+
+    Clips::Audio audio (std::shared_ptr<AudioReader> file, double start, double end, float gain = 1.0f)
+    {
+        Clips::Audio a;
+        a.startSeconds = start;
+        a.endSeconds = end;
+        a.channels.resize ((size_t) file->getNumChannels());
+        for (size_t c = 0; c < a.channels.size(); ++c) a.channels[c] = (int) c;
+        a.reader = std::move (file);
+        a.level = [gain] { return Clips::Audio::Level { gain, 0.0f }; };
+        return a;
+    }
+
+    std::vector<float> renderClips (std::vector<Clips::Audio> list, double seconds)
+    {
+        auto clips = std::make_shared<Clips> (TempoMap());
+        for (auto& a : list) clips->add (std::move (a));
+        Song song;
+        auto t = track (1, {});
+        t.clips = clips;
+        song.tracks.push_back (t);
+        return render (song, seconds);
+    }
+
+    void audioClipChecks (Checks& c)
+    {
+        {
+            auto out = renderClips ({ audio (std::make_shared<FakeFile> (1, 1000.0, 5000, 0.0f, 0.5f), 0.2, 0.6, 0.5f) }, 1.0);
+            c.check ("audio clips: a clip plays its file at its gain, only while it's on", out.size() == 1000 && out[100] == 0.0f
+                       && out[300] == 0.25f && out[599] == 0.25f && out[600] == 0.0f && out[800] == 0.0f);
+        }
+        {
+            // Played twice as fast, from a file at twice the song's rate: four of the file's samples a song sample.
+            // It runs a few file samples ahead, as clips always have
+            auto a = audio (std::make_shared<FakeFile> (1, 2000.0, 100000, 0.001f), 0.0, 1.0);
+            a.speed = 2.0;
+            auto out = renderClips ({ a }, 1.0);
+            c.check ("audio clips: a clip at another speed, from a file at another rate, is resampled through it",
+                     out.size() == 1000 && std::abs (out[500] - 2.0f) < 5.0e-3f, out.empty() ? "" : std::to_string (out[500]));
+        }
+        {
+            // A loop of its first tenth of a second, from 0.05 s in
+            auto a = audio (std::make_shared<FakeFile> (1, 1000.0, 100000, 0.001f), 0.0, 1.0);
+            a.loopEndSeconds = 0.1;
+            a.offsetSeconds = 0.05;
+            auto out = renderClips ({ a }, 1.0);
+            c.check ("audio clips: a looped clip goes round its loop", out.size() == 1000 && std::abs (out[20] - 0.07f) < 1.0e-5f
+                       && std::abs (out[270] - 0.02f) < 1.0e-5f, out.empty() ? "" : std::to_string (out[20]) + " " + std::to_string (out[270]));
+        }
+        {
+            auto a = audio (std::make_shared<FakeFile> (1, 1000.0, 5000, 0.0f, 1.0f), 0.0, 1.0);
+            a.fadeInStart = 0.0;
+            a.fadeInEnd = 0.2;
+            a.fadeOutStart = 0.8;
+            a.fadeOutEnd = 1.0;
+            auto out = renderClips ({ a }, 1.0);
+            c.check ("audio clips: a clip fades in and out", out.size() == 1000 && std::abs (out[100] - 0.5f) < 0.02f && out[500] == 1.0f
+                       && std::abs (out[900] - 0.5f) < 0.02f && out[999] < 0.02f, out.empty() ? "" : std::to_string (out[100]) + " " + std::to_string (out[900]));
+        }
+        {
+            // A mono clip beside a stereo one comes out at twice its level on both sides, as songs always have
+            auto clips = std::make_shared<Clips> (TempoMap());
+            clips->add (audio (std::make_shared<FakeFile> (1, 1000.0, 5000, 0.0f, 0.25f), 0.0, 0.5));
+            clips->add (audio (std::make_shared<FakeFile> (2, 1000.0, 5000, 0.0f, 0.125f), 0.5, 1.0));
+            c.check ("audio clips: a track takes the most channels any of its clips has", clips->getNumChannels() == 2);
+            Song song;
+            auto t = track (1, {});
+            t.clips = clips;
+            song.tracks.push_back (t);
+            auto out = render (song, 1.0);
+            c.check ("audio clips: a mono clip beside a stereo one plays at twice its level", out.size() == 1000 && out[200] == 0.5f && out[700] == 0.125f,
+                     out.empty() ? "" : std::to_string (out[200]));
+        }
     }
 
     void delayChecks (Checks& c)
@@ -299,6 +404,7 @@ int run (std::ostream& log)
 {
     Checks c { log };
     midiClipChecks (c);
+    audioClipChecks (c);
     delayChecks (c);
     songChecks (c);
     return c.failures;

@@ -3,7 +3,7 @@
 
 #include "SongFromEdit.h"
 #include "ValueTreeMirror.h"
-#include "../MidiClips.h"
+#include "../Clips.h"
 #include "../../devices/DeviceBase.h"
 
 namespace elsewhere::engine
@@ -90,6 +90,69 @@ namespace
         te::MidiMessageArray midi;
         bool initialised = false;
         int latency = 0;
+    };
+
+    //==============================================================================
+    /** An audio file read as Tracktion's file cache reads it. */
+    struct FileReader : AudioReader
+    {
+        static std::shared_ptr<FileReader> open (te::Engine& engine, const juce::File& f)
+        {
+            if (! f.existsAsFile())
+                return {};
+
+            std::unique_ptr<juce::AudioFormatReader> r (engine.getAudioFileFormatManager().readFormatManager.createReaderFor (f));
+
+            if (r == nullptr || r->sampleRate <= 0.0)
+                return {};
+
+            auto result = std::make_shared<FileReader>();
+            result->reader = std::move (r);
+            return result;
+        }
+
+        int getNumChannels() const override         { return (int) reader->numChannels; }
+        double getSampleRate() const override       { return reader->sampleRate; }
+        int64_t getLengthInSamples() const override { return reader->lengthInSamples; }
+
+        bool read (const int* channels, float* const* dest, int numChannels, int64_t start, int numSamples) override
+        {
+            // Read as 32-bit whole numbers (or floats, for a floating-point file) straight into
+            // the destinations, then scaled, so they come out as they always have
+            constexpr int maxChannels = 32;
+            int* chans[maxChannels] = {};
+            int highest = 0;
+
+            for (int d = 0; d < numChannels; ++d)
+            {
+                if (const auto source = channels[d]; source >= 0 && source < maxChannels)
+                {
+                    chans[source] = reinterpret_cast<int*> (dest[d]);
+                    highest = std::max (highest, source);
+                }
+                else
+                {
+                    juce::FloatVectorOperations::clear (dest[d], numSamples);
+                }
+            }
+
+            if (! reader->read (chans, highest + 1, start, numSamples, true))
+            {
+                for (int d = 0; d < numChannels; ++d)
+                    juce::FloatVectorOperations::clear (dest[d], numSamples);
+
+                return false;
+            }
+
+            if (! reader->usesFloatingPointData)
+                for (int i = 0; i <= highest; ++i)
+                    if (auto* chan = chans[i])
+                        juce::FloatVectorOperations::convertFixedToFloat (reinterpret_cast<float*> (chan), chan, 1.0f / (float) 0x7fffffff, numSamples);
+
+            return true;
+        }
+
+        std::unique_ptr<juce::AudioFormatReader> reader;
     };
 
     //==============================================================================
@@ -199,50 +262,144 @@ namespace
 
         bool clipsFrom (te::AudioTrack& at, const TempoMap& tempo, Song::Track& track)
         {
-            std::vector<MidiClips::Clip> clips;
+            auto clips = std::make_shared<Clips> (tempo);
 
             for (auto clip : at.getClips())
             {
                 if (clip->disabled)
                     continue;
 
-                auto* mc = dynamic_cast<te::MidiClip*> (clip);
-
-                if (mc == nullptr)
-                    return fail ("a clip that isn't MIDI");
-
-                if (! mc->canUseProxy())
-                    return fail ("a MIDI clip played in beats");
-
-                if (mc->getMPEMode())
-                    return fail ("an MPE clip");
-
-                if (auto* plugins = mc->getPluginList(); plugins != nullptr && ! plugins->getPlugins().isEmpty())
+                if (auto* plugins = clip->getPluginList(); plugins != nullptr && ! plugins->getPlugins().isEmpty())
                     return fail ("effects on a clip");
 
-                const auto position = mc->getPosition();
-                const auto level = mc->getLiveClipLevel();
-                const auto channel = mc->getMidiChannel().getChannelNumber();
-
-                MidiClips::Clip c;
-                c.startSeconds = position.getStart().inSeconds();
-                c.endSeconds = position.getEnd().inSeconds();
-                c.headSeconds = mc->getHead().inSeconds();
-                c.tailSeconds = mc->getTail().inSeconds();
-                c.firstChannel = channel;
-                c.endChannel = channel + 1;
-                c.gain = level.getGain();
-                c.mute = level.isMute();
-
-                const auto sequence = mc->getSequenceLooped().exportToPlaybackMidiSequence (*mc, te::MidiList::TimeBase::seconds, false);
-
-                for (auto* e : sequence)
-                    c.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
-
-                clips.push_back (std::move (c));
+                if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
+                {
+                    if (! midiClip (*mc, *clips))
+                        return false;
+                }
+                else if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip); ac != nullptr && dynamic_cast<te::ContainerClip*> (clip) == nullptr)
+                {
+                    if (! audioClip (*ac, *clips))
+                        return false;
+                }
+                else
+                {
+                    return fail ("a clip that isn't MIDI or audio");
+                }
             }
 
-            track.clips = std::make_shared<MidiClips> (std::move (clips), tempo);
+            track.clips = std::move (clips);
+            return true;
+        }
+
+        bool midiClip (te::MidiClip& mc, Clips& clips)
+        {
+            if (! mc.canUseProxy())
+                return fail ("a MIDI clip played in beats");
+
+            if (mc.getMPEMode())
+                return fail ("an MPE clip");
+
+            const auto position = mc.getPosition();
+            const auto level = mc.getLiveClipLevel();
+            const auto channel = mc.getMidiChannel().getChannelNumber();
+
+            Clips::Midi c;
+            c.startSeconds = position.getStart().inSeconds();
+            c.endSeconds = position.getEnd().inSeconds();
+            c.headSeconds = mc.getHead().inSeconds();
+            c.tailSeconds = mc.getTail().inSeconds();
+            c.firstChannel = channel;
+            c.endChannel = channel + 1;
+            c.gain = level.getGain();
+            c.mute = level.isMute();
+
+            const auto sequence = mc.getSequenceLooped().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::seconds, false);
+
+            for (auto* e : sequence)
+                c.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
+
+            clips.add (std::move (c));
+            return true;
+        }
+
+        static Clips::Curve curveOf (te::AudioFadeCurve::Type t)
+        {
+            switch (t)
+            {
+                case te::AudioFadeCurve::convex:   return Clips::Curve::convex;
+                case te::AudioFadeCurve::concave:  return Clips::Curve::concave;
+                case te::AudioFadeCurve::sCurve:   return Clips::Curve::sCurve;
+                case te::AudioFadeCurve::linear:
+                default:                           return Clips::Curve::linear;
+            }
+        }
+
+        bool audioClip (te::AudioClipBase& ac, Clips& clips)
+        {
+            if (! ac.canUseProxy())
+                return fail ("an audio clip that follows the tempo");
+
+            if (ac.isUsingARA())
+                return fail ("an audio clip edited in a plug-in");
+
+            const auto fadeIn = ac.getFadeIn(), fadeOut = ac.getFadeOut();
+
+            if ((ac.getFadeInBehaviour() == te::AudioClipBase::speedRamp && fadeIn > te::TimeDuration())
+                 || (ac.getFadeOutBehaviour() == te::AudioClipBase::speedRamp && fadeOut > te::TimeDuration()))
+                return fail ("a fade that slows a clip down");
+
+            const te::AudioFile file (ac.getPlaybackFile());
+
+            if (file.isNull())
+                return true;    // nothing to play
+
+            auto reader = FileReader::open (edit.engine, file.getFile());
+
+            if (reader == nullptr)
+                return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
+
+            const auto stretched = ac.usesTimeStretchedProxy();
+            const auto position = ac.getPosition();
+
+            Clips::Audio c;
+            c.startSeconds = position.getStart().inSeconds();
+            c.endSeconds = position.getEnd().inSeconds();
+            c.headSeconds = ac.getHead().inSeconds();
+            c.tailSeconds = ac.getTail().inSeconds();
+
+            if (! stretched)
+            {
+                const auto loop = ac.getLoopRange();
+                c.offsetSeconds = position.getOffset().inSeconds();
+                c.loopStartSeconds = loop.getStart().inSeconds();
+                c.loopEndSeconds = loop.getEnd().inSeconds();
+                c.speed = ac.getSpeedRatio();
+            }
+
+            for (auto& channel : ac.getOutputChannelConfiguration())
+                c.channels.push_back (channel.indexInDevice);
+
+            if (c.channels.empty() || c.channels.size() > 2)
+                return fail ("an audio clip with more than two channels");
+
+            c.level = [level = ac.getLiveClipLevel()]
+            {
+                return Clips::Audio::Level { level.getGainIncludingMute(), level.getPan() };
+            };
+
+            if (fadeIn > te::TimeDuration() || fadeOut > te::TimeDuration())
+            {
+                c.fadeInStart = c.startSeconds;
+                c.fadeInEnd = (position.getStart() + fadeIn).inSeconds();
+                c.fadeOutStart = (position.getEnd() - fadeOut).inSeconds();
+                c.fadeOutEnd = c.endSeconds;
+                c.fadeInCurve = curveOf (ac.getFadeInType());
+                c.fadeOutCurve = curveOf (ac.getFadeOutType());
+            }
+
+            c.reader = std::move (reader);
+            clips.add (std::move (c));
             return true;
         }
 

@@ -33,9 +33,13 @@ So far:
   don't depend on each other, and swaps in a new plan between blocks without the audio thread ever
   waiting; delays, send levels and Match Level carry on from one plan to the next, and old plans are
   deleted on the main thread.
-- `MidiClips.h`: a track's MIDI clips played into its chain: each clip's notes and controllers at their
-  times, its level on the velocities, and on a jump or at a clip's start the controllers, program and
-  held notes it should be in the middle of.
+- `Clips.h`: a track's clips played into its chain. MIDI clips: each clip's notes and controllers at
+  their times, its level on the velocities, and on a jump or at a clip's start the controllers, program
+  and held notes it should be in the middle of. Audio clips: the file from where the clip starts in it,
+  at its speed, round its loop, resampled to the song's rate, at its gain and pan, faded in and out on
+  its curves, with a short fade wherever playback jumps or stops.
+- `AudioReader.h`: what audio clips read their files through, so the core needs no file formats.
+- `Lagrange.h`: the five-point resampler audio clips are played through.
 - `SongGraph.h`: a `Song` (tracks and folders, what's in them, their devices, sends and returns, what's
   heard, the song's output chain) and the `Graph` it plays as, wired, lined up and summed in the order
   songs have always been played, so they come out the same to the bit.

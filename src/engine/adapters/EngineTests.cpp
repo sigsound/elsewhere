@@ -443,6 +443,36 @@ namespace
         }
     }
 
+    /** A test recording: a few tones that move, and a little noise, different in each channel. */
+    juce::File writeTone (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed)
+    {
+        f.getParentDirectory().createDirectory();
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> out (f.createOutputStream().release());
+        std::mt19937 rng (seed);
+        std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+        juce::AudioBuffer<float> b (channels, (int) (rate * seconds));
+
+        for (int c = 0; c < channels; ++c)
+        {
+            double phase = 0.0;
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                const auto hz = 110.0 * (c + 1) + 300.0 * std::sin ((double) i / rate * 1.3 + c);
+                phase += 2.0 * juce::MathConstants<double>::pi * hz / rate;
+                b.setSample (c, i, 0.3f * (float) std::sin (phase) + 0.05f * u (rng));
+            }
+        }
+
+        if (out != nullptr)
+            if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits)))
+                w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+
+        return f;
+    }
+
     /** Builds up a song through the engine's and the app's own calls, checking after each step
         that the mirror still matches the edit. Returns the saved project file. */
     juce::File mirrorOfAnEdit (Checks& c, te::Engine& engine, const juce::File& folder)
@@ -1565,6 +1595,107 @@ namespace
             t[3]->setProcessing (false);
         }, 3.5, 0.5 });
 
+        // Audio clips
+        const auto stereo48 = writeTone (folder.getChildFile ("audio/stereo-48k-24.wav"), 48000.0, 2, 24, 6.0, 1);
+        const auto mono44 = writeTone (folder.getChildFile ("audio/mono-44k-16.wav"), 44100.0, 1, 16, 6.0, 2);
+        const auto float48 = writeTone (folder.getChildFile ("audio/stereo-48k-float.wav"), 48000.0, 2, 32, 6.0, 3);
+        const auto stereo96 = writeTone (folder.getChildFile ("audio/stereo-96k-24.wav"), 96000.0, 2, 24, 6.0, 4);
+
+        auto wave = [] (te::AudioTrack& t, const juce::File& f, double from, double to, double offset = 0.0) -> te::WaveAudioClip::Ptr
+        {
+            return t.insertWaveClip (f.getFileNameWithoutExtension(), f,
+                                     { { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, te::TimeDuration::fromSeconds (offset) },
+                                     false);
+        };
+
+        cases.push_back ({ "audio: a clip from partway into its file", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1)[0];
+            wave (*t, stereo48, 0.5, 3.5, 0.2);
+        } });
+
+        cases.push_back ({ "audio: mono beside stereo, overlapping, at levels and pans, one muted, one playing only its right side", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+            wave (*t[0], stereo48, 0.0, 2.0);
+            if (auto c = wave (*t[0], mono44, 1.5, 3.5, 0.7)) c->setGainDB (-4.0f);
+            if (auto c = wave (*t[0], float48, 3.0, 4.0)) { c->setPan (-0.6f); c->setGainDB (2.5f); }
+
+            if (auto c = wave (*t[1], mono44, 0.25, 3.0)) c->setPan (0.5f);   // pan does nothing to a mono clip
+            if (auto c = wave (*t[1], float48, 0.5, 2.5)) c->setMuted (true);
+
+            if (auto c = wave (*t[2], stereo48, 0.1, 3.9, 1.0)) c->state.setProperty (te::IDs::channels, "r", nullptr);
+        } });
+
+        cases.push_back ({ "audio: fades of every shape", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            const te::AudioFadeCurve::Type shapes[] = { te::AudioFadeCurve::linear, te::AudioFadeCurve::convex,
+                                                        te::AudioFadeCurve::concave, te::AudioFadeCurve::sCurve };
+
+            for (int i = 0; i < 4; ++i)
+            {
+                if (auto c = wave (*t[(size_t) i % 2], i % 2 == 0 ? stereo48 : mono44, i * 0.9, i * 0.9 + 1.3, 0.1 * i))
+                {
+                    c->setFadeInType (shapes[i]);
+                    c->setFadeOutType (shapes[3 - i]);
+                    c->setFadeIn (te::TimeDuration::fromSeconds (0.013 + 0.2 * i));
+                    c->setFadeOut (te::TimeDuration::fromSeconds (0.4 - 0.05 * i));
+                }
+            }
+
+            if (auto c = wave (*t[1], float48, 3.9, 4.6))
+                c->setFadeIn (te::TimeDuration::fromSeconds (0.3));
+        }, 5.0 });
+
+        cases.push_back ({ "audio: a loop, other speeds, files at other rates", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+
+            if (auto c = wave (*t[0], stereo48, 0.0, 4.0, 0.1))
+                c->setLoopRange ({ te::TimePosition::fromSeconds (0.3), te::TimePosition::fromSeconds (0.95) });
+
+            if (auto c = wave (*t[1], mono44, 0.2, 3.0))
+            {
+                c->setTimeStretchMode (te::TimeStretcher::disabled);
+                c->setSpeedRatio (1.37);
+            }
+
+            if (auto c = wave (*t[2], stereo96, 0.4, 3.8, 0.25))
+            {
+                c->setTimeStretchMode (te::TimeStretcher::disabled);
+                c->setSpeedRatio (0.8);
+                c->setLoopRange ({ te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.7) });
+            }
+        }, 4.5, 0.0, 0.0, 44100.0, 300 });
+
+        cases.push_back ({ "audio: beside MIDI on a track, through effects, in a submix, sent to a return, from partway in with the tempo changing", [&] (te::Edit& e)
+        {
+            e.tempoSequence.getTempos()[0]->setBpm (100.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 132.0, 0.0f);
+
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, true);
+            auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            auto b = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+            auto ret = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+
+            wave (*a, mono44, 0.0, 4.0, 0.5);
+            add (*a, "elsewhereCompressor");
+            add (*a, "elsewhereEcho");
+
+            notes (*b, 0.0, 4.0, 52, 70);
+            wave (*b, stereo48, 0.6, 3.2);
+            addAtStart (*b, "elsewherePoly");
+            add (*b, "elsewherePitch");
+
+            if (auto s2 = dynamic_cast<te::AuxSendPlugin*> (add (*a, te::AuxSendPlugin::xmlTypeName).get()))
+                s2->setGainDb (-5.0f);
+
+            addAtStart (*ret, te::AuxReturnPlugin::xmlTypeName);
+            add (*ret, "elsewhereReverb");
+            add (*sub, "elsewhereEQ");
+        }, 4.5, 1.0, 1.1 });
+
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);
@@ -1588,6 +1719,10 @@ namespace
             juce::AudioBuffer<float> expected;
             {
             auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + "-tracktion.tracktionedit"));
+            edit->filePathResolver = [audio = folder.getChildFile ("audio")] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
             k.make (*edit);
 
             auto file = folder.getChildFile (stem + "-tracktion.wav");
@@ -1624,6 +1759,10 @@ namespace
             bool rendered = false;
             {
             auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + "-engine.tracktionedit"));
+            edit->filePathResolver = [audio = folder.getChildFile ("audio")] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
             k.make (*edit);
             engine::Song song;
             engine::TempoMap tempo;

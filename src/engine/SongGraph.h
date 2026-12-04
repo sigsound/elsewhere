@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Clips.h"
 #include "Graph.h"
 
 #include <functional>
@@ -58,8 +59,8 @@ struct Song
         bool plays = true;          ///< false for a track switched out of playing altogether
         bool heard = true;          ///< false while it's muted, or another track is soloed
 
-        /** What starts its chain: its clips (MidiClips), or null for none. */
-        std::shared_ptr<Processor> clips;
+        /** What starts its chain: its clips, or null for none. */
+        std::shared_ptr<Clips> clips;
         std::vector<Device> devices;
     };
 
@@ -71,16 +72,17 @@ struct Song
 /**
     Turns a Song into a Graph, wired as songs have always been played:
 
-    - each track's clips, then (for a track other tracks send their sound to) those tracks
-      summed in after them, then its devices in order, its fader among them;
+    - each track's clips (their MIDI, and their sound in as many channels as they have),
+      then (for a track other tracks send their sound to) those tracks summed in after
+      them, then its devices in order, its fader among them;
     - a submix folder sums the tracks in it (folders first) and plays the result through
       its own devices;
     - every aux return gets what's sent to its bus, the latest send first;
     - and the song's output sums every track that isn't sent anywhere else, then plays its
       own chain.
 
-    A track that isn't heard plays silence, and its devices are passed by; its sends send
-    nothing. Anything that sounds late is lined up, and the sums are taken in the very order
+    A device that takes two channels gets a mono sound in both. A track that isn't heard
+    plays silence, and its devices are passed by; its sends send nothing. Anything that sounds late is lined up, and the sums are taken in the very order
     they always have been, so a song comes out the same to the bit.
 */
 namespace SongGraph

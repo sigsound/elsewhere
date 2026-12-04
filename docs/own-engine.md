@@ -247,7 +247,7 @@ nothing that plays sound depends on Tracktion's objects.
    In parts: 7a MIDI clips and mixing, 7b audio clips, 7c rendering to files and exports switching
    over, 7d automation and modifiers, 7e warp.
 
-   7a is done. `MidiClips` plays a track's MIDI clips; `SongGraph` wires a `Song` (tracks, folders and
+   7a is done. `Clips` (then `MidiClips`) plays a track's MIDI clips; `SongGraph` wires a `Song` (tracks, folders and
    submixes, tracks sent to tracks, devices, sends and returns, mute, solo and solo-isolate, the song's
    own chain and fader) into a `Graph`; `Render` plays it offline the way an export always has (a
    run-up before the start, the output's lateness cut from the front, a tail that stops once it's quiet,
@@ -260,6 +260,17 @@ nothing that plays sound depends on Tracktion's objects.
    sort, and a block that jumps tells every device to let go of its notes. Nothing plays through it yet:
    exports switch over in 7c. One known difference: the engine prepares devices with the render's start
    as where the song is, Tracktion with 0; no device uses it.
+
+   7b is done. `Clips` plays audio clips too: each reads its file through an `AudioReader` (JUCE's
+   readers behind it in the adapter, the cache's ints-to-floats conversion kept), from where the clip
+   starts in it, at its speed, round its loop, resampled to the song's rate with `Lagrange` (the same
+   five-point curve, to the bit), at its gain and pan, with its fades on their curves and a 40-sample
+   fade wherever playback jumps or stops. A track's sound has as many channels as its widest clip; a
+   device that wants stereo gets a mono track widened first. Habit kept: a mono clip on a track with
+   stereo clips comes out at twice its level on both sides, as Tracktion's widening adds the channel to
+   itself. Refused for now (with the reason): audio clips that follow the tempo (warp, 7e), clips
+   edited in a plug-in, clip plug-ins, speed-ramp fades, files with more than two channels, and files
+   whose sound isn't ready.
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.

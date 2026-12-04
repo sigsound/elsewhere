@@ -34,6 +34,16 @@ namespace
         }
     };
 
+    /** A mono sound in both channels, for a device that takes two. */
+    struct Widen : Processor
+    {
+        void process (ProcessContext& ctx) override
+        {
+            if (ctx.audio.numChannels >= 2)
+                std::copy (ctx.audio.channel (0), ctx.audio.channel (0) + ctx.numSamples, ctx.audio.channel (1));
+        }
+    };
+
     //==============================================================================
     /**
         The song's wiring as a tree of steps, worked on (sends found for their returns, sums
@@ -52,7 +62,8 @@ namespace
             receive,    // an aux return: its input, and what's sent to its bus
             sum,        // its inputs added together, in order
             gain,       // a send's sound on its way to a return, at the send's level
-            delay       // its input, late by a number of samples
+            delay,      // its input, late by a number of samples
+            widen       // a mono input copied to both channels, for a stereo device
         };
 
         Kind kind = Kind::pass;
@@ -62,7 +73,7 @@ namespace
         const Song::Device* device = nullptr;
         bool heard = true;
         int ownLatency = 0;
-        std::shared_ptr<Processor> clips;
+        std::shared_ptr<Clips> clips;
         int bus = 0;
         std::function<float()> level;
         bool receiveWired = false;
@@ -78,6 +89,34 @@ namespace
             return {};
         }
     };
+
+    /** How many channels a step's sound has. */
+    int channelsOf (const Step& s)
+    {
+        switch (s.kind)
+        {
+        case Step::Kind::clips:     return s.clips != nullptr ? s.clips->getNumChannels() : 0;
+        case Step::Kind::device:
+            case Step::Kind::widen:     return 2;
+        case Step::Kind::receive:   return s.input != nullptr ? channelsOf (*s.input) : 0;
+        case Step::Kind::sum:
+        {
+            int c = 0;
+
+            for (auto* in : s.inputs)
+            c = std::max (c, channelsOf (*in));
+
+            return c;
+        }
+        case Step::Kind::pass:
+        case Step::Kind::silence:
+        case Step::Kind::send:
+        case Step::Kind::gain:
+        case Step::Kind::delay:     return channelsOf (*s.input);
+        }
+
+        return 0;
+    }
 
     struct Builder
     {
@@ -129,7 +168,8 @@ namespace
                 case Step::Kind::pass:
                 case Step::Kind::silence:
                 case Step::Kind::send:
-                case Step::Kind::gain:      return latencyOf (*s.input);
+                case Step::Kind::gain:
+                case Step::Kind::widen:     return latencyOf (*s.input);
             }
 
             return 0;
@@ -156,7 +196,8 @@ namespace
                 case Step::Kind::pass:
                 case Step::Kind::silence:
                 case Step::Kind::send:
-                case Step::Kind::gain:      return freshLatencyOf (*s.input);
+                case Step::Kind::gain:
+                case Step::Kind::widen:     return freshLatencyOf (*s.input);
             }
 
             return 0;
@@ -230,6 +271,10 @@ namespace
                     // Asking how late what comes in is (as setting a device up always has)
                     // is when a sum first works out its own
                     latencyOf (*node);
+
+                    // A mono sound is copied to both channels for a device, which takes two
+                    if (const auto channels = channelsOf (*node); channels > 0 && channels < 2)
+                        node = make (Step::Kind::widen, node);
 
                     Plan::prepare (d.processor, spec, *prepared);
 
@@ -546,32 +591,6 @@ namespace
         std::map<Step*, int> ids;
         int nextId = 1;
 
-        static int channelsOf (const Step& s)
-        {
-            switch (s.kind)
-            {
-                case Step::Kind::clips:     return 0;
-                case Step::Kind::device:    return 2;
-                case Step::Kind::receive:   return s.input != nullptr ? channelsOf (*s.input) : 0;
-                case Step::Kind::sum:
-                {
-                    int c = 0;
-
-                    for (auto* in : s.inputs)
-                        c = std::max (c, channelsOf (*in));
-
-                    return c;
-                }
-                case Step::Kind::pass:
-                case Step::Kind::silence:
-                case Step::Kind::send:
-                case Step::Kind::gain:
-                case Step::Kind::delay:     return channelsOf (*s.input);
-            }
-
-            return 0;
-        }
-
         Graph::Node& addNode (std::shared_ptr<Processor> p, int channels)
         {
             Graph::Node n;
@@ -599,7 +618,7 @@ namespace
             switch (s.kind)
             {
                 case Step::Kind::clips:
-                    id = addNode (s.clips, 0).id;
+                    id = addNode (s.clips, channelsOf (s)).id;
                     break;
 
                 case Step::Kind::device:
@@ -629,6 +648,11 @@ namespace
 
                 case Step::Kind::delay:
                     id = addNode (std::make_shared<Delay> (s.delay), channelsOf (*s.input)).id;
+                    connectInto (*s.input, id);
+                    break;
+
+                case Step::Kind::widen:
+                    id = addNode (std::make_shared<Widen>(), 2).id;
                     connectInto (*s.input, id);
                     break;
 
