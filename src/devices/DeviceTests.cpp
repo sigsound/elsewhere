@@ -6,6 +6,7 @@
 #include "ReverbDevice.h"
 #include "DrumsDevice.h"
 #include "AmpDevice.h"
+#include "AmpCore.h"
 #include "MasterDevice.h"
 #include "MonoDevice.h"
 #include "PolyDevice.h"
@@ -167,6 +168,127 @@ namespace
             }
         return 0.0;
     }
+
+    //==============================================================================
+    /** The first Amp's sound as it was written before the amp moved into AmpCore (with JUCE's
+        oversampler), kept here only to prove the five earlier models still sound the same. */
+    struct FirstAmpReference
+    {
+        struct Spec { float minGainDb, maxGainDb; int stages; float bias, tightHz, midHz, toneRange, powerDrive; };
+        static Spec spec (int m)
+        {
+            static const Spec s[] = { { -6, 20, 1, 0.05f, 60, 500, 12, 2 }, { 6, 34, 2, 0.25f, 120, 650, 12, 3 }, { 14, 46, 2, 0.15f, 180, 750, 12, 3.5f },
+                                      { 20, 54, 3, 0.10f, 250, 800, 15, 4 }, { -3, 30, 1, 0.20f, 30, 450, 15, 2.5f } };
+            return s[m];
+        }
+
+        /** Renders a stereo buffer in place: no gate, no cab, no room (those parts are shared code). */
+        static void render (juce::AudioBuffer<float>& buf, int model, float gain, float bass, float mid, float treble, float presence, float master)
+        {
+            const double rate = sr;
+            const auto s = spec (model);
+            juce::dsp::Oversampling<float> os (2, 2, juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
+            os.initProcessing ((size_t) block);
+            const double osRate = rate * 4;
+            struct Ch { float sag = 0, dcX = 0, dcY = 0; Biquad inHp, tight, interStage, interLp, bassF, midF, trebleF, presenceF; };
+            Ch chans[2];
+            using T = Biquad::Type;
+            auto knobDb = [&] (float k) { return (k - 5.0f) / 5.0f * s.toneRange; };
+            for (auto& c : chans)
+            {
+                c.inHp.set (T::highPass, 60.0, 0.7, 0, osRate);
+                c.tight.set (T::highPass, s.tightHz, 0.7, 0, osRate);
+                c.interStage.set (T::highPass, 180.0, 0.6, 0, osRate);
+                c.interLp.set (T::lowPass, model == 3 ? 6500.0 : 8000.0, 0.7, 0, osRate);
+                c.bassF.set (T::lowShelf, 110.0, 0.7, knobDb (bass), rate);
+                c.midF.set (T::bell, s.midHz, 0.8, knobDb (mid), rate);
+                c.trebleF.set (T::highShelf, 2800.0, 0.7, knobDb (treble), rate);
+                c.presenceF.set (T::highShelf, 4500.0, 0.7, (presence - 5.0f) * 1.6f, rate);
+            }
+            const float preGain = juce::Decibels::decibelsToGain (juce::jmap (gain, 0.0f, 10.0f, s.minGainDb, s.maxGainDb));
+            const float powerDrive = 0.5f + master / 10.0f * s.powerDrive;
+            const float sagCoeff = std::exp (-1.0f / (0.05f * (float) rate)), dcR = 1.0f - 200.0f / (float) rate;
+            auto clip = [] (float x, float b) { return std::tanh (x + b) - std::tanh (b); };
+
+            for (int start = 0; start < buf.getNumSamples(); start += block)
+            {
+                const int n = juce::jmin (block, buf.getNumSamples() - start);
+                juce::AudioBuffer<float> work (2, n);
+                for (int ch = 0; ch < 2; ++ch) work.copyFrom (ch, 0, buf, ch, start, n);
+                juce::dsp::AudioBlock<float> blk (work);
+                auto up = os.processSamplesUp (blk);
+                for (size_t ch = 0; ch < 2; ++ch)
+                {
+                    auto& c = chans[ch];
+                    auto* d = up.getChannelPointer (ch);
+                    for (size_t i = 0; i < up.getNumSamples(); ++i)
+                    {
+                        float x = c.tight.process (c.inHp.process (d[i], 0), 0) * preGain;
+                        x = clip (x, s.bias);
+                        for (int st = 1; st < s.stages; ++st)
+                        {
+                            x = c.interLp.process (c.interStage.process (x, st == 1 ? 0 : 1), st == 1 ? 0 : 1);
+                            x = clip (x * (st == 1 ? 6.0f : 4.0f), s.bias * 0.5f);
+                        }
+                        d[i] = x;
+                    }
+                }
+                os.processSamplesDown (blk);
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    auto& c = chans[ch];
+                    auto* d = work.getWritePointer (ch);
+                    for (int i = 0; i < n; ++i)
+                    {
+                        float x = c.presenceF.process (c.trebleF.process (c.midF.process (c.bassF.process (d[i], 0), 0), 0), 0);
+                        const float y = std::tanh (x * powerDrive * (1.0f - 0.3f * c.sag)) * 0.5f;
+                        c.sag = sagCoeff * c.sag + (1.0f - sagCoeff) * juce::jmin (1.0f, std::abs (y));
+                        const float dc = y - c.dcX + dcR * c.dcY;
+                        c.dcX = y; c.dcY = dc;
+                        buf.setSample (ch, start + i, dc * 0.9f);
+                    }
+                }
+            }
+        }
+    };
+
+    /** Energy in third-octave bands from 63 Hz to 12.5 kHz, in dB (of the buffer's second half). */
+    std::vector<double> thirdOctaves (const juce::AudioBuffer<float>& b)
+    {
+        Fft fft (15);
+        std::vector<std::complex<float>> x ((size_t) fft.size());
+        const int start = b.getNumSamples() - fft.size();
+        for (int i = 0; i < fft.size(); ++i)
+            x[(size_t) i] = b.getSample (0, start + i) * (0.5f - 0.5f * std::cos (juce::MathConstants<float>::twoPi * (float) i / (float) fft.size()));
+        fft.forward (x.data());
+        std::vector<double> bands;
+        for (double f = 63.0; f <= 12500.0; f *= std::pow (2.0, 1.0 / 3.0))
+        {
+            double e = 1.0e-20;
+            for (int k = 1; k < fft.size() / 2; ++k)
+            {
+                const double fk = k * sr / fft.size();
+                if (fk >= f / std::pow (2.0, 1.0 / 6.0) && fk < f * std::pow (2.0, 1.0 / 6.0)) e += std::norm (x[(size_t) k]);
+            }
+            bands.push_back (10.0 * std::log10 (e));
+        }
+        return bands;
+    }
+
+/** Three seconds of a picked two-note riff, the same both sides (for listening and level checks). */
+juce::AudioBuffer<float> guitarRiff (double sr)
+{
+    juce::AudioBuffer<float> riff (2, (int) (sr * 3));
+    for (int i = 0; i < riff.getNumSamples(); ++i)
+    {
+        auto t = i / sr;
+        auto note = std::fmod (t, 0.5) < 0.25 ? 82.4 : 110.0;
+        auto env = std::exp (-std::fmod (t, 0.25) * 6.0);
+        auto v = (float) (0.2 * env * (std::sin (juce::MathConstants<double>::twoPi * note * t) + 0.5 * std::sin (juce::MathConstants<double>::twoPi * note * 1.5 * t)));
+        riff.setSample (0, i, v); riff.setSample (1, i, v);
+    }
+    return riff;
+}
 
     void writeWav (const juce::File& f, const juce::AudioBuffer<float>& b)
     {
@@ -789,6 +911,8 @@ int run (te::Engine& engine, const juce::File& outDir)
     r.log << "Amp\n";
     {
         auto& amp = make<AmpDevice> (*edit, AmpDevice::xmlTypeName);
+        for (auto* p : { &amp.bassK, &amp.mid, &amp.treble, &amp.presence, &amp.master })
+            setParam (*p, 5.0f);    // the first Amp's defaults (a new Amp now starts on another model's settings)
 
         // Harmonic content: energy outside the fundamental, relative to the total
         auto thd = [] (const juce::AudioBuffer<float>& b, double freq)
@@ -940,6 +1064,430 @@ int run (te::Engine& engine, const juce::File& outDir)
             Theme::apply (Themes::light); refreshLookAndFeel();
             snapshot (amp, outDir.getChildFile ("amp-light.png"));
             Theme::apply (Themes::dark); refreshLookAndFeel();
+        }
+    }
+
+    //==============================================================================
+    r.log << "Amp models\n";
+    {
+        // A new Amp starts on the first new model, set its home way, with its own cabinet
+        {
+            auto fresh = DeviceRegistry::create (*edit, AmpDevice::xmlTypeName);
+            auto* a = dynamic_cast<AmpDevice*> (fresh.get());
+            check (r, a != nullptr && a->currentModel() == AmpCore::defaultModel && a->currentCab() == AmpCore::info (AmpCore::defaultModel).cab,
+                   "a new Amp starts on " + juce::String (AmpCore::info (AmpCore::defaultModel).name) + " with its cabinet");
+        }
+
+        // Old projects: an Amp saved before this version stores only what was changed from the old defaults
+        {
+            juce::ValueTree untouched (te::IDs::PLUGIN);
+            untouched.setProperty (te::IDs::type, AmpDevice::xmlTypeName, nullptr);
+            juce::ReferenceCountedObjectPtr<AmpDevice> oldDefault (new AmpDevice (te::PluginCreationInfo (*edit, untouched, false)));
+            check (r, oldDefault->currentModel() == AmpDevice::crunch && oldDefault->currentCab() == AmpDevice::cab2x12
+                        && std::abs (oldDefault->gain.get() - 5.0f) < 1.0e-6f && std::abs (oldDefault->room.get() - 15.0f) < 1.0e-6f,
+                   "an old project's untouched Amp opens as it was (Crunch, 2x12, gain 5)");
+
+            juce::ValueTree saved (te::IDs::PLUGIN);
+            saved.setProperty (te::IDs::type, AmpDevice::xmlTypeName, nullptr);
+            saved.setProperty ("model", 3, nullptr); saved.setProperty ("gain", 7.5f, nullptr); saved.setProperty ("cab", 4, nullptr);
+            saved.setProperty ("treble", 8.0f, nullptr); saved.setProperty ("mic", 60.0f, nullptr);
+            juce::ReferenceCountedObjectPtr<AmpDevice> oldSaved (new AmpDevice (te::PluginCreationInfo (*edit, saved, false)));
+            check (r, oldSaved->currentModel() == AmpDevice::heavy && oldSaved->currentCab() == AmpDevice::cabBass
+                        && std::abs (oldSaved->gain.get() - 7.5f) < 1.0e-6f && std::abs (oldSaved->treble.get() - 8.0f) < 1.0e-6f,
+                   "an old project's Amp keeps its model, cabinet and settings");
+
+            // ...and a copy of it pasted as a new device keeps them too
+            juce::ReferenceCountedObjectPtr<AmpDevice> pasted (new AmpDevice (te::PluginCreationInfo (*edit, saved.createCopy(), true)));
+            check (r, pasted->currentModel() == AmpDevice::heavy && pasted->currentCab() == AmpDevice::cabBass, "a pasted old Amp keeps its model");
+        }
+
+        auto& amp = make<AmpDevice> (*edit, AmpDevice::xmlTypeName);
+
+        // The earlier models sound as they did: against the first Amp's own code
+        {
+            double worstLevel = 0.0, worstBand = 0.0;
+            for (int m = 0; m < AmpCore::firstNewModel; ++m)
+                for (float g : { 1.5f, 5.0f, 9.0f })
+                {
+                    juce::AudioBuffer<float> in (2, (int) sr);
+                    juce::Random rng (m * 10 + (int) g);
+                    for (int i = 0; i < in.getNumSamples(); ++i)
+                    {
+                        const auto t = i / sr;
+                        const auto v = (float) (0.15 * std::sin (juce::MathConstants<double>::twoPi * 110.0 * t)
+                                              + 0.08 * std::sin (juce::MathConstants<double>::twoPi * 164.8 * t) + 0.01 * (rng.nextFloat() - 0.5f));
+                        in.setSample (0, i, v); in.setSample (1, i, v);
+                    }
+                    auto ref = in;
+                    FirstAmpReference::render (ref, m, g, 6.0f, 4.0f, 7.0f, 6.0f, 6.0f);
+
+                    for (auto* p : { &amp.model, &amp.gain, &amp.bassK, &amp.mid, &amp.treble, &amp.presence, &amp.master, &amp.cab, &amp.room, &amp.gate, &amp.output })
+                        setParam (*p, 0.0f);
+                    setParam (amp.model, (float) m); setParam (amp.gain, g); setParam (amp.bassK, 6.0f); setParam (amp.mid, 4.0f);
+                    setParam (amp.treble, 7.0f); setParam (amp.presence, 6.0f); setParam (amp.master, 6.0f); setParam (amp.cab, (float) AmpDevice::cabOff);
+                    setParam (amp.gate, -80.0f);
+                    amp.initialise ({ te::TimePosition(), sr, block });
+                    process (amp, in);
+
+                    worstLevel = juce::jmax (worstLevel, (double) std::abs (tailRmsDb (in) - tailRmsDb (ref)));
+                    auto a = thirdOctaves (in), b = thirdOctaves (ref);
+                    for (size_t k = 0; k < a.size(); ++k)
+                        if (b[k] > juce::jmax (b.front(), b.back()) - 60.0)       // bands with something in them
+                            worstBand = juce::jmax (worstBand, std::abs (a[k] - b[k]));
+                }
+            check (r, worstLevel < 0.1 && worstBand < 0.5, "the five earlier models sound as before (level within "
+                       + juce::String (worstLevel, 3) + " dB, every third-octave within " + juce::String (worstBand, 2) + " dB)");
+        }
+
+        // Every model and every preset renders: finite, under full scale, and it makes sound
+        {
+            bool allFinite = true, allSound = true;
+            float worstPeak = 0.0f;
+            int count = 0;
+            juce::String silent;
+            for (auto& p : AmpCore::presets())
+            {
+                amp.loadPreset (p);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto b = sine (110.0, 0.3f, 1.0);
+                process (amp, b);
+                allFinite = allFinite && isFinite (b);
+                worstPeak = juce::jmax (worstPeak, b.getMagnitude (0, b.getNumSamples()));
+                if (tailRmsDb (b) < -50.0f && p.model != AmpCore::capture) { allSound = false; silent << p.name << " "; }   // (no capture loaded yet)
+                ++count;
+            }
+            check (r, count >= 2 * (AmpCore::numModels - AmpCore::firstNewModel), juce::String (count) + " factory presets, at least two for every new model");
+            check (r, allFinite, "every preset renders with no NaN/inf");
+            check (r, allSound, "every preset makes sound " + silent);
+            check (r, worstPeak < 1.0f, "every preset stays under full scale (loudest " + juce::String (juce::Decibels::gainToDecibels (worstPeak), 1) + " dBFS)");
+
+            bool presetSets = true;
+            for (auto& p : AmpCore::presets())
+            {
+                amp.loadPreset (p);
+                presetSets = presetSets && amp.currentModel() == p.model && amp.getPresetName() == AmpDevice::getPresetFullName (p);
+                for (auto& [id, v] : p.values)
+                    presetSets = presetSets && std::abs (amp.findParam (id)->get() - v) < 1.0e-4f;
+            }
+            check (r, presetSets, "loading a preset sets its model and every control it names");
+        }
+
+        // Every model at full tilt with loud input: stable and under full scale, with every cabinet
+        {
+            bool ok = true;
+            float worst = 0.0f;
+            juce::String worstName;
+            std::array<float, AmpCore::numModels> peaks {};
+            for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
+                for (int c : { (int) AmpDevice::cabOff, (int) AmpCore::info (m).cab, (int) AmpDevice::cab4x12 })
+                {
+                    amp.selectModel ((AmpDevice::Model) m);
+                    for (auto* p : { &amp.gain, &amp.volume2, &amp.master, &amp.bassK, &amp.mid, &amp.treble, &amp.presence, &amp.tone,
+                                     &amp.reverb, &amp.resonance, &amp.intensity, &amp.distortion, &amp.depth })
+                        setParam (*p, 10.0f);
+                    setParam (amp.bright, 1.0f); setParam (amp.effect, 1.0f); setParam (amp.deep, 1.0f); setParam (amp.edge, 1.0f); setParam (amp.cut, 0.0f);
+                    setParam (amp.cab, (float) c); setParam (amp.room, 0.0f);
+                    amp.initialise ({ te::TimePosition(), sr, block });
+                    auto b = sine (82.4, 0.9f, 1.0);
+                    process (amp, b);
+                    ok = ok && isFinite (b);
+                    if (b.getMagnitude (0, b.getNumSamples()) > worst) { worst = b.getMagnitude (0, b.getNumSamples()); worstName = AmpCore::info (m).name; }
+                    peaks[(size_t) m] = juce::jmax (peaks[(size_t) m], b.getMagnitude (0, b.getNumSamples()));
+                }
+            juce::String peakList;
+            for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
+                peakList << AmpCore::info (m).name << " " << juce::String (juce::Decibels::gainToDecibels (peaks[(size_t) m]), 1) << ", ";
+            r.log << "    flat out: " << peakList.dropLastCharacters (2) << "\n";
+            check (r, ok && worst < 1.0f, "every new model is stable flat out (loudest " + juce::String (juce::Decibels::gainToDecibels (worst), 1) + " dBFS, " + worstName + ")");
+        }
+
+        // Latency doesn't move with the model
+        {
+            auto first = amp.getLatencySeconds();
+            bool same = true;
+            for (int m = 0; m < AmpCore::numModels; ++m) { setParam (amp.model, (float) m); same = same && std::abs (amp.getLatencySeconds() - first) < 1.0e-12; }
+            check (r, same && first > 0.0 && first < 0.005, "the same latency for every model (" + juce::String (first * 1000.0, 2) + " ms)");
+        }
+
+        // CPU: ten seconds of a riff through every model
+        {
+            double worst = 0.0;
+            juce::String worstName;
+            for (int m = 0; m < AmpCore::numModels; ++m)
+            {
+                amp.selectModel ((AmpDevice::Model) m);
+                setParam (amp.reverb, 5.0f); setParam (amp.intensity, 5.0f);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto b = sine (110.0, 0.3f, 10.0);
+                const auto t0 = juce::Time::getMillisecondCounterHiRes();
+                process (amp, b);
+                const auto share = (juce::Time::getMillisecondCounterHiRes() - t0) / 10000.0;
+                if (share > worst) { worst = share; worstName = AmpCore::info (m).name; }
+            }
+            check (r, worst < 0.08, "CPU stays sensible: the busiest model (" + worstName + ") takes " + juce::String (worst * 100.0, 1) + " % of real time");
+        }
+
+        // How the circuits behave
+        {
+            auto render = [&] (const AmpCore::Preset& p, std::vector<std::pair<const char*, float>> extra, float level, double hz, double seconds = 1.0)
+            {
+                amp.loadPreset (p);
+                for (auto& [id, v] : extra) setParam (*amp.findParam (id), v);
+                setParam (amp.cab, (float) AmpDevice::cabOff); setParam (amp.room, 0.0f);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto b = sine (hz, level, seconds);
+                process (amp, b);
+                return b;
+            };
+            auto preset = [] (AmpCore::Model m, const char* name) -> const AmpCore::Preset&
+            {
+                for (auto& p : AmpCore::presets()) if (p.model == m && juce::String (p.name) == name) return p;
+                return AmpCore::homePreset (m);
+            };
+            auto thdOf = [] (const juce::AudioBuffer<float>& b, double f)
+            {
+                const int n = b.getNumSamples() / 2, start = b.getNumSamples() - n;
+                double sc = 0, cc = 0, total = 0;
+                for (int i = start; i < b.getNumSamples(); ++i)
+                {
+                    const auto ph = juce::MathConstants<double>::twoPi * f * i / sr;
+                    const double x = b.getSample (0, i);
+                    sc += x * std::sin (ph); cc += x * std::cos (ph); total += x * x;
+                }
+                return std::sqrt (juce::jmax (0.0, total - 2.0 * (sc * sc + cc * cc) / n) / juce::jmax (1e-12, total));
+            };
+
+            const auto& home = AmpCore::homePreset (AmpCore::reverb4x10);
+            auto clean = thdOf (render (home, {}, 0.1f, 220.0), 220.0);
+            auto up = thdOf (render (home, { { "gain", 10.0f } }, 0.25f, 220.0), 220.0);
+            check (r, clean < 0.03 && up > 0.08, "The Silverface 4x10 combo stays clean at home (THD " + juce::String (clean * 100, 1) + " %) and breaks up turned up ("
+                                                   + juce::String (up * 100, 1) + " %)");
+
+            auto hot = thdOf (render (AmpCore::homePreset (AmpCore::highGain4x12), {}, 0.1f, 220.0), 220.0);
+            check (r, hot > 0.3, "The High gain 4x12 stack saturates (THD " + juce::String (hot * 100, 1) + " %)");
+
+            // Played quietly, a valve stage bends its signal smoothly: no high, gritty harmonics that
+            // stay put as the level drops (the sign of a curve drawn with straight lines)
+            {
+                auto amplitude = [&] (const juce::AudioBuffer<float>& b, double f)
+                {
+                    const int n = b.getNumSamples() / 2, start = b.getNumSamples() - n;
+                    double sc = 0, cc = 0;
+                    for (int i = start; i < b.getNumSamples(); ++i)
+                    {
+                        const auto ph = juce::MathConstants<double>::twoPi * f * i / sr;
+                        sc += b.getSample (0, i) * std::sin (ph); cc += b.getSample (0, i) * std::cos (ph);
+                    }
+                    return 2.0 * std::sqrt (sc * sc + cc * cc) / n;
+                };
+                double worstGrit = -400.0;
+                juce::String gritName;
+                for (auto m : { AmpCore::reverb4x10, AmpCore::tweed4x10, AmpCore::classA2x12, AmpCore::british4x12 })
+                {
+                    auto b = render (AmpCore::homePreset (m), { { "reverb", 0.0f }, { "intensity", 0.0f } }, 0.003f, 1000.0);
+                    const double fund = amplitude (b, 1000.0);
+                    double high = 0.0;
+                    for (int k = 11; k < 24; ++k) high += juce::square (amplitude (b, 1000.0 * k));
+                    const double db = 10.0 * std::log10 (high / juce::jmax (1.0e-30, fund * fund) + 1.0e-30);
+                    if (db > worstGrit) { worstGrit = db; gritName = AmpCore::info (m).name; }
+                }
+                check (r, worstGrit < -90.0, "quiet notes stay smooth: harmonics 11 to 23 at most " + juce::String (worstGrit, 1)
+                                               + " dB under the note (" + gritName + ")");
+            }
+
+            // Turning a no-master amp up makes it louder, then fuller, as the power valves take over
+            {
+                auto level = [&] (float g) { return tailRmsDb (render (AmpCore::homePreset (AmpCore::reverb4x10), { { "gain", g }, { "reverb", 0.0f } }, 0.1f, 220.0)); };
+                const auto low = level (2.0f), mid = level (5.0f), high = level (9.0f);
+                check (r, mid - low > 12.0f && high - mid > 3.0f, "the Silverface 4x10 combo gets louder as it's turned up (+"
+                                                                   + juce::String (mid - low, 1) + " dB from 2 to 5, +" + juce::String (high - mid, 1) + " dB from 5 to 9)");
+            }
+
+            // The 100 W stack: clean and firm at home, a thick drive when cranked
+            {
+                auto homeThd = thdOf (render (AmpCore::homePreset (AmpCore::british4x12), {}, 0.1f, 220.0), 220.0);
+                auto crankedThd = thdOf (render (preset (AmpCore::british4x12, "Cranked"), {}, 0.25f, 220.0), 220.0);
+                check (r, homeThd < 0.03 && crankedThd > 0.15, "the British 100 W 4x12 stack is clean at home (THD " + juce::String (homeThd * 100, 1)
+                                                                 + " %) and drives when cranked (" + juce::String (crankedThd * 100, 1) + " %)");
+            }
+
+            // Tremolo: the bias swing takes the level down and up
+            auto trem = render (preset (AmpCore::reverb4x10, "Throb"), { { "intensity", 10.0f }, { "reverb", 0.0f } }, 0.1f, 330.0, 2.0);
+            float lo = 1.0e9f, hi = 0.0f;
+            for (int s0 = trem.getNumSamples() / 2; s0 + 480 < trem.getNumSamples(); s0 += 480)
+            {
+                const auto rms = trem.getRMSLevel (0, s0, 480);
+                lo = juce::jmin (lo, rms); hi = juce::jmax (hi, rms);
+            }
+            const auto depth = juce::Decibels::gainToDecibels (hi / juce::jmax (1.0e-9f, lo));
+            check (r, depth > 12.0f, "the tremolo pulses at full intensity (" + juce::String (depth, 1) + " dB deep)");
+
+            // Spring reverb: a tail on the vibrato channel, none on the normal one
+            auto tail = [&] (float channel)
+            {
+                amp.loadPreset (preset (AmpCore::reverb4x10, "Drip"));
+                setParam (amp.channel, channel); setParam (amp.cab, (float) AmpDevice::cabOff); setParam (amp.room, 0.0f);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                juce::AudioBuffer<float> b (2, (int) sr);
+                b.clear();
+                for (int i = 0; i < 2400; ++i)
+                {
+                    const auto v = 0.2f * (float) std::sin (juce::MathConstants<double>::twoPi * 800.0 * i / sr) * (1.0f - (float) i / 2400.0f);
+                    b.setSample (0, i, v); b.setSample (1, i, v);
+                }
+                process (amp, b);
+                return juce::Decibels::gainToDecibels (b.getRMSLevel (0, (int) (0.3 * sr), (int) (0.3 * sr)), -200.0f);
+            };
+            const auto wet = tail (1.0f), dry = tail (0.0f);
+            check (r, wet > -45.0f && dry < -90.0f, "spring reverb rings on the vibrato channel (" + juce::String (wet, 1) + " dB at 0.3 s), not on normal ("
+                                                     + juce::String (dry, 1) + " dB)");
+
+            // Tone stack: treble lifts the top
+            auto top = [&] (float t) { return tailRmsDb (render (AmpCore::homePreset (AmpCore::plexi4x12), { { "treble", t }, { "gain", 1.0f } }, 0.02f, 4000.0)); };
+            const auto lift = top (10.0f) - top (0.0f);
+            check (r, lift > 6.0f, "The Plexi 4x12 stack's treble lifts 4 kHz (" + juce::String (lift, 1) + " dB)");
+
+            // Bright switch: more top at low volume
+            auto bright = [&] (float on) { return tailRmsDb (render (home, { { "bright", on }, { "gain", 2.0f }, { "reverb", 0.0f } }, 0.01f, 3000.0)); };
+            const auto bLift = bright (1.0f) - bright (0.0f);
+            check (r, bLift > 3.0f, "The Silverface 4x10 combo's bright switch lifts 3 kHz at low volume (" + juce::String (bLift, 1) + " dB)");
+
+            // The 8x10 bass stack's mid selector moves the mid boost
+            auto midAt = [&] (float sel, double hz) { return tailRmsDb (render (AmpCore::homePreset (AmpCore::tube8x10), { { "mid", 10.0f }, { "midfreq", sel }, { "gain", 1.0f } }, 0.02f, hz)); };
+            const auto moved = (midAt (0.0f, 220.0) - midAt (4.0f, 220.0)) + (midAt (4.0f, 3000.0) - midAt (0.0f, 3000.0));
+            check (r, moved > 10.0f, "The Tube 8x10 bass stack's mid selector moves the boost (" + juce::String (moved, 1) + " dB)");
+
+            // The chorus puts a moving copy on one side; with the effect off both sides match
+            auto sides = [&] (float effect)
+            {
+                auto b = render (AmpCore::homePreset (AmpCore::chorus2x12), { { "effect", effect }, { "reverb", 0.0f } }, 0.1f, 440.0);
+                double diff = 0, sum = 0;
+                for (int i = b.getNumSamples() / 2; i < b.getNumSamples(); ++i)
+                {
+                    diff += std::pow (b.getSample (0, i) - b.getSample (1, i), 2.0);
+                    sum += std::pow (b.getSample (0, i), 2.0);
+                }
+                return juce::Decibels::gainToDecibels ((float) std::sqrt (diff / juce::jmax (1.0e-12, sum)), -200.0f);
+            };
+            const auto withChorus = sides (1.0f), without = sides (0.0f);
+            check (r, withChorus > -12.0f && without < -80.0f, "the Solid state 2x12 chorus spreads the sides (" + juce::String (withChorus, 1)
+                                                               + " dB apart), and they match with it off (" + juce::String (without, 1) + " dB)");
+
+            // Distortion on the solid state combo, clean without it
+            auto ssClean = thdOf (render (AmpCore::homePreset (AmpCore::chorus2x12), { { "effect", 0.0f }, { "reverb", 0.0f } }, 0.1f, 220.0), 220.0);
+            auto ssDirt = thdOf (render (AmpCore::homePreset (AmpCore::chorus2x12), { { "effect", 0.0f }, { "reverb", 0.0f }, { "distortion", 7.0f } }, 0.25f, 220.0), 220.0);
+            check (r, ssClean < 0.01 && ssDirt > 0.2, "the Solid state 2x12 chorus is clean at home (THD " + juce::String (ssClean * 100, 2)
+                                                       + " %) and buzzes with Distortion up (" + juce::String (ssDirt * 100, 1) + " %)");
+
+            // Captures: a .nam file played by Neural Amp Modeler's core
+            {
+                const auto examples = juce::File (__FILE__).getParentDirectory().getParentDirectory().getParentDirectory()
+                                          .getChildFile ("libs/NeuralAmpModelerCore/example_models");
+                const auto namFile = examples.getChildFile ("wavenet.nam");
+                auto level = [&] (double rate)
+                {
+                    std::string error;
+                    auto c = amp::Capture::load (namFile.getFullPathName().toStdString(), rate, 512, error);
+                    if (c == nullptr) return std::make_pair (-200.0f, false);
+                    std::vector<float> buf ((size_t) rate, 0.0f);
+                    bool finite = true;
+                    double sum = 0.0;
+                    for (int start = 0; start < (int) buf.size(); start += 512)
+                    {
+                        const int n = juce::jmin (512, (int) buf.size() - start);
+                        for (int i = 0; i < n; ++i) buf[(size_t) (start + i)] = 0.1f * (float) std::sin (juce::MathConstants<double>::twoPi * 220.0 * (start + i) / rate);
+                        c->process (buf.data() + start, buf.data() + start, n);
+                    }
+                    for (size_t i = buf.size() / 2; i < buf.size(); ++i) { finite = finite && std::isfinite (buf[i]); sum += buf[i] * buf[i]; }
+                    return std::make_pair ((float) (10.0 * std::log10 (sum / (buf.size() / 2) + 1.0e-30)), finite);
+                };
+                const auto at48 = level (48000.0), at44 = level (44100.0), at96 = level (96000.0);
+                check (r, namFile.existsAsFile() && at48.second && at44.second && at96.second && at48.first > -80.0f,
+                       "a capture plays, finite and not silent (" + juce::String (at48.first, 1) + " dB at its own rate)");
+                check (r, std::abs (at44.first - at48.first) < 1.0f && std::abs (at96.first - at48.first) < 1.0f,
+                       "a capture sounds the same at other session rates (44.1 kHz " + juce::String (at44.first - at48.first, 2)
+                         + " dB, 96 kHz " + juce::String (at96.first - at48.first, 2) + " dB)");
+
+                // Through the device: chosen as the capture model, with the delay every other model has
+                const auto latencyBefore = amp.getLatencySeconds();
+                amp.loadCapture (namFile);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto b = guitarRiff (sr);
+                process (amp, b);
+                LoudnessMeter meter;
+                meter.prepare (sr);
+                meter.process (b.getReadPointer (0), b.getReadPointer (1), b.getNumSamples());
+                check (r, amp.currentModel() == AmpCore::capture && isFinite (b) && b.getMagnitude (0, b.getNumSamples()) > 1.0e-3f
+                            && amp.getCaptureProblem().isEmpty(),
+                       "loading a .nam file plays it as Your capture (" + amp.getCaptureName() + ", riff at "
+                         + juce::String (meter.getIntegrated(), 1) + " LUFS)");
+                check (r, std::abs (amp.getLatencySeconds() - latencyBefore) < 1.0e-12, "the capture model keeps the same delay as the others");
+                writeWav (outDir.getChildFile ("amp-your-capture.wav"), b);
+
+                // A file that's gone, and one that isn't a capture: silence and a note, not a crash
+                const auto notCapture = outDir.getChildFile ("not-a-capture.nam");
+                notCapture.replaceWithText ("{ \"hello\": 1 }");
+                amp.loadCapture (notCapture);
+                auto bad = guitarRiff (sr);
+                process (amp, bad);
+                const bool unreadable = amp.getCaptureProblem().isNotEmpty() && isFinite (bad);
+                amp.loadCapture (outDir.getChildFile ("no-such-capture.nam"));
+                auto gone = guitarRiff (sr);
+                process (amp, gone);
+                check (r, unreadable && amp.getCaptureProblem() == "missing" && gone.getMagnitude (0, gone.getNumSamples()) < 1.0e-6f,
+                       "a missing or unreadable capture is silent and says so");
+            }
+
+            // Every new model's home setting comes out at about the same level (guitar riff, with its cab)
+            {
+                float lo = 1.0e9f, hi = -1.0e9f;
+                juce::String levels;
+                for (int m = AmpCore::firstNewModel; m < AmpCore::capture; ++m)
+                {
+                    amp.selectModel ((AmpDevice::Model) m);
+                    amp.initialise ({ te::TimePosition(), sr, block });
+                    auto b = guitarRiff (sr);
+                    process (amp, b);
+                    LoudnessMeter meter;
+                    meter.prepare (sr);
+                    meter.process (b.getReadPointer (0), b.getReadPointer (1), b.getNumSamples());
+                    const auto db = (float) meter.getIntegrated();
+                    lo = juce::jmin (lo, db); hi = juce::jmax (hi, db);
+                    levels << AmpCore::info (m).name << " " << juce::String (db, 1) << ", ";
+                }
+                // (The clean ones peak far above their average, so they sit a little lower to keep under full scale flat out)
+                check (r, hi - lo < 7.0f, "the new models' home settings sit within 7 LU of each other (" + levels.dropLastCharacters (2) + ")");
+
+                juce::String thds;
+                for (int m = AmpCore::firstNewModel; m < AmpCore::capture; ++m)
+                    thds << AmpCore::info (m).name << " " << juce::String (thdOf (render (AmpCore::homePreset ((AmpCore::Model) m), { { "reverb", 0.0f } }, 0.1f, 220.0), 220.0) * 100.0, 1) << " %, ";
+                r.log << "    distortion at home: " << thds.dropLastCharacters (2) << "\n";
+            }
+
+            // Pictures of the panel, for a few models, in both themes
+            for (auto m : { AmpCore::reverb4x10, AmpCore::chorus2x12, AmpCore::tube8x10, AmpCore::british4x12, AmpCore::capture })
+            {
+                amp.selectModel (m);
+                amp.loadPreset (AmpCore::homePreset (m));
+                amp.initialise ({ te::TimePosition(), sr, block });
+                const auto tag = juce::String (AmpCore::info (m).name).toLowerCase().replaceCharacter (' ', '-');
+                snapshot (amp, outDir.getChildFile ("amp2-" + tag + ".png"));
+                snapshotWindow (amp, outDir.getChildFile ("amp2-window-" + tag + ".png"));
+                Theme::apply (Themes::light); refreshLookAndFeel();
+                snapshot (amp, outDir.getChildFile ("amp2-" + tag + "-light.png"));
+                snapshotWindow (amp, outDir.getChildFile ("amp2-window-" + tag + "-light.png"));
+                Theme::apply (Themes::dark); refreshLookAndFeel();
+            }
+
+            // A crunch riff through each new model's home setting, to listen to
+            for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
+            {
+                amp.selectModel ((AmpDevice::Model) m);
+                amp.initialise ({ te::TimePosition(), sr, block });
+                auto riff = guitarRiff (sr);
+                process (amp, riff);
+                writeWav (outDir.getChildFile ("amp-" + juce::String (AmpCore::info (m).name).toLowerCase().replaceCharacter (' ', '-') + ".wav"), riff);
+            }
         }
     }
 
