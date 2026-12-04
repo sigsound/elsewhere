@@ -3,8 +3,10 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <vector>
 
 namespace elsewhere
 {
@@ -88,6 +90,7 @@ private:
         }
     };
 
+public:
     //==============================================================================
     // The half-band design: elliptic-style coefficients for a given stopband and transition
     static int design (std::array<double, maxCoefs>& out, double attenuationDb, double transition)
@@ -132,9 +135,89 @@ private:
         return n;
     }
 
+private:
     std::array<double, maxCoefs> coefs {};
     int numCoefs = 0, stages = 1;
     std::array<Stage, 2> stage {};
+};
+
+//==============================================================================
+/**
+    Takes audio up to 2x or 4x the sample rate, in plain C++: the same half-band allpass pairs
+    as Downsampler, run the other way. Each input sample feeds both branches, and their outputs
+    become the two output samples, so the images above the old Nyquist are as far down as the
+    Downsampler's aliasing (over 90 dB). prepare() allocates; process() neither allocates nor
+    locks. Run one per channel.
+*/
+class Upsampler
+{
+public:
+    /** stages: 1 doubles, 2 doubles twice. maxBlock: the most input samples per process(). */
+    void prepare (int numStages, int maxBlock)
+    {
+        stages = numStages < 1 ? 1 : (numStages > 2 ? 2 : numStages);
+        std::array<double, Downsampler::maxCoefs> c {};
+        numCoefs = Downsampler::design (c, 90.0, 0.05);
+        coefs = c;
+        scratch.assign ((size_t) (maxBlock > 0 ? maxBlock : 1) * 2, 0.0f);
+        reset();
+    }
+
+    void reset() noexcept
+    {
+        for (auto& s : stage)
+            s = Stage();
+    }
+
+    int factor() const noexcept     { return 1 << stages; }
+
+    /** n samples in from `in`, n * factor() out to `out` (which may be `in`, if it has room). */
+    void process (const float* in, float* out, int n) noexcept
+    {
+        int len = n;
+        const float* src = in;
+        for (int s = 0; s < stages; ++s)
+        {
+            // Each stage reads a copy, so it can write over its input
+            std::copy (src, src + len, scratch.begin());
+            stage[(size_t) s].process (scratch.data(), out, len, coefs.data(), numCoefs);
+            src = out;
+            len *= 2;
+        }
+    }
+
+private:
+    struct Stage
+    {
+        std::array<double, Downsampler::maxCoefs> xe {}, ye {}, xo {}, yo {};
+
+        void process (const float* in, float* out, int len, const double* c, int count) noexcept
+        {
+            for (int i = 0; i < len; ++i)
+            {
+                double a = in[i], b = in[i];
+                for (int k = 0; k < count; k += 2)
+                {
+                    const double o = c[k] * (a - ye[(size_t) k]) + xe[(size_t) k];
+                    xe[(size_t) k] = a; ye[(size_t) k] = o; a = o;
+                }
+                for (int k = 1; k < count; k += 2)
+                {
+                    const double o = c[k] * (b - yo[(size_t) k]) + xo[(size_t) k];
+                    xo[(size_t) k] = b; yo[(size_t) k] = o; b = o;
+                }
+                out[2 * i] = (float) a;
+                out[2 * i + 1] = (float) b;
+            }
+            for (auto* arr : { &ye, &yo })
+                for (auto& v : *arr) if (std::abs (v) < 1.0e-30) v = 0.0;
+        }
+    };
+
+    std::array<double, Downsampler::maxCoefs> coefs {};
+    int numCoefs = 0, stages = 1;
+    std::array<Stage, 2> stage {};
+    std::vector<float> scratch;
 };
 
 } // namespace elsewhere

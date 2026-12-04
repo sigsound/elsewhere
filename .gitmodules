@@ -15,3 +15,6 @@
 [submodule "libs/vst3/pluginterfaces"]
 	path = libs/vst3/pluginterfaces
 	url = https://github.com/steinbergmedia/vst3_pluginterfaces.git
+[submodule "libs/NeuralAmpModelerCore"]
+	path = libs/NeuralAmpModelerCore
+	url = https://github.com/sdatkinson/NeuralAmpModelerCore.git
