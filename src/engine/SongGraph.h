@@ -59,6 +59,11 @@ struct Song
         bool plays = true;          ///< false for a track switched out of playing altogether
         bool heard = true;          ///< false while it's muted, or another track is soloed
 
+        /** For a track that isn't heard: whether it still plays everything up to its own
+            output, so what it sends (to a return, say) is still sent. A render of one track
+            keeps the tracks feeding it playing like this. */
+        bool keepsPlaying = false;
+
         /** What starts its chain: its clips, or null for none. */
         std::shared_ptr<Clips> clips;
         std::vector<Device> devices;
@@ -82,7 +87,8 @@ struct Song
       own chain.
 
     A device that takes two channels gets a mono sound in both. A track that isn't heard
-    plays silence, and its devices are passed by; its sends send nothing. Anything that sounds late is lined up, and the sums are taken in the very order
+    plays silence, and its devices are passed by; its sends send nothing (unless it keeps playing,
+    when only its own output is silent). Anything that sounds late is lined up, and the sums are taken in the very order
     they always have been, so a song comes out the same to the bit.
 */
 namespace SongGraph

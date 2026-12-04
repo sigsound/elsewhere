@@ -160,8 +160,111 @@ namespace
     {
         te::Edit& edit;
         Song& song;
+        const SongChoices& choices;
         juce::String whyNot;
         std::map<te::Track*, int> ids;
+
+        /** The tracks a render picks, with everything in a submix folder it picks (unless it
+            picks something else in or around that folder too), as renders always have. */
+        juce::Array<te::Track*> pickedTracks() const
+        {
+            auto picked = choices.tracks;
+
+            for (auto t : choices.tracks)
+            {
+                auto folder = dynamic_cast<te::FolderTrack*> (t);
+
+                if (folder == nullptr || ! folder->isSubmixFolder())
+                    continue;
+
+                bool skip = false;
+
+                for (auto other : choices.tracks)
+                    if (t->isAChildOf (*other) || other->isAChildOf (*t))
+                        skip = true;
+
+                if (! skip)
+                    for (auto child : folder->getAllSubTracks (true))
+                        picked.addIfNotAlreadyThere (child);
+            }
+
+            return picked;
+        }
+
+        /** Whether a track goes to another track rather than the song's output. */
+        static bool goesToATrack (te::Track& t)
+        {
+            if (auto at = dynamic_cast<te::AudioTrack*> (&t))
+                return at->getOutput().getDestinationTrack() != nullptr;
+
+            if (auto ft = dynamic_cast<te::FolderTrack*> (&t))
+                if (auto* output = ft->getOutput())
+                    return output->getDestinationTrack() != nullptr;
+
+            return false;
+        }
+
+        /** Leaves out what a render of some of the song doesn't play. */
+        bool pick()
+        {
+            if (choices.tracks.isEmpty())
+                return true;
+
+            const auto picked = pickedTracks();
+            std::map<int, te::Track*> byId;
+
+            for (auto& [t, id] : ids)
+                byId[id] = t;
+
+            std::vector<Song::Track> kept;
+
+            for (auto& track : song.tracks)
+            {
+                auto* t = byId[track.id];
+                const bool isFolder = track.kind == Song::Track::Kind::folder;
+
+                if (isFolder && ! track.submix)
+                {
+                    kept.push_back (std::move (track));     // no sound of its own
+                    continue;
+                }
+
+                if (t->isPartOfSubmix())
+                {
+                    bool insidePicked = false;
+
+                    for (auto p : picked)
+                        if (t->isAChildOf (*p))
+                            insidePicked = true;
+
+                    if (insidePicked)
+                    {
+                        if (! picked.contains (t))
+                            continue;
+                    }
+                    else
+                    {
+                        if (! picked.contains (t))
+                            continue;
+
+                        // Played on its own, out of its folder
+                        if (goesToATrack (*t))
+                            return fail ("a track in a submix that goes to another track, rendered on its own");
+
+                        track.folder = 0;
+                    }
+                }
+                else if (! goesToATrack (*t) && ! picked.contains (t))
+                {
+                    continue;
+                }
+
+                kept.push_back (std::move (track));
+            }
+
+            song.tracks = std::move (kept);
+            return true;
+        }
 
         bool fail (const juce::String& reason)
         {
@@ -433,6 +536,7 @@ namespace
                 track.folder = idOf (t->getParentFolderTrack());
                 track.heard = t->shouldBePlayed();
                 track.plays = t->isProcessing (true);
+                track.keepsPlaying = choices.keepPlaying.contains (t->itemID);
 
                 if (auto at = dynamic_cast<te::AudioTrack*> (t))
                 {
@@ -467,11 +571,17 @@ namespace
                         track.output = idOf (output->getDestinationTrack());
                 }
 
-                if (! devicesFrom (t->pluginList, track.heard, track.devices))
+                if (! devicesFrom (t->pluginList, track.heard || track.keepsPlaying, track.devices))
                     return false;
 
                 song.tracks.push_back (std::move (track));
             }
+
+            if (! pick())
+                return false;
+
+            if (! choices.outputDevices)
+                return true;
 
             if (! devicesFrom (edit.getMasterPluginList(), true, song.output))
                 return false;
@@ -500,12 +610,12 @@ namespace
     }
 }
 
-bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot)
+bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot, const SongChoices& choices)
 {
     song = {};
     tempo = tempoMapOf (edit);
 
-    Describer d { edit, song, {}, {} };
+    Describer d { edit, song, choices, {}, {} };
 
     if (! d.describe (tempo))
     {

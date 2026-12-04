@@ -59,8 +59,8 @@ point (`SessionView.h`), with `SessionRecorder.h` writing what was played into t
 target track, punch and loop recording, takes (`Takes.h`, built on the engine's loop takes), retrospective
 MIDI capture, and the engine's recording file pattern (`Samples/Recorded/%track%_Take_%take%`).
 
-**Rendering.** Export, stems, export batches and mastering go through `te::RenderQueue` and
-`te::RenderSpecification` (WAV, AIFF, FLAC, Ogg, MP3 through a `lame` binary; normalise, LUFS, true-peak
+**Rendering.** Export, stems, export batches and mastering are planned as `te::RenderSpecification`s
+and run by `engine::RenderQueue` (Tracktion's `te::RenderQueue` until step 7c) (WAV, AIFF, FLAC, Ogg, MP3 through a `lame` binary; normalise, LUFS, true-peak
 limit, tails). Bounce uses `te::Renderer::renderToFile`; freeze is `Track::individualFreeze`; imports
 measure headroom with `te::Renderer::measureStatistics`.
 
@@ -271,6 +271,20 @@ nothing that plays sound depends on Tracktion's objects.
    itself. Refused for now (with the reason): audio clips that follow the tempo (warp, 7e), clips
    edited in a plug-in, clip plug-ins, speed-ramp fades, files with more than two channels, and files
    whose sound isn't ready.
+
+   7c is done. Exports, stems, export batches and mastering's renders run through
+   `adapters/RenderQueue.h`, which plays each job through the engine when it can and through Tracktion
+   when it can't, logging why. `Render::Session` prepares a song on the main thread and plays it on a
+   render thread. A render of some tracks gets only those (a track in a submix picked on its own plays
+   without the submix), and the muted tracks feeding a stem keep playing up to their own output, so a
+   return's stem still gets their sends. Writing the file is unchanged for now: the same writers, dither,
+   peak and loudness normalising (Tracktion's loudness meter) and BWAV start, in the adapter, so files
+   come out the same to the byte. Still on Tracktion: MIDI files, real-time renders, renders of some
+   clips only, trimming silence, normalising by RMS, wrapped tails, mono and surround renders, and songs
+   with anything the engine doesn't play yet (sidechains, among others). Bounce, the command line's
+   export and imports' headroom measuring still call Tracktion's renderer directly. The habit of losing
+   a block's last few samples where the output's lateness is cut stays until the engine writes files
+   itself.
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.

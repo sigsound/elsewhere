@@ -74,14 +74,9 @@ namespace
     {
         plan.folder.createDirectory();
 
-        for (auto& job : plan.jobs)
-        {
-            te::ScopedTrackMuter muter (edit, job.tracksToMute);
-            std::atomic<bool> done { false };
-            auto handle = te::EditRenderer::render (job.params, [&done] (auto) { done = true; }, nullptr);
-            waitFor ([&done] { return done.load(); }, 60000);
-            handle.reset();
-        }
+        // As the export's queue renders them, waited for here
+        juce::ignoreUnused (edit);
+        engine::RenderQueue::renderAndWait (plan.jobs);
     }
 
     void testReferences (Log& log, const juce::File& outDir)

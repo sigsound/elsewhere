@@ -4,6 +4,7 @@
 #include "ExportTests.h"
 #include "Export.h"
 #include "ExportBatch.h"
+#include "engine/adapters/OwnEngine.h"
 #include "Normalise.h"
 #include "Project.h"
 
@@ -63,23 +64,9 @@ namespace
     {
         plan.folder.createDirectory();
 
-        // The way the export's RenderQueue renders each job, waited for here
-        for (auto& job : plan.jobs)
-        {
-            te::ScopedTrackMuter muter (edit, job.tracksToMute);
-            // It needs the message thread, so keep that turning while it renders
-            std::atomic<bool> done { false };
-            auto handle = te::EditRenderer::render (job.params, [&done] (auto) { done = true; }, nullptr);
-            auto deadline = juce::Time::getMillisecondCounter() + 60000;
-
-            while (! done && juce::Time::getMillisecondCounter() < deadline)
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
-
-            if (! done)
-                std::cout << "render timed out: " << job.name << std::endl;
-
-            handle.reset();
-        }
+        // As the export's queue renders them, waited for here
+        juce::ignoreUnused (edit);
+        engine::RenderQueue::renderAndWait (plan.jobs);
     }
 }
 
@@ -225,6 +212,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     auto retStem = readAll (plan.jobs.back().params.destFile);
     log.check (retStem.getMagnitude (0, 48000) < 1.0e-6f && retStem.getMagnitude (48000, 96000) > 0.05f,
                "the return's stem has only the Keys' send in it");
+
 
     // Smaller formats
     s.what = Export::What::mix;
@@ -489,6 +477,55 @@ int run (te::Engine& engine, const juce::File& outDir)
         log.check (std::abs (lengthOf (opened) - 2.0) < 0.05, "the open project is exported as it is on screen (" + juce::String (lengthOf (opened), 2) + " s)");
         log.check (runner.numExported == 3 && runner.failures.size() == 1 && runner.failures[0] == "Batch Damaged: couldn't be opened",
                    "a project that can't be opened is reported, and the rest still export: " + runner.failures.joinIntoString ("; "));
+    }
+
+    // The queue plays them through the engine when it's on, and stops when asked. Last, as a
+    // render stopped partway leaves the dither's random numbers somewhere else
+    {
+        auto cs = s;
+        cs.format = te::RenderFormat::wav;
+        cs.bitDepth = 24;
+        cs.what = Export::What::mixAndStems;
+        auto cancelPlan = Export::plan (edit, cs, exports, "Cancelled");
+        engine::RenderQueue queue;
+        queue.addJobs (cancelPlan.jobs);
+        bool finished = false;
+        queue.onFinished = [&finished] { finished = true; };
+        queue.onJobStarted = [] (engine::RenderQueue::Job& job) { job.cancel(); };
+        queue.start();
+        const auto deadline = juce::Time::getMillisecondCounter() + 20000;
+
+        while (! finished && juce::Time::getMillisecondCounter() < deadline)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        bool allCancelled = finished;
+
+        for (auto& job : queue.getJobs())
+            allCancelled = allCancelled && job->getState() == engine::RenderQueue::Job::State::cancelled && ! job->getParameters().destFile.exists();
+
+        log.check (allCancelled, "a cancelled export finishes, leaving no files");
+
+        auto again = Export::plan (edit, cs, exports, "Stopped");
+        engine::RenderQueue running;
+        running.addJobs (again.jobs);
+        finished = false;
+        running.onFinished = [&finished] { finished = true; };
+        running.start();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+        const bool onEngine = running.getJobs().front()->playedByEngine();
+        running.cancelAll();
+
+        while (! finished && juce::Time::getMillisecondCounter() < deadline + 20000)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+        bool onlyFinished = finished;
+
+        for (auto& job : running.getJobs())
+            onlyFinished = onlyFinished && job->getParameters().destFile.exists() == (job->getState() == engine::RenderQueue::Job::State::completed);
+
+        log.check (onlyFinished, "an export stopped partway leaves only the files it finished");
+        log.check (onEngine == engine::isOwn(), juce::String ("the engine plays the export when it's on (")
+                                                   + (onEngine ? "it did" : running.getJobs().front()->whyNotByEngine()) + ")");
     }
 
     std::cout << "Export tests\n" << log.text << (log.failures == 0 ? "All passed\n" : juce::String (log.failures) + " failed\n");

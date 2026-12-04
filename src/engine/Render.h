@@ -7,6 +7,7 @@
 #include "TempoMap.h"
 
 #include <functional>
+#include <memory>
 #include <string>
 
 namespace elsewhere::engine
@@ -39,12 +40,37 @@ namespace Render
         int numChannels = 2;
     };
 
-    /** Takes each piece of the result, in order; returns false to stop. */
-    using Writer = std::function<bool (const float* const* channels, int numChannels, int numSamples)>;
+    /** Takes each piece of the result, in order; returns false to stop. It may change the
+        samples where they are (dithering them, say): whether a tail has gone quiet is judged
+        on the block as the writer left it, as exports always have. */
+    using Writer = std::function<bool (float* const* channels, int numChannels, int numSamples)>;
 
     /** Renders a song. Prepares everything in it for the render first. Returns false, with
         the reason in `error`, if the song can't be played or the writer stopped it. */
     bool render (const Song&, const TempoMap&, const Options&, const Writer&, std::string& error);
+
+    /** The same in two halves: prepared on whichever thread its devices have to be set up on
+        (the main thread, for some), then run on any one thread. Dropped where it was prepared,
+        as that's where its devices are let go. */
+    class Session
+    {
+    public:
+        Session();
+        ~Session();
+
+        /** Builds the song's graph and prepares its devices. */
+        bool prepare (const Song&, const TempoMap&, const Options&, std::string& error);
+
+        /** How late the song's output is, which the render plays on past the end and cuts. */
+        int getLatencySamples() const noexcept;
+
+        /** Plays it through, once. */
+        bool run (const Writer&, std::string& error);
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> impl;
+    };
 }
 
 } // namespace elsewhere::engine

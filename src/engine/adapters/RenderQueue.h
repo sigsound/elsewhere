@@ -1,0 +1,122 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include "../../Common.h"
+
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace elsewhere::engine
+{
+//==============================================================================
+/**
+    Runs renders (an export's mix and stems, a batch, mastering's renders) one after another,
+    playing each through the engine when it can.
+
+    Jobs are planned as before (te::createRenderJob from a te::RenderSpecification). A job the
+    engine can play is played by it, on a thread of its own, and written exactly as renders
+    always have been (the same file formats, dither, normalising and loudness). A job it can't
+    play yet (something in the song it doesn't play, or a kind of render it doesn't do) is
+    handed to Tracktion's renderer instead, with the reason logged; so is every job while the
+    engine is switched off (see OwnEngine.h).
+
+    Message thread only, apart from Job::getProgress().
+*/
+class RenderQueue
+{
+public:
+    class Job
+    {
+    public:
+        enum class State
+        {
+            pending,        ///< not started yet
+            active,         ///< rendering
+            completed,      ///< written, see getFile()
+            failed,         ///< see getError()
+            cancelled
+        };
+
+        State getState() const                                  { return state; }
+        juce::String getName() const                            { return planned.name; }
+        const te::Renderer::Parameters& getParameters() const   { return planned.params; }
+
+        /** 0 to 1. From any thread. */
+        float getProgress() const;
+
+        juce::File getFile() const                              { return resultFile; }
+        juce::String getError() const                           { return error; }
+
+        /** Once it's started: whether the engine played it, and if not, why not. */
+        bool playedByEngine() const                             { return byEngine; }
+        juce::String whyNotByEngine() const                     { return whyNot; }
+
+        /** Skips a pending job, or stops one that's rendering. */
+        void cancel();
+
+        struct Running;
+
+    private:
+        friend class RenderQueue;
+        explicit Job (te::PlannedRenderJob p) : planned (std::move (p)) {}
+
+        te::PlannedRenderJob planned;
+        std::atomic<State> state { State::pending };
+        juce::File resultFile;
+        juce::String error, whyNot;
+        bool byEngine = false;
+        std::atomic<bool> renderSucceeded { false };
+        std::unique_ptr<te::ScopedTrackMuter> muteScope;
+
+        mutable std::mutex runningLock;
+        std::shared_ptr<Running> running;
+
+        std::shared_ptr<Running> getRunning() const;
+        std::shared_ptr<Running> setRunning (std::shared_ptr<Running>);
+
+        JUCE_DECLARE_NON_COPYABLE (Job)
+    };
+
+    using JobPtr = std::shared_ptr<Job>;
+
+    RenderQueue() = default;
+
+    /** Cancels whatever's pending or rendering, and waits for it to stop. */
+    ~RenderQueue();
+
+    JobPtr addJob (te::PlannedRenderJob);
+    void addJobs (std::vector<te::PlannedRenderJob>);
+
+    /** Starts on the jobs in order. Safe to call again after adding more. */
+    void start();
+    void cancelAll();
+
+    const std::vector<JobPtr>& getJobs() const      { return jobs; }
+    bool hasFinished() const;
+    float getTotalProgress() const;
+
+    std::function<void (Job&)> onJobStarted;    ///< as each job starts
+    std::function<void (Job&)> onJobFinished;   ///< as each job finishes
+    std::function<void()> onFinished;           ///< once there's nothing left to do
+
+    /** Renders some jobs and waits for them, keeping the message thread turning (for tests).
+        Returns how many were played by the engine. */
+    static int renderAndWait (const std::vector<te::PlannedRenderJob>&, int timeoutMs = 60000);
+
+private:
+    std::vector<JobPtr> jobs;
+    bool started = false;
+    std::shared_ptr<bool> alive { std::make_shared<bool> (true) };
+
+    void startNextJob();
+    void jobFinished (Job&, bool ok, const juce::String& errorOrNothing);
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (RenderQueue)
+};
+
+} // namespace elsewhere::engine

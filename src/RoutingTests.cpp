@@ -68,18 +68,9 @@ namespace
     {
         plan.folder.createDirectory();
 
-        for (auto& job : plan.jobs)
-        {
-            te::ScopedTrackMuter muter (edit, job.tracksToMute);
-            std::atomic<bool> done { false };
-            auto handle = te::EditRenderer::render (job.params, [&done] (auto) { done = true; }, nullptr);
-            auto deadline = juce::Time::getMillisecondCounter() + 60000;
-
-            while (! done && juce::Time::getMillisecondCounter() < deadline)
-                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
-
-            handle.reset();
-        }
+        // As the export's queue renders them, waited for here
+        juce::ignoreUnused (edit);
+        engine::RenderQueue::renderAndWait (plan.jobs);
     }
 
     juce::AudioBuffer<float> renderMix (te::Edit& edit, const juce::File& folder, const juce::String& name)

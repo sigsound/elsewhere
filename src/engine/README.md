@@ -44,7 +44,8 @@ So far:
   heard, the song's output chain) and the `Graph` it plays as, wired, lined up and summed in the order
   songs have always been played, so they come out the same to the bit.
 - `Render.h`: plays a song's graph offline, from a run-up before the start, through any tail, cutting
-  blocks where the tempo changes, as an export always has.
+  blocks where the tempo changes, as an export always has. A `Render::Session` does it in two halves:
+  prepared on the main thread, played through on a render thread.
 - `StableSort.h`: a stable sort that doesn't allocate, which MIDI is sorted with so equal times keep the
   order they've always had.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
@@ -54,8 +55,12 @@ So far:
 - `adapters/ProcessorPlugin.h`: shows a processor to Tracktion as a `te::Plugin`, turning Tracktion's
   set-up, blocks, MIDI and transport into the engine's and back.
 - `adapters/SongFromEdit.h`: describes the song in a Tracktion edit as a `Song`, sharing its devices,
-  while Tracktion still holds songs. Anything the engine doesn't play yet (audio clips, automation,
-  modulation, hosted plug-ins, racks) is refused with the reason.
+  while Tracktion still holds songs, or only the tracks a render picks (with the muted tracks that
+  feed them still playing). Anything the engine doesn't play yet (audio that follows the tempo,
+  automation, modulation, sidechains, hosted plug-ins, racks) is refused with the reason.
+- `adapters/RenderQueue.h`: runs exports, stems, batches and mastering's renders one after another,
+  each played by the engine when it can and by Tracktion when it can't (the reason is logged), and
+  written exactly as renders always have been.
 - `adapters/ValueTreeMirror.h`: keeps an engine tree in step with a live `juce::ValueTree`, such as a
   Tracktion edit's state, change by change. Nothing uses it yet: it's how the engine will see the song while
   Tracktion still holds it.

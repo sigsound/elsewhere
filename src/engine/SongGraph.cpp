@@ -312,10 +312,11 @@ namespace
 
         Step* nodeForAudioTrack (const Song::Track& t)
         {
-            // Its clips, silenced if it isn't heard
+            // Its clips, silenced if it isn't heard (unless it keeps playing)
+            const bool plays = t.heard || t.keepsPlaying;
             auto* clips = make (Step::Kind::clips);
             clips->clips = t.clips;
-            Step* node = silencedUnless (t.heard, clips);
+            Step* node = silencedUnless (plays, clips);
 
             // Tracks sending their sound to this one: tracks playing clips, then submix folders
             std::vector<const Song::Track*> inputs;
@@ -340,7 +341,7 @@ namespace
                 node = sum;
             }
 
-            node = devicesOf (t.devices, t.heard, node);
+            node = devicesOf (t.devices, plays, node);
             return silencedUnless (t.heard, node);
         }
 
@@ -388,7 +389,7 @@ namespace
             if (sum->inputs.empty())
                 return nullptr;
 
-            auto* node = devicesOf (folder.devices, folder.heard, sum);
+            auto* node = devicesOf (folder.devices, folder.heard || folder.keepsPlaying, sum);
             return silencedUnless (folder.heard, node);
         }
 

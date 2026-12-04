@@ -8,6 +8,7 @@
 #include "Mixing.h"
 #include "Routing.h"
 #include "RightsNotice.h"
+#include "engine/adapters/RenderQueue.h"
 
 namespace elsewhere
 {
@@ -21,8 +22,9 @@ namespace elsewhere
     so together the stems are the mix as the master track receives it. Effects on return tracks come out as their own
     stems. Loudness targets apply to the mix only, as raising each stem would change the balance.
 
-    The engine does the rendering (Tracktion's RenderSpecification and RenderQueue); this
-    decides what to render and shows it happening.
+    Renders are planned as Tracktion's RenderSpecification and run by engine::RenderQueue,
+    which plays them through the engine where it can; this decides what to render and shows
+    it happening.
 */
 namespace Export
 {
@@ -498,12 +500,12 @@ namespace Export
             total = (int) planned.jobs.size();
             planned.folder.createDirectory();
             queue.addJobs (std::move (planned.jobs));
-            queue.onJobStarted = [this] (te::RenderQueue::Job& job) { label.setText ("Rendering " + job.getName() + "...", juce::dontSendNotification); };
-            queue.onJobFinished = [this] (te::RenderQueue::Job& job)
+            queue.onJobStarted = [this] (engine::RenderQueue::Job& job) { label.setText ("Rendering " + job.getName() + "...", juce::dontSendNotification); };
+            queue.onJobFinished = [this] (engine::RenderQueue::Job& job)
             {
-                if (job.getState() == te::RenderQueue::Job::State::failed)
+                if (job.getState() == engine::RenderQueue::Job::State::failed)
                     failures.add (job.getName() + ": " + job.getError());
-                else if (job.getState() == te::RenderQueue::Job::State::completed)
+                else if (job.getState() == engine::RenderQueue::Job::State::completed)
                     if (auto problem = finishFile (planned, job.getFile()); problem.isNotEmpty())
                         unmarked.add (job.getFile().getFileName() + ": " + problem);
             };
@@ -527,7 +529,7 @@ namespace Export
     private:
         te::Edit& edit;
         Plan planned;
-        te::RenderQueue queue;
+        engine::RenderQueue queue;
         juce::Label label;
         double progress = 0.0;
         juce::ProgressBar bar { progress };

@@ -22,5 +22,21 @@ namespace elsewhere::engine
         Main thread. A song's devices can only be played by one thing at a time, so a song made
         from an edit is played while that edit isn't.
     */
-    bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot);
+    /** What a render plays of a song, if not all of it. */
+    struct SongChoices
+    {
+        /** The tracks it plays (with what's routed into them), as a render picks them;
+            empty for all. A track in a submix folder picked without the folder plays on its
+            own, without the folder's devices. */
+        juce::Array<te::Track*> tracks;
+
+        /** Tracks muted for the render that still play everything up to their own output,
+            so what they send reaches the tracks being rendered. */
+        juce::Array<te::EditItemID> keepPlaying;
+
+        /** Whether the song's own output chain plays (its devices and fader). */
+        bool outputDevices = true;
+    };
+
+    bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});
 }

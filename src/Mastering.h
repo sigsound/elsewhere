@@ -894,11 +894,11 @@ namespace Mastering
         std::deque<te::EditItemID> toRender;
         te::EditItemID renderingId;
         std::unique_ptr<te::Edit> songEdit;
-        std::unique_ptr<te::RenderQueue> renderQueue;
+        std::unique_ptr<engine::RenderQueue> renderQueue;
         std::map<te::EditItemID, juce::String> failures;
         std::map<te::EditItemID, juce::int64> failedAt;
 
-        std::unique_ptr<te::RenderQueue> measureQueue;
+        std::unique_ptr<engine::RenderQueue> measureQueue;
         std::atomic<bool> cancelMeasuring { false };
         int measuring = 0, round = 0;
         bool matching = false;
@@ -989,7 +989,7 @@ namespace Mastering
             }
 
             renderingId = id;
-            renderQueue = std::make_unique<te::RenderQueue>();
+            renderQueue = std::make_unique<engine::RenderQueue>();
             auto handle = renderQueue->addJob (std::move (*job));
             renderQueue->onFinished = [this, id, version, handle, a = alive]
             {
@@ -1010,7 +1010,7 @@ namespace Mastering
             juce::MessageManager::callAsync ([this, a = alive] { if (*a) renderNext(); });
         }
 
-        void renderFinished (te::EditItemID id, juce::int64 version, te::RenderQueue::Job& job)
+        void renderFinished (te::EditItemID id, juce::int64 version, engine::RenderQueue::Job& job)
         {
             auto state = job.getState();
             auto file = job.getFile();
@@ -1021,11 +1021,11 @@ namespace Mastering
 
             if (auto* t = findSong (id))
             {
-                if (state == te::RenderQueue::Job::State::completed && file.existsAsFile())
+                if (state == engine::RenderQueue::Job::State::completed && file.existsAsFile())
                 {
                     measureMix (id, file, version);
                 }
-                else if (state != te::RenderQueue::Job::State::cancelled)
+                else if (state != engine::RenderQueue::Job::State::cancelled)
                 {
                     fail (id, version, error.isNotEmpty() ? error : juce::String ("The render didn't finish"));
                     juce::ignoreUnused (t);
@@ -1076,7 +1076,7 @@ namespace Mastering
             cancelMeasuring = false;
             measureFolder = folderOf (edit).getChildFile (rendersFolder).getChildFile ("Measuring");
             measureFolder.createDirectory();
-            measureQueue = std::make_unique<te::RenderQueue>();
+            measureQueue = std::make_unique<engine::RenderQueue>();
             auto songs = getSongs (edit);
             int n = 0;
 
@@ -1116,11 +1116,11 @@ namespace Mastering
             done = 0;
             activity = matching ? "Matching loudness, round " + juce::String (round + 1) + "..." : "Measuring...";
 
-            measureQueue->onJobFinished = [this] (te::RenderQueue::Job& job)
+            measureQueue->onJobFinished = [this] (engine::RenderQueue::Job& job)
             {
                 auto id = te::EditItemID::fromVar (job.getName());
 
-                if (job.getState() != te::RenderQueue::Job::State::completed)
+                if (job.getState() != engine::RenderQueue::Job::State::completed)
                     return;
 
                 ++measuring;

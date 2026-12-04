@@ -4,6 +4,7 @@
 #include "Render.h"
 
 #include <algorithm>
+#include <memory>
 #include <cmath>
 #include <vector>
 
@@ -44,19 +45,63 @@ namespace
     }
 }
 
+struct Render::Session::Impl
+{
+    Song song;
+    TempoMap tempo;
+    Options options;
+    Player player;
+    std::unique_ptr<Graph> graph;
+    int latency = 0;
+};
+
+Render::Session::Session() : impl (std::make_unique<Impl>()) {}
+Render::Session::~Session() = default;
+
+bool Render::Session::prepare (const Song& song, const TempoMap& tempo, const Options& o, std::string& error)
+{
+    impl->song = song;
+    impl->tempo = tempo;
+    impl->options = o;
+
+    const ProcessSpec spec { o.sampleRate, std::max (1, o.blockSize), o.startSeconds };
+    impl->graph = SongGraph::build (impl->song, spec, impl->player.getPrepared(), error);
+
+    if (impl->graph == nullptr || ! impl->player.setGraph (*impl->graph, spec, error))
+    {
+        impl->graph.reset();
+        return false;
+    }
+
+    impl->latency = impl->player.getLatestPlan()->getLatencySamples();
+    return true;
+}
+
+int Render::Session::getLatencySamples() const noexcept
+{
+    return impl->latency;
+}
+
 bool Render::render (const Song& song, const TempoMap& tempo, const Options& o, const Writer& write, std::string& error)
 {
+    Session session;
+    return session.prepare (song, tempo, o, error) && session.run (write, error);
+}
+
+bool Render::Session::run (const Writer& write, std::string& error)
+{
+    if (impl->graph == nullptr)
+    {
+        error = "not prepared";
+        return false;
+    }
+
+    const auto& o = impl->options;
+    const auto& tempo = impl->tempo;
+    auto& player = impl->player;
     const auto rate = o.sampleRate;
     const auto blockSize = std::max (1, o.blockSize);
-    const ProcessSpec spec { rate, blockSize, o.startSeconds };
-
-    Player player;
-    auto graph = SongGraph::build (song, spec, player.getPrepared(), error);
-
-    if (graph == nullptr || ! player.setGraph (*graph, spec, error))
-        return false;
-
-    const auto latency = player.getLatestPlan()->getLatencySamples();
+    const auto latency = impl->latency;
 
     // Played on past the end by however late the output is, and that much cut from the start
     const auto start = o.startSeconds;

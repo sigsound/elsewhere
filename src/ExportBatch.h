@@ -60,7 +60,7 @@ namespace ExportBatch
         Export::Settings settings;
         te::Edit* openEdit;
         std::unique_ptr<te::Edit> loaded;
-        std::unique_ptr<te::RenderQueue> queue;
+        std::unique_ptr<engine::RenderQueue> queue;
         Export::Plan planned;
         std::shared_ptr<bool> alive = std::make_shared<bool> (true);
         int index = 0;
@@ -119,16 +119,16 @@ namespace ExportBatch
             status = "Exporting " + name + " (" + juce::String (index) + " of " + juce::String (files.size()) + ")...";
             thisOneFailed = false;
             planned.folder.createDirectory();
-            queue = std::make_unique<te::RenderQueue>();
+            queue = std::make_unique<engine::RenderQueue>();
             queue->addJobs (std::move (planned.jobs));
-            queue->onJobFinished = [this, name] (te::RenderQueue::Job& job)
+            queue->onJobFinished = [this, name] (engine::RenderQueue::Job& job)
             {
-                if (job.getState() == te::RenderQueue::Job::State::failed)
+                if (job.getState() == engine::RenderQueue::Job::State::failed)
                 {
                     failures.add (name + ", " + job.getName() + ": " + job.getError());
                     thisOneFailed = true;
                 }
-                else if (job.getState() == te::RenderQueue::Job::State::completed)
+                else if (job.getState() == engine::RenderQueue::Job::State::completed)
                 {
                     written.add (job.getFile());
 
