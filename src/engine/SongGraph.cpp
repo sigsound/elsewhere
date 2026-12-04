@@ -631,6 +631,7 @@ namespace
                         auto& n = addNode (s.device->processor, 2);
                         n.matchLevel = s.device->matchLevel;
                         n.matchLevelDb = s.device->matchLevelDb;
+                        n.finelyTimed = s.device->finelyTimed;
                         id = n.id;
                     }
                     else

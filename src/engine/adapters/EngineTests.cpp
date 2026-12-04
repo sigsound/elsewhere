@@ -1330,6 +1330,14 @@ namespace
     }
     //==============================================================================
     /** Songs rendered by Tracktion and by the engine, which should come out the same to the bit. */
+    /** Curves made just now are read from once their iterators catch up, which happens a
+        moment later on the message thread; a project that's open has long since done so. */
+    void makeCurvesReady (te::Edit& edit)
+    {
+        for (auto ap : edit.getAllAutomatableParams (true))
+            ap->updateStream();
+    }
+
     void songsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("songs");
@@ -1707,6 +1715,102 @@ namespace
             add (*t[1], "elsewherePitch");
         }, 3.5, 1.0, 0.0, 44100.0, 300 });
 
+        auto control = [] (te::Plugin& p, const char* id) -> te::AutomatableParameter::Ptr
+        {
+            return p.getAutomatableParameterByID (id);
+        };
+
+        auto curve = [] (te::AutomatableParameter::Ptr p, std::initializer_list<std::array<float, 3>> points)
+        {
+            if (p != nullptr)
+                for (auto& pt : points)
+                    p->getCurve().addPoint (te::TimePosition::fromSeconds (pt[0]), pt[1], pt[2], nullptr);
+        };
+
+        cases.push_back ({ "automation: an effect's controls on straight and bent curves, the fader and pan", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 4.0, 48, 80);
+            addAtStart (*t[0], "elsewherePoly");
+            auto filter = add (*t[0], "elsewhereFilter");
+            curve (control (*filter, "frequency"), { { 0.0f, 300.0f, 0.0f }, { 1.3f, 8000.0f, 0.4f }, { 2.1f, 900.0f, -0.3f },
+                                                    { 2.9f, 5000.0f, 0.8f }, { 3.6f, 400.0f, -0.9f } });
+            curve (control (*filter, "resonance"), { { 0.5f, 1.0f, 0.0f }, { 3.0f, 8.0f, 0.0f } });
+
+            if (auto vp = t[0]->getVolumePlugin())
+            {
+                curve (vp->volParam, { { 0.0f, 0.2f, 0.0f }, { 2.0f, 0.9f, 0.2f }, { 3.5f, 0.5f, 0.0f } });
+                curve (vp->panParam, { { 0.0f, -0.8f, 0.0f }, { 3.0f, 0.7f, -0.5f } });
+            }
+
+            notes (*t[1], 0.0, 3.5, 60, 81);
+            addAtStart (*t[1], "elsewhereMono");
+            auto rev = add (*t[1], "elsewhereReverb");
+            curve (control (*rev, "mix"), { { 0.2f, 0.0f, 0.0f }, { 1.0f, 100.0f, 0.0f }, { 3.0f, 10.0f, 0.0f } });
+        }, 4.0, 1.0 });
+
+        cases.push_back ({ "automation on a late device, on the song's output, from partway in at another rate", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1)[0];
+            notes (*t, 0.0, 4.0, 45, 82);
+            addAtStart (*t, "elsewhereMono");
+            auto amp = add (*t, "elsewhereAmp");
+            auto pitch = add (*t, "elsewherePitch");
+            juce::ignoreUnused (amp);
+
+            if (pitch != nullptr && pitch->getNumAutomatableParameters() > 0)
+                curve (pitch->getAutomatableParameter (0), { { 0.0f, pitch->getAutomatableParameter (0)->getValueRange().getStart(), 0.0f },
+                                                             { 3.0f, pitch->getAutomatableParameter (0)->getValueRange().getEnd(), 0.0f } });
+
+            if (auto master = e.getMasterVolumePlugin())
+                curve (master->volParam, { { 0.5f, 0.8f, 0.0f }, { 2.5f, 0.4f, 0.6f } });
+        }, 3.5, 0.5, 0.7, 44100.0, 300 });
+
+        cases.push_back ({ "modulators: LFOs on effects' controls, an envelope follower after the devices, restarted by notes, on the song's output", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 2);
+            notes (*t[0], 0.0, 4.0, 50, 83);
+            addAtStart (*t[0], "elsewherePoly");
+            auto filter = add (*t[0], "elsewhereFilter");
+
+            if (auto lfo = Modulators::addLFO (*t[0]))
+            {
+                lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::quarter, juce::dontSendNotification);
+                lfo->waveParam->setParameter ((float) te::LFOModifier::waveTriangle, juce::dontSendNotification);
+
+                if (auto p = control (*filter, "frequency"))
+                    p->addModifier (*lfo, 0.6f);
+            }
+
+            // One that a note restarts, after the devices, with a curve under it as well
+            notes (*t[1], 0.0, 4.0, 62, 84);
+            addAtStart (*t[1], "elsewhereMono");
+            auto rev = add (*t[1], "elsewhereReverb");
+
+            if (auto lfo = Modulators::addLFO (*t[1]))
+            {
+                lfo->syncTypeParam->setParameter ((float) te::ModifierCommon::note, juce::dontSendNotification);
+                lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::hertz, juce::dontSendNotification);
+                lfo->rateParam->setParameter (3.0f, juce::dontSendNotification);
+
+                if (auto p = control (*rev, "mix"))
+                {
+                    p->addModifier (*lfo, 0.3f);
+                    curve (p, { { 0.0f, 20.0f, 0.0f }, { 3.0f, 70.0f, 0.0f } });
+                }
+            }
+
+            // And one that follows the track's sound after its devices
+            if (auto* list = t[1]->getModifierList())
+                if (auto follower = list->insertModifier (juce::ValueTree (te::IDs::ENVELOPEFOLLOWER), -1, nullptr))
+                    if (auto p = control (*rev, "size"))
+                        p->addModifier (*follower, 0.5f);
+
+            if (auto master = e.getMasterVolumePlugin(); master != nullptr && e.getMasterTrack() != nullptr)
+                if (auto lfo = Modulators::addLFO (*e.getMasterTrack()))
+                    master->panParam->addModifier (*lfo, 0.5f);
+        }, 4.0, 1.0 });
+
         juce::WavAudioFormat wav;
 
         for (size_t index = 0; index < cases.size(); ++index)
@@ -1724,6 +1828,7 @@ namespace
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
             k.make (*edit);
+            makeCurvesReady (*edit);
 
             auto file = folder.getChildFile (stem + "-tracktion.wav");
             te::Renderer::Parameters p (*edit);
@@ -1764,6 +1869,7 @@ namespace
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
             k.make (*edit);
+            makeCurvesReady (*edit);
             engine::Song song;
             engine::TempoMap tempo;
 

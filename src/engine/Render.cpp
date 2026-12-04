@@ -213,6 +213,10 @@ bool Render::Session::run (const Writer& write, std::string& error)
             jumped = false;
         }
 
+        // Whatever keeps its own time moves on first, once for the whole block
+        if (impl->song.beforeEachBlock)
+            impl->song.beforeEachBlock (streamTime, blockSize);
+
         playBlock (toSamples (streamTime, rate), playing, jumped);
 
         if (precount <= 0)

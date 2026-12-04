@@ -47,6 +47,13 @@ public:
         bool matchLevel = false;
         /** Where Match Level says what gain it's applying, in dB (optional). */
         std::atomic<float>* matchLevelDb = nullptr;
+
+        /** For a processor with automated controls: it's played in pieces of about 3 ms
+            (128 samples at 44.1 or 48 kHz, twice that at 88.2 or 96), each given its own place
+            in the song, so its controls follow their curves closely. Each piece gets the MIDI
+            due in it, timed from the piece's start, and what it puts out keeps those times
+            (as it always has). Only the first is told to let go of its notes. */
+        bool finelyTimed = false;
     };
 
     struct Connection
@@ -153,6 +160,7 @@ private:
     std::atomic<int> done { 0 };
 
     void processNode (int index, const ProcessContext&) noexcept;
+    static void processInPieces (NodeState&, ProcessContext&, const ProcessContext& block, double lateBy) noexcept;
 };
 
 //==============================================================================

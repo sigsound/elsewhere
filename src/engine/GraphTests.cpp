@@ -532,6 +532,94 @@ namespace
     }
 
     //==============================================================================
+    void fineTimingChecks (Checks& c)
+    {
+        // Notes at samples 10, 130 and 299 of each 300-sample block, asking for all notes off
+        // in the first
+        struct Notes : Processor
+        {
+            int block = 0;
+
+            void process (ProcessContext& ctx) override
+            {
+                for (int at : { 10, 130, 299 })
+                {
+                    const uint8_t on[] = { 0x90, (uint8_t) (at % 100), 100 };   // notes 10, 30 and 99
+                    ctx.midi->add (on, 3, at / rate);
+                }
+
+                ctx.midi->allNotesOff = block++ == 0;
+            }
+        };
+
+        struct Piece { int numSamples; double start, end; std::vector<double> times; bool allNotesOff; };
+
+        // Notes down each piece it's given, and marks its first sample
+        struct Recorder : Processor
+        {
+            std::vector<Piece> pieces;
+
+            void process (ProcessContext& ctx) override
+            {
+                Piece p { ctx.numSamples, ctx.startSeconds, ctx.endSeconds, {}, ctx.midi->allNotesOff };
+
+                for (auto m : *ctx.midi)
+                    p.times.push_back (m.time);
+
+                pieces.push_back (p);
+                ctx.audio.channel (0)[0] = (float) pieces.size();
+            }
+        };
+
+        auto recorder = std::make_shared<Recorder>();
+        Graph g;
+        g.add ({ 1, std::make_shared<Notes>(), 2 });
+        Graph::Node n { 2, recorder, 2 };
+        n.finelyTimed = true;
+        g.add (n);
+        g.connect (1, 2);
+        g.setOutput (2);
+
+        Player p;
+        std::string error;
+        p.setGraph (g, spec (512), error);
+        const auto r = render (p, 2, 300);
+        const auto& ps = recorder->pieces;
+
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-12; };
+        bool cut = ps.size() == 6;
+
+        for (size_t i = 0; cut && i < ps.size(); ++i)
+        {
+            const auto block = (double) (i / 3) * 300.0;
+            const int from = (int) (i % 3) * 128;
+            cut = ps[i].numSamples == std::min (128, 300 - from)
+                    && near (ps[i].start, (block + from) / rate)
+                    && near (ps[i].end, (block + from + ps[i].numSamples) / rate)
+                    && r.audio[0][(size_t) (block + from)] == (float) (i + 1);
+        }
+
+        c.check ("graph: a finely timed processor is played in pieces of 128 samples at 48 kHz, each at its own place in the song", cut);
+
+        const bool midiSplit = cut
+            && ps[0].times.size() == 1 && near (ps[0].times[0], 10 / rate)
+            && ps[1].times.size() == 1 && near (ps[1].times[0], 2 / rate)
+            && ps[2].times.size() == 1 && near (ps[2].times[0], 43 / rate)
+            && ps[0].allNotesOff && ! ps[1].allNotesOff && ! ps[2].allNotesOff && ! ps[3].allNotesOff;
+
+        c.check ("graph: each piece gets the MIDI due in it, timed from its start; only the first is told to let go of its notes", midiSplit);
+
+        // What it puts out keeps each piece's own times, as it always has
+        const std::vector<std::pair<int64_t, int>> expected { { 10, 10 }, { 2, 30 }, { 43, 99 }, { 310, 10 }, { 302, 30 }, { 343, 99 } };
+        std::string got;
+
+        for (auto& e : r.notes)
+            got += std::to_string (e.first) + ":" + std::to_string (e.second) + " ";
+
+        c.check ("graph: and what comes out keeps the times it had in its piece", r.notes == expected, got);
+    }
+
+    //==============================================================================
     void threadChecks (Checks& c)
     {
         bool same = true;
@@ -648,6 +736,7 @@ int run (std::ostream& log)
     latencyChecks (c);
     sendChecks (c);
     matchLevelChecks (c);
+    fineTimingChecks (c);
     threadChecks (c);
     swapChecks (c);
     return c.failures;

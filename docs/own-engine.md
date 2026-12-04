@@ -285,6 +285,18 @@ nothing that plays sound depends on Tracktion's objects.
    export and imports' headroom measuring still call Tracktion's renderer directly. The habit of losing
    a block's last few samples where the output's lateness is cut stays until the engine writes files
    itself.
+
+   7d is done. Songs with automation and modulators play on the engine. A device whose controls are
+   automated is played in pieces of 128 samples (256 at 88.2 and 96 kHz), each told its own place in
+   the song (earlier by however late the device's output is), with the MIDI due in each piece timed
+   from its start; only the first piece is told to let go of its notes. That's how Tracktion plays
+   them, and its habit of leaving each piece's MIDI out at the piece's own times is kept. A track's
+   modulators (LFOs, envelope followers and the rest) play in its chain before or after its devices,
+   and the song's output's around its own chain; all of them move along once a block through
+   `Song::beforeEachBlock`. The curves themselves and the modulators' sums are still Tracktion's:
+   its parameters are moved to each piece's time (for Elsewhere's own devices by the adapter, which
+   they follow), and its modulators are played through the adapter. They move into the engine with
+   the song model. Still refused: automation on sends and returns.
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.

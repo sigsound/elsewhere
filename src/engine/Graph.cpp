@@ -185,6 +185,9 @@ struct Plan::NodeState
     bool matchLevel = false;
     std::atomic<float>* matchLevelDb = nullptr;
     std::shared_ptr<MatchState> match;
+    int pieceSamples = 0;   // for a node played in pieces; 0 for whole blocks
+    MidiBuffer pieceInput, pieceMidi;
+    std::vector<float*> piecePointers;
 
     Channels audio;     // its own channels, then its sidechain channels
     MidiBuffer midi;
@@ -334,6 +337,15 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
         state->matchLevelDb = node.matchLevelDb;
         state->audio.allocate (state->numChannels + state->sidechainChannels, spec.maxBlockSize);
         state->midi.reserve (midiEventsToReserve, midiBytesToReserve);
+
+        if (node.finelyTimed && node.processor != nullptr)
+        {
+            state->pieceSamples = std::max (128, 128 * (int) std::lround (spec.sampleRate / 44100.0));
+            state->pieceInput.reserve (midiEventsToReserve, midiBytesToReserve);
+            state->pieceMidi.reserve (midiEventsToReserve, midiBytesToReserve);
+            state->piecePointers.resize ((size_t) (state->numChannels + state->sidechainChannels));
+        }
+
         state->numSources = (int) sourcesOf[(size_t) i].size();
 
         for (auto d : dependentsOf[(size_t) i])
@@ -432,6 +444,76 @@ static float meanSquare (const float* const* audio, int numChannels, int numSamp
 
     const auto n = (double) numSamples * numChannels;
     return n > 0 ? (float) (sum / n) : 0.0f;
+}
+
+void Plan::processInPieces (NodeState& node, ProcessContext& ctx, const ProcessContext& block, double lateBy) noexcept
+{
+    // Cut up and timed exactly as automated devices always have been, so they come out the
+    // same to the bit
+    const auto blockNumSamples = ctx.numSamples;
+    const auto length = block.endSeconds - block.startSeconds;
+    auto** channels = node.audio.pointers.data();
+    const auto numChannels = (int) node.piecePointers.size();
+
+    auto& input = node.pieceInput;
+    auto& piece = node.pieceMidi;
+    input.clear();
+    input.swapWith (node.midi);
+
+    bool allNotesOff = input.allNotesOff;
+    size_t next = 0;
+    int done = 0;
+
+    for (int pieceNum = 0;; ++pieceNum)
+    {
+        const auto num = std::min (node.pieceSamples, blockNumSamples - done);
+        const auto propStart = done / (double) blockNumSamples;
+        const auto propEnd = (done + num) / (double) blockNumSamples;
+        const auto relStart = length * propStart, relEnd = length * propEnd;
+
+        piece.clear();
+        piece.allNotesOff = allNotesOff;
+
+        for (; next < input.size(); ++next)
+        {
+            const auto m = input[next];
+
+            // While stopped (no length) everything goes to the first piece
+            if (relEnd > relStart && m.time >= relEnd)
+                break;
+
+            piece.add (m.data, m.size, m.time - relStart, m.source);
+        }
+
+        for (int c = 0; c < numChannels; ++c)
+            node.piecePointers[(size_t) c] = channels[c] + done;
+
+        ProcessContext p = ctx;
+        p.audio = { node.piecePointers.data(), numChannels, num };
+        p.midi = &piece;
+        p.numSamples = num;
+        p.startSample = block.startSample + done;
+        p.startSeconds = (block.startSeconds + relStart) + lateBy;
+        p.endSeconds = (block.startSeconds + relEnd) + lateBy;
+
+        if (block.tempo != nullptr)
+            p.musical = { true, block.tempo->bpmAt (p.startSeconds), block.tempo->toBeats (p.startSeconds) };
+
+        node.processor->process (p);
+
+        // What it puts out keeps the times it has in its piece
+        if (pieceNum == 0)
+            node.midi.swapWith (piece);
+        else
+            node.midi.append (piece);
+
+        done += num;
+
+        if (done >= blockNumSamples)
+            break;
+
+        allNotesOff = false;
+    }
 }
 
 void Plan::processNode (int index, const ProcessContext& block) noexcept
@@ -536,10 +618,17 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
     ctx.startSeconds = block.startSeconds + lateBy;
     ctx.endSeconds = (block.startSeconds + (block.endSeconds - block.startSeconds)) + lateBy;
 
-    if (block.tempo != nullptr)
-        ctx.musical = { true, block.tempo->bpmAt (ctx.startSeconds), block.tempo->toBeats (ctx.startSeconds) };
+    if (node.pieceSamples <= 0)
+    {
+        if (block.tempo != nullptr)
+            ctx.musical = { true, block.tempo->bpmAt (ctx.startSeconds), block.tempo->toBeats (ctx.startSeconds) };
 
-    node.processor->process (ctx);
+        node.processor->process (ctx);
+    }
+    else
+    {
+        processInPieces (node, ctx, block, lateBy);
+    }
 
     // Match Level: brought back to the level of what went in, as it has always been
     if (node.matchLevel && numSamples > 0 && spec.sampleRate > 0)

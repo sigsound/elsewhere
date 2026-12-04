@@ -22,7 +22,21 @@ namespace
         }
 
         void release() override                     { sound.release(); }
-        void process (ProcessContext& ctx) override { sound.process (ctx); }
+
+        void process (ProcessContext& ctx) override
+        {
+            // Its controls moved to where this block (or piece of one) is, as Tracktion
+            // moves a plug-in's before playing it
+            if (plugin->isAutomationNeeded() && plugin->edit.getAutomationRecordManager().isReadingAutomation())
+            {
+                auto& transport = plugin->edit.getTransport();
+                const auto useTransport = ! ctx.playing && transport.isPlayContextActive() && ! ctx.rendering;
+                plugin->updateParameterStreams (useTransport ? transport.getPosition()
+                                                             : te::TimePosition::fromSeconds (ctx.startSeconds));
+            }
+
+            sound.process (ctx);
+        }
         void reset() override                       { sound.reset(); }
         void allNotesOff() override                 { sound.allNotesOff(); }
         int getLatencySamples() const override      { return latency; }
@@ -90,6 +104,58 @@ namespace
         te::MidiMessageArray midi;
         bool initialised = false;
         int latency = 0;
+    };
+
+    //==============================================================================
+    /** One of a track's modulators (an LFO, say), played where Tracktion plays it in the
+        track's chain: the sound and MIDI pass through untouched, and it sees them (a note
+        can restart an LFO). Its value moves along once a block (see Song::beforeEachBlock). */
+    struct TracktionModifier : Processor
+    {
+        explicit TracktionModifier (te::Modifier::Ptr m) : modifier (std::move (m))
+        {
+            midi.reserve (1024);
+        }
+
+        ~TracktionModifier() override
+        {
+            if (initialised && ! modifier->baseClassNeedsInitialising())
+                modifier->baseClassDeinitialise();
+        }
+
+        void prepare (const ProcessSpec& spec) override
+        {
+            if (initialised)
+                modifier->baseClassDeinitialise();
+
+            modifier->baseClassInitialise (spec.sampleRate, spec.maxBlockSize);
+            initialised = true;
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            if (! te::getBoolParamValue (*modifier->enabledParam))
+                return;
+
+            juce::AudioBuffer<float> buffer (ctx.audio.channels, ctx.audio.numChannels, ctx.numSamples);
+            midi.clear();
+
+            if (ctx.midi != nullptr)
+            {
+                for (auto m : *ctx.midi)
+                    midi.addMidiMessage (juce::MidiMessage (m.data, (int) m.size, m.time), m.source);
+
+                midi.isAllNotesOff = ctx.midi->allNotesOff;
+            }
+
+            modifier->baseClassApplyToBuffer ({ &buffer, 0, ctx.numSamples, &midi, 0.0,
+                                                { te::TimePosition::fromSeconds (ctx.startSeconds), te::TimePosition::fromSeconds (ctx.endSeconds) },
+                                                ctx.playing, false, ctx.rendering, false });
+        }
+
+        te::Modifier::Ptr modifier;
+        te::MidiMessageArray midi;
+        bool initialised = false;
     };
 
     //==============================================================================
@@ -163,6 +229,7 @@ namespace
         const SongChoices& choices;
         juce::String whyNot;
         std::map<te::Track*, int> ids;
+        bool hasModulators = false;
 
         /** The tracks a render picks, with everything in a submix folder it picks (unless it
             picks something else in or around that folder too), as renders always have. */
@@ -282,12 +349,6 @@ namespace
             return 0;
         }
 
-        static bool hasModifiers (te::Track& t)
-        {
-            auto* list = t.getModifierList();
-            return list != nullptr && ! list->getModifiers().isEmpty();
-        }
-
         /** A chain of devices, as Tracktion plays it. */
         bool devicesFrom (te::PluginList& list, bool heard, std::vector<Song::Device>& devices)
         {
@@ -296,7 +357,8 @@ namespace
                 if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
                     continue;
 
-                if (p->isAutomationNeeded())
+                if (p->isAutomationNeeded() && (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr
+                                                 || dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr))
                     return fail ("automation on " + p->getName());
 
                 if (p->getSidechainSourceID().isValid())
@@ -360,7 +422,33 @@ namespace
 
             d.matchLevel = p.isGainMatched();
             d.matchLevelDb = &p.gainMatchDb;
+
+            // Played in fine pieces if it had automation when the song was described, as
+            // Tracktion decides when it builds its graph
+            d.finelyTimed = p.isAutomationNeeded();
             return d;
+        }
+
+        /** A track's (or the song output's) modulators that play at one place in its chain. */
+        bool modifiersFrom (te::Track* t, te::Modifier::ProcessingPosition where, std::vector<Song::Device>& devices)
+        {
+            auto* list = t != nullptr ? t->getModifierList() : nullptr;
+
+            if (list == nullptr)
+                return true;
+
+            for (auto& m : list->getModifiers())
+            {
+                if (m->getProcessingPosition() != where)
+                    continue;
+
+                Song::Device d;
+                d.processor = std::make_shared<TracktionModifier> (m);
+                devices.push_back (std::move (d));
+                hasModulators = true;
+            }
+
+            return true;
         }
 
         bool clipsFrom (te::AudioTrack& at, const TempoMap& tempo, Song::Track& track)
@@ -511,10 +599,6 @@ namespace
             if (edit.masterFadeIn > te::TimeDuration() || edit.masterFadeOut > te::TimeDuration())
                 return fail ("a fade on the song's output");
 
-            for (auto* t : { static_cast<te::Track*> (edit.getTempoTrack()), static_cast<te::Track*> (edit.getMasterTrack()) })
-                if (t != nullptr && hasModifiers (*t))
-                    return fail ("modulation on the song's output");
-
             auto tracks = te::getAllTracks (edit);
 
             for (auto t : tracks)
@@ -527,9 +611,6 @@ namespace
 
                 if (id == 0)
                     continue;
-
-                if (hasModifiers (*t))
-                    return fail ("modulation on " + t->getName());
 
                 Song::Track track;
                 track.id = id;
@@ -571,7 +652,10 @@ namespace
                         track.output = idOf (output->getDestinationTrack());
                 }
 
-                if (! devicesFrom (t->pluginList, track.heard || track.keepsPlaying, track.devices))
+                // Its modulators before and after its devices, as Tracktion plays them
+                if (! modifiersFrom (t, te::Modifier::ProcessingPosition::preFX, track.devices)
+                    || ! devicesFrom (t->pluginList, track.heard || track.keepsPlaying, track.devices)
+                    || ! modifiersFrom (t, te::Modifier::ProcessingPosition::postFX, track.devices))
                     return false;
 
                 song.tracks.push_back (std::move (track));
@@ -580,19 +664,29 @@ namespace
             if (! pick())
                 return false;
 
-            if (! choices.outputDevices)
-                return true;
-
-            if (! devicesFrom (edit.getMasterPluginList(), true, song.output))
-                return false;
-
-            if (auto master = edit.getMasterVolumePlugin(); master != nullptr && ! master->isDisabled() && master->isEnabled())
+            if (choices.outputDevices)
             {
-                if (master->isAutomationNeeded())
-                    return fail ("automation on the song's output");
+                te::Track* tempoTrack = edit.getTempoTrack();
+                te::Track* masterTrack = edit.getMasterTrack();
+                using Where = te::Modifier::ProcessingPosition;
 
-                song.output.push_back (deviceFor (*master));
+                if (! modifiersFrom (tempoTrack, Where::preFX, song.output)
+                    || ! modifiersFrom (masterTrack, Where::preFX, song.output)
+                    || ! devicesFrom (edit.getMasterPluginList(), true, song.output)
+                    || ! modifiersFrom (tempoTrack, Where::postFX, song.output)
+                    || ! modifiersFrom (masterTrack, Where::postFX, song.output))
+                    return false;
+
+                if (auto master = edit.getMasterVolumePlugin(); master != nullptr && ! master->isDisabled() && master->isEnabled())
+                    song.output.push_back (deviceFor (*master));
             }
+
+            // Modulators move along once a block, wherever they are
+            if (hasModulators)
+                song.beforeEachBlock = [e = &edit] (double seconds, int numSamples)
+                {
+                    e->updateModifierTimers (te::TimePosition::fromSeconds (seconds), numSamples);
+                };
 
             return true;
         }

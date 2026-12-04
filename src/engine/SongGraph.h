@@ -35,6 +35,7 @@ struct Song
         std::shared_ptr<Processor> processor;   ///< for a device
         bool matchLevel = false;                ///< see Graph::Node
         std::atomic<float>* matchLevelDb = nullptr;
+        bool finelyTimed = false;               ///< see Graph::Node (for automation)
 
         int bus = 0;                            ///< for a send or return
         std::function<float()> level;           ///< a send's level (see SendLevel)
@@ -71,6 +72,12 @@ struct Song
 
     std::vector<Track> tracks;      ///< in the song's order, each folder before what's in it
     std::vector<Device> output;     ///< the song's output's chain, ending with its fader
+
+    /** Called before every block (or the part of one a render plays) with where in the song
+        it starts and how many samples it holds, before anything in it plays: for whatever
+        moves along with the song outside its devices (modulation that keeps its own time,
+        say). Empty for nothing. */
+    std::function<void (double seconds, int numSamples)> beforeEachBlock;
 };
 
 //==============================================================================

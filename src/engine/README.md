@@ -32,7 +32,8 @@ So far:
   sample. Match Level is a node setting. A `Player` runs plans, with worker threads taking nodes that
   don't depend on each other, and swaps in a new plan between blocks without the audio thread ever
   waiting; delays, send levels and Match Level carry on from one plan to the next, and old plans are
-  deleted on the main thread.
+  deleted on the main thread. A node whose processor has automated controls can be played in pieces of
+  about 3 ms, each told its own place in the song, so its controls follow their curves closely.
 - `Clips.h`: a track's clips played into its chain. MIDI clips: each clip's notes and controllers at
   their times, its level on the velocities, and on a jump or at a clip's start the controllers, program
   and held notes it should be in the middle of. Audio clips: the file from where the clip starts in it,
@@ -42,7 +43,8 @@ So far:
 - `Lagrange.h`: the five-point resampler audio clips are played through.
 - `SongGraph.h`: a `Song` (tracks and folders, what's in them, their devices, sends and returns, what's
   heard, the song's output chain) and the `Graph` it plays as, wired, lined up and summed in the order
-  songs have always been played, so they come out the same to the bit.
+  songs have always been played, so they come out the same to the bit. A song can ask to be told before
+  every block where it is, for whatever keeps its own time (modulators, for now).
 - `Render.h`: plays a song's graph offline, from a run-up before the start, through any tail, cutting
   blocks where the tempo changes, as an export always has. A `Render::Session` does it in two halves:
   prepared on the main thread, played through on a render thread.
@@ -56,8 +58,11 @@ So far:
   set-up, blocks, MIDI and transport into the engine's and back.
 - `adapters/SongFromEdit.h`: describes the song in a Tracktion edit as a `Song`, sharing its devices,
   while Tracktion still holds songs, or only the tracks a render picks (with the muted tracks that
-  feed them still playing). Anything the engine doesn't play yet (audio that follows the tempo,
-  automation, modulation, sidechains, hosted plug-ins, racks) is refused with the reason.
+  feed them still playing). Automation and modulators are Tracktion's for now: a device's controls are
+  moved along their curves (and modulators) by Tracktion's parameters before each piece it plays, and a
+  track's modulators play in its chain where Tracktion plays them. Anything the engine doesn't play yet
+  (audio that follows the tempo, automation on sends, sidechains, hosted plug-ins, racks) is refused
+  with the reason.
 - `adapters/RenderQueue.h`: runs exports, stems, batches and mastering's renders one after another,
   each played by the engine when it can and by Tracktion when it can't (the reason is logged), and
   written exactly as renders always have been.
