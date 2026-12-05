@@ -333,10 +333,10 @@ nothing that plays sound depends on Tracktion's objects.
    rates; `--perf-test` on both engines.
 
    In parts: 9a the engine plays songs live under Tracktion's play head, 9b hosted plug-ins on the
-   engine (live and in renders) with the engine's transport in place of `juce::AudioPlayHead`, 9c
-   inputs (playing an instrument live, monitoring) and the click and count-in, 9d `engine::Transport`
-   keeps time (play, stop, loop, punch, pre-roll, the play head and launch sync, which `Playback`
-   then reads), worker threads at real-time priority, and `--perf-test` on both engines.
+   engine (live and in renders), 9c inputs (playing an instrument live, monitoring) and the click and
+   count-in, 9d `engine::Transport` keeps time (play, stop, loop, punch, pre-roll, the play head and
+   launch sync, which `Playback` then reads) and hosted plug-ins get it in place of
+   `juce::AudioPlayHead`, worker threads at real-time priority, and `--perf-test` on both engines.
 
    9a is done. When Tracktion builds its graph for a song playing live, it asks the engine first
    (`patches/tracktion_engine-host-plays-tracks.patch`); if the engine can play the song, a single
@@ -351,11 +351,21 @@ nothing that plays sound depends on Tracktion's objects.
    Tracktion's next graph is its own. Tracktion still plays: songs with a track playing an input
    (monitoring, recording, or the MIDI input the app gives the focused track, so most songs in the
    app for now, until 9c), a track sent to another output, or anything `songFromEdit()` refuses
-   (hosted plug-ins until 9b, clips in slots until step 11). Test: every song from step 7's
-   comparison, played live through a pretend interface (`te::HostedAudioDeviceInterface`), comes
-   out the same to the bit on the engine as on Tracktion, and the engine is checked to have played
-   every block; muting and unmuting as it plays, and handing over to Tracktion and back partway
-   through.
+   (clips in slots until step 11). Test: every song from step 7's comparison, played live through a
+   pretend interface (`te::HostedAudioDeviceInterface`), comes out the same to the bit on the engine
+   as on Tracktion, and the engine is checked to have played every block; muting and unmuting as it
+   plays, and handing over to Tracktion and back partway through.
+
+   9b is done. Songs with hosted plug-ins (CLAP, VST3, Audio Unit) play on the engine, live and in
+   exports: each plays in the engine's graph through Tracktion's plug-in interface, as Tracktion
+   plays it, given the play head each block. For an export they're set up as Tracktion sets them up
+   for its own (`HostedPluginsRendering` in `adapters/SongFromEdit.h`): told they're not playing in
+   real time, from before they're prepared until the export's over, and cleared and played silence
+   once prepared, so nothing from before sounds in it. Test: in each format, Surge XT Effects after a
+   device on a track and on the song's output, with the tempo changing, comes out the same to the
+   bit on the engine as on Tracktion, rendered and played live. Surge XT itself doesn't play the
+   same twice, not even on Tracktion, so playing notes it's checked to sound as loud as on
+   Tracktion and to start at the same time.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and

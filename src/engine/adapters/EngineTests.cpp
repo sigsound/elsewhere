@@ -1330,6 +1330,104 @@ namespace
         auto again = OldEffects::upgrade (state);
         c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
     }
+    //==============================================================================
+    /** Surge XT and Surge XT Effects in each of Elsewhere's plug-in formats, where they're
+        installed. */
+    struct Surge
+    {
+        juce::String format;
+        juce::PluginDescription synth, fx;
+    };
+
+    std::vector<Surge> findSurge (te::Engine& engine)
+    {
+        std::vector<Surge> found;
+
+        for (auto* format : engine.getPluginManager().pluginFormatManager.getFormats())
+        {
+            if (! juce::StringArray { "CLAP", "VST3", "AudioUnit" }.contains (format->getName()))
+                continue;
+
+            Surge s;
+            s.format = format->getName();
+            bool haveSynth = false, haveFx = false;
+
+            for (auto& f : format->searchPathsForPlugins (format->getDefaultLocationsToSearch(), true, false))
+            {
+                auto name = format->getNameOfPluginFromIdentifier (f);
+
+                if (juce::File::isAbsolutePath (name))
+                    name = juce::File (name).getFileNameWithoutExtension();
+
+                if (name != "Surge XT" && name != "Surge XT Effects")
+                    continue;
+
+                juce::OwnedArray<juce::PluginDescription> types;
+                format->findAllTypesForFile (types, f);
+
+                for (auto* d : types)
+                {
+                    if (d->isInstrument && ! haveSynth)
+                    {
+                        s.synth = *d;
+                        haveSynth = true;
+                    }
+                    else if (! d->isInstrument && (! haveFx || d->name == "Surge XT Effects"))
+                    {
+                        s.fx = *d;
+                        haveFx = true;
+                    }
+                }
+            }
+
+            if (haveSynth && haveFx)
+                found.push_back (s);
+        }
+
+        return found;
+    }
+
+    /** For what doesn't play the same twice: checks the engine's is as loud as Tracktion's, starts
+        sounding at the same time and isn't silent. */
+    void checkAlike (Checks& c, const juce::String& label, const std::vector<std::vector<float>>& expected,
+                     const std::vector<std::vector<float>>& got, double sampleRate)
+    {
+        const auto length = std::min ({ expected[0].size(), expected[1].size(), got[0].size(), got[1].size() });
+
+        auto measure = [length] (const std::vector<std::vector<float>>& x, float& peak, double& rms, int& onset)
+        {
+            peak = 0.0f;
+            onset = -1;
+            double sum = 0.0;
+
+            for (size_t i = 0; i < length; ++i)
+                for (size_t ch = 0; ch < 2; ++ch)
+                {
+                    const auto v = std::abs (x[ch][i]);
+                    peak = std::max (peak, v);
+                    sum += (double) v * v;
+
+                    if (onset < 0 && v > 1.0e-4f)
+                        onset = (int) i;
+                }
+
+            rms = std::sqrt (sum / (double) std::max<size_t> (1, length * 2));
+        };
+
+        float peakA = 0.0f, peakB = 0.0f;
+        double rmsA = 0.0, rmsB = 0.0;
+        int onsetA = -1, onsetB = -1;
+        measure (expected, peakA, rmsA, onsetA);
+        measure (got, peakB, rmsB, onsetB);
+
+        const auto decibels = rmsA > 0.0 && rmsB > 0.0 ? 20.0 * std::log10 (rmsB / rmsA) : 100.0;
+        const auto apart = std::abs (onsetA - onsetB) / sampleRate * 1000.0;
+
+        c.check (label + ": as loud as Tracktion's, starting at the same time (peak " + juce::String (peakA, 3) + ")",
+                 peakA > 0.01f && peakB > 0.01f && onsetA >= 0 && onsetB >= 0 && std::abs (decibels) < 1.0 && apart < 10.0,
+                 juce::String (decibels, 2) + " dB apart, starting " + juce::String (apart, 1) + " ms apart");
+    }
+
     void makeCurvesReady (te::Edit&);
 
     //==============================================================================
@@ -1465,6 +1563,7 @@ namespace
             double seconds = 4.0, tail = 0.0, start = 0.0;
             double sampleRate = 48000.0;
             int blockSize = 512;
+            bool alike = false;   // only alike: the same loudness, starting at the same time
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -1926,6 +2025,37 @@ namespace
                     master->panParam->addModifier (*lfo, 0.5f);
         }, 4.0, 1.0 });
 
+        // Hosted plug-ins, in each format. Surge XT Effects after a device on a track and on the
+        // song's output, with the tempo changing partway (they're told where the song is), which
+        // should come out the same to the bit. And Surge XT playing notes with its controllers:
+        // it doesn't play the same twice (not even on Tracktion), so it's checked more loosely
+        for (auto& surge : findSurge (engine))
+        {
+            cases.push_back ({ "a hosted effect on a track and the song's output (" + surge.format + ")", [&, surge] (te::Edit& e)
+            {
+                // Known to whichever engine plays it, the live rig's included
+                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 150.0, 0.0f);
+                auto t = tracks (e, 2);
+                notes (*t[0], 0.0, 3.5, 48, 21, true);
+                addAtStart (*t[0], "elsewherePoly");
+                t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx), 1, nullptr);
+                notes (*t[1], 0.5, 3.0, 60, 22);
+                addAtStart (*t[1], "elsewhereMono");
+                e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx), -1, nullptr);
+            }, 4.0, 1.0 });
+
+            Case instrument { "a hosted instrument (" + surge.format + ")", [&, surge] (te::Edit& e)
+            {
+                e.engine.getPluginManager().knownPluginList.addType (surge.synth);
+                auto t = tracks (e, 1);
+                notes (*t[0], 0.0, 3.5, 48, 23, true);
+                t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.synth), 0, nullptr);
+            }, 4.0, 1.0 };
+            instrument.alike = true;
+            cases.push_back (instrument);
+        }
+
         juce::WavAudioFormat wav;
 
         for (size_t index = 0; index < cases.size(); ++index)
@@ -1997,17 +2127,38 @@ namespace
                 o.endSeconds = k.seconds;
                 o.tailSeconds = k.tail;
 
-                rendered = engine::Render::render (song, tempo, o, [&] (const float* const* ch, int numChannels, int n)
+                // Hosted plug-ins set up for it as an export sets them up
+                engine::HostedPluginsRendering hosted (song);
+                engine::Render::Session session;
+
+                if (session.prepare (song, tempo, o, error))
                 {
-                    for (int i = 0; i < numChannels && i < 2; ++i)
-                        got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
-                    return true;
-                }, error);
+                    hosted.flush (o.sampleRate, o.blockSize);
+
+                    rendered = session.run ([&] (const float* const* ch, int numChannels, int n)
+                    {
+                        for (int i = 0; i < numChannels && i < 2; ++i)
+                            got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
+                        return true;
+                    }, error);
+                }
             }
             }
 
             if (! c.check (label + ": the engine plays it", rendered, whyNot + juce::String (error)))
                 continue;
+
+            if (k.alike)
+            {
+                std::vector<std::vector<float>> tracktions (2);
+
+                for (int ch = 0; ch < 2; ++ch)
+                    if (ch < expected.getNumChannels())
+                        tracktions[(size_t) ch].assign (expected.getReadPointer (ch), expected.getReadPointer (ch) + expected.getNumSamples());
+
+                checkAlike (c, label, tracktions, got, k.sampleRate);
+                continue;
+            }
 
             const auto length = (int) got[0].size();
             int firstDifference = -1;
@@ -2073,6 +2224,12 @@ namespace
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
+
+            if (k.alike)
+            {
+                checkAlike (c, label + ", live", expected, got, k.sampleRate);
+                continue;
+            }
 
             int firstDifference = -1;
             float largest = 0.0f, peak = 0.0f;

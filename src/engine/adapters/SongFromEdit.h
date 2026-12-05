@@ -16,8 +16,8 @@ namespace elsewhere::engine
         plays the file Tracktion would play for it (its own, or one Tracktion made for it).
 
         Returns false, with the reason, for a song with anything the engine doesn't play yet
-        (audio that follows the tempo or is stretched while it plays, automation, modulation,
-        hosted plug-ins and the like), which Tracktion plays instead.
+        (sidechains, racks, clips in slots, automated sends and the like), which Tracktion plays
+        instead. Hosted plug-ins play through Tracktion's plug-in interface, as it plays them.
 
         Main thread. A song's devices can only be played by one thing at a time, so a song made
         from an edit is played while that edit isn't.
@@ -43,4 +43,31 @@ namespace elsewhere::engine
     };
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});
+
+    /** The hosted plug-ins a song made by songFromEdit() plays. */
+    te::Plugin::Array hostedPluginsIn (const Song&);
+
+    /**
+        Hosted plug-ins set up for an offline render as Tracktion sets them up for its own:
+        told they're not playing in real time from before they're prepared until the render's
+        over, and once prepared, cleared and played silence until they're quiet (or 20
+        seconds), so nothing from before sounds in the render.
+    */
+    class HostedPluginsRendering
+    {
+    public:
+        /** Before the render's prepared. */
+        explicit HostedPluginsRendering (const Song&);
+        ~HostedPluginsRendering();
+
+        /** Once it's prepared. */
+        void flush (double sampleRate, int blockSize);
+
+        /** Once it's over (if not before it's deleted): back to real time. */
+        void finish();
+
+    private:
+        te::Plugin::Array plugins;
+        JUCE_DECLARE_NON_COPYABLE (HostedPluginsRendering)
+    };
 }

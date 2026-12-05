@@ -341,9 +341,6 @@ namespace
                 if (dynamic_cast<te::InsertPlugin*> (p) != nullptr)
                     return fail ("an insert");
 
-                if (dynamic_cast<te::ExternalPlugin*> (p) != nullptr)
-                    return fail ("a hosted plug-in (" + p->getName() + ")");
-
                 if (p->isDisabled() || ! p->isEnabled())
                     continue;
 
@@ -662,6 +659,46 @@ bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& wh
     }
 
     return true;
+}
+
+te::Plugin::Array hostedPluginsIn (const Song& song)
+{
+    te::Plugin::Array plugins;
+
+    auto add = [&] (const std::vector<Song::Device>& devices)
+    {
+        for (auto& d : devices)
+            if (auto* device = dynamic_cast<TracktionDevice*> (d.processor.get()))
+                if (dynamic_cast<te::ExternalPlugin*> (device->plugin.get()) != nullptr)
+                    plugins.addIfNotAlreadyThere (device->plugin);
+    };
+
+    for (auto& t : song.tracks)
+        add (t.devices);
+
+    add (song.output);
+    return plugins;
+}
+
+HostedPluginsRendering::HostedPluginsRendering (const Song& song) : plugins (hostedPluginsIn (song))
+{
+    te::Renderer::RenderTask::setAllPluginsRealtime (plugins, false);
+}
+
+HostedPluginsRendering::~HostedPluginsRendering()
+{
+    finish();
+}
+
+void HostedPluginsRendering::finish()
+{
+    te::Renderer::RenderTask::setAllPluginsRealtime (plugins, true);
+    plugins.clear();
+}
+
+void HostedPluginsRendering::flush (double sampleRate, int blockSize)
+{
+    te::Renderer::RenderTask::flushAllPlugins (plugins, sampleRate, blockSize);
 }
 
 } // namespace elsewhere::engine

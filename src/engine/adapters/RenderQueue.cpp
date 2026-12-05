@@ -147,6 +147,7 @@ struct EngineRender
 private:
     te::Renderer::Parameters target, r;
     std::unique_ptr<te::Edit::ScopedRenderStatus> renderStatus;
+    std::unique_ptr<HostedPluginsRendering> hosted;     // (made before the session, so it goes after it)
     Render::Session session;
     std::unique_ptr<juce::TemporaryFile> intermediate;
     std::unique_ptr<te::AudioFileWriter> writer;
@@ -173,12 +174,15 @@ private:
         o.numChannels = 2;
 
         std::string error;
+        hosted = std::make_unique<HostedPluginsRendering> (song);
 
         if (! session.prepare (song, tempo, o, error))
         {
             whyNot = error;
             return false;
         }
+
+        hosted->flush (o.sampleRate, o.blockSize);
 
         rangeSamples = te::toSamples (r.time.getLength(), r.sampleRateForAudio) + session.getLatencySamples();
 
@@ -246,6 +250,7 @@ private:
         }, error);
 
         writer->closeForWriting();
+        hosted->finish();       // hosted plug-ins back to playing in real time, as soon as it's over
 
         if (cancelled)
         {
