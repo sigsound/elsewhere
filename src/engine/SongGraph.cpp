@@ -76,6 +76,7 @@ namespace
         bool heard = true;
         int ownLatency = 0;
         std::shared_ptr<Clips> clips;
+        std::shared_ptr<Session::Switch> session;
         std::shared_ptr<Processor> processor;   // a gate's or source's
         int sourceChannels = 0;                 // a source's
         int bus = 0;
@@ -99,7 +100,8 @@ namespace
     {
         switch (s.kind)
         {
-        case Step::Kind::clips:     return s.clips != nullptr ? s.clips->getNumChannels() : 0;
+        case Step::Kind::clips:     return s.session != nullptr ? s.session->getNumChannels()
+                                                                : (s.clips != nullptr ? s.clips->getNumChannels() : 0);
         case Step::Kind::gate:      return channelsOf (*s.input);
         case Step::Kind::source:    return s.sourceChannels;
         case Step::Kind::device:
@@ -326,6 +328,7 @@ namespace
             const bool plays = t.heard || t.keepsPlaying;
             auto* clips = make (Step::Kind::clips);
             clips->clips = t.clips;
+            clips->session = t.session;
             Step* node = silencedUnless (plays, clips);
 
             // What its clips play through on their own, then what's played live into it
@@ -652,7 +655,8 @@ namespace
             switch (s.kind)
             {
                 case Step::Kind::clips:
-                    id = addNode (s.clips, channelsOf (s)).id;
+                    id = s.session != nullptr ? addNode (s.session, channelsOf (s)).id
+                                              : addNode (s.clips, channelsOf (s)).id;
                     break;
 
                 case Step::Kind::device:

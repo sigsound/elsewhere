@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Clips.h"
+#include "Session.h"
 #include "Graph.h"
 
 #include <functional>
@@ -67,6 +68,10 @@ struct Song
 
         /** What starts its chain: its clips, or null for none. */
         std::shared_ptr<Clips> clips;
+
+        /** If it has Session clips: what plays them and its clips, switching between them
+            (see Session.h), in place of its clips. */
+        std::shared_ptr<Session::Switch> session;
 
         /** What its clips play through on their own, before anything joins them (whatever
             silences them while one of its inputs records over them), or null for nothing. */

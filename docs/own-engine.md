@@ -74,7 +74,9 @@ detection.
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
 Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records` and `host-launches` (the
-engine plays songs live, keeps their time, records their inputs and keeps clips' launch handles). Each one goes away with the piece of Tracktion it
+engine plays songs live, keeps their time, records their inputs and keeps clips' launch handles),
+`session-clips-timing` (three timing bugs in how Tracktion plays Session clips, fixed the same way
+in the engine, so the two can be compared). Each one goes away with the piece of Tracktion it
 patches.
 
 ## The engine's shape
@@ -510,7 +512,10 @@ nothing that plays sound depends on Tracktion's objects.
     when it starts and stops playing, block by block) and works out launch quantisation; 11b
     the engine plays Session clips live itself (each track's switch between its Session clips
     and the Arrangement, the clips looping from where they launched, fades where they start
-    and stop, follow actions); 11c the session recorder on the engine's handles.
+    and stop, follow actions); 11c the session recorder on the engine's handles. 11b comes in
+    parts too: 11b-1 Session MIDI clips; 11b-2 audio stretched to the tempo as it plays, for
+    Session audio clips and for Arrangement clips that follow the tempo. MIDI clips that play in
+    beats in the Arrangement (only clips moved there from slots) wait until then too.
 
     11a is done. When the engine is on, every clip's launch handle is the engine's
     (`engine::Launcher::LaunchHandle` in `Launcher.h`, through
@@ -527,6 +532,34 @@ nothing that plays sound depends on Tracktion's objects.
     play head jumps, block for block; the next launch point against Tracktion's for every
     quantisation on random tempo maps; and live, a Session clip launched and stopped between
     beats sounds the same to the bit with the engine's handles as with Tracktion's.
+
+    11b-1 is done. Live, the engine plays Session MIDI clips itself (`Session.h`): each audio
+    track plays through a `Session::Switch`, which plays its Arrangement clips and a
+    `Session::Slot` for each clip in its slots, moved on by the clip's launch handle. A slot plays
+    its clip (`Session::LoopingMidi`) in beats from where it was launched, round its loop,
+    quantised, with what sets the scene (controllers, program, pitch bend and held notes) where
+    it starts afresh and note-offs wherever it leaves notes held; it stops after the clip's length
+    or its follow action's beats, telling the follow action. The track plays its Arrangement until
+    a clip starts and then only its slots, until the Arrangement is brought back, with short fades
+    where either stops. What a clip holds (its notes, where it was launched, the faders) carries
+    over from one graph to the next (`Session::Memory`), so editing a song as it plays doesn't
+    cut off what's playing. Renders still refuse a song with clips playing from slots, and the
+    engine refuses Session audio clips, MPE clips, clips with a groove and clips Tracktion
+    launched itself, which Tracktion then plays.
+
+    Three timing bugs in how Tracktion plays Session clips turned up, fixed in the engine and in
+    Tracktion the same way (`patches/tracktion_engine-session-clips-timing.patch`) so the two can
+    be compared to the bit: a clip launched partway through a block played its notes from the
+    block's start, and a clip launched again as it played lost the notes of the part before; a
+    track's switch looked at its clips' state one block ahead; and a fade where a clip stopped
+    was cut short when it began partway through a block.
+
+    Test: `LoopingMidi` and `Slot` on their own (round a loop, launched later, quantised,
+    muted, launched partway through a block and stopped after two beats, `CoreTests.cpp`); and
+    live, on the engine, the same to the bit as Tracktion: a clip launched and stopped between
+    beats; one launched again as it plays, with notes and controllers held over its loop's end;
+    clips on two tracks launched over the Arrangement, which plays until they start; and a
+    quantised, offset clip that cuts off the Arrangement.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from

@@ -160,6 +160,10 @@ struct ProcessContext
     bool playing = false;
     bool rendering = false;         ///< part of an export or bounce rather than heard live
 
+    /** How many beats have gone by since playing started, at the block's start: a count that
+        never goes back, however the song loops or jumps, for launching Session clips. */
+    double monotonicBeat = 0.0;
+
     /** The song moved somewhere new, or started playing, at this block, so whatever was
         sounding should stop: a graph gives every processor its MIDI with allNotesOff set. */
     bool jumped = false;

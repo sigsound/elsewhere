@@ -806,6 +806,9 @@ void Player::process (ProcessContext& ctx) noexcept
 
             if (ctx.musical.valid)
                 piece.musical.beats = ctx.musical.beats + (done / rate) * ctx.musical.bpm / 60.0;
+
+            if (ctx.tempo != nullptr)
+                piece.monotonicBeat = ctx.monotonicBeat + (ctx.tempo->toBeats (piece.startSeconds) - ctx.tempo->toBeats (ctx.startSeconds));
         }
 
         piece.audio = {};

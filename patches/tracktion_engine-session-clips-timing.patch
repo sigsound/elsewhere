@@ -1,0 +1,73 @@
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.cpp b/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.cpp
+index ebc660a4b15..56b9a7fd2bd 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.cpp
+@@ -150,7 +150,7 @@ void ArrangerLauncherSwitchingNode::process (ProcessContext& pc)
+     const auto playArranger = ! track->playSlotClips.get();
+     const auto slotStatus = getSlotsStatus (launcherNodes,
+                                             editBeatRange,
+-                                            getProcessState().getSyncPoint().monotonicBeat);
++                                            getProcessState().getSyncRange().start.monotonicBeat);
+ 
+     launcherSampleFader->apply (destAudioView, SampleFader::FadeType::fadeOut);
+     arrangerSampleFader->apply (destAudioView, SampleFader::FadeType::fadeOut);
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.h b/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.h
+index 67097966c45..22a62796bc6 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.h
++++ b/modules/tracktion_engine/playback/graph/tracktion_ArrangerLauncherSwitchingNode.h
+@@ -89,7 +89,7 @@ public:
+     template<typename Buffer>
+     void applyAt (Buffer& buffer, choc::buffer::FrameCount frameNum, FadeType fadeType)
+     {
+-        apply (buffer.getFrameRange (choc::buffer::FrameRange { .start = frameNum, .end = buffer.getNumFrames() - frameNum }),
++        apply (buffer.getFrameRange (choc::buffer::FrameRange { .start = frameNum, .end = buffer.getNumFrames() }),
+                fadeType);
+     }
+ 
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.cpp b/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.cpp
+index 90ee2402c5c..6d274cdfb2f 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.cpp
+@@ -213,7 +213,9 @@ void SlotControlNode::processSplitSection (ProcessContext& pc, LaunchHandle::Spl
+         const auto endBeat    = editBeatRange.getStart() + editBeatRange.getLength() * proportion.getEnd();
+         const auto startTime  = editTimeRange.getStart() + editTimeRange.getLength() * proportion.getStart();
+         const auto endTime    = editTimeRange.getStart() + editTimeRange.getLength() * proportion.getEnd();
+-        processSection (subSection, { startBeat, endBeat }, { startTime, endTime }, section, isPlaying, playStartTime);
++        // The section's MIDI is timed from the section's start: moved by that much into the block
++        processSection (subSection, { startBeat, endBeat }, { startTime, endTime }, section, isPlaying, playStartTime,
++                        (startTime - editTimeRange.getStart()).inSeconds());
+     };
+ 
+     if (status.isSplit)
+@@ -228,7 +230,7 @@ void SlotControlNode::processSplitSection (ProcessContext& pc, LaunchHandle::Spl
+ }
+ 
+ void SlotControlNode::processSection (ProcessContext& pc, BeatRange editBeatRange, TimeRange editTimeRange, BeatRange unloopedClipBeatRange,
+-                                      bool isPlaying, std::optional<BeatPosition> playStartTime)
++                                      bool isPlaying, std::optional<BeatPosition> playStartTime, double midiTimeOffset)
+ {
+     const juce::ScopeGuard scope { [this, isPlaying]
+                                    {
+@@ -294,7 +296,8 @@ void SlotControlNode::processSection (ProcessContext& pc, BeatRange editBeatRang
+     auto sourceBuffers = input->getProcessedOutput();
+     assert (sourceBuffers.audio.size == pc.buffers.audio.size);
+     copyIfNotAliased (pc.buffers.audio, sourceBuffers.audio);
+-    pc.buffers.midi.copyFrom (sourceBuffers.midi);
++    // Added to what an earlier section of the block put out, rather than replacing it
++    pc.buffers.midi.mergeFromWithOffset (sourceBuffers.midi, midiTimeOffset);
+ 
+     // Update last samples. If the clip has jumped back to its start whilst playing, fade out the
+     // jump from the last sample rather than fading in the new audio, so its start transient is kept
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.h b/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.h
+index a4ab0bf109c..73784c08ff8 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.h
++++ b/modules/tracktion_engine/playback/graph/tracktion_SlotControlNode.h
+@@ -60,7 +60,7 @@ private:
+ 
+     void processSplitSection (ProcessContext&, LaunchHandle::SplitStatus);
+     void processSection (ProcessContext&, BeatRange editBeatRange, TimeRange editTimeRange, BeatRange clipBeatRange,
+-                         bool isPlaying, std::optional<BeatPosition> playStartTime);
++                         bool isPlaying, std::optional<BeatPosition> playStartTime, double midiTimeOffset);
+     void processStop (ProcessContext&, double timestampForMidiNoteOffs);
+ };
+ 

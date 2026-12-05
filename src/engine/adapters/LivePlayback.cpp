@@ -184,10 +184,15 @@ namespace
             auto newTempo = std::make_shared<TempoMap>();
             SongChoices choices;
             choices.meters = true;
-            choices.liveInputs = [this, blockSize] (te::AudioTrack& t, Song::Track& track)
+            std::vector<SessionTrack> newSessionTracks;
+            choices.liveInputs = [this, blockSize, &newSessionTracks] (te::AudioTrack& t, Song::Track& track)
             {
                 addLiveInput (t, track, blockSize);
+
+                if (track.session != nullptr)
+                    newSessionTracks.push_back ({ &t, track.session });
             };
+            choices.session = &sessionMemory;
 
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return false;
@@ -210,6 +215,7 @@ namespace
             }
 
             song = std::move (newSong);
+            sessionTracks = std::move (newSessionTracks);
             graph = std::move (newGraph);
             setTempo (std::move (newTempo));
             spec = newSpec;
@@ -255,7 +261,8 @@ namespace
 
         /** Plays a block on the audio thread. */
         void process (float* const* channels, int numChannels, int numSamples, int64_t startSample,
-                      te::TimeRange editTime, bool playing, bool jumped, bool firstOfLoop, bool lastOfLoop) noexcept
+                      te::TimeRange editTime, bool playing, bool jumped, bool firstOfLoop, bool lastOfLoop,
+                      double monotonicBeat) noexcept
         {
             ProcessContext ctx;
             ctx.audio = { channels, numChannels, numSamples };
@@ -267,6 +274,7 @@ namespace
             ctx.jumped = jumped;
             ctx.firstOfLoop = firstOfLoop;
             ctx.lastOfLoop = lastOfLoop;
+            ctx.monotonicBeat = monotonicBeat;
             ctx.transport = transportStateOf (edit);
             ctx.tempo = getTempo();
             player.process (ctx);
@@ -325,6 +333,43 @@ namespace
 
         Song song;
         std::unique_ptr<Graph> graph;
+
+        // What carries on between graphs for the Session's clips, and each track that has them
+        Session::Memory sessionMemory;
+
+        struct SessionTrack
+        {
+            te::AudioTrack::Ptr track;
+            std::shared_ptr<Session::Switch> session;
+        };
+
+        std::vector<SessionTrack> sessionTracks;
+
+        /** Once one of a track's Session clips is playing, the track plays its Session clips
+            alone (no longer its Arrangement too), until the Arrangement's brought back. */
+        struct PlaySlotsUpdater final : public te::SharedTimer::Listener
+        {
+            explicit PlaySlotsUpdater (LiveSong& s) : song (s) {}
+
+            void sharedTimerCallback() override
+            {
+                if (! song.live)
+                    return;
+
+                for (auto& t : song.sessionTracks)
+                    for (auto& slot : t.session->getSlots())
+                        if (slot->getLaunchHandle().getPlayingStatus() == Launcher::LaunchHandle::PlayState::playing)
+                        {
+                            t.track->playSlotClips = true;
+                            break;
+                        }
+            }
+
+            LiveSong& song;
+        };
+
+        PlaySlotsUpdater playSlotsUpdater { *this };
+        te::ScopedListener playSlotsListener { edit.engine.getBackToArrangerUpdateTimer(), playSlotsUpdater };
         ProcessSpec spec;
         int latency = 0;
         bool live = false;
@@ -500,7 +545,8 @@ namespace
             song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples(),
                            getTimelineSampleRange().getStart(), getEditTimeRange(),
                            playHead.isPlaying(), getPlayHeadState().didPlayheadJump(),
-                           getPlayHeadState().isFirstBlockOfLoop(), getPlayHeadState().isLastBlockOfLoop());
+                           getPlayHeadState().isFirstBlockOfLoop(), getPlayHeadState().isLastBlockOfLoop(),
+                           getProcessState().getSyncRange().start.monotonicBeat.v.inBeats());
         }
 
     private:
@@ -832,8 +878,10 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
     {
         Song song;
         TempoMap tempo;
+        Session::Memory memory;
         SongChoices choices;
         choices.meters = true;
+        choices.session = &memory;
         songFromEdit (edit, song, tempo, reason, choices);
     }
 

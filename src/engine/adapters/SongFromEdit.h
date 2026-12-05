@@ -44,6 +44,11 @@ namespace elsewhere::engine
         /** Called for each track that plays clips as the song is made, to give it what's
             played live into it (Song::Track::input); empty for nothing live. */
         std::function<void (te::AudioTrack&, Song::Track&)> liveInputs;
+
+        /** For a song played live: its Session clips play, launched as they're launched, with
+            what carries on between its graphs kept here. Null for a render, which plays the
+            Arrangement alone (refusing a song with Session clips playing or about to). */
+        Session::Memory* session = nullptr;
     };
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});

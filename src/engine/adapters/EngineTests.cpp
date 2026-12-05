@@ -1885,6 +1885,7 @@ namespace
             const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
             const auto laidOutBefore = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut();
             const auto launchBlocksBefore = engine::Launching::getNumBlocksAdvanced();
+            const auto slotBlocksBefore = engine::Session::getNumSlotBlocks();
             std::set<te::EditItemID> clipsBefore;
 
             for (auto t : te::getAudioTracks (*edit))
@@ -1945,6 +1946,7 @@ namespace
             engineMidiKept = engine::Recording::getNumMidiMessagesKept() - midiKeptBefore;
             engineLaidOut = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut() - laidOutBefore;
             launchBlocks = engine::Launching::getNumBlocksAdvanced() - launchBlocksBefore;
+            slotBlocks = engine::Session::getNumSlotBlocks() - slotBlocksBefore;
             recordedClips.clear();
             recordedNotes.clear();
             songNotes.clear();
@@ -2003,7 +2005,8 @@ namespace
         int engineMidiTakes = 0;    ///< how many MIDI takes the engine recorded, the last time
         int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
         int engineLaidOut = 0;      ///< how many takes, audio and MIDI, the engine placed, the last time
-        int64_t launchBlocks = 0;   ///< how many blocks the engine's launch handles were moved on, the last time
+        int64_t launchBlocks = 0;   ///< how many blocks the engine's launch handles were moved on through Tracktion, the last time
+        int64_t slotBlocks = 0;     ///< how many blocks the engine played Session clips for, the last time
         std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
         std::vector<Note> songNotes;    ///< the notes in the clips that were there before, the last time
         juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
@@ -2840,7 +2843,7 @@ namespace
             bool recordsOver = false;   ///< what's recorded takes the place of the track's clips as it records
             bool byTheClock = false;    ///< its MIDI is stamped by the computer's clock, which the test runs faster than
             bool mergesIn = false;      ///< what it records is merged into the clips already there
-            bool session = false;       ///< it plays Session clips, which Tracktion plays for now, with the engine's launch handles
+            bool session = false;       ///< it plays Session clips, launched as it plays
         };
 
         std::vector<Case> cases;
@@ -3035,49 +3038,121 @@ namespace
             besideChords (e);
         }, { route (true, false, true), loopFrom (0.5, 2.75, true), sound }, false, true });
 
-        // A Session clip, launched for partway through a block and stopped the same way. Tracktion
-        // plays Session clips for now; the engine keeps their launch handles
-        struct Session { te::Edit* edit = nullptr; te::Clip* clip = nullptr; };
-        auto session = std::make_shared<Session>();
+        // Session clips, launched and stopped partway through blocks (at a block, so many beats
+        // after its start: play, or stop), played by the engine as Tracktion plays them
+        struct Launch { int block = 0; double beats = 0.0; bool play = true; size_t slot = 0; };
+        struct Launches { te::Edit* edit = nullptr; std::vector<te::Clip*> clips; std::vector<Launch> launches; };
 
-        cases.push_back ({ "a Session clip launched and stopped between beats", [&, session] (te::Edit& e)
+        auto sessionClip = [] (te::AudioTrack& t, size_t slotIndex, int root, double length, double loopBeats,
+                               std::function<void (te::MidiClip&)> also = {}) -> te::Clip*
+        {
+            auto& e = t.edit;
+            e.getSceneList().ensureNumberOfScenes ((int) slotIndex + 1);
+            t.getClipSlotList().ensureNumberOfSlots ((int) slotIndex + 1);
+
+            if (auto* slot = t.getClipSlotList().getClipSlots()[(int) slotIndex])
+                if (auto clip = te::insertMIDIClip (*slot, "launched", { 0_tp, e.tempoSequence.toTime (te::BeatPosition::fromBeats (4.0)) }))
+                {
+                    for (int beat = 0; beat < 4; ++beat)
+                        clip->getSequence().addNote (root + beat * 3, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (length), 100, 0, nullptr);
+
+                    if (loopBeats > 0.0)
+                        clip->setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (loopBeats) });
+
+                    if (also)
+                        also (*clip);
+
+                    return clip.get();
+                }
+
+            return nullptr;
+        };
+
+        auto launching = [] (std::shared_ptr<Launches> session)
+        {
+            return [session] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)
+            {
+                if (session->edit == nullptr)
+                    return;
+
+                for (auto& l : session->launches)
+                    if (l.block == block && l.slot < session->clips.size() && session->clips[l.slot] != nullptr)
+                        if (auto* epc = session->edit->getCurrentPlaybackContext())
+                            if (auto sync = epc->getSyncPoint())
+                                if (auto lh = session->clips[l.slot]->getLaunchHandle())
+                                {
+                                    const auto at = te::MonotonicBeat { sync->monotonicBeat.v + te::BeatDuration::fromBeats (l.beats) };
+
+                                    if (l.play)
+                                        lh->play (at);
+                                    else
+                                        lh->stop (at);
+                                }
+            };
+        };
+
+        auto sessionCase = [&] (juce::String name, std::vector<Launch> launches, std::function<void (te::Edit&, Launches&)> make)
+        {
+            auto session = std::make_shared<Launches>();
+            session->launches = std::move (launches);
+
+            Case k { name, [session, make] (te::Edit& e)
+            {
+                session->edit = &e;
+                session->clips.clear();
+                make (e, *session);
+            }, { {}, {}, launching (session) } };
+            k.session = true;
+            cases.push_back (k);
+        };
+
+        sessionCase ("a Session clip launched and stopped between beats", { { 10, 0.37, true }, { 300, 0.61, false } }, [&] (te::Edit& e, Launches& s)
         {
             e.ensureNumberOfAudioTracks (1);
             auto t = te::getAudioTracks (e)[0];
             t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
-            e.getSceneList().ensureNumberOfScenes (1);
-            t->getClipSlotList().ensureNumberOfSlots (1);
-            session->edit = &e;
-            session->clip = nullptr;
-
-            if (auto* slot = t->getClipSlotList().getClipSlots()[0])
-                if (auto clip = te::insertMIDIClip (*slot, "launched", { 0_tp, e.tempoSequence.toTime (te::BeatPosition::fromBeats (4.0)) }))
-                {
-                    for (int beat = 0; beat < 4; ++beat)
-                        clip->getSequence().addNote (60 + beat * 3, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.6), 100, 0, nullptr);
-
-                    clip->setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
-                    session->clip = clip.get();
-                }
-
+            s.clips.push_back (sessionClip (*t, 0, 60, 0.6, 4.0));
             t->playSlotClips = true;
-        }, { {}, {}, [session] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)
+        });
+
+        sessionCase ("a Session clip launched again as it plays, its notes held over its loop's end", { { 5, 0.0, true }, { 140, 0.25, true }, { 330, 0.5, false } }, [&] (te::Edit& e, Launches& s)
         {
-            if (session->clip == nullptr || session->edit == nullptr || (block != 10 && block != 300))
-                return;
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t, 0, 55, 1.4, 3.0, [] (te::MidiClip& c)
+            {
+                c.getSequence().addControllerEvent (te::BeatPosition::fromBeats (0.5), 1, 90, nullptr);
+                c.getSequence().addControllerEvent (te::BeatPosition::fromBeats (1.5), 64, 127, nullptr);
+            }));
+            t->playSlotClips = true;
+        });
 
-            if (auto* epc = session->edit->getCurrentPlaybackContext())
-                if (auto sync = epc->getSyncPoint())
-                    if (auto lh = session->clip->getLaunchHandle())
-                    {
-                        const auto at = te::MonotonicBeat { sync->monotonicBeat.v + te::BeatDuration::fromBeats (block == 10 ? 0.37 : 0.61) };
+        sessionCase ("Session clips launched over the Arrangement, which plays until they start", { { 40, 0.5, true }, { 90, 0.75, true, 1 }, { 250, 0.3, false } }, [&] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (2);
+            auto t = te::getAudioTracks (e);
+            chords (*t[0], 43, 0.45);
+            t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t[0], 0, 67, 0.3, 2.0));
+            chords (*t[1], 50, 0.3);
+            t[1]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t[1], 0, 62, 0.5, 0.0));
+        });
 
-                        if (block == 10)
-                            lh->play (at);
-                        else
-                            lh->stop (at);
-                    }
-        } }, false, false, false, false, false, true });
+        sessionCase ("a Session clip quantised and offset, with an Arrangement it cuts off", { { 20, 0.1, true }, { 260, 0.9, false } }, [&] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 48, 0.9);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t, 0, 64, 0.35, 4.0, [] (te::MidiClip& c)
+            {
+                c.getSequence().addNote (70, te::BeatPosition::fromBeats (1.13), te::BeatDuration::fromBeats (0.2), 80, 0, nullptr);
+                c.getQuantisation().setType ("1/8 beat");
+                c.setOffset (te::TimeDuration::fromSeconds (0.3));
+            }));
+        });
 
         // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
         // captured. Only real and virtual inputs keep what was played; the pretend interface's
@@ -3167,26 +3242,19 @@ namespace
             const auto timedBlocks = rig.timedBlocks;
             const auto workers = rig.workers;
 
-            if (k.session)
-            {
-                c.check (label + ": Tracktion plays it, as the engine doesn't play Session clips yet", ! engineUsedEngine, whyNot);
-                c.check (label + ": with the engine's launch handles", rig.launchBlocks > 0, juce::String ((int) rig.launchBlocks) + " blocks");
-            }
-            else if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
-            {
+            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
-            }
+
+            if (k.session)
+                c.check (label + ": the engine plays its Session clips", rig.slotBlocks > 0, juce::String ((int) rig.slotBlocks) + " blocks");
 
             if (rig.engineTakes + rig.engineMidiTakes > 0)
                 c.check (label + ": the engine placed the takes", rig.engineLaidOut > 0, juce::String (rig.engineLaidOut));
 
-            if (! k.session)
-            {
-                c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
-                c.check (label + ": with workers helping, all run as real-time audio work",
-                         workers.first > 0 && workers.second == workers.first,
-                         juce::String (workers.second) + " of " + juce::String (workers.first));
-            }
+            c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+            c.check (label + ": with workers helping, all run as real-time audio work",
+                     workers.first > 0 && workers.second == workers.first,
+                     juce::String (workers.second) + " of " + juce::String (workers.first));
 
             if (k.click)
                 c.check (label + ": the engine plays the click", clickBlocks > 0, juce::String (clickBlocks));

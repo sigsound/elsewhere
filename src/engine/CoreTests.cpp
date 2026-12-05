@@ -6,6 +6,7 @@
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
+#include "Session.h"
 #include "TakeLayout.h"
 #include "TempoMap.h"
 #include "Tree.h"
@@ -854,7 +855,7 @@ namespace
 
         {
             // Cutting the file: each pass written from it, in order, a pass with no file skipped
-            struct Counting final : AudioReader
+            struct Counting final : TakeLayout::AudioReader
             {
                 int getNumChannels() const override     { return 2; }
                 int64_t getLength() const override      { return 200000; }
@@ -1008,6 +1009,179 @@ namespace
                      clips.size() == 1 && clips[0].how == MidiClip::How::newClip && describe (clips[0].messages) == passes[2]);
         }
     }
+
+    void sessionChecks (Checks& c)
+    {
+        using namespace Session;
+
+        // A clip's notes: each (note, start beat, length), on channel 1
+        auto clipOf = [] (std::vector<std::tuple<int, double, double>> notes)
+        {
+            LoopingMidi::Clip clip;
+
+            for (auto [note, start, length] : notes)
+            {
+                const uint8_t on[] = { 0x90, (uint8_t) note, 100 }, off[] = { 0x80, (uint8_t) note, 0 };
+                clip.sequence.add (on, 3, start);
+                clip.sequence.add (off, 3, start + length);
+            }
+
+            return clip;
+        };
+
+        auto kept = []
+        {
+            auto k = std::make_shared<LoopingMidi::Kept>();
+            return k;
+        };
+
+        // Played from `from` to `to` beats in parts a quarter of a beat long, at 120 BPM: each
+        // note-on and note-off, at its beat
+        struct Played { bool on; int note; double beat; };
+
+        auto play = [] (LoopingMidi& m, double from, double to)
+        {
+            std::vector<Played> got;
+            MidiBuffer out;
+
+            for (double b = from; b < to - 1.0e-9; b += 0.25)
+            {
+                out.clear();
+                LoopingMidi::Section s { 6000, { b, b + 0.25 }, b * 0.5, (b + 0.25) * 0.5, true, b > from };
+                m.process (out, s);
+
+                for (auto msg : out)
+                    if (msg.isNoteOn() || msg.isNoteOff())
+                        got.push_back ({ msg.isNoteOn(), msg.byte (1), b + msg.time / 0.5 * 1.0 });
+            }
+
+            return got;
+        };
+
+        auto ons = [] (const std::vector<Played>& got, int note)
+        {
+            std::vector<double> beats;
+
+            for (auto& p : got)
+                if (p.on && p.note == note)
+                    beats.push_back (p.beat);
+
+            return beats;
+        };
+
+        auto near = [] (const std::vector<double>& got, std::vector<double> want)
+        {
+            if (got.size() != want.size())
+                return false;
+
+            for (size_t i = 0; i < got.size(); ++i)
+                if (std::abs (got[i] - want[i]) > 1.0e-6)
+                    return false;
+
+            return true;
+        };
+
+        auto list = [] (const std::vector<double>& beats)
+        {
+            std::string s;
+
+            for (auto b : beats)
+                s += (s.empty() ? "" : " ") + std::to_string (b);
+
+            return s;
+        };
+
+        {
+            // Round a loop two beats long: each pass plays again, a note over its end cut short
+            auto clip = clipOf ({ { 60, 0.0, 0.5 }, { 64, 1.0, 1.5 } });
+            clip.loop = { 0.0, 2.0 };
+            LoopingMidi m (std::move (clip), kept());
+            const auto got = play (m, 0.0, 4.0);
+            std::vector<double> offs64;
+
+            for (auto& p : got)
+                if (! p.on && p.note == 64)
+                    offs64.push_back (p.beat);
+
+            c.check ("session: a looping clip plays each pass round its loop", near (ons (got, 60), { 0.0, 2.0 }) && near (ons (got, 64), { 1.0, 3.0 }),
+                     list (ons (got, 60)) + " / " + list (ons (got, 64)));
+            c.check ("session: a note over the loop's end stops there", ! offs64.empty() && offs64[0] <= 2.0 + 1.0e-6 && offs64[0] > 1.9,
+                     list (offs64));
+        }
+
+        {
+            // Launched at a beat and a quarter: it plays from there
+            LoopingMidi m (clipOf ({ { 62, 0.0, 0.5 }, { 65, 1.0, 0.5 } }), kept());
+            m.setDynamicOffset (1.25);
+            const auto got = play (m, 0.0, 3.0);
+            c.check ("session: launched later, its notes are later by as much", near (ons (got, 62), { 1.25 }) && near (ons (got, 65), { 2.25 }),
+                     list (ons (got, 62)) + " / " + list (ons (got, 65)));
+        }
+
+        {
+            // Quantised to half beats: a note at 0.3 plays at 0.5
+            auto clip = clipOf ({ { 67, 0.3, 0.2 } });
+            clip.quantise = { true, 0.5, 1.0f };
+            LoopingMidi m (std::move (clip), kept());
+            const auto got = play (m, 0.0, 2.0);
+            c.check ("session: quantised, a note moves to the grid", near (ons (got, 67), { 0.5 }), list (ons (got, 67)));
+        }
+
+        {
+            // Muted: nothing plays, and what was held stops
+            auto clip = clipOf ({ { 60, 0.0, 3.0 } });
+            bool mute = false;
+            clip.level = [&mute] { return LoopingMidi::Level { 1.0f, mute }; };
+            LoopingMidi m (std::move (clip), kept());
+            auto before = play (m, 0.0, 1.0);
+            mute = true;
+            MidiBuffer out;
+            m.process (out, { 6000, { 1.0, 1.25 }, 0.5, 0.625, true, true });
+            bool offed = false;
+
+            for (auto msg : out)
+                offed = offed || (msg.isNoteOff() && msg.byte (1) == 60);
+
+            c.check ("session: muted, the notes it held stop", near (ons (before, 60), { 0.0 }) && offed);
+        }
+
+        {
+            // A slot launched partway through a block, set to stop after two beats, with its follow
+            // action told where
+            auto handle = std::make_shared<Launcher::LaunchHandle>();
+            std::optional<double> followed;
+            Slot slot (handle, 2.0, [&followed] (double at) { followed = at; },
+                       std::make_unique<LoopingMidi> (clipOf ({ { 72, 0.0, 0.25 }, { 74, 1.0, 0.25 } }), kept()),
+                       std::make_shared<Slot::Kept>());
+            TempoMap tempo;
+            handle->play (1.3);
+            MidiBuffer out;
+            std::vector<double> on72, on74;
+
+            for (double b = 0.0; b < 5.0 - 1.0e-9; b += 0.5)
+            {
+                out.clear();
+                Slot::Block block;
+                block.midi = &out;
+                block.numSamples = 12000;
+                block.startSample = (int64_t) (b * 24000.0);
+                block.playing = true;
+                block.beats = { { b, b + 0.5 }, { b, b + 0.5 } };
+                block.tempo = &tempo;
+                slot.process (block);
+
+                for (auto msg : out)
+                    if (msg.isNoteOn())
+                        (msg.byte (1) == 72 ? on72 : on74).push_back (b + msg.time / 0.5);
+            }
+
+            c.check ("session: a slot plays from where it's launched, partway through a block", near (on72, { 1.3 }) && near (on74, { 2.3 }),
+                     list (on72) + " / " + list (on74));
+            c.check ("session: set to stop after two beats, it does, telling its follow action when",
+                     followed && std::abs (*followed - 3.3) < 1.0e-9 && handle->getPlayingStatus() == Launcher::LaunchHandle::PlayState::stopped,
+                     followed ? std::to_string (*followed) : std::string ("not told"));
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -1024,6 +1198,7 @@ int run (std::ostream& log)
     midiRecorderChecks (c);
     takeLayoutChecks (c);
     launcherChecks (c);
+    sessionChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

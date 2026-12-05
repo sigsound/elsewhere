@@ -17,6 +17,10 @@ namespace elsewhere::engine::Launching
     int getNumHandlesMade();
     int64_t getNumBlocksAdvanced();
 
+    /** The engine's own handle inside one of Tracktion's (sharing its life), or null if the
+        engine doesn't keep it (it was made while the engine was switched off). */
+    std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te::LaunchHandle>&);
+
     /** Conversions, for the tests. */
     Launcher::Block toEngine (const te::SyncRange&);
     te::LaunchHandle::SplitStatus fromEngine (const Launcher::LaunchHandle::Split&);

@@ -105,7 +105,6 @@ namespace
             return std::nullopt;
         }
 
-    private:
         Launcher::LaunchHandle handle;
     };
 }
@@ -120,6 +119,17 @@ void install()
         ++handlesMade;
         return std::make_unique<EngineLaunchHandle>();
     };
+}
+
+std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te::LaunchHandle>& h)
+{
+    if (h == nullptr)
+        return {};
+
+    if (auto* e = dynamic_cast<EngineLaunchHandle*> (h->getHost()))
+        return std::shared_ptr<Launcher::LaunchHandle> (h, &e->handle);
+
+    return {};
 }
 
 int getNumHandlesMade()             { return handlesMade.load(); }
