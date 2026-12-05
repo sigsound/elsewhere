@@ -912,8 +912,10 @@ void LoopingMidi::process (MidiBuffer& out, const Section& section)
 
 //==============================================================================
 Slot::Slot (std::shared_ptr<Launcher::LaunchHandle> h, std::optional<double> stopAfterBeats,
-            std::function<void (double)> follow, std::unique_ptr<LoopingMidi> m, std::shared_ptr<Kept> k)
-    : handle (std::move (h)), stopAfter (stopAfterBeats), followAction (std::move (follow)), midi (std::move (m))
+            std::function<void (double)> follow, std::unique_ptr<LoopingMidi> m, std::unique_ptr<BeatAudio> a,
+            std::shared_ptr<Kept> k)
+    : handle (std::move (h)), stopAfter (stopAfterBeats), followAction (std::move (follow)), midi (std::move (m)),
+      audio (std::move (a))
 {
     if (k == nullptr)
         k = std::make_shared<Kept>();
@@ -925,9 +927,16 @@ Slot::Slot (std::shared_ptr<Launcher::LaunchHandle> h, std::optional<double> sto
 
     lastSamples = k->lastSamples;
     sectionMidi.reserve (1024, 8192);
+    sectionChannels.resize (channels);
 }
 
 int64_t getNumSlotBlocks() noexcept     { return slotBlocks.load (std::memory_order_relaxed); }
+
+void Slot::prepare (double sampleRate, int maxBlockSize)
+{
+    if (audio != nullptr)
+        audio->prepare (sampleRate, maxBlockSize);
+}
 
 void Slot::process (const Block& b)
 {
@@ -1073,7 +1082,12 @@ void Slot::processSection (const Block& b, int startFrame, int endFrame, Beats e
             lastOffset = offset;
             retriggered = wasPlaying;
             jumped = true;
-            midi->setDynamicOffset (offset);
+
+            if (midi != nullptr)
+                midi->setDynamicOffset (offset);
+
+            if (audio != nullptr)
+                audio->setDynamicOffset (offset);
         }
     }
 
@@ -1081,20 +1095,44 @@ void Slot::processSection (const Block& b, int startFrame, int endFrame, Beats e
     const auto sectionStart = (double) (b.startSample + startFrame) / b.sampleRate;
     const auto sectionEnd = (double) (b.startSample + endFrame) / b.sampleRate;
 
-    LoopingMidi::Section section;
-    section.numSamples = endFrame - startFrame;
-    section.startSeconds = sectionStart;
-    section.endSeconds = sectionEnd;
-    section.beats = { b.tempo->toBeats (sectionStart), b.tempo->toBeats (sectionEnd) };
-    section.playing = b.playing;
-    section.contiguous = ! (jumped || firstOfLoop);
-    section.lastOfLoop = false;
+    const Beats sectionBeats { b.tempo->toBeats (sectionStart), b.tempo->toBeats (sectionEnd) };
 
-    sectionMidi.clear();
-    midi->process (sectionMidi, section);
+    if (midi != nullptr)
+    {
+        LoopingMidi::Section section;
+        section.numSamples = endFrame - startFrame;
+        section.startSeconds = sectionStart;
+        section.endSeconds = sectionEnd;
+        section.beats = sectionBeats;
+        section.playing = b.playing;
+        section.contiguous = ! (jumped || firstOfLoop);
+        section.lastOfLoop = false;
 
-    if (b.midi != nullptr)
-        b.midi->append (sectionMidi, midiTimeOffset);
+        sectionMidi.clear();
+        midi->process (sectionMidi, section);
+
+        if (b.midi != nullptr)
+            b.midi->append (sectionMidi, midiTimeOffset);
+    }
+
+    if (audio != nullptr && b.audio.numChannels >= audio->getNumChannels())
+    {
+        for (size_t c = 0; c < sectionChannels.size(); ++c)
+        {
+            sectionChannels[c] = b.audio.channel ((int) c) + startFrame;
+            std::fill (sectionChannels[c], sectionChannels[c] + (endFrame - startFrame), 0.0f);
+        }
+
+        BeatAudio::Section section;
+        section.channels = sectionChannels.data();
+        section.numSamples = endFrame - startFrame;
+        section.beats = sectionBeats;
+        section.startSeconds = sectionStart;
+        section.endSeconds = sectionEnd;
+        section.contiguous = ! (jumped || firstOfLoop);
+        section.firstOfLoop = firstOfLoop;
+        audio->process (section);
+    }
 
     // Each channel's last sample, faded from where it jumped back to its start while playing
     auto& last = *lastSamples;
@@ -1119,7 +1157,7 @@ void Slot::processSection (const Block& b, int startFrame, int endFrame, Beats e
 
 void Slot::processStop (const Block& b, int startFrame, int endFrame, double noteOffTime)
 {
-    if (b.midi != nullptr)
+    if (b.midi != nullptr && midi != nullptr)
         midi->killActiveNotes (*b.midi, noteOffTime, b.playing);
 
     // Fades out from its last sample
@@ -1250,7 +1288,10 @@ void Switch::prepare (const ProcessSpec& spec)
     int most = 0;
 
     for (auto& s : slots)
+    {
+        s->prepare (spec.sampleRate, (int) blockSize);
         most = std::max (most, s->getNumChannels());
+    }
 
     slotAudio.assign ((size_t) most, std::vector<float> (blockSize));
     slotChannels.assign (slotAudio.size(), nullptr);

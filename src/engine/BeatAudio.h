@@ -1,0 +1,120 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include "AudioReader.h"
+#include "Launcher.h"
+#include "TempoMap.h"
+
+#include <functional>
+#include <limits>
+#include <memory>
+#include <vector>
+
+namespace elsewhere::engine
+{
+//==============================================================================
+/**
+    An audio clip played in beats: its file's sound stretched as it plays, so the file's beats
+    fall on the song's whatever the song's tempo.
+
+    The file has a tempo of its own (`Clip::fileTempo`). Each part of a block is a stretch of
+    the song's beats; the clip plays the same stretch of the file's beats (from its offset,
+    round its loop), which is that file's seconds, stretched to fit the part's length. The
+    file is resampled to the song's rate (a five-point Lagrange curve, see Lagrange.h), at the
+    clip's level and pan, then stretched with Signalsmith Stretch (libs/signalsmith), which is
+    primed with the sound just before wherever it starts so its first samples are already
+    right. Where the song jumps, a read fails or it starts afresh partway through, it fades
+    from where it was, so nothing clicks.
+
+    What it's playing (the file, the stretcher and where they've got to) carries on from one
+    of a song's graphs to the next while the clip hasn't changed (`Kept`).
+
+    Threads: made and prepared on the main thread; process() on the audio thread.
+*/
+class BeatAudio
+{
+public:
+    using Beats = Launcher::Beats;
+
+    struct Level { float gain = 1.0f, pan = 0.0f; };
+
+    struct Clip
+    {
+        /** The file, and which of its channels the clip plays, in order (one or two). */
+        std::shared_ptr<AudioReader> reader;
+        std::vector<int> channels;
+
+        /** The file's own tempo: its beats to its seconds. */
+        TempoMap fileTempo;
+
+        /** Where it sits in the song, in beats: from 0 for ever, for a Session clip. */
+        Beats range { 0.0, std::numeric_limits<double>::max() };
+
+        /** The part of it that loops, in its own beats; empty for none. */
+        Beats loop;
+
+        /** Where in it its start is, in beats. */
+        double offset = 0.0;
+
+        /** The lighter of Signalsmith's two settings. */
+        bool cheaper = false;
+
+        /** Its level, read each block: a gain (0 while it's muted) and a pan (-1 to 1, used
+            by a stereo clip only). */
+        std::function<Level()> level;
+
+        /** What it plays, summed up: while this is the same, what it was playing carries on
+            from one graph to the next. */
+        uint64_t hash = 0;
+    };
+
+    struct State;
+
+    /** What carries on from one of a song's graphs to the next: each channel's last sample
+        (always), and while the clip hasn't changed, where it was launched and what it was
+        playing. */
+    struct Kept
+    {
+        std::shared_ptr<std::vector<float>> lastSamples;
+        std::shared_ptr<double> dynamicOffset;
+        std::shared_ptr<State> state;
+        uint64_t hash = 0;
+    };
+
+    BeatAudio (Clip, std::shared_ptr<Kept>);
+    ~BeatAudio();
+
+    int getNumChannels() const noexcept     { return (int) clip.channels.size(); }
+
+    /** Readies it to play at a rate, in blocks of up to so many samples: opens what it plays
+        (unless it's carrying on), which primes the stretcher from the file's start. */
+    void prepare (double sampleRate, int maxBlockSize);
+
+    /** Moves where it sits later by this many beats (where it was launched). */
+    void setDynamicOffset (double beats) noexcept;
+
+    /** Plays part of a block into `channels` (as many as it has), which start silent. */
+    struct Section
+    {
+        float* const* channels = nullptr;
+        int numSamples = 0;
+        Beats beats;                            ///< the part's song beats
+        double startSeconds = 0.0, endSeconds = 0.0;
+        bool contiguous = true;                 ///< carrying on from the part before
+        bool firstOfLoop = false;               ///< starting to play: it doesn't fade in
+    };
+
+    void process (const Section&);
+
+private:
+    Clip clip;
+    std::shared_ptr<Kept> kept;
+    std::shared_ptr<State> state;
+    std::shared_ptr<std::vector<float>> lastSamples;
+    std::shared_ptr<double> dynamicOffset;
+    bool isFirstBlock = false;
+};
+
+} // namespace elsewhere::engine

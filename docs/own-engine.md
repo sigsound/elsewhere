@@ -513,9 +513,9 @@ nothing that plays sound depends on Tracktion's objects.
     the engine plays Session clips live itself (each track's switch between its Session clips
     and the Arrangement, the clips looping from where they launched, fades where they start
     and stop, follow actions); 11c the session recorder on the engine's handles. 11b comes in
-    parts too: 11b-1 Session MIDI clips; 11b-2 audio stretched to the tempo as it plays, for
-    Session audio clips and for Arrangement clips that follow the tempo. MIDI clips that play in
-    beats in the Arrangement (only clips moved there from slots) wait until then too.
+    parts too: 11b-1 Session MIDI clips; 11b-2 Session audio clips, stretched to the tempo as
+    they play; 11b-3 clips in the Arrangement that play in beats rather than from a file made
+    for them (only clips moved there from slots): audio stretched as it plays, and MIDI.
 
     11a is done. When the engine is on, every clip's launch handle is the engine's
     (`engine::Launcher::LaunchHandle` in `Launcher.h`, through
@@ -544,8 +544,8 @@ nothing that plays sound depends on Tracktion's objects.
     where either stops. What a clip holds (its notes, where it was launched, the faders) carries
     over from one graph to the next (`Session::Memory`), so editing a song as it plays doesn't
     cut off what's playing. Renders still refuse a song with clips playing from slots, and the
-    engine refuses Session audio clips, MPE clips, clips with a groove and clips Tracktion
-    launched itself, which Tracktion then plays.
+    engine refuses MPE clips, clips with a groove and clips Tracktion launched itself, which
+    Tracktion then plays (and, until 11b-2, Session audio clips).
 
     Three timing bugs in how Tracktion plays Session clips turned up, fixed in the engine and in
     Tracktion the same way (`patches/tracktion_engine-session-clips-timing.patch`) so the two can
@@ -560,6 +560,32 @@ nothing that plays sound depends on Tracktion's objects.
     beats; one launched again as it plays, with notes and controllers held over its loop's end;
     clips on two tracks launched over the Arrangement, which plays until they start; and a
     quantised, offset clip that cuts off the Arrangement.
+
+    11b-2 is done. Live, the engine plays Session audio clips itself too: a slot holding one plays
+    it with `BeatAudio` (`BeatAudio.h`), which plays the clip in beats, stretching the file's
+    sound to the song's tempo as it goes. Each part of a block is a stretch of the song's beats;
+    the clip plays the same stretch of the file's own beats (from its offset, round its loop),
+    worked out to the file's seconds by the file's tempo, resampled to the song's rate (the same
+    Lagrange curve as other clips) at the clip's level and pan, then stretched to fit with
+    Signalsmith Stretch. The stretcher is primed with the sound from just before wherever it
+    starts reading, so it's in step from its first sample; it's primed afresh wherever it jumps,
+    as at the loop's end. What it's playing carries on from one graph to the next while the clip
+    hasn't changed. The engine refuses Session audio clips that are warped, transposed as they
+    play, slowed by their fades, resampled another way, stretched by a method other than
+    Signalsmith's, or that don't follow the tempo, which Tracktion then plays.
+
+    One difference from Tracktion: Tracktion reads files through its cache without waiting
+    while it plays, so a clip whose file it hasn't read yet is primed with silence and comes in
+    late and quiet until its loop goes round. The engine reads the file itself and is in step
+    from the start. The live tests read each file into Tracktion's cache first, so they compare
+    like with like.
+
+    Test: `BeatAudio` on its own (its beats land on the song's at the file's own tempo and at
+    half of it, each pass round a loop the same, launched later and silent until then, its
+    level and pan, `CoreTests.cpp`); and live, on the engine, the same to the bit as Tracktion:
+    a stereo clip launched and stopped between beats, stretched from 100 to 120 BPM; a mono
+    44.1 kHz clip launched again as it plays round part of itself, stretched from 132 to 96 BPM;
+    and one launched over the Arrangement, quieter and panned.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from

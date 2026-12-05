@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "BeatAudio.h"
 #include "Launcher.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -1151,7 +1152,7 @@ namespace
             auto handle = std::make_shared<Launcher::LaunchHandle>();
             std::optional<double> followed;
             Slot slot (handle, 2.0, [&followed] (double at) { followed = at; },
-                       std::make_unique<LoopingMidi> (clipOf ({ { 72, 0.0, 0.25 }, { 74, 1.0, 0.25 } }), kept()),
+                       std::make_unique<LoopingMidi> (clipOf ({ { 72, 0.0, 0.25 }, { 74, 1.0, 0.25 } }), kept()), nullptr,
                        std::make_shared<Slot::Kept>());
             TempoMap tempo;
             handle->play (1.3);
@@ -1182,6 +1183,180 @@ namespace
                      followed ? std::to_string (*followed) : std::string ("not told"));
         }
     }
+
+    void beatAudioChecks (Checks& c)
+    {
+        // A file with a short burst of tone on each of its beats, at 120 BPM
+        struct Clicks final : AudioReader
+        {
+            explicit Clicks (int ch) : numChannels (ch) {}
+
+            int getNumChannels() const override         { return numChannels; }
+            double getSampleRate() const override       { return 48000.0; }
+            int64_t getLengthInSamples() const override { return 48000 * 8; }
+
+            bool read (const int*, float* const* dest, int num, int64_t start, int numSamples) override
+            {
+                for (int ch = 0; ch < num; ++ch)
+                    for (int i = 0; i < numSamples; ++i)
+                    {
+                        const auto at = start + i;
+                        const auto inBeat = at % 24000;
+                        dest[ch][i] = at < 0 || at >= getLengthInSamples() || inBeat >= 480
+                                        ? 0.0f : 0.8f * (float) std::sin (2.0 * 3.14159265358979 * 1000.0 * (double) inBeat / 48000.0);
+                    }
+
+                return true;
+            }
+
+            int numChannels;
+        };
+
+        auto clipOf = [] (int channels)
+        {
+            BeatAudio::Clip clip;
+            clip.reader = std::make_shared<Clicks> (channels);
+            clip.channels = channels == 2 ? std::vector<int> { 0, 1 } : std::vector<int> { 0 };
+            clip.fileTempo = TempoMap ({ TempoChange { 0.0, 120.0, 1.0f } }, { TimeSigChange {} });
+            return clip;
+        };
+
+        // Played for so long on a song at a tempo, in blocks of 512
+        auto play = [] (BeatAudio& a, double bpm, double seconds)
+        {
+            const TempoMap song ({ TempoChange { 0.0, bpm, 0.0f } }, { TimeSigChange {} });
+            const auto total = (int) (seconds * 48000.0);
+            std::vector<std::vector<float>> out ((size_t) a.getNumChannels(), std::vector<float> ((size_t) total));
+            std::vector<float*> pointers (out.size());
+            a.prepare (48000.0, 512);
+
+            for (int from = 0; from < total; from += 512)
+            {
+                const auto n = std::min (512, total - from);
+
+                for (size_t ch = 0; ch < out.size(); ++ch)
+                    pointers[ch] = out[ch].data() + from;
+
+                BeatAudio::Section s;
+                s.channels = pointers.data();
+                s.numSamples = n;
+                s.startSeconds = from / 48000.0;
+                s.endSeconds = (from + n) / 48000.0;
+                s.beats = { song.toBeats (s.startSeconds), song.toBeats (s.endSeconds) };
+                s.contiguous = from > 0;
+                s.firstOfLoop = from == 0;
+                a.process (s);
+            }
+
+            return out;
+        };
+
+        // Where each burst comes out: the loudest sample near where each beat should land
+        auto landsOn = [] (const std::vector<float>& out, int every, int count)
+        {
+            int worst = 0;
+
+            for (int k = 0; k < count; ++k)
+            {
+                const auto from = std::max (0, k * every - 2400), to = std::min ((int) out.size(), k * every + 2400);
+                int loudest = from;
+
+                for (int i = from; i < to; ++i)
+                    if (std::abs (out[(size_t) i]) > std::abs (out[(size_t) loudest]))
+                        loudest = i;
+
+                worst = std::max (worst, std::abs (loudest - (k * every + 240)));
+            }
+
+            return worst;
+        };
+
+        auto peak = [] (const std::vector<float>& v, size_t from = 0, size_t to = std::string::npos)
+        {
+            float p = 0.0f;
+
+            for (size_t i = from; i < std::min (to, v.size()); ++i)
+                p = std::max (p, std::abs (v[i]));
+
+            return p;
+        };
+
+        {
+            BeatAudio a (clipOf (1), nullptr);
+            const auto out = play (a, 120.0, 2.0);
+            const auto off = landsOn (out[0], 24000, 4);
+            c.check ("beat audio: at the file's own tempo, its beats land on the song's", off < 480 && peak (out[0]) > 0.5f,
+                     std::to_string (off) + " samples out");
+        }
+
+        {
+            // How far behind the stretched sound comes out depends on how much it's stretched,
+            // so it's how far apart its beats land that's checked
+            BeatAudio a (clipOf (1), nullptr);
+            const auto out = play (a, 60.0, 4.5);
+            std::vector<int> loudest;
+
+            for (int k = 1; k <= 3; ++k)
+            {
+                int at = k * 48000 - 12000;
+
+                for (int i = at; i < k * 48000 + 12000; ++i)
+                    if (std::abs (out[0][(size_t) i]) > std::abs (out[0][(size_t) at]))
+                        at = i;
+
+                loudest.push_back (at);
+            }
+
+            const auto gap1 = loudest[1] - loudest[0], gap2 = loudest[2] - loudest[1];
+            c.check ("beat audio: the song at half the file's tempo, it's stretched to twice as long",
+                     std::abs (gap1 - 48000) < 480 && std::abs (gap2 - 48000) < 480 && peak (out[0]) > 0.4f,
+                     std::to_string (gap1) + ", " + std::to_string (gap2) + " samples apart");
+        }
+
+        {
+            auto clip = clipOf (1);
+            clip.loop = { 0.0, 2.0 };
+            BeatAudio a (std::move (clip), nullptr);
+            const auto out = play (a, 120.0, 2.5);
+            float apart = 0.0f;
+
+            for (size_t i = 2048; i < 48000 + 24000 - 2048; ++i)
+                apart = std::max (apart, std::abs (out[0][i + 48000] - out[0][i]));
+
+            c.check ("beat audio: round a two-beat loop, each pass plays the same", apart < 1.0e-5f && peak (out[0]) > 0.5f,
+                     std::to_string (apart));
+        }
+
+        {
+            BeatAudio a (clipOf (1), nullptr);
+            a.setDynamicOffset (1.5);
+            const auto out = play (a, 120.0, 2.0);
+            const auto before = peak (out[0], 0, 36000);
+            int loudest = 36000;
+
+            for (int i = 36000; i < 36000 + 2400; ++i)
+                if (std::abs (out[0][(size_t) i]) > std::abs (out[0][(size_t) loudest]))
+                    loudest = i;
+
+            c.check ("beat audio: launched a beat and a half in, silent until then, and its first beat lands there",
+                     before == 0.0f && std::abs (loudest - 36240) < 480, std::to_string (before) + ", " + std::to_string (loudest));
+        }
+
+        {
+            auto quiet = clipOf (2);
+            quiet.level = [] { return BeatAudio::Level { 0.5f, -1.0f }; };
+            BeatAudio a (std::move (quiet), nullptr);
+            BeatAudio full (clipOf (2), nullptr);
+            const auto out = play (a, 120.0, 1.5), loud = play (full, 120.0, 1.5);
+
+            // Its level's given to what's read, so it's heard once the stretcher has caught up
+            // with what it was primed with (as clips always have been): from the second beat
+            const auto ratio = peak (out[0], 24000) / peak (loud[0], 24000);
+            c.check ("beat audio: at half its level panned hard left, the left as loud as at its full level in the middle, the right silent",
+                     std::abs (ratio - 1.0f) < 0.01f && peak (out[1], 24000) == 0.0f,
+                     std::to_string (ratio) + ", right " + std::to_string (peak (out[1], 24000)));
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -1199,6 +1374,7 @@ int run (std::ostream& log)
     takeLayoutChecks (c);
     launcherChecks (c);
     sessionChecks (c);
+    beatAudioChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

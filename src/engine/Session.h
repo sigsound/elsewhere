@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "BeatAudio.h"
 #include "Clips.h"
 #include "Launcher.h"
 #include "Processor.h"
@@ -32,7 +33,8 @@ namespace elsewhere::engine
 
     A Session MIDI clip plays its notes in beats, round its loop, from where it was launched
     (a LoopingMidi), sending note-offs for whatever it leaves held: where it stops, where its
-    loop goes round, and where playing starts afresh.
+    loop goes round, and where playing starts afresh. A Session audio clip plays its file in
+    beats the same way, stretched to the song's tempo as it plays (a BeatAudio).
 
     Threads: made on the main thread; process() on the audio thread.
 */
@@ -207,14 +209,17 @@ namespace Session
             std::shared_ptr<std::vector<float>> lastSamples;     ///< each channel's last sample played
         };
 
+        /** It plays a MIDI clip or an audio clip (the other null). */
         Slot (std::shared_ptr<Launcher::LaunchHandle>, std::optional<double> stopAfterBeats,
               std::function<void (double monotonicBeat)> followAction,
-              std::unique_ptr<LoopingMidi>, std::shared_ptr<Kept>);
+              std::unique_ptr<LoopingMidi>, std::unique_ptr<BeatAudio>, std::shared_ptr<Kept>);
 
         Launcher::LaunchHandle& getLaunchHandle() const noexcept    { return *handle; }
 
         /** How many channels of sound it makes. */
-        int getNumChannels() const noexcept     { return 0; }
+        int getNumChannels() const noexcept     { return audio != nullptr ? audio->getNumChannels() : 0; }
+
+        void prepare (double sampleRate, int maxBlockSize);
 
         struct Block
         {
@@ -235,8 +240,10 @@ namespace Session
         std::optional<double> stopAfter;
         std::function<void (double)> followAction;
         std::unique_ptr<LoopingMidi> midi;
+        std::unique_ptr<BeatAudio> audio;
         std::shared_ptr<std::vector<float>> lastSamples;
         MidiBuffer sectionMidi;
+        std::vector<float*> sectionChannels;
 
         bool wasPlaying = false, jumped = false, firstOfLoop = false;
         double lastOffset = 0.0;
@@ -313,11 +320,13 @@ namespace Session
         std::shared_ptr<LoopingMidi::Kept> midi (uint64_t id)   { return get (midis, id); }
         std::shared_ptr<Slot::Kept> slot (uint64_t id)          { return get (slotsKept, id); }
         std::shared_ptr<Switch::Kept> track (uint64_t id)       { return get (tracks, id); }
+        std::shared_ptr<BeatAudio::Kept> audio (uint64_t id)    { return get (audios, id); }
 
     private:
         std::map<uint64_t, std::weak_ptr<LoopingMidi::Kept>> midis;
         std::map<uint64_t, std::weak_ptr<Slot::Kept>> slotsKept;
         std::map<uint64_t, std::weak_ptr<Switch::Kept>> tracks;
+        std::map<uint64_t, std::weak_ptr<BeatAudio::Kept>> audios;
 
         template <typename T>
         static std::shared_ptr<T> get (std::map<uint64_t, std::weak_ptr<T>>& m, uint64_t id)

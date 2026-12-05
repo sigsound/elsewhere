@@ -3154,6 +3154,87 @@ namespace
             }));
         });
 
+        // Session audio clips: played in beats, stretched to the song's tempo as they play
+        const auto loopStereo = writeTone (folder.getChildFile ("audio/loop-stereo48.wav"), 48000.0, 2, 24, 6.0, 41);
+        const auto loopMono = writeTone (folder.getChildFile ("audio/loop-mono44.wav"), 44100.0, 1, 16, 6.0, 42);
+
+        auto sessionAudio = [] (te::AudioTrack& t, size_t slotIndex, const juce::File& file, double fileBpm,
+                                std::function<void (te::WaveAudioClip&)> also = {}) -> te::Clip*
+        {
+            auto& e = t.edit;
+            e.getSceneList().ensureNumberOfScenes ((int) slotIndex + 1);
+            t.getClipSlotList().ensureNumberOfSlots ((int) slotIndex + 1);
+
+            if (auto* slot = t.getClipSlotList().getClipSlots()[(int) slotIndex])
+            {
+                const te::AudioFile af (e.engine, file);
+
+                if (auto clip = te::insertWaveClip (*slot, file.getFileNameWithoutExtension(), file,
+                                                    { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) } },
+                                                    te::DeleteExistingClips::yes))
+                {
+                    // Tracktion reads files through its cache without waiting while it plays,
+                    // so a file it hasn't read yet starts out silent: read it once first
+                    if (auto r = e.engine.getAudioFileManager().cache.createReader (af))
+                    {
+                        const auto channels = clip->getActiveChannelConfiguration();
+                        juce::AudioBuffer<float> buffer (channels.getNumChannels(), 4096);
+                        r->setReadPosition (0);
+
+                        for (int64_t at = 0; at < af.getLengthInSamples(); at += 4096)
+                            r->readSamples (4096, buffer, te::ChannelConfiguration::discreteChannels (channels.getNumChannels()),
+                                            0, channels, 5000);
+                    }
+
+                    clip->getLoopInfo().setBpm (fileBpm, af.getInfo());
+                    clip->setAutoTempo (true);
+                    clip->setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
+
+                    if (also)
+                        also (*clip);
+
+                    return clip.get();
+                }
+            }
+
+            return nullptr;
+        };
+
+        sessionCase ("a Session audio clip launched and stopped between beats, stretched to the tempo",
+                     { { 10, 0.37, true }, { 300, 0.61, false } }, [&, loopStereo] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            s.clips.push_back (sessionAudio (*t, 0, loopStereo, 100.0));
+            t->playSlotClips = true;
+        });
+
+        sessionCase ("a mono Session audio clip at another rate, launched again round its loop",
+                     { { 5, 0.0, true }, { 150, 0.25, true }, { 320, 0.5, false } }, [&, loopMono] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            e.tempoSequence.getTempo (0)->setBpm (96.0);
+            auto t = te::getAudioTracks (e)[0];
+            s.clips.push_back (sessionAudio (*t, 0, loopMono, 132.0, [] (te::WaveAudioClip& c)
+            {
+                c.setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.0), te::BeatPosition::fromBeats (3.0) });
+            }));
+            t->playSlotClips = true;
+        });
+
+        sessionCase ("a Session audio clip launched over the Arrangement, quieter and panned", { { 60, 0.5, true }, { 280, 0.2, false } },
+                     [&, loopStereo] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
+            s.clips.push_back (sessionAudio (*t, 0, loopStereo, 140.0, [] (te::WaveAudioClip& c)
+            {
+                c.setGainDB (-6.0f);
+                c.setPan (-0.4f);
+            }));
+        });
+
         // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
         // captured. Only real and virtual inputs keep what was played; the pretend interface's
         // own doesn't

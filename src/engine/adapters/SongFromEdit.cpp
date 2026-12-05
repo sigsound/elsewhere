@@ -483,6 +483,145 @@ namespace
             return {};
         }
 
+        /** A Session MIDI clip, played in beats from where it's launched. */
+        bool sessionMidi (te::MidiClip& mc, std::unique_ptr<Session::LoopingMidi>& player)
+        {
+            if (mc.getMPEMode())
+                return fail ("an MPE clip");
+
+            if (auto* groove = edit.engine.getGrooveTemplateManager().getTemplateByName (mc.getGrooveTemplate());
+                groove != nullptr && ! groove->isEmpty())
+                return fail ("a MIDI clip with a groove");
+
+            Session::LoopingMidi::Clip clip;
+            const auto sequence = mc.getSequence().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::beatsRaw, false);
+
+            for (auto* e : sequence)
+                clip.sequence.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
+
+            const auto channel = mc.getMidiChannel().getChannelNumber();
+            clip.firstChannel = channel;
+            clip.endChannel = channel + 1;
+
+            const auto loop = mc.getLoopRangeBeats();
+            clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
+            clip.offset = mc.getOffsetInBeats().inBeats();
+
+            const auto& q = mc.getQuantisation();
+            clip.quantise.enabled = q.isEnabled();
+            clip.quantise.fraction = q.roundBeatToNearestNonZero (te::BeatPosition()).inBeats();
+            clip.quantise.proportion = q.getProportion();
+
+            clip.level = [level = mc.getLiveClipLevel()]
+            {
+                return Session::LoopingMidi::Level { level.getGain(), level.isMute() };
+            };
+
+            player = std::make_unique<Session::LoopingMidi> (std::move (clip), choices.session->midi (mc.itemID.getRawID()));
+            return true;
+        }
+
+        /** An audio clip played in beats, stretched to the song's tempo as it plays: a Session
+            clip (with no range, from where it's launched), or one in the Arrangement whose
+            stretched file is switched off. `nothingToPlay` if it has no file to play. */
+        bool beatAudio (te::AudioClipBase& ac, std::optional<BeatAudio::Beats> range, std::unique_ptr<BeatAudio>& player,
+                        bool& nothingToPlay)
+        {
+            nothingToPlay = false;
+
+            if (dynamic_cast<te::ContainerClip*> (&ac) != nullptr)
+                return fail ("a container clip");
+
+            if (ac.canUseProxy())
+                return fail ("a Session clip played from its stretched file");
+
+            if (ac.isUsingARA())
+                return fail ("an audio clip edited in a plug-in");
+
+            if (ac.getWarpTime())
+                return fail ("a warped clip stretched as it plays");
+
+            if (ac.getAutoPitch() || ac.getPitchChange() != 0.0f)
+                return fail ("an audio clip transposed as it plays");
+
+            if ((ac.getFadeInBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeIn() > te::TimeDuration())
+                 || (ac.getFadeOutBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeOut() > te::TimeDuration()))
+                return fail ("a fade that slows a clip down");
+
+            if (ac.getResamplingQuality() != te::ResamplingQuality::lagrange)
+                return fail ("an audio clip resampled another way");
+
+            const auto mode = ac.getActualTimeStretchMode();
+
+            if (mode != te::TimeStretcher::signalsmithDefault && mode != te::TimeStretcher::signalsmithCheaper)
+                return fail ("an audio clip stretched another way");
+
+            const te::AudioFile file (ac.getPlaybackFile());
+
+            if (file.isNull() || (! file.isValid() && ! ac.isGeneratingPlaybackFile()))
+            {
+                nothingToPlay = true;
+                return true;
+            }
+
+            auto wi = ac.getWaveInfo();
+            auto& li = ac.getLoopInfo();
+
+            if (! ac.getAutoTempo() || li.getNumBeats() <= 0 || wi.hashCode == 0)
+                return fail ("an audio clip in beats that doesn't follow the tempo");
+
+            auto reader = FileReader::open (edit.engine, file.getFile());
+
+            if (reader == nullptr)
+                return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
+
+            BeatAudio::Clip clip;
+
+            for (auto& channel : ac.getActiveChannelConfiguration())
+                clip.channels.push_back (channel.indexInDevice);
+
+            if (clip.channels.empty() || clip.channels.size() > 2)
+                return fail ("an audio clip with more than two channels");
+
+            const auto beatLength = edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
+                                        ? BeatLength::followsTimeSignature : BeatLength::alwaysQuarterNote;
+            clip.fileTempo = TempoMap ({ TempoChange { 0.0, li.getBpm (wi), 1.0f } },
+                                       { TimeSigChange { 0.0, li.getNumerator(), li.getDenominator(), false } },
+                                       {}, beatLength);
+
+            if (range)
+                clip.range = *range;
+
+            const auto loop = ac.getLoopRangeBeats();
+            clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
+            clip.offset = ac.getOffsetInBeats().inBeats();
+            clip.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
+
+            clip.level = [level = ac.getLiveClipLevel()]
+            {
+                return BeatAudio::Level { level.getGainIncludingMute(), level.getPan() };
+            };
+
+            // What it plays, summed up: while it's the same, it carries on from one graph to the next
+            auto combine = [&clip] (auto v) { clip.hash = clip.hash * 1099511628211ull ^ (uint64_t) std::hash<std::decay_t<decltype (v)>>() (v); };
+            combine ((float) clip.range.start);
+            combine ((float) clip.range.end);
+            combine ((float) clip.loop.start);
+            combine ((float) clip.loop.end);
+            combine ((float) clip.offset);
+            combine (ac.itemID.getRawID());
+            combine (clip.channels.size());
+            combine (file.getHash());
+            combine ((int) mode);
+            combine (li.getBpm (wi));
+            combine (li.getNumerator());
+            combine (li.getDenominator());
+
+            clip.reader = std::move (reader);
+            player = std::make_unique<BeatAudio> (std::move (clip), choices.session->audio (ac.itemID.getRawID()));
+            return true;
+        }
+
         /** A track's Session clips: played live through a switch between them and its
             clips; for a render, left out while none is playing or about to. */
         bool sessionFrom (te::AudioTrack& at, const TempoMap& tempo, Song::Track& track)
@@ -511,70 +650,59 @@ namespace
                     continue;
 
                 auto* mc = dynamic_cast<te::MidiClip*> (c);
+                auto* acb = dynamic_cast<te::AudioClipBase*> (c);
 
-                if (mc == nullptr)
-                    return fail ("a Session clip that isn't MIDI");
+                if (mc == nullptr && acb == nullptr)
+                    return fail ("a Session clip that's neither MIDI nor audio");
 
-                if (mc->getMPEMode())
-                    return fail ("an MPE clip");
-
-                if (auto* groove = edit.engine.getGrooveTemplateManager().getTemplateByName (mc->getGrooveTemplate());
-                    groove != nullptr && ! groove->isEmpty())
-                    return fail ("a MIDI clip with a groove");
-
-                auto handle = Launching::engineHandleOf (mc->getLaunchHandle());
+                auto handle = Launching::engineHandleOf (launchHandleOf (*c));
 
                 if (handle == nullptr)
                     return fail ("a Session clip launched by Tracktion");
 
-                Session::LoopingMidi::Clip clip;
-                const auto sequence = mc->getSequence().exportToPlaybackMidiSequence (*mc, te::MidiList::TimeBase::beatsRaw, false);
+                std::unique_ptr<Session::LoopingMidi> midiPlayer;
+                std::unique_ptr<BeatAudio> audioPlayer;
 
-                for (auto* e : sequence)
-                    clip.sequence.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
-
-                const auto channel = mc->getMidiChannel().getChannelNumber();
-                clip.firstChannel = channel;
-                clip.endChannel = channel + 1;
-
-                const auto loop = mc->getLoopRangeBeats();
-                clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
-                clip.offset = mc->getOffsetInBeats().inBeats();
-
-                const auto& q = mc->getQuantisation();
-                clip.quantise.enabled = q.isEnabled();
-                clip.quantise.fraction = q.roundBeatToNearestNonZero (te::BeatPosition()).inBeats();
-                clip.quantise.proportion = q.getProportion();
-
-                clip.level = [level = mc->getLiveClipLevel()]
+                if (mc != nullptr)
                 {
-                    return Session::LoopingMidi::Level { level.getGain(), level.isMute() };
-                };
+                    if (! sessionMidi (*mc, midiPlayer))
+                        return false;
+                }
+                else
+                {
+                    bool nothingToPlay = false;
+
+                    if (! beatAudio (*acb, std::nullopt, audioPlayer, nothingToPlay))
+                        return false;
+
+                    if (nothingToPlay)
+                        continue;
+                }
 
                 // How long it plays before it stops by itself (and its follow action, if any,
                 // starts): for ever if it loops, unless it's set to stop sooner
                 std::optional<double> stopAfter;
 
-                if (! mc->isLooping())
-                    stopAfter = mc->getLengthInBeats().inBeats();
+                if (! c->isLooping())
+                    stopAfter = c->getLengthInBeats().inBeats();
 
-                switch (mc->followActionDurationType.get())
+                switch (c->followActionDurationType.get())
                 {
                     case te::Clip::FollowActionDurationType::beats:
-                        if (auto afterBeats = mc->followActionBeats.get(); afterBeats > te::BeatDuration())
+                        if (auto afterBeats = c->followActionBeats.get(); afterBeats > te::BeatDuration())
                             stopAfter = afterBeats.inBeats();
 
                         break;
 
                     case te::Clip::FollowActionDurationType::loops:
-                        if (mc->isLooping())
+                        if (c->isLooping())
                         {
-                            if (auto afterLoops = mc->followActionNumLoops.get(); afterLoops > 0.0)
-                                stopAfter = ((mc->getLoopLengthBeats() * afterLoops) - mc->getOffsetInBeats()).inBeats();
+                            if (auto afterLoops = c->followActionNumLoops.get(); afterLoops > 0.0)
+                                stopAfter = ((c->getLoopLengthBeats() * afterLoops) - c->getOffsetInBeats()).inBeats();
                         }
                         else
                         {
-                            stopAfter = (mc->getLengthInBeats() - mc->getOffsetInBeats()).inBeats();
+                            stopAfter = (c->getLengthInBeats() - c->getOffsetInBeats()).inBeats();
                         }
 
                         break;
@@ -582,12 +710,12 @@ namespace
 
                 std::function<void (double)> followAction;
 
-                if (auto action = te::createFollowAction (*mc))
+                if (auto action = te::createFollowAction (*c))
                     followAction = [action] (double beat) { action (te::MonotonicBeat { te::BeatPosition::fromBeats (beat) }); };
 
-                auto player = std::make_unique<Session::LoopingMidi> (std::move (clip), choices.session->midi (mc->itemID.getRawID()));
                 slots.push_back (std::make_unique<Session::Slot> (std::move (handle), stopAfter, std::move (followAction),
-                                                                  std::move (player), choices.session->slot (slot->itemID.getRawID())));
+                                                                  std::move (midiPlayer), std::move (audioPlayer),
+                                                                  choices.session->slot (slot->itemID.getRawID())));
             }
 
             track.session = std::make_shared<Session::Switch> (tempo, track.clips, std::move (slots),
