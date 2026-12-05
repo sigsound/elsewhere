@@ -649,7 +649,8 @@ void Clips::playAudio (Playing& p, ProcessContext& ctx)
 
             if (s.read (numToRead))
             {
-                if (ctx.jumped)
+                // Going round a loop isn't a jump that needs smoothing over
+                if (ctx.jumped && ! ctx.firstOfLoop)
                     fadeLength = std::min (numFrames, 40);
             }
             else
@@ -795,7 +796,7 @@ void Clips::play (Playing& p, ProcessContext& ctx, double start, double end)
 
     auto& midi = *ctx.midi;
 
-    if (ctx.jumped || localStart <= 0.00001 || p.setSceneNext)
+    if (ctx.jumped || ctx.firstOfLoop || localStart <= 0.00001 || p.setSceneNext)
     {
         setTheScene (p, midi, localStart);
         p.setSceneNext = false;
@@ -819,12 +820,16 @@ void Clips::play (Playing& p, ProcessContext& ctx, double start, double end)
         }
     }
 
+    // At the end of a pass round a loop, only note-offs land on the very last sample (so a
+    // note starting on the loop's end waits for the next pass rather than being cut off)
+    const auto oneSample = ctx.lastOfLoop ? (end - start) / std::max (1, ctx.numSamples) : 0.0;
+
     while (p.currentIndex >= 0 && p.currentIndex < numEvents)
     {
         const auto& e = clip.events[(size_t) p.currentIndex++];
         auto time = e.time;
 
-        if (time >= localEnd)
+        if (time >= localEnd - (isNoteOff (clip.data (e), e.size) ? 0.0 : oneSample))
             break;
 
         time -= localStart;
@@ -842,6 +847,48 @@ void Clips::play (Playing& p, ProcessContext& ctx, double start, double end)
             }
 
             midi.add (d, e.size, time, clip.source);
+        }
+    }
+
+    // And what's still held at the end of the pass stops just before it, with the pedals let
+    // go on every channel it plays on
+    if (ctx.lastOfLoop)
+    {
+        const auto at = (localEnd - localStart) - 0.00001;
+        uint32_t channels = 0;
+
+        for (auto& e : clip.events)
+        {
+            const auto* d = clip.data (e);
+
+            if (! isNoteOn (d, e.size))
+                continue;
+
+            channels |= 1u << channelOf (d, e.size);
+
+            if (e.time < localEnd && e.noteOff >= 0 && clip.events[(size_t) e.noteOff].time >= localEnd)
+            {
+                const auto& off = clip.events[(size_t) e.noteOff];
+                midi.add (clip.data (off), off.size, at, clip.source);
+            }
+        }
+
+        for (int channel = 1; channel <= 16; ++channel)
+        {
+            if ((channels & (1u << channel)) == 0)
+                continue;
+
+            for (uint8_t controller : { (uint8_t) 66, (uint8_t) 64 })
+            {
+                const uint8_t pedalOff[3] = { (uint8_t) (0xb0 | (channel - 1)), controller, 0 };
+                midi.add (pedalOff, 3, at, clip.source);
+            }
+
+            if (! ctx.playing)
+            {
+                const uint8_t allOff[3] = { (uint8_t) (0xb0 | (channel - 1)), 123, 0 };
+                midi.add (allOff, 3, at, clip.source);
+            }
         }
     }
 }

@@ -6,6 +6,7 @@
 #include "../CoreTests.h"
 #include "../Processor.h"
 #include "../TempoMap.h"
+#include "../Transport.h"
 #include "../TreeXml.h"
 
 #include "../../Markers.h"
@@ -694,6 +695,86 @@ namespace
     //==============================================================================
     /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
         lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    /** The engine's transport and Tracktion's play head, told the same things at random
+        between blocks of random sizes, keep the same time. */
+    void transportAgainstTracktion (Checks& c)
+    {
+        juce::Random random (9001);
+        tracktion::graph::PlayHead theirs;
+        engine::Transport ours;
+        int64_t reference = 0;
+        juce::String firstDifference;
+        int splits = 0, loopsRound = 0, rollIns = 0, drags = 0;
+
+        auto range = [&] (int64_t from, int64_t maxLength)
+        {
+            const auto start = from + random.nextInt64() % 200000;
+            return juce::Range<int64_t> (start, start + 1 + std::abs (random.nextInt64() % maxLength));
+        };
+
+        auto to = [] (juce::Range<int64_t> r) { return engine::SampleRange { r.getStart(), r.getEnd() }; };
+
+        for (int step = 0; step < 50000 && firstDifference.isEmpty(); ++step)
+        {
+            // Now and then, tell both the same thing
+            if (random.nextInt (20) == 0)
+            {
+                const auto r = range (0, 100000);
+                const auto p = random.nextInt64() % 300000;
+
+                switch (random.nextInt (11))
+                {
+                    case 0:  theirs.setPosition (p);                ours.setPosition (p); break;
+                    case 1:  { const bool l = random.nextBool(); theirs.play (r, l); ours.play (to (r), l); break; }
+                    case 2:  theirs.play();                         ours.play(); break;
+                    case 3:  theirs.playSyncedToRange (r);          ours.playSyncedToRange (to (r)); break;
+                    case 4:  theirs.stop();                         ours.stop(); break;
+                    case 5:  theirs.overridePosition (p);           ours.overridePosition (p); break;
+                    case 6:  { const bool l = random.nextBool(), u = random.nextBool(); theirs.setLoopRange (l, r, u); ours.setLoopRange (l, to (r), u); break; }
+                    case 7:  theirs.setRollInToLoop (p);            ours.setRollInToLoop (p); ++rollIns; break;
+                    case 8:  { const bool d = random.nextInt (4) == 0; theirs.setUserIsDragging (d); ours.setUserIsDragging (d); drags += d ? 1 : 0; break; }
+                    case 9:  { const auto n = 1 + random.nextInt (8000); theirs.setScrubbingBlockLength (n); ours.setScrubbingBlockLength (n); break; }
+                    default: break;
+                }
+            }
+
+            const juce::Range<int64_t> block (reference, reference + 1 + random.nextInt (1024));
+            reference = block.getEnd();
+            theirs.setReferenceSampleRange (block);
+            ours.setReferenceSampleRange (to (block));
+
+            const auto split = tracktion::graph::referenceSampleRangeToSplitTimelineRange (theirs, block);
+            const auto mine = ours.referenceSampleRangeToSplitTimelineRange (to (block));
+            const auto unlooped = theirs.referenceSampleRangeToSourceRangeUnlooped (block);
+            splits += split.isSplit ? 1 : 0;
+            loopsRound += theirs.isLooping() && theirs.isPlaying() ? 1 : 0;
+
+            auto same = theirs.getPosition() == ours.getPosition()
+                     && theirs.getUnloopedPosition() == ours.getUnloopedPosition()
+                     && theirs.isPlaying() == ours.isPlaying()
+                     && theirs.isLooping() == ours.isLooping()
+                     && theirs.isRollingIntoLoop() == ours.isRollingIntoLoop()
+                     && theirs.isUserDragging() == ours.isUserDragging()
+                     && to (theirs.getLoopRange()) == ours.getLoopRange()
+                     && theirs.getPlayoutSyncPosition() == ours.getPlayoutSyncPosition()
+                     && to (unlooped) == ours.referenceSampleRangeToSourceRangeUnlooped (to (block))
+                     && split.isSplit == mine.isSplit
+                     && to (split.timelineRange1) == mine.first
+                     && (! split.isSplit || to (split.timelineRange2) == mine.second);
+
+            if (! same)
+                firstDifference = "step " + juce::String (step) + ": at " + juce::String (theirs.getPosition())
+                                    + " against " + juce::String (ours.getPosition());
+        }
+
+        c.check ("transport: keeps the same time as Tracktion's play head, through 50000 blocks told the same things at random",
+                 firstDifference.isEmpty(), firstDifference);
+        c.check ("transport: and that covered blocks going round loops, rolling into them and dragging",
+                 splits > 100 && loopsRound > 1000 && rollIns > 10 && drags > 10,
+                 juce::String (splits) + " split, " + juce::String (loopsRound) + " looping, "
+                   + juce::String (rollIns) + " roll-ins, " + juce::String (drags) + " drags");
+    }
+
     void midiSortAgainstTracktion (Checks& c)
     {
         std::mt19937 rng (12);
@@ -1524,6 +1605,7 @@ namespace
 
             const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
+            const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
 
             playback.setPosition (te::TimePosition::fromSeconds (from));
 
@@ -1561,6 +1643,8 @@ namespace
                            + " of " + juce::String (numBlocks) + " blocks";
 
             clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
+            timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
+            blocksPlayed = numBlocks;
             playback.stopAndDisconnect();
             }
 
@@ -1571,6 +1655,8 @@ namespace
         double rate;
         int blockSize;
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
+        int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
         te::Engine engine;
         te::HostedAudioDeviceInterface& hosted;
     };
@@ -2392,6 +2478,7 @@ namespace
             std::function<void (te::Edit&)> make;
             LiveRig::Extras extras;
             bool click = false;
+            bool loops = false;     ///< the transport loops, so the engine's time-keeping is what's checked
         };
 
         std::vector<Case> cases;
@@ -2435,6 +2522,42 @@ namespace
             e.setCountInMode (te::Edit::CountIn::oneBar);
         }, { route (false, true, true), [] (Playback& p) { p.record(); }, notes }, true });
 
+        // Going round a loop, with the click: the engine keeps time, and the click and clips
+        // follow it round
+        auto loopFrom = [] (double start, double end, bool recording)
+        {
+            return [=] (Playback& p)
+            {
+                p.setLoopRange ({ te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) });
+                p.setLooping (true);
+
+                if (recording)
+                    p.record();
+                else
+                    p.play();
+            };
+        };
+
+        cases.push_back ({ "going round a loop, with the click", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 50, 0.3);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            e.clickTrackEnabled = true;
+        }, { {}, loopFrom (1.25, 2.6, false), {} }, true, true });
+
+        // Recording round a loop (which must be over 2 seconds long), with a bar's count-in: it
+        // rolls into the loop from before it
+        cases.push_back ({ "recording round a loop after a count-in", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 45, 0.6);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            e.setCountInMode (te::Edit::CountIn::oneBar);
+        }, { route (false, true, true), loopFrom (2.0, 4.5, true), notes }, true, true });
+
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
@@ -2445,12 +2568,16 @@ namespace
             juce::String ignored, whyNot;
             auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
                                       1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
+            c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
             auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
                                  1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
             const auto clickBlocks = rig.clickBlocks;
+            const auto timedBlocks = rig.timedBlocks;
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
+
+            c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
 
             if (k.click)
                 c.check (label + ": the engine plays the click", clickBlocks > 0, juce::String (clickBlocks));
@@ -2494,12 +2621,12 @@ namespace
                     for (size_t i = 0; i < std::min (without[ch].size(), got[ch].size()); ++i)
                         apart = std::max (apart, std::abs (without[ch][i] - got[ch][i]));
 
-                c.check (label + ": " + (k.extras.start ? "recording" : "what comes in") + " changes what's heard",
+                c.check (label + ": " + (k.loops ? "looping" : k.extras.start ? "recording" : "what comes in") + " changes what's heard",
                          apart > 0.01f, juce::String (apart, 3));
             }
 
             // Recording over its clips with nothing played in, only the count-in is heard
-            if (k.extras.start)
+            if (k.extras.start && ! k.loops)
             {
                 auto quiet = k.extras;
                 quiet.feed = {};
@@ -2835,6 +2962,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     tempoAgainstTracktion (c);
     projectTempos (c, engine, files, outDir);
     midiSortAgainstTracktion (c);
+    transportAgainstTracktion (c);
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);

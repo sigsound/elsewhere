@@ -156,6 +156,10 @@ struct ProcessContext
         sounding should stop: a graph gives every processor its MIDI with allNotesOff set. */
     bool jumped = false;
 
+    /** The song is going round a loop, and this block starts a pass round it (it comes straight
+        after the end of the loop), or ends one at the loop's end. */
+    bool firstOfLoop = false, lastOfLoop = false;
+
     /** The song's tempo map, from which a graph works out each processor's musical position;
         null to leave `musical` as it's given. */
     const TempoMap* tempo = nullptr;

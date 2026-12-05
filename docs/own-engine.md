@@ -337,12 +337,14 @@ nothing that plays sound depends on Tracktion's objects.
    count-in, 9d `engine::Transport` keeps time (play, stop, loop, punch, pre-roll, the play head and
    launch sync, which `Playback` then reads) and hosted plug-ins get it in place of
    `juce::AudioPlayHead`, worker threads at real-time priority, and `--perf-test` on both engines.
+   9d itself comes in three parts: 9d-1 the engine keeps time, 9d-2 hosted plug-ins get the engine's
+   play head, 9d-3 worker threads at real-time priority and `--perf-test` on both engines.
 
    9a is done. When Tracktion builds its graph for a song playing live, it asks the engine first
    (`patches/tracktion_engine-host-plays-tracks.patch`); if the engine can play the song, a single
    node in Tracktion's graph plays every track and the song's own chain and fader through the
    engine's graph (`adapters/LivePlayback.h`), in place of Tracktion's. Tracktion still keeps time
-   (the play head, looping and jumps, which the node is given each block), runs the devices, and plays
+   (until 9d-1: the play head, looping and jumps, which the node is given each block), runs the devices, and plays
    the click, the master level meter and the master fade. The tracks' level meters play in the
    engine's graph, so they move as before. One player per song lasts across Tracktion's rebuilds,
    so a new graph takes over from the last without stopping, with its devices as they were.
@@ -384,6 +386,24 @@ nothing that plays sound depends on Tracktion's objects.
    to the bit on the engine as on Tracktion; each checked to change with what comes in (so the
    inputs really play), the click checked to play on the engine, and the clips checked silent while
    they're recorded over, on both.
+
+   9d-1 is done. The engine keeps every song's time as it plays (`engine::Transport` in
+   `Transport.h`): where in the song each block the audio device asks for falls, from the count of
+   samples it has played; playing and stopping; looping, and rolling into a loop from before it for a
+   count-in; jumps; and, while the play head is dragged, the same short stretch played over and over.
+   Tracktion's play head is now the engine's whenever the engine is switched on
+   (`patches/tracktion_engine-host-keeps-time.patch` lets the app make it), so everything that
+   plays a song live goes by the engine's time: the engine's graph and click, and what Tracktion
+   still plays itself (inputs, recording, clips launched in slots). Tracktion's transport still
+   tells it what to do, and `Playback` reads it through Tracktion's transport. The engine's clips
+   now go round a loop the way Tracktion's do: at the start of each pass a MIDI clip sets the scene
+   again and an audio clip carries on without fading; at the end of each pass, note-ons on the
+   loop's last sample wait for the next pass, and held notes and pedals are let go. Test: the
+   engine's transport and Tracktion's play head, told the same things at random (playing, stopping,
+   jumping, looping, rolling into loops, dragging) between 50000 blocks of random sizes, keep the
+   same time to the sample, block by block; live, going round a loop with the click, and recording
+   round a loop after a bar's count-in, come out the same to the bit on the engine as on Tracktion,
+   with the engine checked to keep time for every block (and not to when it's switched off).
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and

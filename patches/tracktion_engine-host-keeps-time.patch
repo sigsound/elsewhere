@@ -1,0 +1,180 @@
+diff --git a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+index c71f9485381..64d050fee97 100644
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -167,6 +167,15 @@ private:
+ //==============================================================================
+ struct EditPlaybackContext::NodePlaybackContext
+ {
++    static std::unique_ptr<tracktion::graph::PlayHead> createPlayHead (Edit& edit)
++    {
++        if (EditPlaybackContext::makePlayHead)
++            if (auto ph = EditPlaybackContext::makePlayHead (edit))
++                return ph;
++
++        return std::make_unique<tracktion::graph::PlayHead>();
++    }
++
+     NodePlaybackContext (EditPlaybackContext& epc, size_t numThreads, size_t maxNumThreadsToUse)
+         : editPlaybackContext (epc),
+           player (processState,
+@@ -425,7 +434,8 @@ struct EditPlaybackContext::NodePlaybackContext
+ 
+     EditPlaybackContext& editPlaybackContext;
+     const TempoSequence& tempoSequence { editPlaybackContext.edit.tempoSequence };
+-    tracktion::graph::PlayHead playHead;
++    std::unique_ptr<tracktion::graph::PlayHead> ownPlayHead { createPlayHead (editPlaybackContext.edit) };
++    tracktion::graph::PlayHead& playHead { *ownPlayHead };
+     tracktion::graph::PlayHeadState playHeadState { playHead };
+     ProcessState processState { playHeadState, tempoSequence };
+ 
+diff --git a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+index a852ebf76e2..de589bebf12 100644
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -147,6 +147,10 @@ public:
+     /** @internal */
+     void blockUntilSyncPointChange();
+ 
++    /** Elsewhere: makes the play head that keeps an edit's time as it plays live, for a host
++        that keeps time itself; null (or no function) for the usual one. */
++    static inline std::function<std::unique_ptr<tracktion::graph::PlayHead> (Edit&)> makePlayHead;
++
+     /** @see tracktion::graph::ThreadPoolStrategy */
+     static void setThreadPoolStrategy (int);
+     /** @see tracktion::graph::ThreadPoolStrategy */
+diff --git a/modules/tracktion_graph/tracktion_graph/tracktion_PlayHead.h b/modules/tracktion_graph/tracktion_graph/tracktion_PlayHead.h
+index 4b03362f5ef..eae9ca84b4e 100644
+--- a/modules/tracktion_graph/tracktion_graph/tracktion_PlayHead.h
++++ b/modules/tracktion_graph/tracktion_graph/tracktion_PlayHead.h
+@@ -52,103 +52,104 @@ class PlayHead
+ public:
+     /** Creates a PlayHead. */
+     PlayHead() noexcept;
++    virtual ~PlayHead() = default;
+ 
+     //==============================================================================
+     /** Sets the timeline position of the play head and if it is different logs a user interaction. */
+-    void setPosition (int64_t newPosition);
++    virtual void setPosition (int64_t newPosition);
+ 
+     /** Plays a range in a loop. */
+-    void play (juce::Range<int64_t> rangeToPlay, bool looped);
++    virtual void play (juce::Range<int64_t> rangeToPlay, bool looped);
+ 
+     /** Starts playback from the last position. */
+-    void play();
++    virtual void play();
+ 
+     /** Takes the play position directly from the playout range.
+         This is for rendering, where there will be no master stream to sync to.
+         N.B. this disables looping.
+     */
+-    void playSyncedToRange (juce::Range<int64_t> rangeToPlay);
++    virtual void playSyncedToRange (juce::Range<int64_t> rangeToPlay);
+ 
+     /** Stops the play head. */
+-    void stop();
++    virtual void stop();
+ 
+     /** Returns the current timeline position. */
+-    int64_t getPosition() const;
++    virtual int64_t getPosition() const;
+ 
+     /** Returns the current timeline position ignoring any loop range which might have been set. */
+-    int64_t getUnloopedPosition() const;
++    virtual int64_t getUnloopedPosition() const;
+ 
+     /** Adjust position without triggering a 'user interaction' change.
+         Use when the position change actually maintains continuity - e.g. a tempo change.
+     */
+-    void overridePosition (int64_t newPosition);
++    virtual void overridePosition (int64_t newPosition);
+ 
+     //==============================================================================
+     /** Returns true is the play head is currently playing. */
+-    bool isPlaying() const noexcept;
++    virtual bool isPlaying() const noexcept;
+ 
+     /** Returns true is the play head is currently stopped. */
+-    bool isStopped() const noexcept;
++    virtual bool isStopped() const noexcept;
+ 
+     /** Returns true is the play head is in loop mode. */
+-    bool isLooping() const noexcept;
++    virtual bool isLooping() const noexcept;
+ 
+     /** Returns true is the play head is looping but playing before the loop start position. */
+-    bool isRollingIntoLoop() const noexcept;
++    virtual bool isRollingIntoLoop() const noexcept;
+ 
+     /** Returns the looped playback range. */
+-    juce::Range<int64_t> getLoopRange() const noexcept;
++    virtual juce::Range<int64_t> getLoopRange() const noexcept;
+ 
+     /** Sets a playback range and whether to loop or not. */
+-    void setLoopRange (bool loop, juce::Range<int64_t> loopRange, bool updatePosition = true);
++    virtual void setLoopRange (bool loop, juce::Range<int64_t> loopRange, bool updatePosition = true);
+ 
+     /** Puts the play head in to roll in to loop mode.
+         If this position is before the loop start position, the play head won't
+         be wrapped to enable count in to loop recordings etc.
+     */
+-    void setRollInToLoop (int64_t playbackPosition);
++    virtual void setRollInToLoop (int64_t playbackPosition);
+ 
+     //==============================================================================
+     /** Sets the user dragging which logs a user interaction and enables scrubbing mode. */
+-    void setUserIsDragging (bool);
++    virtual void setUserIsDragging (bool);
+ 
+     /** Returns true if the user is dragging. */
+-    bool isUserDragging() const;
++    virtual bool isUserDragging() const;
+ 
+     /** Returns the time of the last user interaction, either a setPosition or setUserIsDragging call. */
+-    std::chrono::system_clock::time_point getLastUserInteractionTime() const;
++    virtual std::chrono::system_clock::time_point getLastUserInteractionTime() const;
+ 
+     //==============================================================================
+     /** Sets the length of the small looped blocks to play while scrubbing. E.g. when the user is dragging. */
+-    void setScrubbingBlockLength (int64_t numSamples);
++    virtual void setScrubbingBlockLength (int64_t numSamples);
+ 
+     /** Returns the length of the small looped blocks to play while scrubbing. */
+-    int64_t getScrubbingBlockLength() const;
++    virtual int64_t getScrubbingBlockLength() const;
+ 
+     //==============================================================================
+     /** Converts a reference sample position to a timeline position. */
+-    int64_t referenceSamplePositionToTimelinePosition (int64_t referenceSamplePosition) const;
++    virtual int64_t referenceSamplePositionToTimelinePosition (int64_t referenceSamplePosition) const;
+ 
+     /** Converts a reference sample position to a timeline position as if there was no looping set. */
+-    int64_t referenceSamplePositionToTimelinePositionUnlooped (int64_t referenceSamplePosition) const;
++    virtual int64_t referenceSamplePositionToTimelinePositionUnlooped (int64_t referenceSamplePosition) const;
+ 
+     /** Converts a reference sample range to a timeline range as if there was no looping set. */
+-    juce::Range<int64_t> referenceSampleRangeToSourceRangeUnlooped (juce::Range<int64_t> sourceReferenceSampleRange) const;
++    virtual juce::Range<int64_t> referenceSampleRangeToSourceRangeUnlooped (juce::Range<int64_t> sourceReferenceSampleRange) const;
+ 
+     /** Converts a linear timeline position to a position wrapped in the loop. */
+     static int64_t linearPositionToLoopPosition (int64_t position, juce::Range<int64_t> loopRange);
+ 
+     //==============================================================================
+     /** Sets the reference sample count, adjusting the timeline if the play head is playing. */
+-    void setReferenceSampleRange (juce::Range<int64_t> sampleRange);
++    virtual void setReferenceSampleRange (juce::Range<int64_t> sampleRange);
+ 
+     /** Returns the reference sample count. */
+-    juce::Range<int64_t> getReferenceSampleRange() const;
++    virtual juce::Range<int64_t> getReferenceSampleRange() const;
+ 
+     /** Returns the playout sync position.
+         For syncing a reference position to a timeline position.
+     */
+-    int64_t getPlayoutSyncPosition() const;
++    virtual int64_t getPlayoutSyncPosition() const;
+ 
+ private:
+     //==============================================================================

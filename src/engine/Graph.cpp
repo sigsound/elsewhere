@@ -795,6 +795,8 @@ void Player::process (ProcessContext& ctx) noexcept
             piece.endSeconds = piece.startSeconds + numSamples / rate;
             piece.startSample = ctx.startSample + done;
             piece.jumped = ctx.jumped && done == 0;
+            piece.firstOfLoop = ctx.firstOfLoop && done == 0;
+            piece.lastOfLoop = ctx.lastOfLoop && done + numSamples == ctx.numSamples;
 
             if (ctx.musical.valid)
                 piece.musical.beats = ctx.musical.beats + (done / rate) * ctx.musical.bpm / 60.0;

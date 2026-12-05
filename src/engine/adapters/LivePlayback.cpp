@@ -8,6 +8,7 @@
 #include "../Graph.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
+#include "../Transport.h"
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
@@ -19,7 +20,7 @@ namespace elsewhere::engine
 {
 namespace
 {
-    std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 };
+    std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 };
 
     /** Why the engine can't play an edit live, beyond what songFromEdit() refuses; empty if
         it can. */
@@ -245,7 +246,7 @@ namespace
 
         /** Plays a block on the audio thread. */
         void process (float* const* channels, int numChannels, int numSamples, int64_t startSample,
-                      te::TimeRange editTime, bool playing, bool jumped) noexcept
+                      te::TimeRange editTime, bool playing, bool jumped, bool firstOfLoop, bool lastOfLoop) noexcept
         {
             ProcessContext ctx;
             ctx.audio = { channels, numChannels, numSamples };
@@ -255,6 +256,8 @@ namespace
             ctx.endSeconds = playing ? editTime.getEnd().inSeconds() : ctx.startSeconds;
             ctx.playing = playing;
             ctx.jumped = jumped;
+            ctx.firstOfLoop = firstOfLoop;
+            ctx.lastOfLoop = lastOfLoop;
             ctx.tempo = getTempo();
             player.process (ctx);
             blocksPlayed.fetch_add (1, std::memory_order_relaxed);
@@ -440,7 +443,8 @@ namespace
             auto& playHead = getPlayHead();
             song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples(),
                            getTimelineSampleRange().getStart(), getEditTimeRange(),
-                           playHead.isPlaying(), getPlayHeadState().didPlayheadJump());
+                           playHead.isPlaying(), getPlayHeadState().didPlayheadJump(),
+                           getPlayHeadState().isFirstBlockOfLoop(), getPlayHeadState().isLastBlockOfLoop());
         }
 
     private:
@@ -653,8 +657,83 @@ namespace
 }
 
 //==============================================================================
+namespace
+{
+    //==============================================================================
+    /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
+        every call goes to the engine's Transport. */
+    class EnginePlayHead final : public tracktion::graph::PlayHead
+    {
+    public:
+        using Range = juce::Range<int64_t>;
+
+        void setPosition (int64_t p) override                       { transport.setPosition (p); }
+        void play (Range r, bool looped) override                   { transport.play (to (r), looped); }
+        void play() override                                        { transport.play(); }
+        void playSyncedToRange (Range r) override                   { transport.playSyncedToRange (to (r)); }
+        void stop() override                                        { transport.stop(); }
+        int64_t getPosition() const override                        { return transport.getPosition(); }
+        int64_t getUnloopedPosition() const override                { return transport.getUnloopedPosition(); }
+        void overridePosition (int64_t p) override                  { transport.overridePosition (p); }
+        bool isPlaying() const noexcept override                    { return transport.isPlaying(); }
+        bool isStopped() const noexcept override                    { return transport.isStopped(); }
+        bool isLooping() const noexcept override                    { return transport.isLooping(); }
+        bool isRollingIntoLoop() const noexcept override            { return transport.isRollingIntoLoop(); }
+        Range getLoopRange() const noexcept override                { return from (transport.getLoopRange()); }
+        void setLoopRange (bool loop, Range r, bool update) override { transport.setLoopRange (loop, to (r), update); }
+        void setRollInToLoop (int64_t p) override                   { transport.setRollInToLoop (p); }
+        void setUserIsDragging (bool b) override                    { transport.setUserIsDragging (b); }
+        bool isUserDragging() const override                        { return transport.isUserDragging(); }
+        std::chrono::system_clock::time_point getLastUserInteractionTime() const override { return transport.getLastUserInteractionTime(); }
+        void setScrubbingBlockLength (int64_t n) override           { transport.setScrubbingBlockLength (n); }
+        int64_t getScrubbingBlockLength() const override            { return transport.getScrubbingBlockLength(); }
+        int64_t getPlayoutSyncPosition() const override             { return transport.getPlayoutSyncPosition(); }
+        Range getReferenceSampleRange() const override              { return from (transport.getReferenceSampleRange()); }
+
+        int64_t referenceSamplePositionToTimelinePosition (int64_t p) const override
+        {
+            return transport.referenceSamplePositionToTimelinePosition (p);
+        }
+
+        int64_t referenceSamplePositionToTimelinePositionUnlooped (int64_t p) const override
+        {
+            return transport.referenceSamplePositionToTimelinePositionUnlooped (p);
+        }
+
+        Range referenceSampleRangeToSourceRangeUnlooped (Range r) const override
+        {
+            return from (transport.referenceSampleRangeToSourceRangeUnlooped (to (r)));
+        }
+
+        void setReferenceSampleRange (Range r) override
+        {
+            transport.setReferenceSampleRange (to (r));
+            blocksTimed.fetch_add (1, std::memory_order_relaxed);
+        }
+
+    private:
+        Transport transport;
+
+        static SampleRange to (Range r) noexcept        { return { r.getStart(), r.getEnd() }; }
+        static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
+    };
+}
+
+int64_t LivePlayback::getNumTimedBlocks() noexcept
+{
+    return blocksTimed.load();
+}
+
 void LivePlayback::install (te::Engine&)
 {
+    te::EditPlaybackContext::makePlayHead = [] (te::Edit&) -> std::unique_ptr<tracktion::graph::PlayHead>
+    {
+        if (! isOwn())
+            return {};
+
+        return std::make_unique<EnginePlayHead>();
+    };
+
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)
     {
         return nodeFor (edit, params);
