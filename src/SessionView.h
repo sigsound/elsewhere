@@ -5,6 +5,7 @@
 
 #include "TrackHeader.h"
 #include "ArrangementView.h"
+#include "engine/Launcher.h"
 
 namespace elsewhere
 {
@@ -26,32 +27,16 @@ namespace Launcher
         return c.edit.getLaunchQuantisation();
     }
 
+    /** How long from a beat until a clip launched there starts, going round the loop if it loops. */
     inline te::BeatDuration getLaunchOffset (const te::LaunchQuantisation& lq, te::BeatPosition pos, std::optional<te::BeatRange> loopRange)
     {
-        auto quantisedPos = pos;
+        std::optional<engine::Launcher::Beats> loop;
 
-        for (;;)
-        {
-            quantisedPos = lq.getNext (quantisedPos);
+        if (loopRange)
+            loop = engine::Launcher::Beats { loopRange->getStart().inBeats(), loopRange->getEnd().inBeats() };
 
-            if (quantisedPos >= 0_bp)
-                break;
-
-            quantisedPos = quantisedPos + 0.001_bd;
-        }
-
-        if (! loopRange || quantisedPos < loopRange->getEnd())
-            return quantisedPos - pos;
-
-        quantisedPos = lq.getNext (loopRange->getStart());
-
-        if (! loopRange->contains (quantisedPos))
-            quantisedPos = loopRange->getStart();
-
-        if (loopRange->contains (pos))
-            return (loopRange->getEnd() - pos) + (quantisedPos - loopRange->getStart());
-
-        return quantisedPos - pos;
+        return te::BeatDuration::fromBeats (engine::Launcher::launchOffset ([&lq] (double b) { return lq.getNext (te::BeatPosition::fromBeats (b)).inBeats(); },
+                                                                            pos.inBeats(), loop));
     }
 
     inline te::MonotonicBeat getLaunchPosition (te::Edit& e, const te::LaunchQuantisation& lq)

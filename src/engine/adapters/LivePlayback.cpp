@@ -4,6 +4,7 @@
 #include "LivePlayback.h"
 #include "OwnEngine.h"
 #include "Recording.h"
+#include "Launching.h"
 #include "SongFromEdit.h"
 #include "../Click.h"
 #include "../Graph.h"
@@ -791,6 +792,7 @@ int64_t LivePlayback::getNumTimedBlocks() noexcept
 void LivePlayback::install (te::Engine& engine)
 {
     Recording::install (engine);     // and records what comes in
+    Launching::install();            // and keeps launch handles
 
     // While the engine plays a song, its own workers do the work: Tracktion's graph has only
     // the few things around it left, played on the audio thread

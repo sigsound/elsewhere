@@ -73,8 +73,8 @@ detection.
 `modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
-Tracktion's), `host-plays-tracks`, `host-keeps-time` and `host-records` (the engine plays songs
-live, keeps their time and records their inputs). Each one goes away with the piece of Tracktion it
+Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records` and `host-launches` (the
+engine plays songs live, keeps their time, records their inputs and keeps clips' launch handles). Each one goes away with the piece of Tracktion it
 patches.
 
 ## The engine's shape
@@ -505,6 +505,28 @@ nothing that plays sound depends on Tracktion's objects.
     engine's from the input to the clip.
 11. **Clip launching.** `engine::Launcher`: slots, scenes, launch quantisation and the sync point, and the
     session recorder. Test: launch timing against the bar in an offline render; `--live-test`.
+
+    In parts: 11a the engine keeps each clip's launch handle (what's launched and stopped, and
+    when it starts and stops playing, block by block) and works out launch quantisation; 11b
+    the engine plays Session clips live itself (each track's switch between its Session clips
+    and the Arrangement, the clips looping from where they launched, fades where they start
+    and stop, follow actions); 11c the session recorder on the engine's handles.
+
+    11a is done. When the engine is on, every clip's launch handle is the engine's
+    (`engine::Launcher::LaunchHandle` in `Launcher.h`, through
+    `patches/tracktion_engine-host-launches.patch`): launches and stops queued now or for a
+    beat, each block split where a clip starts or stops, repeat looping and nudging, and what
+    each clip played, for the session recorder. Where a launch lands is the engine's too: the
+    next quantised beat on the song's own tempo map (`nextLaunchBeat`), and the wait for it,
+    going round the loop (`launchOffset`, which the Session view now uses). Tracktion still
+    plays Session clips, moving the engine's handles on as it goes. One thing the engine does
+    differently: a clip launched in time with another one already playing starts playing in
+    that block, from where the other started; Tracktion kept it silent for that block and lost
+    where to play from. Test: the handles on their own (`CoreTests.cpp`); the engine's against
+    Tracktion's, given the same 120,000 blocks of random launches, stops, loops, nudges and
+    play head jumps, block for block; the next launch point against Tracktion's for every
+    quantisation on random tempo maps; and live, a Session clip launched and stopped between
+    beats sounds the same to the bit with the engine's handles as with Tracktion's.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from

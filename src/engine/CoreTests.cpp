@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "Launcher.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
@@ -715,6 +716,58 @@ namespace
                    && std::abs (left[0] - right[0]) < 1.0e-6f && std::abs (third[3] - left[3]) < 1.0e-6f);
     }
 
+    void launcherChecks (Checks& c)
+    {
+        using namespace Launcher;
+
+        auto block = [] (double from, double length) { return Block { { from, from + length }, { from, from + length } }; };
+
+        {
+            // Launched for a beat partway through a block: it plays from there
+            LaunchHandle h;
+            h.play (2.05);
+            auto s = h.advance (block (2.0, 0.1));
+            c.check ("launcher: a launch partway through a block splits it there",
+                     s.isSplit && ! s.playing1 && s.playing2 && std::abs (s.range2.start - 2.05) < 1.0e-12
+                        && h.getPlayingStatus() == LaunchHandle::PlayState::playing);
+
+            h.stop (std::nullopt);
+            s = h.advance (block (2.1, 0.1));
+            c.check ("launcher: stopped now, it stops this block, and remembers what it played",
+                     ! s.playing1 && h.getPlayingStatus() == LaunchHandle::PlayState::stopped
+                        && h.getLastPlayedRange() && std::abs (h.getLastPlayedRange()->start - 2.05) < 1.0e-12);
+
+            h.play (5.0);
+            h.stop (std::nullopt);
+            c.check ("launcher: stopping one still waiting calls off the launch", ! h.getQueuedStatus());
+        }
+
+        {
+            // Launched in time with another, already playing: it carries on from where that one started
+            LaunchHandle a, b;
+            a.play (std::nullopt);
+            a.advance (block (0.0, 1.0));
+            a.advance (block (1.0, 1.0));
+            b.playSynced (a, std::nullopt);
+            b.playSynced (a, 2.0);
+            auto s = b.advance (block (2.0, 0.5));
+            c.check ("launcher: launched in time with another, it plays from where that one started, the whole block",
+                     s.playing1 && s.playStart1 && std::abs (*s.playStart1) < 1.0e-12
+                        && b.getPlayedRange() && std::abs (b.getPlayedRange()->length() - 2.5) < 1.0e-12,
+                     s.playStart1 ? std::to_string (*s.playStart1) : std::string ("no start"));
+        }
+
+        {
+            // When a launch lands: the next bar, or round the loop's start if that's past its end
+            auto nextBar = [] (double b) { return std::ceil (b / 4.0 - 1.0e-10) * 4.0; };
+            c.check ("launcher: a launch waits for the next bar", std::abs (launchOffset (nextBar, 5.0, std::nullopt) - 3.0) < 1.0e-12);
+            c.check ("launcher: past the loop's end, it lands at the loop's first bar",
+                     std::abs (launchOffset (nextBar, 9.0, Beats { 4.0, 10.0 }) - 1.0) < 1.0e-12,
+                     std::to_string (launchOffset (nextBar, 9.0, Beats { 4.0, 10.0 })));
+            c.check ("launcher: never before the song starts", std::abs (launchOffset (nextBar, -3.0, std::nullopt) - 3.0) < 1.0e-12);
+        }
+    }
+
     void takeLayoutChecks (Checks& c)
     {
         using namespace TakeLayout;
@@ -970,6 +1023,7 @@ int run (std::ostream& log)
     recorderChecks (c);
     midiRecorderChecks (c);
     takeLayoutChecks (c);
+    launcherChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

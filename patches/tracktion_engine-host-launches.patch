@@ -1,0 +1,181 @@
+diff --git a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
+index 11403ea9c24..7ddd3d39fcf 100644
+--- a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
+@@ -14,46 +14,76 @@ namespace tracktion::inline engine
+ {
+ 
+ //==============================================================================
++LaunchHandle::LaunchHandle()
++{
++    if (hostLaunches)
++        host = hostLaunches();
++}
++
+ LaunchHandle::LaunchHandle (const LaunchHandle& o)
+ {
+-    currentState.store (o.currentState.load());
++    if (o.host != nullptr)
++        host = o.host->copy();
++    else
++        currentState.store (o.currentState.load());
+ }
+ 
+ LaunchHandle::PlayState LaunchHandle::getPlayingStatus() const
+ {
++    if (host != nullptr)
++        return host->getPlayingStatus();
++
+     return currentPlayState.load (std::memory_order_acquire);
+ }
+ 
+ std::optional<LaunchHandle::QueueState> LaunchHandle::getQueuedStatus() const
+ {
++    if (host != nullptr)
++        return host->getQueuedStatus();
++
+     const auto next = peekNextState();
+     return next ? std::optional (next->queuedState) : std::nullopt;
+ }
+ 
+ std::optional<MonotonicBeat> LaunchHandle::getQueuedEventPosition() const
+ {
++    if (host != nullptr)
++        return host->getQueuedEventPosition();
++
+     const auto next = peekNextState();
+     return next ? next->queuedPosition : std::nullopt;
+ }
+ 
+ void LaunchHandle::play (std::optional<MonotonicBeat> pos)
+ {
++    if (host != nullptr)
++        return host->play (pos);
++
+     pushNextState (QueueState::playQueued, pos);
+ }
+ 
+ void LaunchHandle::playSynced (const LaunchHandle& otherHandle, std::optional<MonotonicBeat> pos)
+ {
++    if (host != nullptr)
++        return otherHandle.host != nullptr ? host->playSynced (*otherHandle.host, pos) : host->play (pos);
++
+     stateToSyncFrom.store (otherHandle.currentState.load());
+     play (pos);
+ }
+ 
+ void LaunchHandle::setLooping (std::optional<BeatDuration> duration)
+ {
++    if (host != nullptr)
++        return host->setLooping (duration);
++
+     loopDuration.store (duration);
+ }
+ 
+ void LaunchHandle::nudge (BeatDuration duration)
+ {
++    if (host != nullptr)
++        return host->nudge (duration);
++
+     if (currentPlayState.load (std::memory_order_acquire) != PlayState::playing)
+         return;
+ 
+@@ -68,6 +98,9 @@ void LaunchHandle::nudge (BeatDuration duration)
+ 
+ void LaunchHandle::stop (std::optional<MonotonicBeat> pos)
+ {
++    if (host != nullptr)
++        return host->stop (pos);
++
+     if (currentPlayState.load (std::memory_order_acquire) == PlayState::stopped)
+     {
+         if (getQueuedStatus() == QueueState::playQueued)
+@@ -84,6 +117,9 @@ void LaunchHandle::stop (std::optional<MonotonicBeat> pos)
+ 
+ std::optional<BeatRange> LaunchHandle::getPlayedRange() const
+ {
++    if (host != nullptr)
++        return host->getPlayedRange();
++
+     if (auto c = currentState.load())
+         return BeatRange (c->startBeat, c->duration);
+ 
+@@ -92,6 +128,9 @@ std::optional<BeatRange> LaunchHandle::getPlayedRange() const
+ 
+ std::optional<MonotonicBeatRange> LaunchHandle::getPlayedMonotonicRange() const
+ {
++    if (host != nullptr)
++        return host->getPlayedMonotonicRange();
++
+     if (auto c = currentState.load())
+         return MonotonicBeatRange { BeatRange (c->startMonotonicBeat.v, c->duration) };
+ 
+@@ -100,11 +139,17 @@ std::optional<MonotonicBeatRange> LaunchHandle::getPlayedMonotonicRange() const
+ 
+ std::optional<BeatRange> LaunchHandle::getLastPlayedRange() const
+ {
++    if (host != nullptr)
++        return host->getLastPlayedRange();
++
+     return previouslyPlayedRange.load();
+ }
+ 
+ auto LaunchHandle::advance (const SyncRange& syncRange) -> SplitStatus
+ {
++    if (host != nullptr)
++        return host->advance (syncRange);
++
+     const auto blockEditBeatRange = getBeatRange (syncRange);
+     const auto blockMonotonicBeatRange = getMonotonicBeatRange (syncRange);
+     const auto duration = blockMonotonicBeatRange.v.getLength();
+diff --git a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
+index 264346b5f0c..a3573d9c97c 100644
+--- a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
++++ b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
+@@ -39,8 +39,8 @@ public:
+     };
+ 
+     //==============================================================================
+-    /** Creates a LaunchHandle. */
+-    LaunchHandle() = default;
++    /** Creates a LaunchHandle (the host's, if it keeps them). */
++    LaunchHandle();
+ 
+     /** Creates a copy of another LaunchHandle. */
+     LaunchHandle (const LaunchHandle&);
+@@ -108,7 +108,35 @@ public:
+     /** @internal */
+     std::optional<BeatRange> getLastPlayedRange() const;
+ 
++    //==============================================================================
++    /** A handle kept by the host in place of this one's own state: each call goes to it. */
++    struct HostLaunchHandle
++    {
++        virtual ~HostLaunchHandle() = default;
++
++        /** One playing as this one is. */
++        virtual std::unique_ptr<HostLaunchHandle> copy() const = 0;
++
++        virtual PlayState getPlayingStatus() const = 0;
++        virtual std::optional<QueueState> getQueuedStatus() const = 0;
++        virtual std::optional<MonotonicBeat> getQueuedEventPosition() const = 0;
++        virtual void play (std::optional<MonotonicBeat>) = 0;
++        virtual void stop (std::optional<MonotonicBeat>) = 0;
++        virtual void playSynced (const HostLaunchHandle&, std::optional<MonotonicBeat>) = 0;
++        virtual void setLooping (std::optional<BeatDuration>) = 0;
++        virtual void nudge (BeatDuration) = 0;
++        virtual SplitStatus advance (const SyncRange&) = 0;
++        virtual std::optional<BeatRange> getPlayedRange() const = 0;
++        virtual std::optional<MonotonicBeatRange> getPlayedMonotonicRange() const = 0;
++        virtual std::optional<BeatRange> getLastPlayedRange() const = 0;
++    };
++
++    /** If set, asked for a handle as each is made; if it returns one, that does the work. */
++    static inline std::function<std::unique_ptr<HostLaunchHandle>()> hostLaunches;
++
+ private:
++    std::unique_ptr<HostLaunchHandle> host;     // the host's, if it keeps them
++
+     //==============================================================================
+     // audio-write, message-read
+     std::atomic<PlayState> currentPlayState { PlayState::stopped };

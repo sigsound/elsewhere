@@ -24,6 +24,8 @@
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "Recording.h"
+#include "Launching.h"
+#include "../Launcher.h"
 #include "../Render.h"
 
 #include <random>
@@ -392,6 +394,223 @@ namespace
 
         c.check ("tempo: " + juce::String (rounds) + " random tempo maps give exactly Tracktion's beats, seconds, bars, tempos and time signatures",
                  cmp.differences == 0, juce::String (cmp.differences) + " of " + juce::String (cmp.points) + " differ" + (cmp.first.isNotEmpty() ? "; first: " + cmp.first : juce::String()));
+    }
+
+    /** Launch handles: the engine's against Tracktion's, given the same launches and stops
+        and the same blocks, and launch quantisation against Tracktion's on random tempo maps. */
+    void launchAgainstTracktion (Checks& c)
+    {
+        std::mt19937 rng (1977);
+        std::uniform_real_distribution<double> u (0.0, 1.0);
+        int rounds = 0, blocks = 0, differing = 0, launches = 0, stops = 0, splits = 0, viaHostDiffering = 0;
+        juce::String first, firstViaHost;
+
+        auto beatsOf = [] (const std::optional<te::BeatRange>& r)
+        {
+            return r ? juce::String (r->getStart().inBeats(), 12) + "-" + juce::String (r->getEnd().inBeats(), 12) : juce::String ("none");
+        };
+
+        auto describe = [&] (const te::LaunchHandle::SplitStatus& s, const te::LaunchHandle& h)
+        {
+            auto opt = [] (const std::optional<te::BeatPosition>& b) { return b ? juce::String (b->inBeats(), 12) : juce::String ("none"); };
+            const auto mono = h.getPlayedMonotonicRange();
+            const auto queued = h.getQueuedStatus();
+            const auto queuedAt = h.getQueuedEventPosition();
+
+            return juce::String (s.playing1 ? "P" : "s") + (s.playing2 ? "P" : "s") + (s.isSplit ? " split " : " ")
+                     + beatsOf (s.range1) + " " + beatsOf (s.range2) + " from " + opt (s.playStartTime1) + "/" + opt (s.playStartTime2)
+                     + "; " + (h.getPlayingStatus() == te::LaunchHandle::PlayState::playing ? "playing" : "stopped")
+                     + " queued " + (queued ? (*queued == te::LaunchHandle::QueueState::playQueued ? "play" : "stop") : "none")
+                     + " at " + (queuedAt ? juce::String (queuedAt->v.inBeats(), 12) : juce::String ("-"))
+                     + " played " + beatsOf (h.getPlayedRange()) + " mono " + beatsOf (mono ? std::optional (mono->v) : std::nullopt)
+                     + " last " + beatsOf (h.getLastPlayedRange());
+        };
+
+        const bool wasOwn = engine::isOwn();
+
+        for (; rounds < 300; ++rounds)
+        {
+            // Tracktion's own handle, and one the engine keeps (made through Tracktion's)
+            engine::setOwn (false);
+            te::LaunchHandle tracktion;
+            engine::setOwn (true);
+            te::LaunchHandle ours;
+            engine::setOwn (false);
+
+            double song = std::floor (u (rng) * 8.0), mono = 0.0;
+            const auto loopStart = std::floor (u (rng) * 4.0);
+            const auto loopEnd = loopStart + 1.0 + std::floor (u (rng) * 8.0);
+            const bool looping = u (rng) < 0.5;
+
+            for (int b = 0; b < 400; ++b, ++blocks)
+            {
+                // Between blocks: launches and stops, now or at a beat, or a loop or a nudge
+                const auto r = u (rng);
+                auto at = [&]() -> std::optional<te::MonotonicBeat>
+                {
+                    if (u (rng) < 0.2)
+                        return std::nullopt;
+
+                    return te::MonotonicBeat { te::BeatPosition::fromBeats (u (rng) < 0.3 ? mono - u (rng) : mono + u (rng) * 4.0) };
+                };
+
+                if (r < 0.06)
+                {
+                    const auto when = at();
+                    tracktion.play (when);
+                    ours.play (when);
+                    ++launches;
+                }
+                else if (r < 0.10)
+                {
+                    const auto when = at();
+                    tracktion.stop (when);
+                    ours.stop (when);
+                    ++stops;
+                }
+                else if (r < 0.11)
+                {
+                    const auto every = u (rng) < 0.5 ? std::optional (te::BeatDuration::fromBeats (0.5 + std::floor (u (rng) * 8.0) / 2.0)) : std::nullopt;
+                    tracktion.setLooping (every);
+                    ours.setLooping (every);
+                }
+                else if (r < 0.12)
+                {
+                    const auto by = te::BeatDuration::fromBeats ((u (rng) - 0.5) * 0.5);
+                    tracktion.nudge (by);
+                    ours.nudge (by);
+                }
+                else if (r < 0.13)
+                {
+                    song = std::floor (u (rng) * 12.0) + u (rng);     // the play head moved
+                }
+
+                // The block: sometimes not moving, never across the loop's end
+                auto length = u (rng) < 0.05 ? 0.0 : 0.01 + u (rng) * 0.4;
+
+                if (looping && song < loopEnd && song + length > loopEnd)
+                    length = loopEnd - song;
+
+                te::SyncRange range;
+                range.start.beat = te::BeatPosition::fromBeats (song);
+                range.end.beat = te::BeatPosition::fromBeats (song + length);
+                range.start.monotonicBeat = { te::BeatPosition::fromBeats (mono) };
+                range.end.monotonicBeat = { te::BeatPosition::fromBeats (mono + length) };
+
+                const auto expected = tracktion.advance (range);
+                const auto got = ours.advance (range);
+                const auto e = describe (expected, tracktion), g = describe (got, ours);
+
+                if (expected.isSplit)
+                    ++splits;
+
+                if (e != g)
+                {
+                    ++differing;
+
+                    if (first.isEmpty())
+                        first = "round " + juce::String (rounds) + " block " + juce::String (b) + ": Tracktion " + e + " against " + g;
+                }
+
+                song += length;
+                mono += length;
+
+                if (looping && song >= loopEnd && song - length < loopEnd)
+                    song = loopStart;
+            }
+        }
+
+        // The core on its own, given the same, comes out the same as through Tracktion's handle
+        {
+            engine::Launcher::LaunchHandle core;
+            engine::setOwn (true);
+            te::LaunchHandle viaHost;
+            engine::setOwn (false);
+            double mono = 0.0;
+
+            for (int b = 0; b < 2000; ++b)
+            {
+                if (u (rng) < 0.05)
+                {
+                    const auto when = mono + u (rng) * 3.0;
+                    core.play (when);
+                    viaHost.play (te::MonotonicBeat { te::BeatPosition::fromBeats (when) });
+                }
+                else if (u (rng) < 0.04)
+                {
+                    core.stop (std::nullopt);
+                    viaHost.stop (std::nullopt);
+                }
+
+                te::SyncRange range;
+                range.start.beat = te::BeatPosition::fromBeats (mono);
+                range.end.beat = te::BeatPosition::fromBeats (mono + 0.1);
+                range.start.monotonicBeat = { range.start.beat };
+                range.end.monotonicBeat = { range.end.beat };
+
+                const auto a = describe (engine::Launching::fromEngine (core.advance (engine::Launching::toEngine (range))), viaHost);
+                const auto bb = describe (viaHost.advance (range), viaHost);
+
+                if (a.upToFirstOccurrenceOf (";", false, false) != bb.upToFirstOccurrenceOf (";", false, false))
+                {
+                    ++viaHostDiffering;
+
+                    if (firstViaHost.isEmpty())
+                        firstViaHost = a + " against " + bb;
+                }
+
+                mono += 0.1;
+            }
+        }
+
+        engine::setOwn (wasOwn);
+
+        c.check ("launching: the engine's launch handles do what Tracktion's do, " + juce::String (blocks) + " blocks, "
+                   + juce::String (launches) + " launches, " + juce::String (stops) + " stops, " + juce::String (splits) + " blocks split",
+                 differing == 0 && splits > 100, juce::String (differing) + " blocks differ" + (first.isNotEmpty() ? "; first: " + first : juce::String()));
+        c.check ("launching: Tracktion's handles hand over to the engine's when it's on", viaHostDiffering == 0, firstViaHost);
+
+        // Launch quantisation, on random tempo maps
+        int points = 0, quantDiffering = 0;
+        juce::String firstQuant;
+
+        for (int round = 0; round < 200; ++round)
+        {
+            std::vector<engine::TempoChange> tempos { { 0.0, 40.0 + u (rng) * 200.0, 0.0f } };
+            std::vector<engine::TimeSigChange> sigs { { 0.0, 1 + (int) (u (rng) * 12), 1 << (1 + (int) (u (rng) * 3)), false } };
+
+            for (int i = (int) (u (rng) * 4); --i >= 0;)
+                tempos.push_back ({ tempos.back().beat + 1.0 + std::floor (u (rng) * 16.0), 40.0 + u (rng) * 200.0, u (rng) < 0.5 ? 0.0f : 0.5f });
+
+            for (int i = (int) (u (rng) * 3); --i >= 0;)
+                sigs.push_back ({ sigs.back().beat + 4.0 + std::floor (u (rng) * 16.0), 1 + (int) (u (rng) * 12), 1 << (1 + (int) (u (rng) * 3)), false });
+
+            engine::TempoMap ours (tempos, sigs, {});
+            const auto theirs = tracktionSequence (ours, {});
+
+            for (int q = 0; q <= (int) te::LaunchQType::sixtyFourthD; ++q)
+            {
+                const auto type = (te::LaunchQType) q;
+
+                for (int i = 0; i < 20; ++i, ++points)
+                {
+                    const auto at = u (rng) < 0.2 ? std::floor (u (rng) * 64.0) : u (rng) * 64.0;
+                    const auto expected = te::getNext (type, theirs, te::BeatPosition::fromBeats (at)).inBeats();
+                    const auto got = engine::Launcher::nextLaunchBeat (te::toBarFraction (type), ours, at);
+
+                    if (std::abs (expected - got) > 1.0e-9)
+                    {
+                        ++quantDiffering;
+
+                        if (firstQuant.isEmpty())
+                            firstQuant = te::getName (type) + " from " + juce::String (at, 9) + ": " + juce::String (expected, 9) + " against " + juce::String (got, 9);
+                    }
+                }
+            }
+        }
+
+        c.check ("launching: the next launch point is Tracktion's, every quantisation, " + juce::String (points) + " places on random tempo maps",
+                 quantDiffering == 0, juce::String (quantDiffering) + " differ" + (firstQuant.isNotEmpty() ? "; first: " + firstQuant : juce::String()));
     }
 
     /** Each project's tempo map, read from its file, against the one Tracktion makes of it. */
@@ -1665,6 +1884,7 @@ namespace
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
             const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
             const auto laidOutBefore = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut();
+            const auto launchBlocksBefore = engine::Launching::getNumBlocksAdvanced();
             std::set<te::EditItemID> clipsBefore;
 
             for (auto t : te::getAudioTracks (*edit))
@@ -1724,6 +1944,7 @@ namespace
             engineMidiTakes = engine::Recording::getNumMidiTakesStarted() - midiTakesBefore;
             engineMidiKept = engine::Recording::getNumMidiMessagesKept() - midiKeptBefore;
             engineLaidOut = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut() - laidOutBefore;
+            launchBlocks = engine::Launching::getNumBlocksAdvanced() - launchBlocksBefore;
             recordedClips.clear();
             recordedNotes.clear();
             songNotes.clear();
@@ -1782,6 +2003,7 @@ namespace
         int engineMidiTakes = 0;    ///< how many MIDI takes the engine recorded, the last time
         int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
         int engineLaidOut = 0;      ///< how many takes, audio and MIDI, the engine placed, the last time
+        int64_t launchBlocks = 0;   ///< how many blocks the engine's launch handles were moved on, the last time
         std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
         std::vector<Note> songNotes;    ///< the notes in the clips that were there before, the last time
         juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
@@ -2618,6 +2840,7 @@ namespace
             bool recordsOver = false;   ///< what's recorded takes the place of the track's clips as it records
             bool byTheClock = false;    ///< its MIDI is stamped by the computer's clock, which the test runs faster than
             bool mergesIn = false;      ///< what it records is merged into the clips already there
+            bool session = false;       ///< it plays Session clips, which Tracktion plays for now, with the engine's launch handles
         };
 
         std::vector<Case> cases;
@@ -2812,6 +3035,50 @@ namespace
             besideChords (e);
         }, { route (true, false, true), loopFrom (0.5, 2.75, true), sound }, false, true });
 
+        // A Session clip, launched for partway through a block and stopped the same way. Tracktion
+        // plays Session clips for now; the engine keeps their launch handles
+        struct Session { te::Edit* edit = nullptr; te::Clip* clip = nullptr; };
+        auto session = std::make_shared<Session>();
+
+        cases.push_back ({ "a Session clip launched and stopped between beats", [&, session] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            e.getSceneList().ensureNumberOfScenes (1);
+            t->getClipSlotList().ensureNumberOfSlots (1);
+            session->edit = &e;
+            session->clip = nullptr;
+
+            if (auto* slot = t->getClipSlotList().getClipSlots()[0])
+                if (auto clip = te::insertMIDIClip (*slot, "launched", { 0_tp, e.tempoSequence.toTime (te::BeatPosition::fromBeats (4.0)) }))
+                {
+                    for (int beat = 0; beat < 4; ++beat)
+                        clip->getSequence().addNote (60 + beat * 3, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.6), 100, 0, nullptr);
+
+                    clip->setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
+                    session->clip = clip.get();
+                }
+
+            t->playSlotClips = true;
+        }, { {}, {}, [session] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)
+        {
+            if (session->clip == nullptr || session->edit == nullptr || (block != 10 && block != 300))
+                return;
+
+            if (auto* epc = session->edit->getCurrentPlaybackContext())
+                if (auto sync = epc->getSyncPoint())
+                    if (auto lh = session->clip->getLaunchHandle())
+                    {
+                        const auto at = te::MonotonicBeat { sync->monotonicBeat.v + te::BeatDuration::fromBeats (block == 10 ? 0.37 : 0.61) };
+
+                        if (block == 10)
+                            lh->play (at);
+                        else
+                            lh->stop (at);
+                    }
+        } }, false, false, false, false, false, true });
+
         // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
         // captured. Only real and virtual inputs keep what was played; the pretend interface's
         // own doesn't
@@ -2882,6 +3149,7 @@ namespace
             auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
+            c.check (label + ": Tracktion keeps its own launch handles when the engine's off", rig.launchBlocks == 0, juce::String ((int) rig.launchBlocks));
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
             const auto expectedClips = rig.recordedClips;
@@ -2899,16 +3167,26 @@ namespace
             const auto timedBlocks = rig.timedBlocks;
             const auto workers = rig.workers;
 
-            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+            if (k.session)
+            {
+                c.check (label + ": Tracktion plays it, as the engine doesn't play Session clips yet", ! engineUsedEngine, whyNot);
+                c.check (label + ": with the engine's launch handles", rig.launchBlocks > 0, juce::String ((int) rig.launchBlocks) + " blocks");
+            }
+            else if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+            {
                 continue;
+            }
 
             if (rig.engineTakes + rig.engineMidiTakes > 0)
                 c.check (label + ": the engine placed the takes", rig.engineLaidOut > 0, juce::String (rig.engineLaidOut));
 
-            c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
-            c.check (label + ": with workers helping, all run as real-time audio work",
-                     workers.first > 0 && workers.second == workers.first,
-                     juce::String (workers.second) + " of " + juce::String (workers.first));
+            if (! k.session)
+            {
+                c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+                c.check (label + ": with workers helping, all run as real-time audio work",
+                         workers.first > 0 && workers.second == workers.first,
+                         juce::String (workers.second) + " of " + juce::String (workers.first));
+            }
 
             if (k.click)
                 c.check (label + ": the engine plays the click", clickBlocks > 0, juce::String (clickBlocks));
@@ -3107,7 +3385,7 @@ namespace
                     for (size_t i = 0; i < std::min (without[ch].size(), got[ch].size()); ++i)
                         apart = std::max (apart, std::abs (without[ch][i] - got[ch][i]));
 
-                c.check (label + ": " + (k.loops ? "looping" : k.extras.start ? "recording" : "what comes in") + " changes what's heard",
+                c.check (label + ": " + (k.session ? "launching" : k.loops ? "looping" : k.extras.start ? "recording" : "what comes in") + " changes what's heard",
                          apart > 0.01f, juce::String (apart, 3));
             }
 
@@ -3446,6 +3724,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
     projectFiles (c, files);
     tempoAgainstTracktion (c);
+    launchAgainstTracktion (c);
     projectTempos (c, engine, files, outDir);
     midiSortAgainstTracktion (c);
     transportAgainstTracktion (c);
