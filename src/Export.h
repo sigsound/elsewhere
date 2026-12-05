@@ -170,7 +170,7 @@ namespace Export
 
     inline te::TimeRange getRange (te::Edit& edit, Range r)
     {
-        auto& transport = edit.getTransport();
+        Playback transport (edit);
         return r == Range::loop ? transport.getLoopRange() : te::TimeRange (te::TimePosition(), edit.getLength());
     }
 
@@ -333,7 +333,7 @@ namespace Export
             what.setSelectedItemIndex ((int) settings.what, juce::dontSendNotification);
             what.onChange = [this] { settings.what = (What) what.getSelectedItemIndex(); update(); };
 
-            auto loop = edit.getTransport().getLoopRange();
+            auto loop = Playback (edit).getLoopRange();
             auto& ts = edit.tempoSequence;
             auto bar = [&ts] (te::TimePosition t) { return juce::String (ts.toBarsAndBeats (t).bars + 1); };
             range.addItem ("Song", 1);
@@ -496,7 +496,7 @@ namespace Export
             addAndMakeVisible (bar);
             setSize (400, 56);
 
-            edit.getTransport().stop (false, true);
+            Playback (edit).stopAndDisconnect();
             total = (int) planned.jobs.size();
             planned.folder.createDirectory();
             queue.addJobs (std::move (planned.jobs));
@@ -566,7 +566,7 @@ namespace Export
         auto settings = lastSettings();
 
         // Start from the loop when it's on, as play would
-        settings.range = edit.getTransport().looping ? Range::loop : Range::song;
+        settings.range = Playback (edit).isLooping() ? Range::loop : Range::song;
 
         if (auto rate = edit.engine.getDeviceManager().getSampleRate(); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
             settings.sampleRate = rate;

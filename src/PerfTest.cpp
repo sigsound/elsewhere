@@ -139,8 +139,8 @@ namespace
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
             }
 
-            auto& transport = edit.getTransport();
-            transport.ensureContextAllocated();
+            Playback transport (edit);
+            transport.connect();
             transport.setPosition (0s);
 
             // Like a plug-in: the host's playhead says it's playing, and the edit follows it
@@ -153,9 +153,9 @@ namespace
 
             if (cpus == 1)
                 log << "transport playing " << (int) transport.isPlaying() << ", position " << juce::String (transport.getPosition().inSeconds(), 2)
-                    << " s, context " << (int) (transport.getCurrentPlaybackContext() != nullptr) << "\n";
+                    << " s, context " << (int) transport.isConnected() << "\n";
 
-            transport.stop (false, true);
+            transport.stopAndDisconnect();
 
             auto times = driver.times;
             r.blocks = (int) times.size();

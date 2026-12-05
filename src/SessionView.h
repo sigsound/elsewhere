@@ -14,8 +14,7 @@ namespace Launcher
 {
     inline void pauseForSyncPointChange (te::Edit& edit)
     {
-        if (auto epc = edit.getTransport().getCurrentPlaybackContext())
-            epc->blockUntilSyncPointChange();
+        Playback (edit).waitForSyncPointChange();
     }
 
     inline te::LaunchQuantisation& getLaunchQuantisation (te::Clip& c)
@@ -57,19 +56,14 @@ namespace Launcher
 
     inline te::MonotonicBeat getLaunchPosition (te::Edit& e, const te::LaunchQuantisation& lq)
     {
-        auto epc = e.getTransport().getCurrentPlaybackContext();
-
-        if (! epc)
-            return {};
-
-        auto syncPoint = epc->getSyncPoint();
+        auto syncPoint = Playback (e).getSyncPoint();
 
         if (! syncPoint)
             return {};
 
-        auto& t = e.getTransport();
+        Playback t (e);
         auto offset = getLaunchOffset (lq, syncPoint->beat,
-                                       t.looping.get() ? std::optional (e.tempoSequence.toBeats (t.getLoopRange())) : std::nullopt);
+                                       t.isLooping() ? std::optional (e.tempoSequence.toBeats (t.getLoopRange())) : std::nullopt);
         return { syncPoint->monotonicBeat.v + offset };
     }
 
@@ -77,7 +71,7 @@ namespace Launcher
 
     inline void ensureTransportRunning (te::Edit& edit)
     {
-        auto& tc = edit.getTransport();
+        Playback tc (edit);
 
         if (! tc.isPlaying())
         {
@@ -91,13 +85,13 @@ namespace Launcher
     inline void stopClip (te::Clip& c)
     {
         if (auto lh = c.getLaunchHandle())
-            lh->stop (c.edit.getTransport().isPlaying() ? std::make_optional (getLaunchPosition (c)) : std::nullopt);
+            lh->stop (Playback (c.edit).isPlaying() ? std::make_optional (getLaunchPosition (c)) : std::nullopt);
     }
 
     inline void launchClip (te::Clip& c)
     {
         auto& edit = c.edit;
-        bool wasPlaying = edit.getTransport().isPlaying();
+        bool wasPlaying = Playback (edit).isPlaying();
         ensureTransportRunning (edit);
 
         if (auto at = dynamic_cast<te::AudioTrack*> (c.getTrack()))
@@ -109,7 +103,7 @@ namespace Launcher
             lh->play (getLaunchPosition (c));
 
         if (! wasPlaying)
-            edit.getTransport().play (false);
+            Playback (edit).play();
     }
 
     inline void stopTrack (te::AudioTrack& t)
@@ -264,12 +258,12 @@ namespace Launcher
         // Let the playback graph pick up the new destination before recording starts
         juce::Timer::callAfterDelay (60, [&edit]
         {
-            auto& transport = edit.getTransport();
+            Playback transport (edit);
 
             if (! transport.isPlaying())
                 ensureTransportRunning (edit);
 
-            transport.record (false, true);    // records Session launches and automation even with nothing armed
+            transport.record();    // records Session launches and automation even with nothing armed
         });
 
         return true;
@@ -283,7 +277,7 @@ namespace Launcher
         if (! rec)
             return;
 
-        edit.getTransport().stopRecording (false);
+        Playback (edit).stopRecording();
         activeSlotRecording().reset();
 
         juce::Timer::callAfterDelay (150, [&edit, rec]
@@ -635,7 +629,7 @@ private:
                 {
                     auto state = clipRef->state.createCopy();
                     te::EditItemID::remapIDs (state, nullptr, edit);
-                    auto pos = edit.getTransport().getPosition();
+                    auto pos = Playback (edit).getPosition();
 
                     if (auto newClip = at->insertClipWithState (state))
                     {

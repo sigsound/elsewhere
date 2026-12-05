@@ -282,10 +282,10 @@ private:
     void hearTransition (te::AudioTrack& t)
     {
         auto start = Mastering::rangeOf (t).getStart();
-        auto& transport = edit.getTransport();
-        transport.stop (false, false);
+        Playback transport (edit);
+        transport.stop();
         transport.setPosition (std::max (te::TimePosition(), start - te::TimeDuration::fromSeconds (6.0)));
-        transport.play (false);
+        transport.play();
     }
 
     void showMenu (te::AudioTrack& t)
@@ -446,7 +446,7 @@ private:
             }
 
             // Playhead
-            auto x = timeToX (owner.edit.getTransport().getPosition().inSeconds());
+            auto x = timeToX (Playback (owner.edit).getPosition().inSeconds());
             g.setColour (Colours::playhead);
             g.fillRect (x - 0.5f, 0.0f, 1.5f, (float) getHeight());
         }
@@ -462,7 +462,7 @@ private:
             if (song == nullptr)
             {
                 // Click the ruler or an empty spot to move the playhead
-                owner.edit.getTransport().setPosition (te::TimePosition::fromSeconds (std::max (0.0, xToTime (e.position.x))));
+                Playback (owner.edit).setPosition (te::TimePosition::fromSeconds (std::max (0.0, xToTime (e.position.x))));
                 return;
             }
 
@@ -947,8 +947,8 @@ private:
 
                 if (e.mods.isPopupMenu())
                     owner.showMenu (*t);
-                else if (! owner.edit.getTransport().isPlaying())
-                    owner.edit.getTransport().setPosition (Mastering::rangeOf (*t).getStart());
+                else if (! Playback (owner.edit).isPlaying())
+                    Playback (owner.edit).setPosition (Mastering::rangeOf (*t).getStart());
             }
         }
 

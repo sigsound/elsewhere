@@ -27,109 +27,6 @@ inline juce::String fileManagerName()
 
 namespace EngineHelpers
 {
-    inline void togglePlay (te::Edit& edit)
-    {
-        auto& transport = edit.getTransport();
-
-        if (transport.isPlaying())
-            transport.stop (false, false);
-        else
-            transport.play (false);
-    }
-
-    inline void stopOrReturnToZero (te::Edit& edit)
-    {
-        auto& transport = edit.getTransport();
-
-        if (transport.isPlaying())
-            transport.stop (false, false);
-        else
-            transport.setPosition (0s);
-    }
-
-    //==============================================================================
-    /*  Punch and loop share the brace on the ruler: with punch on it marks where recording
-        happens, and the engine can't do both at once, so turning one on turns the other off. */
-    inline bool isPunching (te::Edit& edit)     { return edit.recordingPunchInOut.get(); }
-
-    inline void setLooping (te::Edit& edit, bool loop)
-    {
-        if (loop)
-            edit.recordingPunchInOut = false;
-
-        edit.getTransport().looping = loop;
-    }
-
-    inline void setPunching (te::Edit& edit, bool punch)
-    {
-        if (punch)
-            edit.getTransport().looping = false;
-
-        edit.recordingPunchInOut = punch;
-    }
-
-    inline const juce::Identifier preRollProp { "elsewherePreRollBars" };
-
-    /** Bars played before the punch-in when recording starts from stopped (0, 1 or 2). */
-    inline int getPreRollBars (te::Edit& edit)              { return (int) edit.state.getProperty (preRollProp, 0); }
-    inline void setPreRollBars (te::Edit& edit, int bars)   { edit.state.setProperty (preRollProp, bars, nullptr); }
-
-    /** Where recording actually begins (after the count-in and any pre-roll), for the countdown. */
-    inline te::TimePosition& recordStartTime()  { static te::TimePosition t; return t; }
-
-    /*  When the audio callback runs late the engine mutes a buffer to catch up, and doesn't
-        read the inputs for it either: that buffer is cut out of whatever is recording, and the
-        rest of the take sits early. While recording, keeping every sample matters more than
-        catching up, so the mute is off (the measured load never goes above 1). */
-    inline void keepInputWhenOverloaded (te::Engine& engine, bool recording)
-    {
-        engine.getDeviceManager().setCpuLimitBeforeMuting (recording ? 1000.0 : 0.98);
-    }
-
-    inline void toggleRecord (te::Edit& edit)
-    {
-        auto& transport = edit.getTransport();
-
-        if (transport.isRecording())
-        {
-            transport.stop (false, false);
-            keepInputWhenOverloaded (edit.engine, false);
-            return;
-        }
-
-        keepInputWhenOverloaded (edit.engine, true);
-
-        auto pos = transport.getPosition();
-
-        if (! transport.isPlaying())
-        {
-            auto range = transport.getLoopRange();
-
-            if (transport.looping)
-            {
-                // Loop takes line up with the loop, so recording always starts at the top of it
-                pos = range.getStart();
-            }
-            else if (isPunching (edit))
-            {
-                // Run up to the punch-in: the pre-roll if there is one, otherwise from the playhead
-                // when it's before the punch-in (from the punch-in itself when it's past it)
-                auto& ts = edit.tempoSequence;
-                auto bars = getPreRollBars (edit);
-                auto preRoll = ts.toTime (ts.toBeats (range.getStart()) - te::BeatDuration::fromBeats (bars * ts.getTimeSig (0)->numerator.get()));
-
-                if (bars > 0)                       transport.setPosition (juce::jmax (te::TimePosition(), preRoll));
-                else if (pos >= range.getStart())   transport.setPosition (range.getStart());
-            }
-
-            if (isPunching (edit))
-                pos = range.getStart();
-        }
-
-        recordStartTime() = pos;
-        transport.record (false, true);    // records Session launches and automation even with nothing armed
-    }
-
     inline bool trackHasInput (te::AudioTrack& t)
     {
         for (auto instance : t.edit.getAllInputDevices())
@@ -366,3 +263,5 @@ struct AppActions
 };
 
 } // namespace elsewhere
+
+#include "Playback.h"

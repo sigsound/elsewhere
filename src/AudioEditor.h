@@ -228,7 +228,7 @@ public:
         }
 
         // Playhead
-        auto pos = viewState.edit.getTransport().getPosition();
+        auto pos = Playback (viewState.edit).getPosition();
 
         if (span.contains (pos))
         {
@@ -280,7 +280,7 @@ public:
         if (! e.mods.isPopupMenu() && ! e.mouseWasDraggedSinceMouseDown() && edgeAt ((float) e.x) == 0)
         {
             selection.reset();
-            viewState.edit.getTransport().setPosition (xToTime ((float) e.x));
+            Playback (viewState.edit).setPosition (xToTime ((float) e.x));
             repaint();
         }
 

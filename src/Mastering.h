@@ -818,7 +818,7 @@ namespace Mastering
 
             matching = match;
             round = 0;
-            edit.getTransport().stop (false, true);
+            Playback (edit).stopAndDisconnect();
 
             if (match)
             {

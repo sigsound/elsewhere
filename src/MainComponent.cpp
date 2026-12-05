@@ -137,7 +137,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (false);
 
         if (target != nullptr)
-            importFile (f, *target, project->getEdit().getTransport().getPosition());
+            importFile (f, *target, Playback (project->getEdit()).getPosition());
     };
 
     // A beat sent from the phone: it arrives at bar 1, as MIDI on the same sounds
@@ -215,7 +215,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (f.hasFileExtension (te::midiFileExtensions));
 
         if (target != nullptr)
-            importFile (f, *target, project->getEdit().getTransport().getPosition());
+            importFile (f, *target, Playback (project->getEdit()).getPosition());
     };
 
     transportBar->onToggleView = [this] { perform (cmdToggleMixer); };
@@ -287,7 +287,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 
     viewState->addChangeListener (this);
     selectionManager.addChangeListener (this);
-    edit.getTransport().addChangeListener (this);
+    playbackWatch = std::make_unique<Playback::Watch> (edit, [this] { playbackChanged(); });
 
     updateViewVisibility();
     routeMidiToFocusedTrack();
@@ -323,10 +323,10 @@ MainComponent::~MainComponent()
 
     // Closed mid-take (quitting, opening another project): the take is kept, and saved, as it
     // is when recording stops any other way
-    if (auto& transport = project->getEdit().getTransport(); transport.isRecording())
+    if (Playback transport (project->getEdit()); transport.isRecording())
     {
-        transport.stop (false, false);
-        EngineHelpers::keepInputWhenOverloaded (engine, false);
+        transport.stop();
+        Playback::keepInputWhenOverloaded (engine, false);
         project->save();
     }
     engine.getMidiLearnState().setActive (false);
@@ -334,10 +334,10 @@ MainComponent::~MainComponent()
     if (ElsewhereUIBehaviour::currentEdit() == &project->getEdit())
         ElsewhereUIBehaviour::currentEdit() = nullptr;
 
-    project->getEdit().getTransport().removeChangeListener (this);
+    playbackWatch.reset();
     selectionManager.removeChangeListener (this);
     viewState->removeChangeListener (this);
-    project->getEdit().getTransport().stop (false, true);
+    Playback (project->getEdit()).stopAndDisconnect();
 
     // Components must go before the edit they reference
     project->beforeSave = nullptr;
@@ -381,7 +381,7 @@ void MainComponent::setupInputs()
     for (auto wip : dm.getWaveInputDevices())
         wip->setMonitorMode (te::InputDevice::MonitorMode::automatic);
 
-    project->getEdit().getTransport().ensureContextAllocated();
+    Playback (project->getEdit()).connect();
 }
 
 /** "Auto arm": whichever instrument track is selected receives every MIDI input, armed, so
@@ -581,7 +581,7 @@ void MainComponent::showImportDialog()
         auto target = viewState->focusedTrack.get();
 
         if (files.size() == 1 && ! files[0].isDirectory() && target != nullptr && ! target->isMasterTrack() && ! te::getAudioTracks (project->getEdit()).isEmpty())
-            importFile (files[0], *target, project->getEdit().getTransport().getPosition());
+            importFile (files[0], *target, Playback (project->getEdit()).getPosition());
         else
             importAsNewTracks (files, 0s);
     });
@@ -1391,7 +1391,7 @@ void MainComponent::splitAtPlayhead()
 {
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction ("Split");
-    auto pos = edit.getTransport().getPosition();
+    auto pos = Playback (edit).getPosition();
 
     for (auto c : selectionManager.getItemsOfType<te::Clip>())
         if (c->getEditTimeRange().containsInclusive (pos))
@@ -1581,21 +1581,24 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
             detail->focusPianoRoll();
     }
 
-    if (source == &project->getEdit().getTransport())
-    {
-        auto& transport = project->getEdit().getTransport();
+    if (onTitleChanged)
+        onTitleChanged();
+}
 
-        // However recording started or stopped (a control surface, the space bar, the end of
-        // a punch), nothing is cut out of a take while it runs
-        if (wasRecording != transport.isRecording())
-            EngineHelpers::keepInputWhenOverloaded (engine, transport.isRecording());
+void MainComponent::playbackChanged()
+{
+    Playback transport (project->getEdit());
 
-        // Save straight after a recording, so a crash can't lose a take
-        if (wasRecording && ! transport.isRecording())
-            project->save();
+    // However recording started or stopped (a control surface, the space bar, the end of
+    // a punch), nothing is cut out of a take while it runs
+    if (wasRecording != transport.isRecording())
+        Playback::keepInputWhenOverloaded (engine, transport.isRecording());
 
-        wasRecording = transport.isRecording();
-    }
+    // Save straight after a recording, so a crash can't lose a take
+    if (wasRecording && ! transport.isRecording())
+        project->save();
+
+    wasRecording = transport.isRecording();
 
     if (onTitleChanged)
         onTitleChanged();
@@ -1656,7 +1659,7 @@ void MainComponent::timerCallback()
     {
         // Keep unsaved changes somewhere a crash can't take them (not mid-take: recording
         // saves the project itself when it stops)
-        if (autosaveCounter % 20 == 0 && ! project->getEdit().getTransport().isRecording())
+        if (autosaveCounter % 20 == 0 && ! Playback (project->getEdit()).isRecording())
             project->updateRecovery();
 
         // The project's name is the window's title, so the status only says what needs saying
@@ -1766,7 +1769,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdRecord:         info.setInfo ("Record", "Start recording", "Transport", 0); info.addDefaultKeypress (KP::F9Key, 0); break;
         case cmdToggleLoop:
             info.setInfo ("Loop", "Toggle looping", "Transport", 0);
-            info.setTicked (edit.getTransport().looping.get());
+            info.setTicked (Playback (edit).isLooping());
             info.addDefaultKeypress ('l', cmd);
             break;
         case cmdToggleMetronome:
@@ -2013,9 +2016,9 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdNewAudioTrack:  addTrack (false); break;
         case cmdNewMidiTrack:   addTrack (true); break;
         case cmdNewDrumTrack:   addDrumTrack(); break;
-        case cmdPlayStop:       EngineHelpers::togglePlay (edit); break;
-        case cmdRecord:         EngineHelpers::toggleRecord (edit); break;
-        case cmdToggleLoop:     EngineHelpers::setLooping (edit, ! edit.getTransport().looping.get()); break;
+        case cmdPlayStop:       Playback (edit).togglePlay(); break;
+        case cmdRecord:         Playback (edit).toggleRecord(); break;
+        case cmdToggleLoop:     { Playback p (edit); p.setLooping (! p.isLooping()); } break;
         case cmdToggleMetronome: edit.clickTrackEnabled = ! edit.clickTrackEnabled.get(); break;
         case cmdToggleView:     setMainView (isViewShowing (ViewLayout::MainView::session) ? ViewLayout::MainView::arrangement : ViewLayout::MainView::session); break;
         case cmdToggleMixer:    setMainView (isViewShowing (ViewLayout::MainView::mixer) ? layout.lastNonMixerView : ViewLayout::MainView::mixer); break;
@@ -2035,7 +2038,7 @@ bool MainComponent::perform (const InvocationInfo& info)
                 updateViewVisibility();
             }
             break;
-        case cmdAddMarker:      Markers::add (edit, edit.getTransport().getPosition()); break;
+        case cmdAddMarker:      Markers::add (edit, Playback (edit).getPosition()); break;
         case cmdPrevMarker:     Markers::goToNext (edit, false); break;
         case cmdNextMarker:     Markers::goToNext (edit, true); break;
         case cmdPrevTransient:  moveToTransient (false); break;

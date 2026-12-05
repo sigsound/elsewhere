@@ -76,7 +76,7 @@ public:
     /** Checks the launch handles (the timer calls this; tests can call it directly). */
     void update()
     {
-        auto& transport = edit.getTransport();
+        Playback transport (edit);
         const bool recording = transport.isRecording();
 
         if (recording && ! wasRecording)

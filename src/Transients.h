@@ -89,7 +89,7 @@ namespace Transients
         if (track == nullptr)
             return true;
 
-        auto& transport = evs.edit.getTransport();
+        Playback transport (evs.edit);
         auto result = find (*track, transport.getPosition(), forwards);
 
         if (! result)

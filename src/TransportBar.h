@@ -248,10 +248,10 @@ private:
 };
 
 //==============================================================================
-class TransportBar : public juce::Component, public juce::TooltipClient, private juce::Timer, private juce::ChangeListener
+class TransportBar : public juce::Component, public juce::TooltipClient, private juce::Timer
 {
 public:
-    TransportBar (EditViewState& evs) : viewState (evs), edit (evs.edit), transport (evs.edit.getTransport())
+    TransportBar (EditViewState& evs) : viewState (evs), edit (evs.edit), transport (evs.edit)
     {
         tempo.onValueChange = [this] (double bpm)
         {
@@ -297,13 +297,13 @@ public:
         playButton.onClick = [this]
         {
             if (transport.isPlaying())
-                transport.stop (false, false);
+                transport.stop();
             else
-                transport.play (false);
+                transport.play();
         };
-        stopButton.onClick = [this] { EngineHelpers::stopOrReturnToZero (edit); };
-        recordButton.onClick = [this] { EngineHelpers::toggleRecord (edit); };
-        loopButton.onClick = [this] { EngineHelpers::setLooping (edit, ! transport.looping.get()); refresh(); };
+        stopButton.onClick = [this] { Playback (edit).stopOrReturnToZero(); };
+        recordButton.onClick = [this] { Playback (edit).toggleRecord(); };
+        loopButton.onClick = [this] { Playback (edit).setLooping (! transport.isLooping()); refresh(); };
         loopButton.setTooltip ("Loop (Cmd+L)");
         playButton.setTooltip ("Play (Space)");
         stopButton.setTooltip ("Stop; press again to go back to the start");
@@ -332,7 +332,7 @@ public:
             if (juce::ModifierKeys::currentModifiers.isPopupMenu())
                 return showPreRollMenu();
 
-            EngineHelpers::setPunching (edit, ! EngineHelpers::isPunching (edit));
+            Playback (edit).setPunching (! Playback (edit).isPunching());
             refresh();
         };
         addAndMakeVisible (punchButton);
@@ -432,12 +432,12 @@ public:
         setTitle ("Transport");
         setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
 
-        transport.addChangeListener (this);
+        watch = std::make_unique<Playback::Watch> (edit, [this] { refresh(); });
         refresh();
         startTimerHz (20);
     }
 
-    ~TransportBar() override { transport.removeChangeListener (this); }
+    ~TransportBar() override { watch.reset(); }
 
     std::function<void()> onToggleView, onLiveClicked;
     std::function<void (EditViewState::EditMode)> onEditMode;
@@ -746,7 +746,8 @@ public:
 private:
     EditViewState& viewState;
     te::Edit& edit;
-    te::TransportControl& transport;
+    Playback transport;
+    std::unique_ptr<Playback::Watch> watch;
 
     DragNumberBox tempo { 20.0, 999.0, 2 };
     juce::TextButton tapButton { "tap" };
@@ -975,8 +976,8 @@ private:
         m.addSectionHeader ("Pre-roll before the punch-in");
 
         for (int bars : { 0, 1, 2 })
-            m.addItem (bars == 0 ? "None" : bars == 1 ? "1 Bar" : "2 Bars", true, EngineHelpers::getPreRollBars (edit) == bars,
-                       [this, bars] { EngineHelpers::setPreRollBars (edit, bars); });
+            m.addItem (bars == 0 ? "None" : bars == 1 ? "1 Bar" : "2 Bars", true, Playback (edit).getPreRollBars() == bars,
+                       [this, bars] { Playback (edit).setPreRollBars (bars); });
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&punchButton));
     }
@@ -988,7 +989,7 @@ private:
             return 0;
 
         auto& ts = edit.tempoSequence;
-        auto left = ts.toBeats (EngineHelpers::recordStartTime()) - ts.toBeats (transport.getPosition());
+        auto left = ts.toBeats (Playback::recordStartTime()) - ts.toBeats (transport.getPosition());
         return left.inBeats() > 0.0 ? (int) std::ceil (left.inBeats()) : 0;
     }
 
@@ -1025,8 +1026,8 @@ private:
 
         playButton.setToggleState (transport.isPlaying(), juce::dontSendNotification);
         recordButton.setToggleState (transport.isRecording(), juce::dontSendNotification);
-        loopButton.setToggleState (transport.looping.get(), juce::dontSendNotification);
-        punchButton.setToggleState (EngineHelpers::isPunching (edit), juce::dontSendNotification);
+        loopButton.setToggleState (transport.isLooping(), juce::dontSendNotification);
+        punchButton.setToggleState (Playback (edit).isPunching(), juce::dontSendNotification);
 
         editModeBox.setSelectedId ((int) viewState.editMode + 1, juce::dontSendNotification);
         metronome.setState (edit.clickTrackEnabled.get(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
@@ -1110,7 +1111,6 @@ private:
         refresh();
     }
 
-    void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
 };
 
 } // namespace elsewhere

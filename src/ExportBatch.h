@@ -95,7 +95,7 @@ namespace ExportBatch
             if (openEdit != nullptr && openEdit->editFileRetriever && openEdit->editFileRetriever() == file)
             {
                 edit = openEdit;
-                edit->getTransport().stop (false, true);
+                Playback (*edit).stopAndDisconnect();
             }
             else if ((loaded = Project::openForRendering (engine, file)) != nullptr)
             {

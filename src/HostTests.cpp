@@ -463,7 +463,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
 
     if (reopened != nullptr)
     {
-        reopened->getTransport().ensureContextAllocated();
+        Playback (*reopened).connect();
         pump (500);
 
         if (auto t = te::getAudioTracks (*reopened)[0])

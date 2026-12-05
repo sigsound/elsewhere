@@ -327,7 +327,7 @@ private:
     void timerCallback() override
     {
         // Repaint while automation might be recording or the value is moving
-        if (track->edit.getTransport().isPlaying() || isMouseButtonDown())
+        if (Playback (track->edit).isPlaying() || isMouseButtonDown())
             repaint();
     }
 };

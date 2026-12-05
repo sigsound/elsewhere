@@ -42,7 +42,7 @@ namespace Markers
     {
         if (auto m = edit.getMarkerManager().getMarkerByID (number))
         {
-            edit.getTransport().setPosition (m->getPosition().getStart());
+            Playback (edit).setPosition (m->getPosition().getStart());
             return true;
         }
 
@@ -51,7 +51,7 @@ namespace Markers
 
     inline void goToNext (te::Edit& edit, bool forwards)
     {
-        auto& transport = edit.getTransport();
+        Playback transport (edit);
         auto& mm = edit.getMarkerManager();
         auto now = transport.getPosition();
 
@@ -177,7 +177,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (dragging != nullptr && ! dragMoved && ! e.mods.isPopupMenu() && e.getNumberOfClicks() == 1)
-            viewState.edit.getTransport().setPosition (dragging->getPosition().getStart());
+            Playback (viewState.edit).setPosition (dragging->getPosition().getStart());
 
         dragging = nullptr;
         repaint();
@@ -217,7 +217,7 @@ private:
     {
         auto ref = te::Clip::Ptr (&m);
         juce::PopupMenu menu;
-        menu.addItem ("Go To", [ref] { ref->edit.getTransport().setPosition (ref->getPosition().getStart()); });
+        menu.addItem ("Go To", [ref] { Playback (ref->edit).setPosition (ref->getPosition().getStart()); });
         menu.addItem ("Rename...", [ref] { if (auto mc = dynamic_cast<te::MarkerClip*> (ref.get())) Markers::rename (*mc); });
 
         menu.addSeparator();

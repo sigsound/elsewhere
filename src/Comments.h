@@ -204,7 +204,7 @@ namespace Comments
 
         if (movePlayhead)
         {
-            vs.edit.getTransport().setPosition (c.getRange().getStart());
+            Playback (vs.edit).setPosition (c.getRange().getStart());
 
             if (vs.revealTime)
                 vs.revealTime (c.getRange().getStart());
@@ -509,7 +509,7 @@ namespace Comments
         /** While playing, the book follows the song: it opens the note under the playhead. */
         void timerCallback() override
         {
-            auto& transport = viewState.edit.getTransport();
+            Playback transport (viewState.edit);
 
             if (transport.isPlaying() && isShowing())
             {

@@ -46,7 +46,7 @@ public:
         addAndMakeVisible (filter);
 
         addMarker.setTooltip ("Add a marker at the playhead (Return)");
-        addMarker.onClick = [this] { Markers::add (viewState.edit, viewState.edit.getTransport().getPosition()); };
+        addMarker.onClick = [this] { Markers::add (viewState.edit, Playback (viewState.edit).getPosition()); };
         addChildComponent (addMarker);
 
         list.setModel (&model);
@@ -285,7 +285,7 @@ private:
             viewState.focusTrack (c.getTrack());
         }
 
-        viewState.edit.getTransport().setPosition (start);
+        Playback (viewState.edit).setPosition (start);
 
         if (viewState.revealTime)
             viewState.revealTime (start);

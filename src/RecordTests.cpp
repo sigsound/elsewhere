@@ -61,7 +61,7 @@ namespace
             project = std::make_unique<Project> (engine, Project::createProjectFolder (dir, name));
             auto& edit = project->getEdit();
             edit.ensureNumberOfAudioTracks (inputs);
-            edit.getTransport().ensureContextAllocated();
+            Playback (edit).connect();
 
             // One mono input to each track, armed, not monitored
             int next = 0;
@@ -94,7 +94,7 @@ namespace
         }
 
         te::Edit& edit()                { return project->getEdit(); }
-        te::TransportControl& transport()   { return edit().getTransport(); }
+        Playback transport()            { return Playback (edit()); }
         juce::File recordedFolder()     { return project->getFolder().getChildFile ("Samples/Recorded"); }
 
         /** Runs the engine for numSamples, feeding the test signal. Remembers where the playhead
@@ -103,7 +103,7 @@ namespace
         {
             juce::AudioBuffer<float> buffer (juce::jmax (2, inputs), blockSize);
             juce::MidiBuffer midi;
-            auto* context = transport().getCurrentPlaybackContext();
+            auto* context = edit().getCurrentPlaybackContext();     // fed directly, as an audio device would
 
             while (numSamples > 0)
             {
@@ -312,10 +312,10 @@ namespace
         rig.pumpSeconds (0.25);
         rig.firstLoudOutput = -1;
         auto recordFrom = rig.fed;
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
         rig.pumpSeconds (4.0);
         auto recordTo = rig.fed;
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
         rig.settle();
         rig.pumpSeconds (0.1);
 
@@ -374,13 +374,13 @@ namespace
         auto& edit = rig.edit();
 
         rig.transport().setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (4.0) });
-        EngineHelpers::setPunching (edit, true);
-        EngineHelpers::setPreRollBars (edit, 1);
+        Playback (edit).setPunching (true);
+        Playback (edit).setPreRollBars (1);
         rig.transport().setPosition (0s);
         rig.pumpSeconds (0.1);
-        EngineHelpers::toggleRecord (edit);
+        Playback (edit).toggleRecord();
         rig.pumpSeconds (6.0);
-        EngineHelpers::toggleRecord (edit);
+        Playback (edit).toggleRecord();
         rig.settle();
 
         auto track = te::getAudioTracks (edit)[0];
@@ -415,14 +415,14 @@ namespace
         auto& edit = rig.edit();
 
         rig.transport().setLoopRange ({ te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (3.0) });
-        EngineHelpers::setLooping (edit, true);
+        Playback (edit).setLooping (true);
         rig.transport().setPosition (0s);
         rig.pumpSeconds (0.1);
         auto recordFrom = rig.fed;
-        EngineHelpers::toggleRecord (edit);
+        Playback (edit).toggleRecord();
         rig.pumpSeconds (7.0);
         auto recordTo = rig.fed;
-        EngineHelpers::toggleRecord (edit);
+        Playback (edit).toggleRecord();
         rig.settle();
 
         auto files = recordedFiles (rig);
@@ -581,12 +581,12 @@ namespace
         rig.transport().setPosition (0s);
         rig.pumpSeconds (0.1);
         auto recordFrom = rig.fed;
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
         auto t0 = juce::Time::getMillisecondCounterHiRes();
         rig.pumpSeconds (seconds);
         auto pumped = juce::Time::getMillisecondCounterHiRes() - t0;
         auto recordTo = rig.fed;
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
         auto stopped = juce::Time::getMillisecondCounterHiRes() - t0 - pumped;
         rig.settle();
 
@@ -696,7 +696,7 @@ namespace
         rig.engine.getDeviceManager().deviceManager.addAudioCallback (&load);
 
         rig.transport().setPosition (0s);
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
 
         {
             Driver driver (rig, seconds);
@@ -706,7 +706,7 @@ namespace
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
         }
 
-        EngineHelpers::toggleRecord (rig.edit());
+        Playback (rig.edit()).toggleRecord();
         rig.settle();
         rig.engine.getDeviceManager().deviceManager.removeAudioCallback (&load);
 

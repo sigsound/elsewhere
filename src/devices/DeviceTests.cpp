@@ -5573,8 +5573,8 @@ int run (te::Engine& engine, const juce::File& outDir)
             te::test_utilities::EnginePlayer player (engine, { .sampleRate = sr, .blockSize = block, .inputChannels = 0, .outputChannels = 2,
                                                                 .inputNames = {}, .outputNames = {} });
             SessionRecorder recorder (*edit);
-            auto& tc = edit->getTransport();
-            tc.ensureContextAllocated();
+            Playback tc (*edit);
+            tc.connect();
             tc.setPosition (te::TimePosition());
 
             // No count-in: it's an app setting, so whatever was last chosen would shift the take
@@ -5590,14 +5590,14 @@ int run (te::Engine& engine, const juce::File& outDir)
                 }
             };
 
-            tc.record (false, true);
+            tc.record();
             run (1.0);                                       // 2 beats of recording before the launch
             if (auto lh = slotClip->getLaunchHandle()) lh->play ({});
             track->playSlotClips = true;
             run (3.0);                                       // plays ~6 beats
             if (auto lh = slotClip->getLaunchHandle()) lh->stop ({});
             run (1.0);
-            tc.stop (false, false);
+            tc.stop();
             recorder.update();
 
             auto v2 = clipsOnTrack();
@@ -6124,9 +6124,9 @@ int run (te::Engine& engine, const juce::File& outDir)
         TimelineRuler ruler (vs);
         ruler.setSize (800, 26);
 
-        auto& transport = loopEdit->getTransport();
+        Playback transport (*loopEdit);
         transport.setLoopRange ({ vs.beatToTime (8.0), vs.beatToTime (16.0) });
-        transport.looping = true;
+        transport.setLooping (true);
 
         auto source = juce::Desktop::getInstance().getMainMouseSource();
         auto event = [&] (float x, float y, float downX, bool dragged)

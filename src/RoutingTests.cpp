@@ -302,7 +302,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             keys->setEnabled (true);
 
 
-        edit.getTransport().ensureContextAllocated();
+        Playback (edit).connect();
 
         juce::Array<te::AudioTrack*> synths;
         for (int i = 0; i < 3; ++i)

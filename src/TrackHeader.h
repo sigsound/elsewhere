@@ -179,7 +179,7 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     juce::BigInteger tracksToDo;
     tracksToDo.setBit (te::getAllTracks (edit).indexOf (&track));
 
-    edit.getTransport().stop (false, true);
+    Playback (edit).stopAndDisconnect();
 
     auto renderedOk = te::Renderer::renderToFile ("Bouncing " + track.getName(), file, edit, { 0s, length }, tracksToDo, true, false, {}, true);
 

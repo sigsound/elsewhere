@@ -227,9 +227,9 @@ namespace Collab
             o->setProperty ("name", identity.name);
             o->setProperty ("colour", identity.colour.toString());
             o->setProperty ("track", focusedTrack.toVar());
-            o->setProperty ("playhead", edit.getTransport().getPosition().inSeconds());
-            o->setProperty ("playing", edit.getTransport().isPlaying());
-            o->setProperty ("recording", edit.getTransport().isRecording());
+            o->setProperty ("playhead", Playback (edit).getPosition().inSeconds());
+            o->setProperty ("playing", Playback (edit).isPlaying());
+            o->setProperty ("recording", Playback (edit).isRecording());
             o->setProperty ("time", juce::Time::currentTimeMillis());
 
             if (! activity.isVoid())

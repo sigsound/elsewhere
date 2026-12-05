@@ -616,7 +616,7 @@ private:
         m.addItem ("Split at Playhead", [clipRef, &edit]
         {
             if (auto ct = dynamic_cast<te::ClipTrack*> (clipRef->getTrack()))
-                ct->splitClip (*clipRef, edit.getTransport().getPosition());
+                ct->splitClip (*clipRef, Playback (edit).getPosition());
         });
         m.addItem ("Duplicate", [clipRef]
         {
@@ -909,7 +909,7 @@ public:
         // Recording in progress on this track
         if (auto at = dynamic_cast<te::AudioTrack*> (track.get()))
         {
-            auto& transport = track->edit.getTransport();
+            Playback transport (track->edit);
 
             if (transport.isRecording() && EngineHelpers::isTrackArmed (*at))
             {
@@ -994,7 +994,7 @@ public:
             viewState.selectionManager.selectOnly (track.get());
 
         auto t = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x)));
-        track->edit.getTransport().setPosition (t);
+        Playback (track->edit).setPosition (t);
     }
 
     // Drum tracks: drag across empty bars to create a section
@@ -1234,14 +1234,14 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::background);
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
 
         // Loop region: a capsule behind the bar numbers, raised with a dot at each end when looping.
         // The dot under the mouse grows, as it's the handle for that end.
         // With punch on the same brace marks where recording happens, so it turns record red.
         auto brace = braceBounds();
-        const bool punch = EngineHelpers::isPunching (viewState.edit);
-        g.setColour (punch ? Colours::record.withAlpha (0.28f) : transport.looping ? Colours::panelLight : Colours::panel);
+        const bool punch = Playback (viewState.edit).isPunching();
+        g.setColour (punch ? Colours::record.withAlpha (0.28f) : transport.isLooping() ? Colours::panelLight : Colours::panel);
         g.fillRoundedRectangle (brace, brace.getHeight() * 0.5f);
 
         if (isBraceActive())
@@ -1306,7 +1306,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
         auto beat = viewState.snapBeat (viewState.xToBeat ((float) e.x));
         dragStartBeat = beat;
         loopDragStart = transport.getLoopRange();
@@ -1331,7 +1331,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
         auto beat = viewState.snapBeat (viewState.xToBeat ((float) e.x));
         auto startB = viewState.timeToBeat (loopDragStart.getStart());
         auto endB = viewState.timeToBeat (loopDragStart.getEnd());
@@ -1355,8 +1355,8 @@ public:
                 {
                     transport.setLoopRange ({ viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
                                               viewState.beatToTime (juce::jmax (beat, dragStartBeat)) });
-                    if (! EngineHelpers::isPunching (viewState.edit))
-                        transport.looping = true;
+                    if (! Playback (viewState.edit).isPunching())
+                        transport.setLooping (true);
                 }
                 break;
 
@@ -1383,10 +1383,10 @@ public:
         // A click on the brace turns it off when it's on (looping or punching) and loops when it's off
         if (drag == Drag::moveLoop && ! e.mouseWasDraggedSinceMouseDown())
         {
-            auto& edit = viewState.edit;
+            Playback playback (viewState.edit);
 
-            if (EngineHelpers::isPunching (edit))   EngineHelpers::setPunching (edit, false);
-            else                                    EngineHelpers::setLooping (edit, ! edit.getTransport().looping.get());
+            if (playback.isPunching())  playback.setPunching (false);
+            else                        playback.setLooping (! playback.isLooping());
         }
 
         drag = Drag::playhead;
@@ -1406,7 +1406,7 @@ private:
 
     juce::Rectangle<float> braceBounds() const
     {
-        auto loop = viewState.edit.getTransport().getLoopRange();
+        auto loop = Playback (viewState.edit).getLoopRange();
         auto lx1 = viewState.timeToX (loop.getStart());
         auto lx2 = viewState.timeToX (loop.getEnd());
         return { lx1 + 1.0f, 3.0f, juce::jmax (2.0f, lx2 - lx1 - 2.0f), (float) getHeight() - 6.0f };
@@ -1419,7 +1419,7 @@ private:
     }
 
     /** The brace end whose dot is at x while looping or punching: -1 the start, 1 the end, 0 neither. */
-    bool isBraceActive() const      { return viewState.edit.getTransport().looping || EngineHelpers::isPunching (viewState.edit); }
+    bool isBraceActive() const      { Playback p (viewState.edit); return p.isLooping() || p.isPunching(); }
 
     int loopEndAt (float x) const
     {
@@ -1471,7 +1471,7 @@ private:
 
     void timerCallback() override
     {
-        auto newX = juce::roundToInt (viewState.timeToX (viewState.edit.getTransport().getPosition()));
+        auto newX = juce::roundToInt (viewState.timeToX (Playback (viewState.edit).getPosition()));
 
         if (newX != x)
         {
@@ -1724,7 +1724,7 @@ private:
 
     void followPlayhead (float x)
     {
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
 
         if (! followPlayback || ! transport.isPlaying() || transport.isUserDragging())
             return;

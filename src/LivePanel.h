@@ -105,7 +105,7 @@ public:
                 auto cellW = (float) bar.getWidth() / (float) beats;
                 auto cell = bar.toFloat().withWidth (cellW).translated ((float) i * cellW, 0.0f).reduced (1.5f);
                 bool downbeat = i % ts->numerator.get() == 0;
-                g.setColour (i <= filled && viewState.edit.getTransport().isPlaying()
+                g.setColour (i <= filled && Playback (viewState.edit).isPlaying()
                                 ? (downbeat ? Colours::accent : Colours::accent.withAlpha (0.6f))
                                 : Colours::panelLight.withAlpha (downbeat ? 1.0f : 0.6f));
                 g.fillRoundedRectangle (cell, 2.0f);

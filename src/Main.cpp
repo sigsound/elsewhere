@@ -375,7 +375,7 @@ public:
             edit->ensureNumberOfAudioTracks (1);
             auto track = te::getAudioTracks (*edit).getFirst();
             edit->getMasterVolumePlugin()->setVolumeDb (-100.0f);   // (listen, don't play)
-            edit->getTransport().ensureContextAllocated();
+            Playback (*edit).connect();
 
             for (auto wave : dm.getWaveInputDevices())
                 wave->setMonitorMode (te::InputDevice::MonitorMode::automatic);
@@ -1352,7 +1352,7 @@ public:
 
             f = f.withFileExtension (DawProject::fileExtension);
             auto& p = mainComponent->getProject();
-            p.getEdit().getTransport().stop (false, true);
+            Playback (p.getEdit()).stopAndDisconnect();
 
             struct WriteJob : public juce::ThreadWithProgressWindow
             {
@@ -1693,12 +1693,12 @@ private:
         auto m2 = Markers::add (edit, te::TimePosition::fromSeconds (5.0), "Chorus");
         check ("markers are numbered", m1 != nullptr && m2 != nullptr && m1->getMarkerID() == 1 && m2->getMarkerID() == 2);
         Markers::goTo (edit, 2);
-        check ("go to marker 2", near (edit.getTransport().getPosition(), 5.0));
+        check ("go to marker 2", near (Playback (edit).getPosition(), 5.0));
         Markers::goToNext (edit, false);
-        check ("previous marker", near (edit.getTransport().getPosition(), 2.0));
+        check ("previous marker", near (Playback (edit).getPosition(), 2.0));
         Markers::goToNext (edit, true);
-        check ("next marker", near (edit.getTransport().getPosition(), 5.0));
-        edit.getTransport().setPosition (te::TimePosition());
+        check ("next marker", near (Playback (edit).getPosition(), 5.0));
+        Playback (edit).setPosition (te::TimePosition());
 
         // Hidden tracks leave the arrangement and mixer
         if (auto first = te::getAudioTracks (edit).getFirst())
@@ -2507,8 +2507,8 @@ private:
                     }
 
                     mc->getViewState().takeLanes.insert (at->itemID);
-                    EngineHelpers::setPunching (edit, true);
-                    edit.getTransport().setLoopRange ({ ts.toTime (20_bp), ts.toTime (28_bp) });
+                    Playback (edit).setPunching (true);
+                    Playback (edit).setLoopRange ({ ts.toTime (20_bp), ts.toTime (28_bp) });
                     mc->getViewState().sendChangeMessage();
                 }
 
@@ -2688,19 +2688,19 @@ private:
                         auto& edit = mainComponent->getProject().getEdit();
                         auto tracks = te::getAudioTracks (edit);
                         mainComponent->getViewState().focusTrack (tracks[1]);
-                        edit.getTransport().setPosition (te::TimePosition());
+                        Playback (edit).setPosition (te::TimePosition());
                         commandManager.invokeDirectly (cmdNextTransient, false);
 
                         juce::Timer::callAfterDelay (4000, [this, save]
                         {
                             auto& e = mainComponent->getProject().getEdit();
-                            auto first = e.getTransport().getPosition();
+                            auto first = Playback (e).getPosition();
                             std::cout << "CHECK next transient moves the playhead: " << (first > te::TimePosition() ? "OK" : "FAIL")
                                       << " (" << first.inSeconds() << " s)" << std::endl;
                             commandManager.invokeDirectly (cmdNextTransient, false);
-                            auto second = e.getTransport().getPosition();
+                            auto second = Playback (e).getPosition();
                             commandManager.invokeDirectly (cmdPrevTransient, false);
-                            auto back = e.getTransport().getPosition();
+                            auto back = Playback (e).getPosition();
                             std::cout << "CHECK transients step forward and back: "
                                       << (second > first && std::abs (back.inSeconds() - first.inSeconds()) < 0.001 ? "OK" : "FAIL")
                                       << " (" << second.inSeconds() << " s)" << std::endl;
@@ -2764,7 +2764,7 @@ private:
         commandManager.invokeDirectly (cmdToggleView, false);
         juce::Timer::callAfterDelay (800, [this, save, saveAbout, saveTextDialog]
         {
-            mainComponent->getProject().getEdit().getTransport().setPosition (6s);
+            Playback (mainComponent->getProject().getEdit()).setPosition (6s);
             save ("arrangement");
             commandManager.invokeDirectly (cmdToggleDetail, false);
             juce::Timer::callAfterDelay (800, [this, save, saveAbout, saveTextDialog]
@@ -3060,16 +3060,16 @@ private:
             at (20.0, [=, &edit]
             {
                 if (role != "A") return;
-                edit.getTransport().setLoopRange ({ te::TimePosition (2s), te::TimePosition (6s) });
-                edit.getTransport().looping = true;
+                Playback (edit).setLoopRange ({ te::TimePosition (2s), te::TimePosition (6s) });
+                Playback (edit).setLooping (true);
             });
             at (21.5, [=, &edit]
             {
                 if (role != "B") return;
-                auto& t = edit.getTransport();
-                std::cout << "NET B loop: " << (t.looping ? "on" : "off") << ", " << t.getLoopRange().getStart().inSeconds()
+                Playback t (edit);
+                std::cout << "NET B loop: " << (t.isLooping() ? "on" : "off") << ", " << t.getLoopRange().getStart().inSeconds()
                           << " to " << t.getLoopRange().getEnd().inSeconds() << " s" << std::endl;
-                if (! t.looping || std::abs (t.getLoopRange().getStart().inSeconds() - 2.0) > 1.0e-6
+                if (! t.isLooping() || std::abs (t.getLoopRange().getStart().inSeconds() - 2.0) > 1.0e-6
                      || std::abs (t.getLoopRange().getEnd().inSeconds() - 6.0) > 1.0e-6)
                     fail ("Alice's loop didn't reach Bob");
             });
@@ -3099,36 +3099,36 @@ private:
             at (22.6, [=, &vs, &edit]
             {
                 if (role != "B") return;
-                edit.getTransport().looping = false;    // (only so the playhead check below is simple)
+                Playback (edit).setLooping (false);    // (only so the playhead check below is simple)
                 for (auto& c : vs.collaborators)
                     presence->follow (c.userId);
             });
             // (Only that he plays and stops with her: the playhead only moves with an audio device,
             // which the test runs without)
-            at (23.0, [=, &edit] { if (role == "A") { edit.getTransport().looping = false; edit.getTransport().play (false); } });
+            at (23.0, [=, &edit] { if (role == "A") { Playback (edit).setLooping (false); Playback (edit).play(); } });
             at (24.5, [=, &edit]
             {
                 if (role != "B") return;
-                auto& t = edit.getTransport();
+                Playback t (edit);
                 std::cout << "NET B following Alice's playback: " << (t.isPlaying() ? "playing" : "stopped") << std::endl;
                 if (! t.isPlaying()) fail ("Bob didn't start playing with Alice");
             });
-            at (25.0, [=, &edit] { if (role == "A") edit.getTransport().stop (false, false); });
+            at (25.0, [=, &edit] { if (role == "A") Playback (edit).stop(); });
             at (26.3, [=, &edit]
             {
                 if (role != "B") return;
-                if (edit.getTransport().isPlaying()) fail ("Bob kept playing after Alice stopped");
+                if (Playback (edit).isPlaying()) fail ("Bob kept playing after Alice stopped");
                 presence->stopFollowing();
             });
 
             // 12. Both go live; Alice records, and Bob's computer records too; she stops, he stops
             at (26.5, [=, this] { mainComponent->getLive()->start(); });
-            at (28.0, [=, &edit] { if (role == "A") EngineHelpers::toggleRecord (edit); });
+            at (28.0, [=, &edit] { if (role == "A") Playback (edit).toggleRecord(); });
             at (29.5, [=, &edit]
             {
                 if (role != "B") return;
-                std::cout << "NET B when Alice records: " << (edit.getTransport().isRecording() ? "recording" : "not recording") << std::endl;
-                if (! edit.getTransport().isRecording()) fail ("Bob didn't record with Alice");
+                std::cout << "NET B when Alice records: " << (Playback (edit).isRecording() ? "recording" : "not recording") << std::endl;
+                if (! Playback (edit).isRecording()) fail ("Bob didn't record with Alice");
             });
             at (29.6, [=, this]
             {
@@ -3139,10 +3139,10 @@ private:
                 std::cout << "NET A sees Bob recording: " << (shown ? "yes" : "no") << std::endl;
                 if (! shown) fail ("Alice can't see that Bob's recording");
             });
-            at (30.0, [=, &edit] { if (role == "A") EngineHelpers::toggleRecord (edit); });
+            at (30.0, [=, &edit] { if (role == "A") Playback (edit).toggleRecord(); });
             at (31.5, [=, this, &edit]
             {
-                if (role == "B" && edit.getTransport().isRecording()) fail ("Bob kept recording after Alice stopped");
+                if (role == "B" && Playback (edit).isRecording()) fail ("Bob kept recording after Alice stopped");
                 mainComponent->getLive()->stop();
             });
 
@@ -3375,8 +3375,8 @@ private:
             if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NO_LIVE", {}).isEmpty())
                 mainComponent->toggleLive();
 
-            edit.getTransport().setPosition (0s);
-            edit.getTransport().play (false);
+            Playback (edit).setPosition (0s);
+            Playback (edit).play();
         });
 
         // Shared Session view: Alice makes a Session clip (collab sync delivers it to Bob),
@@ -3410,8 +3410,8 @@ private:
         {
             // Bob records the session from 10 s to 40 s: Alice's computer records with him (her log
             // says LIVE-RECORD), onto her own armed tracks, so there's no copy of her mix on his
-            juce::Timer::callAfterDelay (10000, [this] { EngineHelpers::toggleRecord (mainComponent->getProject().getEdit()); });
-            juce::Timer::callAfterDelay (40000, [this] { EngineHelpers::toggleRecord (mainComponent->getProject().getEdit()); });
+            juce::Timer::callAfterDelay (10000, [this] { Playback (mainComponent->getProject().getEdit()).toggleRecord(); });
+            juce::Timer::callAfterDelay (40000, [this] { Playback (mainComponent->getProject().getEdit()).toggleRecord(); });
             juce::Timer::callAfterDelay (43000, [this]
             {
                 int copies = 0;
@@ -3462,7 +3462,7 @@ private:
         for (int t = 3000; t < 47000; t += 3000)
             juce::Timer::callAfterDelay (t, [this, t]
             {
-                auto& tr = mainComponent->getProject().getEdit().getTransport();
+                Playback tr (mainComponent->getProject().getEdit());
                 std::cout << "t=" << juce::Time::getMillisecondCounter() << " T+" << t / 1000 << "s playing=" << tr.isPlaying() << " pos=" << tr.getPosition().inSeconds()
                           << " peers=" << mainComponent->getLive()->getPeers().size();
 
@@ -3503,7 +3503,7 @@ private:
 
             std::cout << std::endl;
             live->stop();
-            mainComponent->getProject().getEdit().getTransport().stop (false, true);
+            Playback (mainComponent->getProject().getEdit()).stopAndDisconnect();
             quit();
         });
     }
@@ -3741,9 +3741,9 @@ private:
         {
             auto& edit = mainComponent->getProject().getEdit();
 
-            if (edit.getTransport().isRecording())
+            if (Playback (edit).isRecording())
             {
-                EngineHelpers::toggleRecord (edit);
+                Playback (edit).toggleRecord();
                 mainComponent->getProject().save();
             }
         }

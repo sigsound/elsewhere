@@ -1131,7 +1131,7 @@ private:
 
     std::optional<double> getPlayheadBeat() const
     {
-        auto& transport = clip->edit.getTransport();
+        Playback transport (clip->edit);
 
         if (clip->getClipSlot() != nullptr)
         {
@@ -1268,7 +1268,7 @@ private:
         for (auto& c : viewState.collaborators)
             others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == clip->itemID);
 
-        if (clip->edit.getTransport().isPlaying() || clip->getClipSlot() != nullptr || others || others != drewOthers
+        if (Playback (clip->edit).isPlaying() || clip->getClipSlot() != nullptr || others || others != drewOthers
              || CollabPresence::hasLivePings (viewState))
             repaint();
 
@@ -1550,7 +1550,7 @@ private:
 
     std::optional<double> getPlayheadSourceTime() const
     {
-        auto pos = clip->edit.getTransport().getPosition();
+        auto pos = Playback (clip->edit).getPosition();
 
         if (clip->getClipSlot() != nullptr || ! clip->getEditTimeRange().contains (pos))
             return std::nullopt;
@@ -1560,7 +1560,7 @@ private:
 
     void timerCallback() override
     {
-        if (clip->edit.getTransport().isPlaying() || thumbnail->isGeneratingProxy() || ! thumbnail->isFullyLoaded())
+        if (Playback (clip->edit).isPlaying() || thumbnail->isGeneratingProxy() || ! thumbnail->isFullyLoaded())
             repaint();
     }
 };

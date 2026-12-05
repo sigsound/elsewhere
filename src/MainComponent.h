@@ -240,6 +240,7 @@ private:
     // Which view and panels are showing, remembered across projects
     ViewLayout::Layout layout;
     int autosaveCounter = 0;
+    std::unique_ptr<Playback::Watch> playbackWatch;    // the song starting, stopping and recording
     bool wasRecording = false;
 
     struct DetailResizer : public juce::Component
@@ -282,6 +283,7 @@ private:
     bool isViewShowing (ViewLayout::MainView v) const  { return layout.view == v; }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
+    void playbackChanged();
     void timerCallback() override;
 
     te::SafeSelectable<te::Track> lastMidiTarget;

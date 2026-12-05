@@ -90,7 +90,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         sendToSurface (*mcu, { 0x90, 0x5e, 0x7f });
         sendToSurface (*mcu, { 0x90, 0x5e, 0x00 });
-        auto playing = waitFor ([&] { return editA.getTransport().isPlaying(); }, 2000);
+        auto playing = waitFor ([&] { return Playback (editA).isPlaying(); }, 2000);
         log.check (playing, "Play plays");
         // Stop goes to the surface's own project, which it only has once it's on: borrow a real
         // MIDI input for that (the engine won't take a virtual one), if this machine has one
@@ -102,12 +102,12 @@ int run (te::Engine& engine, const juce::File& outDir)
 
             sendToSurface (*mcu, { 0x90, 0x5d, 0x7f });
             sendToSurface (*mcu, { 0x90, 0x5d, 0x00 });
-            auto stopped = waitFor ([&] { return ! editA.getTransport().isPlaying(); }, 2000);
+            auto stopped = waitFor ([&] { return ! Playback (editA).isPlaying(); }, 2000);
             log.check (stopped, "and Stop stops");
         }
         else
         {
-            editA.getTransport().stop (false, false);
+            Playback (editA).stop();
             log.text << "  SKIP  Stop (needs a MIDI input on this machine to switch the surface on)\n";
         }
 

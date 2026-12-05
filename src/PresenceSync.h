@@ -260,7 +260,7 @@ private:
         // Only when something changed, and once a second anyway (so they know we're here)
         // (The playhead too while stopped, so moving it shows straight away; while playing it moves
         // all the time, and the others work out where it's got to)
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
         auto summary = juce::JSON::toString (collab.activity, true) + collab.focusedTrack.toString()
                         + (transport.isPlaying() ? juce::String ("p") : juce::String (transport.getPosition().inSeconds(), 3))
                         + (transport.isRecording() ? "r" : "");
@@ -438,7 +438,7 @@ private:
         you stopped until they start again. */
     void followPlayback()
     {
-        auto& transport = viewState.edit.getTransport();
+        Playback transport (viewState.edit);
 
         if (! isFollowing() || transport.isRecording())
         {
@@ -461,7 +461,7 @@ private:
                 theirs += juce::jlimit (0.0, 2.0, (now - p.lastSeen).inSeconds());
                 auto loop = transport.getLoopRange();
 
-                if (transport.looping && loop.getLength() > te::TimeDuration::fromSeconds (0.1) && theirs > loop.getEnd().inSeconds())
+                if (transport.isLooping() && loop.getLength() > te::TimeDuration::fromSeconds (0.1) && theirs > loop.getEnd().inSeconds())
                     theirs = loop.getStart().inSeconds() + std::fmod (theirs - loop.getStart().inSeconds(), loop.getLength().inSeconds());
             }
 
@@ -470,7 +470,7 @@ private:
             if (p.playing && ! theyWerePlaying && ! transport.isPlaying())
             {
                 transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
-                transport.play (false);
+                transport.play();
                 startedByFollowing = true;
             }
             else if (p.playing && transport.isPlaying())
@@ -486,7 +486,7 @@ private:
             }
             else if (! p.playing && theyWerePlaying && transport.isPlaying() && startedByFollowing)
             {
-                transport.stop (false, false);
+                transport.stop();
                 startedByFollowing = false;
             }
             else if (! p.playing && ! transport.isPlaying() && std::abs (ours - theirs) > 0.01)

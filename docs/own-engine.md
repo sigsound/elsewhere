@@ -33,8 +33,9 @@ View state (`EditViewState`) is keyed by `te::EditItemID`.
 exporter read and write full tempo and time-signature maps. Beats and seconds convert through
 `te::TempoSequence`. Loop, punch, count-in and click are the engine's; pre-roll is Elsewhere's own.
 
-**Transport.** `te::TransportControl`, driven from `EngineHelpers` (`Common.h`), the transport bar, the
-arrangement ruler, presence sync, the phone link and the engine's Mackie Control support. The views poll
+**Transport.** `te::TransportControl`, reached only through `Playback` (`Playback.h`) from the transport
+bar, the arrangement ruler, presence sync, the phone link and the rest; the engine's Mackie Control support
+drives it directly. The views poll
 `getPosition()` on a timer.
 
 **Playing.** Tracktion builds and runs the playback graph; Elsewhere never touches it. What the app relies
@@ -314,6 +315,16 @@ nothing that plays sound depends on Tracktion's objects.
 8. **Transport.** One place in the app that every transport call goes through (`Playback`), first backed
    by `te::TransportControl` with no change in behaviour. This is mostly moving calls out of
    `EngineHelpers`, the transport bar, the ruler, presence sync and the phone link.
+
+   8 is done. `Playback` (`src/Playback.h`) is the only way the app reaches the transport: playing,
+   stopping, recording, the playhead, the loop and punch (with the rule that one turns the other off),
+   pre-roll, the record button's run-up to a punch-in or the top of a loop, getting a song ready to
+   play through the devices and letting go of them, and the beat clip launches sync to. `Playback::Watch`
+   replaces the change listeners on the transport (the main window, the transport bar) and the take
+   recorder's listener for finished recordings. Each is a straight call through to `te::TransportControl`,
+   so nothing behaves differently. Still reaching into Tracktion directly: the engine's own adapters,
+   Mackie Control (inside Tracktion), retrospective MIDI capture and the record test feeding the
+   playback context itself, all of which belong to steps 9 and 10.
 9. **Real-time playback.** The device layer's callback drives the engine's graph; `engine::Transport`
    does play, stop, loop, punch, count-in, click and pre-roll; meters (the level meter becomes the
    engine's) and the playhead read from it.

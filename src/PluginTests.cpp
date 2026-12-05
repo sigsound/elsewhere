@@ -150,7 +150,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         // As when the app opens a project: prepare it for playback (plug-ins restore their state)
         if (reopened != nullptr)
         {
-            reopened->getTransport().ensureContextAllocated();
+            Playback (*reopened).connect();
             for (int i = 0; i < 10; ++i) { juce::Thread::sleep (50); juce::MessageManager::getInstance()->runDispatchLoopUntil (10); }
         }
         if (reopened != nullptr)

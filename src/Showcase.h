@@ -374,7 +374,7 @@ namespace Showcase
         if (tr.guitars != nullptr)
             vs.collapsedGroups.insert (tr.guitars->itemID);
 
-        edit.getTransport().setPosition (bars (edit, 13, 13).getStart());
+        Playback (edit).setPosition (bars (edit, 13, 13).getStart());
         vs.selectionManager.deselectAll();
         vs.sendChangeMessage();
         return tr;

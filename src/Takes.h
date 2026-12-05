@@ -245,16 +245,22 @@ namespace Takes
 
     //==============================================================================
     /** Listens for recordings finishing and makes them into takes. */
-    class Recorder : private te::TransportControl::Listener
+    class Recorder
     {
     public:
-        Recorder (EditViewState& evs) : viewState (evs)     { viewState.edit.getTransport().addListener (this); }
-        ~Recorder() override                                { viewState.edit.getTransport().removeListener (this); }
+        Recorder (EditViewState& evs) : viewState (evs)
+        {
+            watch.onRecordingFinished = [this] (te::InputDeviceInstance& input, te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
+            {
+                recordingFinished (input, targetID, clips);
+            };
+        }
 
     private:
         EditViewState& viewState;
+        Playback::Watch watch { viewState.edit, nullptr };
 
-        void recordingFinished (te::InputDeviceInstance&, te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips) override
+        void recordingFinished (te::InputDeviceInstance&, te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
         {
             auto& edit = viewState.edit;
             auto track = te::findAudioTrackForID (edit, targetID);

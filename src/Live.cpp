@@ -767,7 +767,7 @@ struct Session::Impl : private juce::Timer
 
     void shareRecording()
     {
-        auto recording = edit.getTransport().isRecording();
+        auto recording = Playback (edit).isRecording();
 
         if (recording == wasRecording)
             return;
@@ -780,7 +780,7 @@ struct Session::Impl : private juce::Timer
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("kind", "record");
         o->setProperty ("on", recording);
-        o->setProperty ("at", edit.getTransport().getPosition().inSeconds());
+        o->setProperty ("at", Playback (edit).getPosition().inSeconds());
         auto text = juce::JSON::toString (juce::var (o.get()), true).toStdString();
 
         for (auto& [id, p] : peers)
@@ -791,7 +791,7 @@ struct Session::Impl : private juce::Timer
     /** Someone playing along pressed Record or Stop. */
     void recordWith (Peer& peer, const juce::var& e)
     {
-        auto& transport = edit.getTransport();
+        Playback transport (edit);
         bool on = (bool) e["on"];
 
         if (! active || ! peer.theirAudio || on == transport.isRecording())
@@ -800,7 +800,7 @@ struct Session::Impl : private juce::Timer
         if (on && ! transport.isPlaying())
             transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, (double) e["at"])));
 
-        EngineHelpers::toggleRecord (edit);
+        Playback (edit).toggleRecord();
         wasRecording = transport.isRecording();     // theirs: not ours to pass on
         std::cout << "LIVE-RECORD " << (on ? "started" : "stopped") << " with " << peer.name << std::endl;
 
@@ -818,7 +818,7 @@ struct Session::Impl : private juce::Timer
 
     void updateRecording()
     {
-        const bool shouldRecord = tap != nullptr && edit.getTransport().isRecording();
+        const bool shouldRecord = tap != nullptr && Playback (edit).isRecording();
 
         if (shouldRecord)
         {

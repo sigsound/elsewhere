@@ -1013,11 +1013,11 @@ private:
     TransportState transportState()
     {
         auto& edit = project.getEdit();
-        auto& transport = edit.getTransport();
+        Playback transport (edit);
         TransportState t;
         t.playing = transport.isPlaying();
         t.recording = transport.isRecording();
-        t.looping = transport.looping;
+        t.looping = transport.isLooping();
         t.bpm = edit.tempoSequence.getTempo (0)->getBpm();
         t.beat = edit.tempoSequence.toBeats (transport.getPosition()).inBeats();
         t.beatsPerBar = edit.tempoSequence.getTimeSig (0)->numerator;
@@ -1075,14 +1075,14 @@ private:
         auto& edit = project.getEdit();
         auto& arm = edit.getAutomationRecordManager();
 
-        if (on && ! edit.getTransport().isRecording())
+        if (on && ! Playback (edit).isRecording())
         {
             automationWasWriting = arm.isWritingAutomation();
             arm.setWritingAutomation (true);
         }
 
-        if (edit.getTransport().isRecording() != on)
-            EngineHelpers::toggleRecord (edit);
+        if (Playback (edit).isRecording() != on)
+            Playback (edit).toggleRecord();
 
         if (! on)
             arm.setWritingAutomation (automationWasWriting);
@@ -1094,8 +1094,8 @@ private:
     void setLooping (bool on)
     {
         auto& edit = project.getEdit();
-        if (edit.getTransport().looping.get() != on)
-            EngineHelpers::setLooping (edit, on);
+        if (Playback (edit).isLooping() != on)
+            Playback (edit).setLooping (on);
     }
 
     te::Plugin* findDevice (const juce::var& id)
@@ -1151,12 +1151,12 @@ private:
 
     void setPlaying (bool play)
     {
-        auto& transport = project.getEdit().getTransport();
+        Playback transport (project.getEdit());
 
         if (play && ! transport.isPlaying())
-            transport.play (false);
+            transport.play();
         else if (! play && transport.isPlaying())
-            transport.stop (false, false);
+            transport.stop();
     }
 
     //==============================================================================
@@ -1378,7 +1378,7 @@ private:
             return;
 
         auto& edit = project.getEdit();
-        edit.getTransport().ensureContextAllocated();
+        Playback (edit).connect();
 
         for (auto* instance : edit.getAllInputDevices())
         {
