@@ -331,6 +331,31 @@ nothing that plays sound depends on Tracktion's objects.
    Hosted plug-ins get the transport from the engine instead of `juce::AudioPlayHead`. Test: a real-time
    run on a test device matches an offline render of the same song; the record test's block sizes and
    rates; `--perf-test` on both engines.
+
+   In parts: 9a the engine plays songs live under Tracktion's play head, 9b hosted plug-ins on the
+   engine (live and in renders) with the engine's transport in place of `juce::AudioPlayHead`, 9c
+   inputs (playing an instrument live, monitoring) and the click and count-in, 9d `engine::Transport`
+   keeps time (play, stop, loop, punch, pre-roll, the play head and launch sync, which `Playback`
+   then reads), worker threads at real-time priority, and `--perf-test` on both engines.
+
+   9a is done. When Tracktion builds its graph for a song playing live, it asks the engine first
+   (`patches/tracktion_engine-host-plays-tracks.patch`); if the engine can play the song, a single
+   node in Tracktion's graph plays every track and the song's own chain and fader through the
+   engine's graph (`adapters/LivePlayback.h`), in place of Tracktion's. Tracktion still keeps time
+   (the play head, looping and jumps, which the node is given each block), runs the devices, and plays
+   the click, the master level meter and the master fade. The tracks' level meters play in the
+   engine's graph, so they move as before. One player per song lasts across Tracktion's rebuilds,
+   so a new graph takes over from the last without stopping, with its devices as they were.
+   Muting, soloing and switching tracks or devices on and off build a new graph straight away (Tracktion's
+   own reads those as it plays). If a change means the engine can't play the song any more,
+   Tracktion's next graph is its own. Tracktion still plays: songs with a track playing an input
+   (monitoring, recording, or the MIDI input the app gives the focused track, so most songs in the
+   app for now, until 9c), a track sent to another output, or anything `songFromEdit()` refuses
+   (hosted plug-ins until 9b, clips in slots until step 11). Test: every song from step 7's
+   comparison, played live through a pretend interface (`te::HostedAudioDeviceInterface`), comes
+   out the same to the bit on the engine as on Tracktion, and the engine is checked to have played
+   every block; muting and unmuting as it plays, and handing over to Tracktion and back partway
+   through.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and

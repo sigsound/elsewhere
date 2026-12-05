@@ -43,6 +43,7 @@
 #include "io/adapters/DeviceLayerTests.h"
 #include "engine/adapters/EngineTests.h"
 #include "engine/adapters/StretchedClips.h"
+#include "engine/adapters/LivePlayback.h"
 
 namespace elsewhere
 {
@@ -296,6 +297,7 @@ public:
         engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
         Export::registerMp3Encoder (*engine);
         elsewhere::engine::StretchedClips::install (*engine);   // stretched clips' sound made by the engine
+        elsewhere::engine::LivePlayback::install (*engine);     // songs played live by the engine, where it can
 
         // Test runs start from the default layout, but on the Session grid with its scenes
         // (the snapshot steps were written for that)

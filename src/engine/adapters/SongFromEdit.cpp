@@ -293,7 +293,12 @@ namespace
             for (auto p : list)
             {
                 if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
+                {
+                    if (choices.meters && p->isEnabled())
+                        devices.push_back (deviceFor (*p));
+
                     continue;
+                }
 
                 if (p->isAutomationNeeded() && (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr
                                                  || dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr))

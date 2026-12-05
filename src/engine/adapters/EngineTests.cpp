@@ -19,6 +19,7 @@
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
 #include "StretchedClips.h"
+#include "LivePlayback.h"
 #include "../Render.h"
 
 #include <random>
@@ -1329,6 +1330,119 @@ namespace
         auto again = OldEffects::upgrade (state);
         c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
     }
+    void makeCurvesReady (te::Edit&);
+
+    //==============================================================================
+    /** An engine with a pretend audio interface (no inputs, two outputs), pumped a buffer at a
+        time, as the device layer's callback would. */
+    struct LiveRig
+    {
+        struct Behaviour : public ElsewhereEngineBehaviour
+        {
+            Behaviour() : ElsewhereEngineBehaviour (false) {}
+            bool addSystemAudioIODeviceTypes() override     { return false; }
+            void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}
+        };
+
+        LiveRig (double sampleRate, int block)
+            : rate (sampleRate), blockSize (block),
+              engine ("Elsewhere Live Test", nullptr, std::make_unique<Behaviour>()),
+              hosted (engine.getDeviceManager().getHostedAudioDeviceInterface())
+        {
+            te::HostedAudioDeviceInterface::Parameters params;
+            params.sampleRate = rate;
+            params.blockSize = blockSize;
+            params.inputChannels = 0;
+            params.outputChannels = 2;
+            hosted.initialise (params);
+            hosted.prepareToPlay (rate, blockSize);
+            engine.getDeviceManager().dispatchPendingUpdates();
+        }
+
+        ~LiveRig()
+        {
+            engine.getDeviceManager().deviceManager.closeAudioDevice();
+            engine.getDeviceManager().removeHostedAudioDeviceInterface();
+        }
+
+        /** Plays a song live from a place for a while, on the engine or on Tracktion, and
+            returns what came out. */
+        std::vector<std::vector<float>> play (const std::function<void (te::Edit&)>& make, const juce::File& file,
+                                              const juce::File& audioFolder, double from, double seconds,
+                                              bool onEngine, bool& playedOnEngine, juce::String& whyNot)
+        {
+            const bool wasOwn = engine::isOwn();
+            engine::setOwn (onEngine);
+
+            std::vector<std::vector<float>> out (2);
+            {
+            auto edit = te::createEmptyEdit (engine, file);
+            edit->filePathResolver = [audioFolder] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : audioFolder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
+            make (*edit);
+            makeCurvesReady (*edit);
+
+            // Stretched clips' files made first, so both play the same thing
+            for (int i = 0; i < 1200; ++i)
+            {
+                bool busy = false;
+
+                for (auto t : te::getAudioTracks (*edit))
+                    for (auto* c : t->getClips())
+                        if (auto* a = dynamic_cast<te::AudioClipBase*> (c))
+                            busy = busy || a->isGeneratingPlaybackFile();
+
+                if (! busy)
+                    break;
+
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+            }
+
+            Playback playback (*edit);
+            playback.connect();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
+
+            playback.setPosition (te::TimePosition::fromSeconds (from));
+            playback.play();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            juce::AudioBuffer<float> buffer (2, blockSize);
+            juce::MidiBuffer midi;
+            const auto numBlocks = (int) std::ceil (seconds * rate / blockSize);
+
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                buffer.clear();
+                hosted.processBlock (buffer, midi);
+
+                for (int ch = 0; ch < 2; ++ch)
+                    out[(size_t) ch].insert (out[(size_t) ch].end(), buffer.getReadPointer (ch), buffer.getReadPointer (ch) + blockSize);
+            }
+
+            // It played on the engine if the engine both says it can and played every block
+            playedOnEngine = engine::LivePlayback::playsOnEngine (*edit, &whyNot)
+                              && engine::LivePlayback::getNumBlocksPlayed() - blocksBefore >= numBlocks;
+
+            if (! playedOnEngine && whyNot.isEmpty())
+                whyNot = "the engine played " + juce::String (engine::LivePlayback::getNumBlocksPlayed() - blocksBefore)
+                           + " of " + juce::String (numBlocks) + " blocks";
+
+            playback.stopAndDisconnect();
+            }
+
+            engine::setOwn (wasOwn);
+            return out;
+        }
+
+        double rate;
+        int blockSize;
+        te::Engine engine;
+        te::HostedAudioDeviceInterface& hosted;
+    };
+
     //==============================================================================
     /** Songs rendered by Tracktion and by the engine, which should come out the same to the bit. */
     /** Curves made just now are read from once their iterators catch up, which happens a
@@ -1938,6 +2052,158 @@ namespace
                         w->writeFromAudioSampleBuffer (b, 0, length);
             }
         }
+
+        // And each played live, through a pretend interface, on Tracktion and on the engine
+        for (size_t index = 0; index < cases.size(); ++index)
+        {
+            auto& k = cases[index];
+            const auto label = "live " + k.name;
+            const auto stem = "live-" + juce::String ((int) index + 1);
+            const auto seconds = (k.seconds - k.start) + k.tail + 0.5;
+            LiveRig rig (k.sampleRate, k.blockSize);
+
+            bool tracktionUsedEngine = false, engineUsedEngine = false;
+            juce::String ignored, whyNot;
+            auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                      k.start, seconds, false, tracktionUsedEngine, ignored);
+            auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
+                                 k.start, seconds, true, engineUsedEngine, whyNot);
+
+            c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
+
+            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+                continue;
+
+            int firstDifference = -1;
+            float largest = 0.0f, peak = 0.0f;
+
+            for (size_t ch = 0; ch < 2; ++ch)
+                for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                {
+                    const auto a = expected[ch][i], b = got[ch][i];
+                    peak = std::max (peak, std::abs (a));
+
+                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    {
+                        if (firstDifference < 0 || (int) i < firstDifference)
+                            firstDifference = (int) i;
+
+                        largest = std::max (largest, std::abs (a - b));
+                    }
+                }
+
+            c.check (label + ": the same to the bit as Tracktion's, live (peak " + juce::String (peak, 3) + ")",
+                     firstDifference < 0 && peak > 0.001f,
+                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference)
+                                                              + ", by up to " + juce::String (largest, 9));
+        }
+    }
+
+    //==============================================================================
+    /** Changes while a song plays live: muting a track and turning it back on (the engine
+        builds a new graph without stopping), and Tracktion taking over partway through. */
+    void liveChanges (Checks& c, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("live");
+        folder.createDirectory();
+
+        const bool wasOwn = engine::isOwn();
+        engine::setOwn (true);
+        {
+        LiveRig rig (48000.0, 512);
+        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("changes.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+
+        // A chord on every beat, held almost to the next, so there's always sound unless it's
+        // muted (a muted instrument lets go of its notes, and starts again with the next ones)
+        if (auto clip = track->insertMIDIClip ("chords", { 0_tp, te::TimePosition::fromSeconds (20.0) }, nullptr))
+            for (int beat = 0; beat < 40; ++beat)
+                for (int n : { 48, 55, 60 })
+                    clip->getSequence().addNote (n, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.9), 100, 0, nullptr);
+
+        track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+
+        Playback playback (*edit);
+        playback.connect();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        playback.setPosition (0_tp);
+        playback.play();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        juce::AudioBuffer<float> buffer (2, rig.blockSize);
+        juce::MidiBuffer midi;
+
+        // The loudest sample over the last half of a stretch of blocks
+        auto pump = [&] (int numBlocks)
+        {
+            float loudest = 0.0f;
+
+            for (int b = 0; b < numBlocks; ++b)
+            {
+                buffer.clear();
+                rig.hosted.processBlock (buffer, midi);
+
+                if (b >= numBlocks / 2)
+                    loudest = std::max (loudest, buffer.getMagnitude (0, rig.blockSize));
+            }
+
+            return loudest;
+        };
+
+        auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (100); };
+
+        // The track's level meter, as the mixer reads it
+        te::LevelMeasurer::Client meter;
+        auto* meterPlugin = track->getLevelMeterPlugin();
+
+        if (meterPlugin != nullptr)
+            meterPlugin->measurer.addClient (meter);
+
+        const auto blocks0 = engine::LivePlayback::getNumBlocksPlayed();
+        const auto playing = pump (40);
+        c.check ("live changes: plays on the engine", engine::LivePlayback::getNumBlocksPlayed() - blocks0 >= 40
+                                                        && playing > 0.01f, juce::String (playing));
+
+        const auto meterDb = meter.getAndClearAudioLevel (0).dB;
+        c.check ("live changes: the track's level meter moves", meterPlugin != nullptr && meterDb > -40.0f, juce::String (meterDb, 1) + " dB");
+
+        if (meterPlugin != nullptr)
+            meterPlugin->measurer.removeClient (meter);
+
+        track->setMute (true);
+        settle();
+        const auto muted = pump (40);
+        c.check ("live changes: muting a track silences it as it plays", muted == 0.0f, juce::String (muted));
+
+        track->setMute (false);
+        settle();
+        const auto unmuted = pump (40);
+        c.check ("live changes: unmuting brings it back", unmuted > 0.01f, juce::String (unmuted));
+
+        // Switched over to Tracktion as it plays: the sound carries on, from Tracktion
+        engine::setOwn (false);
+        edit->restartPlayback();
+        settle();
+        pump (10);
+        const auto blocks1 = engine::LivePlayback::getNumBlocksPlayed();
+        const auto onTracktion = pump (40);
+        c.check ("live changes: Tracktion takes over as it plays", engine::LivePlayback::getNumBlocksPlayed() == blocks1
+                                                                     && onTracktion > 0.01f, juce::String (onTracktion));
+
+        // And back again
+        engine::setOwn (true);
+        edit->restartPlayback();
+        settle();
+        pump (10);
+        const auto blocks2 = engine::LivePlayback::getNumBlocksPlayed();
+        const auto backOnEngine = pump (40);
+        c.check ("live changes: and the engine takes it back", engine::LivePlayback::getNumBlocksPlayed() - blocks2 >= 40
+                                                                 && backOnEngine > 0.01f, juce::String (backOnEngine));
+        playback.stopAndDisconnect();
+        }
+
+        engine::setOwn (wasOwn);
     }
 
     //==============================================================================
@@ -2151,6 +2417,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     songsAgainstTracktion (c, engine, outDir);
+    liveChanges (c, outDir);
     stretchedClipsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;

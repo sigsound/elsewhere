@@ -36,6 +36,10 @@ namespace elsewhere::engine
 
         /** Whether the song's own output chain plays (its devices and fader). */
         bool outputDevices = true;
+
+        /** Whether the tracks' level meters play too, so they move while the song plays live
+            (a render leaves them out, as it always has). */
+        bool meters = false;
     };
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});

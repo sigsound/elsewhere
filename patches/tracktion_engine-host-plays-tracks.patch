@@ -1,0 +1,64 @@
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+index e37d1e41c10..9ef1107c7f0 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
+@@ -1966,8 +1966,19 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+     std::map<OutputDevice*, TrackNodeVector> deviceNodes;
+     std::vector<OutputDevice*> devicesWithFrozenNodes;
+ 
++    // The host may play the tracks and master plug-ins itself, into the default device
++    std::unique_ptr<Node> hostNode;
++
++    if (EditNodeBuilder::nodeForTracksAndMaster && ! params.forRendering && params.allowedTracks == nullptr)
++        if (auto defaultDevice = edit.engine.getDeviceManager().getDefaultWaveOutDevice())
++            if ((hostNode = EditNodeBuilder::nodeForTracksAndMaster (edit, params)))
++                deviceNodes[defaultDevice];
++
+     for (auto t : getAllTracks (edit))
+     {
++        if (hostNode != nullptr)
++            break;
++
+         if (params.allowedTracks != nullptr && ! params.allowedTracks->contains (t))
+             continue;
+ 
+@@ -2004,6 +2015,9 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+     {
+         for (auto t : getAllTracks (edit))
+         {
++            if (hostNode != nullptr)
++                break;
++
+             if (params.allowedTracks != nullptr && ! params.allowedTracks->contains (t))
+                 continue;
+ 
+@@ -2104,7 +2118,10 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+         {
+             if (edit.engine.getDeviceManager().getDefaultWaveOutDeviceID() == device->getDeviceID())
+             {
+-                node = createMasterPluginsNode (edit, playHeadState, std::move (node), params);
++                if (hostNode != nullptr)
++                    node = std::move (hostNode);
++                else
++                    node = createMasterPluginsNode (edit, playHeadState, std::move (node), params);
+ 
+                 if (auto waveDevice = dynamic_cast<WaveOutputDevice*> (device))
+                 {
+diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
+index ebd27f6045a..51e8fbde3a9 100644
+--- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
++++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
+@@ -54,6 +54,13 @@ struct EditNodeBuilder
+         node which could be used to add copy-protection noise or similar.
+     */
+     static std::function<std::unique_ptr<graph::Node> (std::unique_ptr<tracktion::graph::Node>)> insertOptionalLastStageNode;
++
++    /** If set, this is asked, each time an Edit's live playback graph is built, for a Node
++        that plays all its tracks and its master plug-ins (and master volume) in their place.
++        It returns null to leave them to Tracktion. Everything around them stays as it is:
++        the play head, the master level meter, the master fade, the click and the devices.
++    */
++    static inline std::function<std::unique_ptr<graph::Node> (Edit&, const CreateNodeParams&)> nodeForTracksAndMaster;
+ };
+ 
+ //==============================================================================
