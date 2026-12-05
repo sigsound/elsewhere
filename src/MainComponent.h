@@ -225,6 +225,11 @@ private:
     std::unique_ptr<Collab::Session> collab;
     std::unique_ptr<Live::Session> live;
     std::unique_ptr<PresenceSync> presence;     // pointers, Follow, pings (while the project's shared)
+
+    // Share and history dialogs refer to the project and collab session, so they're closed
+    // before those go (quitting with one still open would otherwise leave them dangling)
+    juce::Array<juce::Component::SafePointer<juce::DialogWindow>> openDialogs;
+    void closeOpenDialogs();
     void showCollaboratorMenu (const juce::String& userId, juce::Rectangle<int> chipOnScreen);
     void toggleTalking();
     std::unique_ptr<SomewhereLink> somewhereLink;   // Somewhere (iPhone) on the same Wi-Fi

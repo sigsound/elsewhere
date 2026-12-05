@@ -320,6 +320,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 MainComponent::~MainComponent()
 {
     stopTimer();
+    closeOpenDialogs();
 
     // Closed mid-take (quitting, opening another project): the take is kept, and saved, as it
     // is when recording stops any other way
@@ -1186,7 +1187,7 @@ namespace
         juce::TextButton openButton { "Open as a Copy" }, backButton { "Go Back to This Version" };
     };
 
-    void launchDialog (const juce::String& title, juce::Component* content)
+    juce::DialogWindow* launchDialog (const juce::String& title, juce::Component* content)
     {
         juce::DialogWindow::LaunchOptions o;
         o.dialogTitle = title;
@@ -1194,7 +1195,7 @@ namespace
         o.escapeKeyTriggersCloseButton = true;
         o.useNativeTitleBar = true;
         o.content.setOwned (content);
-        o.launchAsync();
+        return o.launchAsync();
     }
 }
 
@@ -1242,13 +1243,26 @@ void MainComponent::toggleLive()
 
 void MainComponent::showShareDialog()
 {
-    launchDialog ("Share Project", new ShareDialog (*this, *project, *collab, appActions));
+    openDialogs.removeIf ([] (auto& d) { return d == nullptr; });
+    openDialogs.add (launchDialog ("Share Project", new ShareDialog (*this, *project, *collab, appActions)));
 }
 
 void MainComponent::showVersionHistory()
 {
     project->save();
-    launchDialog ("Version History", new HistoryDialog (*project, appActions));
+    openDialogs.removeIf ([] (auto& d) { return d == nullptr; });
+    openDialogs.add (launchDialog ("Version History", new HistoryDialog (*project, appActions)));
+}
+
+void MainComponent::closeOpenDialogs()
+{
+    // Deleting the window deletes its content now, while the session it refers to is still here
+    // (the share dialog saves the name typed in it as it goes)
+    for (auto& d : openDialogs)
+        if (auto* w = d.getComponent())
+            delete w;
+
+    openDialogs.clear();
 }
 
 //==============================================================================
