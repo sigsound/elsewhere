@@ -67,6 +67,23 @@ struct Song
 
         /** What starts its chain: its clips, or null for none. */
         std::shared_ptr<Clips> clips;
+
+        /** What its clips play through on their own, before anything joins them (whatever
+            silences them while one of its inputs records over them), or null for nothing. */
+        std::shared_ptr<Processor> clipsGate;
+
+        /** What's played live into it as the song plays (an instrument played on it, an input
+            it monitors): each makes its own sound, in as many channels as it says (0 for MIDI
+            alone), and MIDI, given silence. They join its clips in this order, as the tracks
+            sent to it do. They play even while the track isn't heard. */
+        struct LiveInput
+        {
+            std::shared_ptr<Processor> processor;
+            int channels = 0;
+        };
+
+        std::vector<LiveInput> liveInputs;
+
         std::vector<Device> devices;
     };
 
@@ -85,8 +102,8 @@ struct Song
     Turns a Song into a Graph, wired as songs have always been played:
 
     - each track's clips (their MIDI, and their sound in as many channels as they have),
-      then (for a track other tracks send their sound to) those tracks summed in after
-      them, then its devices in order, its fader among them;
+      then what's played live into it, then (for a track other tracks send their sound to)
+      those tracks summed in after them, then its devices in order, its fader among them;
     - a submix folder sums the tracks in it (folders first) and plays the result through
       its own devices;
     - every aux return gets what's sent to its bus, the latest send first;

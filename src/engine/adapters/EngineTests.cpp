@@ -1442,7 +1442,7 @@ namespace
             void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}
         };
 
-        LiveRig (double sampleRate, int block)
+        LiveRig (double sampleRate, int block, int inputChannels = 0)
             : rate (sampleRate), blockSize (block),
               engine ("Elsewhere Live Test", nullptr, std::make_unique<Behaviour>()),
               hosted (engine.getDeviceManager().getHostedAudioDeviceInterface())
@@ -1450,7 +1450,7 @@ namespace
             te::HostedAudioDeviceInterface::Parameters params;
             params.sampleRate = rate;
             params.blockSize = blockSize;
-            params.inputChannels = 0;
+            params.inputChannels = inputChannels;
             params.outputChannels = 2;
             hosted.initialise (params);
             hosted.prepareToPlay (rate, blockSize);
@@ -1463,11 +1463,25 @@ namespace
             engine.getDeviceManager().removeHostedAudioDeviceInterface();
         }
 
+        /** What else a song played live is given. */
+        struct Extras
+        {
+            /** Once it's connected to the devices, before it plays: inputs routed, say. */
+            std::function<void (te::Edit&)> connected;
+
+            /** Starts it, in place of playing: recording, say. */
+            std::function<void (Playback&)> start;
+
+            /** Fills each block's input (sound and MIDI) before it plays. */
+            std::function<void (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)> feed;
+        };
+
         /** Plays a song live from a place for a while, on the engine or on Tracktion, and
             returns what came out. */
         std::vector<std::vector<float>> play (const std::function<void (te::Edit&)>& make, const juce::File& file,
                                               const juce::File& audioFolder, double from, double seconds,
-                                              bool onEngine, bool& playedOnEngine, juce::String& whyNot)
+                                              bool onEngine, bool& playedOnEngine, juce::String& whyNot,
+                                              const Extras& extras = {})
         {
             const bool wasOwn = engine::isOwn();
             engine::setOwn (onEngine);
@@ -1501,10 +1515,23 @@ namespace
             Playback playback (*edit);
             playback.connect();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+            if (extras.connected)
+            {
+                extras.connected (*edit);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            }
+
             const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
+            const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
 
             playback.setPosition (te::TimePosition::fromSeconds (from));
-            playback.play();
+
+            if (extras.start)
+                extras.start (playback);
+            else
+                playback.play();
+
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
 
             juce::AudioBuffer<float> buffer (2, blockSize);
@@ -1514,6 +1541,11 @@ namespace
             for (int b = 0; b < numBlocks; ++b)
             {
                 buffer.clear();
+                midi.clear();
+
+                if (extras.feed)
+                    extras.feed (b, buffer, midi);
+
                 hosted.processBlock (buffer, midi);
 
                 for (int ch = 0; ch < 2; ++ch)
@@ -1528,6 +1560,7 @@ namespace
                 whyNot = "the engine played " + juce::String (engine::LivePlayback::getNumBlocksPlayed() - blocksBefore)
                            + " of " + juce::String (numBlocks) + " blocks";
 
+            clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
             playback.stopAndDisconnect();
             }
 
@@ -1537,6 +1570,7 @@ namespace
 
         double rate;
         int blockSize;
+        int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         te::Engine engine;
         te::HostedAudioDeviceInterface& hosted;
     };
@@ -2259,6 +2293,237 @@ namespace
     //==============================================================================
     /** Changes while a song plays live: muting a track and turning it back on (the engine
         builds a new graph without stopping), and Tracktion taking over partway through. */
+    //==============================================================================
+    /** Live inputs, the click and the count-in, played live on Tracktion and on the engine,
+        which should come out the same to the bit. */
+    void liveInputsAndClick (Checks& c, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("live-inputs");
+        folder.createDirectory();
+
+        LiveRig rig (48000.0, 512, 2);
+        auto& dm = rig.engine.getDeviceManager();
+        dm.rescanMidiDeviceList();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+        const auto sine = folder.getChildFile ("audio/sine.wav");
+        writeSine (sine, 8.0);
+
+        for (auto* in : dm.getWaveInputDevices())
+        {
+            in->setEnabled (true);
+            in->setMonitorMode (te::InputDevice::MonitorMode::on);
+        }
+
+        for (auto& in : dm.getMidiInDevices())
+        {
+            in->setEnabled (true);
+            in->setMonitorMode (te::InputDevice::MonitorMode::on);
+        }
+
+        dm.dispatchPendingUpdates();
+
+        // Chords on the beats, so there's something else playing
+        auto chords = [] (te::AudioTrack& t, int root, double length)
+        {
+            if (auto clip = t.insertMIDIClip ("chords", { 0_tp, te::TimePosition::fromSeconds (20.0) }, nullptr))
+                for (int beat = 0; beat < 40; ++beat)
+                    for (int n : { root, root + 7 })
+                        clip->getSequence().addNote (n, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (length),
+                                                     90, 0, nullptr);
+        };
+
+        // Each input (audio, MIDI or both) into the first track, monitored, and armed or not
+        // The first track takes the inputs chosen, armed to record if asked; notes recorded
+        // over its clips take their place rather than being merged in, so its clips go
+        // silent while they're recorded over
+        auto route = [] (bool audio, bool midi, bool armed)
+        {
+            return [=] (te::Edit& e)
+            {
+                auto t = te::getAudioTracks (e)[0];
+
+                for (auto* in : e.getAllInputDevices())
+                {
+                    auto& device = in->getInputDevice();
+
+                    if (device.isTrackDevice())
+                        continue;
+
+                    const bool isMidi = dynamic_cast<te::MidiInputDevice*> (&device) != nullptr;
+
+                    if (isMidi ? ! midi : ! audio)
+                        continue;
+
+                    if (auto* m = dynamic_cast<te::MidiInputDevice*> (&device))
+                        m->mergeRecordings = ! armed;
+
+                    [[maybe_unused]] auto r = in->setTarget (t->itemID, false, nullptr);
+                    in->setRecordingEnabled (t->itemID, armed);
+                }
+            };
+        };
+
+        // A sound into the inputs, and notes played on the MIDI input
+        auto sound = [&rig] (int block, juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+        {
+            for (int i = 0; i < buffer.getNumSamples(); ++i)
+            {
+                const auto n = (double) (block * rig.blockSize + i);
+                buffer.setSample (0, i, (float) (0.3 * std::sin (n * 2.0 * juce::MathConstants<double>::pi * 220.0 / rig.rate)));
+                buffer.setSample (1, i, (float) (0.2 * std::sin (n * 2.0 * juce::MathConstants<double>::pi * 331.0 / rig.rate)));
+            }
+        };
+
+        auto notes = [] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer& midi)
+        {
+            const int pitches[] = { 60, 64, 67, 72, 65 };
+
+            if (block % 6 == 0)
+                midi.addEvent (juce::MidiMessage::noteOn (1, pitches[(block / 6) % 5], (juce::uint8) 100), block % 12 == 0 ? 0 : 256);
+
+            if (block % 6 == 3)
+                midi.addEvent (juce::MidiMessage::noteOff (1, pitches[(block / 6) % 5]), 0);
+        };
+
+        struct Case
+        {
+            juce::String name;
+            std::function<void (te::Edit&)> make;
+            LiveRig::Extras extras;
+            bool click = false;
+        };
+
+        std::vector<Case> cases;
+
+        cases.push_back ({ "an input monitored through a track's devices, beside its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (2);
+            auto t = te::getAudioTracks (e);
+            t[0]->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
+            t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+            chords (*t[1], 55, 0.3);
+            t[1]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereMono", {}), 0, nullptr);
+        }, { route (true, false, false), {}, sound } });
+
+        cases.push_back ({ "an instrument played live, beside its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 36, 0.45);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereReverb", {}), 1, nullptr);
+        }, { route (false, true, false), {}, notes } });
+
+        cases.push_back ({ "the click, bars emphasised, with the tempo changing", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (6.0), 150.0, 0.0f);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 48, 0.45);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            e.clickTrackEnabled = true;
+            e.clickTrackEmphasiseBars = true;
+        }, {}, true });
+
+        cases.push_back ({ "recording with a count-in, played on as it records over its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 48, 0.45);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            e.setCountInMode (te::Edit::CountIn::oneBar);
+        }, { route (false, true, true), [] (Playback& p) { p.record(); }, notes }, true });
+
+        for (size_t index = 0; index < cases.size(); ++index)
+        {
+            auto& k = cases[index];
+            const auto label = "live " + k.name;
+            const auto stem = "inputs-" + juce::String ((int) index + 1);
+
+            bool tracktionUsedEngine = false, engineUsedEngine = false;
+            juce::String ignored, whyNot;
+            auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                      1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
+            auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
+                                 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
+            const auto clickBlocks = rig.clickBlocks;
+
+            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+                continue;
+
+            if (k.click)
+                c.check (label + ": the engine plays the click", clickBlocks > 0, juce::String (clickBlocks));
+
+            int firstDifference = -1;
+            float largest = 0.0f, peak = 0.0f;
+
+            for (size_t ch = 0; ch < 2; ++ch)
+                for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                {
+                    const auto a = expected[ch][i], b = got[ch][i];
+                    peak = std::max (peak, std::abs (a));
+
+                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    {
+                        if (firstDifference < 0 || (int) i < firstDifference)
+                            firstDifference = (int) i;
+
+                        largest = std::max (largest, std::abs (a - b));
+                    }
+                }
+
+            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                     firstDifference < 0 && peak > 0.001f,
+                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9));
+
+            // And what's played in is heard: without it, it comes out differently
+            if (k.extras.feed || k.extras.start)
+            {
+                auto plain = k.extras;
+                plain.feed = {};
+                plain.start = {};
+                bool used = false;
+                juce::String why;
+                auto without = rig.play (k.make, folder.getChildFile (stem + "-plain.tracktionedit"), folder.getChildFile ("audio"),
+                                         1.0, 5.0, true, used, why, plain);
+
+                float apart = 0.0f;
+
+                for (size_t ch = 0; ch < 2; ++ch)
+                    for (size_t i = 0; i < std::min (without[ch].size(), got[ch].size()); ++i)
+                        apart = std::max (apart, std::abs (without[ch][i] - got[ch][i]));
+
+                c.check (label + ": " + (k.extras.start ? "recording" : "what comes in") + " changes what's heard",
+                         apart > 0.01f, juce::String (apart, 3));
+            }
+
+            // Recording over its clips with nothing played in, only the count-in is heard
+            if (k.extras.start)
+            {
+                auto quiet = k.extras;
+                quiet.feed = {};
+                float latest[2] = {};
+
+                for (int side = 0; side < 2; ++side)
+                {
+                    bool used = false;
+                    juce::String why;
+                    auto out = rig.play (k.make, folder.getChildFile (stem + "-quiet.tracktionedit"), folder.getChildFile ("audio"),
+                                         1.0, 5.0, side == 1, used, why, quiet);
+
+                    // The last two seconds, well past the count-in
+                    for (size_t ch = 0; ch < 2; ++ch)
+                        for (size_t i = out[ch].size() - (size_t) (2.0 * rig.rate); i < out[ch].size(); ++i)
+                            latest[side] = std::max (latest[side], std::abs (out[ch][i]));
+                }
+
+                c.check (label + ": its clips are silent while it records over them, on both",
+                         latest[0] == 0.0f && latest[1] == 0.0f, juce::String (latest[0]) + ", " + juce::String (latest[1]));
+            }
+        }
+    }
+
     void liveChanges (Checks& c, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("live");
@@ -2575,6 +2840,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     oldEffectsOpenAsDevices (c, engine, outDir);
     songsAgainstTracktion (c, engine, outDir);
     liveChanges (c, outDir);
+    liveInputsAndClick (c, outDir);
     stretchedClipsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;

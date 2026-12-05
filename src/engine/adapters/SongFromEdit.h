@@ -40,6 +40,10 @@ namespace elsewhere::engine
         /** Whether the tracks' level meters play too, so they move while the song plays live
             (a render leaves them out, as it always has). */
         bool meters = false;
+
+        /** Called for each track that plays clips as the song is made, to give it what's
+            played live into it (Song::Track::input); empty for nothing live. */
+        std::function<void (te::AudioTrack&, Song::Track&)> liveInputs;
     };
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});

@@ -4,12 +4,14 @@
 #include "LivePlayback.h"
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
+#include "../Click.h"
 #include "../Graph.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
+#include <tracktion_engine/playback/graph/tracktion_ClickNode.h>
 
 #include <map>
 
@@ -17,7 +19,7 @@ namespace elsewhere::engine
 {
 namespace
 {
-    std::atomic<int64_t> blocksPlayed { 0 };
+    std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 };
 
     /** Why the engine can't play an edit live, beyond what songFromEdit() refuses; empty if
         it can. */
@@ -46,17 +48,103 @@ namespace
         }
 
         for (auto* input : edit.getAllInputDevices())
-            if (! input->getTargets().isEmpty())
-                return "a track playing an input (" + input->getInputDevice().getName() + ")";
+            if (input->getInputDevice().isTrackDevice() && ! input->getTargets().isEmpty())
+                return "a track playing another track (" + input->getInputDevice().getName() + ")";
 
         return {};
     }
 
     //==============================================================================
+    /** What one of a track's live inputs brought in for one block, handed from where Tracktion plays
+        it to the track in the engine's graph. Written and read on the audio thread. */
+    struct LiveInputSlot
+    {
+        explicit LiveInputSlot (int channels) : audio ((size_t) std::max (0, channels)) {}
+
+        std::vector<std::vector<float>> audio;
+        int numChannels = 0, numSamples = 0;
+        MidiBuffer midi;
+        int64_t block = -1;     // the block it was filled for
+    };
+
+    //==============================================================================
+    /** What a track's clips play through on their own, as Tracktion plays them: silenced
+        (fading out over a block) while one of its inputs records over them, and straight back
+        afterwards. */
+    class ClipsGate final : public Processor
+    {
+    public:
+        ClipsGate (te::AudioTrack& t, juce::Array<te::InputDeviceInstance*> recording)
+            : track (t), recordingInputs (std::move (recording))
+        {
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            bool playingNow = true;
+
+            for (auto* in : recordingInputs)
+                if (in->shouldTrackContentsBeMuted (track))
+                    playingNow = false;
+
+            const bool justMuted = wasPlaying && ! playingNow;
+            wasPlaying = playingNow;
+
+            if (! wasPlaying && ! justMuted)
+            {
+                for (int c = 0; c < ctx.audio.numChannels; ++c)
+                    std::fill (ctx.audio.channel (c), ctx.audio.channel (c) + ctx.numSamples, 0.0f);
+
+                if (ctx.midi != nullptr)
+                    ctx.midi->clear();
+            }
+            else if (justMuted && ctx.audio.numChannels > 0)
+            {
+                juce::AudioBuffer<float> b (ctx.audio.channels, ctx.audio.numChannels, ctx.numSamples);
+                b.applyGainRamp (0, ctx.numSamples, 1.0f, 0.0f);
+            }
+        }
+
+    private:
+        te::AudioTrack& track;
+        juce::Array<te::InputDeviceInstance*> recordingInputs;
+        bool wasPlaying = true;
+    };
+
+    /** One of a track's live inputs in the engine's graph: what it brought in this block,
+        as Tracktion played it. */
+    class LiveSource final : public Processor
+    {
+    public:
+        LiveSource (std::shared_ptr<LiveInputSlot> s, const std::atomic<int64_t>& b)
+            : slot (std::move (s)), block (b)
+        {
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            if (slot == nullptr || slot->block != block.load (std::memory_order_relaxed))
+                return;
+
+            const auto num = std::min (ctx.numSamples, slot->numSamples);
+
+            for (int c = 0; c < std::min (ctx.audio.numChannels, slot->numChannels); ++c)
+                juce::FloatVectorOperations::add (ctx.audio.channel (c), slot->audio[(size_t) c].data(), num);
+
+            if (ctx.midi != nullptr)
+                ctx.midi->append (slot->midi);
+        }
+
+    private:
+        std::shared_ptr<LiveInputSlot> slot;
+        const std::atomic<int64_t>& block;
+    };
+
+    //==============================================================================
     /** One song as the engine plays it live: the player that runs on the audio thread, and
         the song and graph it was last given. Kept while any of Tracktion's graphs for the
         edit holds it, so a new graph (Tracktion rebuilds often) carries on where the last one
-        was, devices and all. Main thread, apart from process(). */
+        was, devices and all. Main thread, apart from process() and the audio-thread calls. */
     class LiveSong : private juce::ValueTree::Listener,
                      private juce::AsyncUpdater,
                      private juce::Timer
@@ -75,21 +163,30 @@ namespace
             stopTimer();
         }
 
+        /** Each track's live inputs, as they come from the graph Tracktion is building: how
+            many channels of sound each brings (0 for MIDI alone). */
+        using Inputs = std::map<te::EditItemID, std::vector<int>>;
+
         /** Describes the song and hands its graph over; false, with the reason, if the
             engine can't play it. */
         bool build (double sampleRate, int blockSize, juce::String& whyNot)
         {
+            live = false;
             whyNot = whyNotLive (edit);
 
             if (whyNot.isNotEmpty())
                 return false;
 
             Song newSong;
-            TempoMap newTempo;
+            auto newTempo = std::make_shared<TempoMap>();
             SongChoices choices;
             choices.meters = true;
+            choices.liveInputs = [this, blockSize] (te::AudioTrack& t, Song::Track& track)
+            {
+                addLiveInput (t, track, blockSize);
+            };
 
-            if (! songFromEdit (edit, newSong, newTempo, whyNot, choices))
+            if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return false;
 
             const ProcessSpec newSpec { sampleRate, std::max (1, blockSize), Playback (edit).getPosition().inSeconds() };
@@ -103,15 +200,48 @@ namespace
             }
 
             song = std::move (newSong);
-            tempo = std::move (newTempo);
             graph = std::move (newGraph);
+            setTempo (std::move (newTempo));
             spec = newSpec;
             latency = player.getLatestPlan()->getLatencySamples();
             player.collectGarbage();
+            live = true;
             return true;
         }
 
-        int getLatencySamples() const noexcept  { return latency; }
+        /** Whether the last build() made a song the engine plays. */
+        bool isLive() const noexcept                { return live; }
+
+        int getLatencySamples() const noexcept      { return latency; }
+
+        /** Notes the live inputs of the graph Tracktion is building, before build(). */
+        void setInputs (Inputs i)                   { inputs = std::move (i); }
+
+        /** The slot one of a track's live inputs is handed over in (made if it's new). */
+        std::shared_ptr<LiveInputSlot> slotFor (te::EditItemID track, size_t index, int channels, int blockSize)
+        {
+            auto& s = slots[{ track, index }];
+
+            if (s == nullptr || (int) s->audio.size() < channels
+                 || (! s->audio.empty() && (int) s->audio.front().size() < blockSize))
+            {
+                s = std::make_shared<LiveInputSlot> (channels);
+
+                for (auto& c : s->audio)
+                    c.resize ((size_t) std::max (1, blockSize));
+
+                s->midi.reserve (256, 4096);
+            }
+
+            return s;
+        }
+
+        /** The tempo map the song plays to now; safe to read on the audio thread. */
+        const TempoMap* getTempo() const noexcept   { return tempo.load (std::memory_order_acquire); }
+
+        /** Starts a block on the audio thread, before its live inputs are handed over;
+            returns its number. */
+        int64_t beginBlock() noexcept               { return block.fetch_add (1, std::memory_order_relaxed) + 1; }
 
         /** Plays a block on the audio thread. */
         void process (float* const* channels, int numChannels, int numSamples, int64_t startSample,
@@ -125,7 +255,7 @@ namespace
             ctx.endSeconds = playing ? editTime.getEnd().inSeconds() : ctx.startSeconds;
             ctx.playing = playing;
             ctx.jumped = jumped;
-            ctx.tempo = &tempo;
+            ctx.tempo = getTempo();
             player.process (ctx);
             blocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
@@ -135,10 +265,46 @@ namespace
         juce::ValueTree state;
         Player player;
         Song song;
-        TempoMap tempo;
         std::unique_ptr<Graph> graph;
         ProcessSpec spec;
         int latency = 0;
+        bool live = false;
+
+        Inputs inputs;
+        std::map<std::pair<te::EditItemID, size_t>, std::shared_ptr<LiveInputSlot>> slots;
+        std::atomic<int64_t> block { 0 };
+
+        // The tempo map the audio thread reads, and the ones it may still be reading
+        std::shared_ptr<const TempoMap> currentTempo;
+        std::atomic<const TempoMap*> tempo { nullptr };
+        std::vector<std::pair<std::shared_ptr<const TempoMap>, juce::uint32>> retiredTempos;
+
+        void setTempo (std::shared_ptr<const TempoMap> t)
+        {
+            if (currentTempo != nullptr)
+                retiredTempos.emplace_back (currentTempo, juce::Time::getMillisecondCounter());
+
+            currentTempo = std::move (t);
+            tempo.store (currentTempo.get(), std::memory_order_release);
+        }
+
+        void addLiveInput (te::AudioTrack& t, Song::Track& track, int blockSize)
+        {
+            // Its inputs that record over its clips, as they were when Tracktion built its graph
+            juce::Array<te::InputDeviceInstance*> recording;
+
+            for (auto* in : edit.getAllInputDevices())
+                if (in->isRecordingActive (t.itemID) && in->getTargets().contains (t.itemID))
+                    recording.add (in);
+
+            if (! recording.isEmpty())
+                track.clipsGate = std::make_shared<ClipsGate> (t, std::move (recording));
+
+            if (auto i = inputs.find (t.itemID); i != inputs.end())
+                for (size_t n = 0; n < i->second.size(); ++n)
+                    track.liveInputs.push_back ({ std::make_shared<LiveSource> (slotFor (t.itemID, n, i->second[n], blockSize), block),
+                                                  i->second[n] });
+        }
 
         // Muting, soloing and switching tracks or devices on and off don't make Tracktion
         // build a new graph (its own reads them as it plays); the engine's graph is built
@@ -159,7 +325,16 @@ namespace
                 edit.restartPlayback();
         }
 
-        void timerCallback() override   { player.collectGarbage(); }
+        void timerCallback() override
+        {
+            player.collectGarbage();
+
+            // A block is long over a second after its tempo map was replaced
+            const auto now = juce::Time::getMillisecondCounter();
+            retiredTempos.erase (std::remove_if (retiredTempos.begin(), retiredTempos.end(),
+                                                 [now] (auto& r) { return now - r.second > 1000; }),
+                                 retiredTempos.end());
+        }
     };
 
     /** Each edit's live song, while one of Tracktion's graphs holds it. Main thread. */
@@ -169,23 +344,37 @@ namespace
         return songs;
     }
 
+    /** Lets go of a song on the main thread, where it has to go, from wherever a graph
+        lets go of it. */
+    void releaseOnMainThread (std::shared_ptr<LiveSong>& song)
+    {
+        if (! juce::MessageManager::getInstance()->isThisTheMessageThread())
+            juce::MessageManager::callAsync ([s = std::move (song)] {});
+    }
+
     //==============================================================================
     /** Where the engine's song sits in Tracktion's graph: every track and the song's output
-        chain, playing into the main output. */
+        chain, playing into the main output. The tracks' live inputs play in Tracktion's graph
+        first, and are handed to the engine's tracks each block. */
     class LiveSongNode final : public tracktion::graph::Node,
                                public te::TracktionEngineNode
     {
     public:
-        LiveSongNode (te::ProcessState& ps, std::shared_ptr<LiveSong> s, size_t id)
-            : TracktionEngineNode (ps), song (std::move (s)), nodeID (id)
+        struct Input
+        {
+            std::unique_ptr<tracktion::graph::Node> node;
+            std::shared_ptr<LiveInputSlot> slot;
+        };
+
+        LiveSongNode (te::ProcessState& ps, std::shared_ptr<LiveSong> s, std::vector<Input> in, size_t id)
+            : TracktionEngineNode (ps), song (std::move (s)), inputs (std::move (in)), nodeID (id)
         {
         }
 
         ~LiveSongNode() override
         {
-            // Tracktion lets go of its graphs on the main thread, where the song has to go
-            if (! juce::MessageManager::getInstance()->isThisTheMessageThread())
-                juce::MessageManager::callAsync ([s = std::move (song)] {});
+            inputs.clear();
+            releaseOnMainThread (song);
         }
 
         tracktion::graph::NodeProperties getNodeProperties() override
@@ -198,12 +387,55 @@ namespace
             return props;
         }
 
-        std::vector<tracktion::graph::Node*> getDirectInputNodes() override   { return {}; }
-        bool isReadyToProcess() override                                        { return true; }
+        std::vector<tracktion::graph::Node*> getDirectInputNodes() override
+        {
+            std::vector<tracktion::graph::Node*> nodes;
+
+            for (auto& i : inputs)
+                nodes.push_back (i.node.get());
+
+            return nodes;
+        }
+
+        bool isReadyToProcess() override
+        {
+            for (auto& i : inputs)
+                if (! i.node->hasProcessed())
+                    return false;
+
+            return true;
+        }
+
         void prepareToPlay (const tracktion::graph::PlaybackInitialisationInfo&) override {}
 
         void process (ProcessContext& pc) override
         {
+            const auto blockNum = song->beginBlock();
+
+            for (auto& i : inputs)
+            {
+                auto out = i.node->getProcessedOutput();
+                auto& slot = *i.slot;
+                slot.numChannels = std::min ((int) out.audio.getNumChannels(), (int) slot.audio.size());
+                slot.numSamples = slot.audio.empty() ? (int) out.audio.getNumFrames()
+                                                     : std::min ((int) out.audio.getNumFrames(), (int) slot.audio.front().size());
+
+                for (int c = 0; c < slot.numChannels; ++c)
+                {
+                    auto src = out.audio.getChannel ((choc::buffer::ChannelCount) c);
+
+                    for (int s = 0; s < slot.numSamples; ++s)
+                        slot.audio[(size_t) c][(size_t) s] = src.getSample (0, (choc::buffer::FrameCount) s);
+                }
+
+                slot.midi.clear();
+
+                for (auto& m : out.midi)
+                    slot.midi.add (m.getRawData(), (size_t) m.getRawDataSize(), m.getTimeStamp(), m.mpeSourceID);
+
+                slot.block = blockNum;
+            }
+
             auto buffer = tracktion::graph::toAudioBuffer (pc.buffers.audio);
             auto& playHead = getPlayHead();
             song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples(),
@@ -213,9 +445,145 @@ namespace
 
     private:
         std::shared_ptr<LiveSong> song;
+        std::vector<Input> inputs;
         size_t nodeID;
     };
 
+    //==============================================================================
+    /** The click, played by the engine where Tracktion plays its own: after the song's level
+        meter and fade, while the song plays the engine's way. */
+    class LiveClickNode final : public tracktion::graph::Node
+    {
+    public:
+        LiveClickNode (te::Edit& e, std::shared_ptr<LiveSong> s, int channels, tracktion::graph::PlayHead& ph)
+            : edit (e), song (std::move (s)), numChannels (channels), playHead (ph),
+              context (edit.getTransport().getCurrentPlaybackContext())
+        {
+        }
+
+        ~LiveClickNode() override
+        {
+            releaseOnMainThread (song);
+        }
+
+        tracktion::graph::NodeProperties getNodeProperties() override
+        {
+            tracktion::graph::NodeProperties props;
+            props.hasAudio = true;
+            props.numberOfChannels = numChannels;
+            auto pid = edit.getProjectItemRef().getProjectItemID();
+            props.nodeID = pid ? (size_t) pid->getRawID() : size_t (0);
+            return props;
+        }
+
+        std::vector<tracktion::graph::Node*> getDirectInputNodes() override     { return {}; }
+        bool isReadyToProcess() override                                        { return true; }
+
+        void prepareToPlay (const tracktion::graph::PlaybackInitialisationInfo& info) override
+        {
+            if (juce::exactlyEqual (sampleRate, info.sampleRate))
+                return;
+
+            sampleRate = info.sampleRate;
+            Click::Sounds sounds;
+            sounds.big = load (true);
+            sounds.little = load (false);
+            click.setSounds (std::move (sounds));
+        }
+
+        void process (ProcessContext& pc) override
+        {
+            if (playHead.isUserDragging() || ! playHead.isPlaying())
+                return;
+
+            const auto* tempo = song->getTempo();
+
+            if (tempo == nullptr)
+                return;
+
+            const auto split = tracktion::graph::referenceSampleRangeToSplitTimelineRange (playHead, pc.referenceSampleRange);
+            const auto editTime = tracktion::timeRangeFromSamples (split.timelineRange1, sampleRate);
+            const auto range = edit.getClickTrackRange();
+
+            Click::Settings s;
+            s.on = edit.clickTrackEnabled.get();
+            s.recordingOnly = edit.clickTrackRecordingOnly.get();
+            s.recording = edit.getTransport().isRecording()
+                            || (context != nullptr && context->getNumActivelyRecordingDevices() >= 1);
+            s.emphasiseBars = edit.clickTrackEmphasiseBars.get();
+            s.gain = edit.getClickTrackVolume();
+            s.rangeStart = range.getStart().inSeconds();
+            s.rangeEnd = range.getEnd().inSeconds();
+
+            auto buffer = tracktion::graph::toAudioBuffer (pc.buffers.audio);
+            click.process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples(), sampleRate,
+                           editTime.getStart().inSeconds(), editTime.getEnd().inSeconds(), *tempo, s);
+            clickBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
+        }
+
+    private:
+        te::Edit& edit;
+        std::shared_ptr<LiveSong> song;
+        int numChannels;
+        tracktion::graph::PlayHead& playHead;
+        const te::EditPlaybackContext* context;
+        double sampleRate = 0.0;
+        Click click;
+
+        /** A click sound at the rate it plays at: the one chosen in the settings, or the one
+            that comes with Elsewhere, read and resampled as it always has been. */
+        std::vector<std::vector<float>> load (bool big) const
+        {
+            auto read = [this] (const void* data, size_t size) -> juce::AudioBuffer<float>
+            {
+                auto in = new juce::MemoryInputStream (data, size, false);
+                juce::WavAudioFormat wavFormat;
+                std::unique_ptr<juce::AudioFormatReader> r (wavFormat.createReaderFor (in, true));
+
+                if (r == nullptr)
+                    return {};
+
+                auto ratio = r->sampleRate / sampleRate;
+                auto targetLength = (int) (static_cast<double> (r->lengthInSamples) / ratio);
+                juce::AudioBuffer<float> buf ((int) r->numChannels, targetLength);
+
+                juce::AudioFormatReaderSource readerSource (r.get(), false);
+                juce::ResamplingAudioSource resamplerSource (&readerSource, false, (int) r->numChannels);
+                resamplerSource.setResamplingRatio (ratio);
+                resamplerSource.prepareToPlay (targetLength, sampleRate);
+
+                juce::AudioSourceChannelInfo info;
+                info.buffer = &buf;
+                info.startSample = 0;
+                info.numSamples = targetLength;
+                resamplerSource.getNextAudioBlock (info);
+                return buf;
+            };
+
+            juce::AudioBuffer<float> buffer;
+            juce::File file (te::Click::getClickWaveFile (edit.engine, big));
+
+            if (file.existsAsFile())
+            {
+                juce::MemoryBlock mb;
+                file.loadFileAsData (mb);
+                buffer = read (mb.getData(), mb.getSize());
+            }
+
+            if (buffer.getNumSamples() == 0)
+                buffer = big ? read (te::TracktionBinaryData::bigclick_wav, (size_t) te::TracktionBinaryData::bigclick_wavSize)
+                             : read (te::TracktionBinaryData::littleclick_wav, (size_t) te::TracktionBinaryData::littleclick_wavSize);
+
+            std::vector<std::vector<float>> sound ((size_t) buffer.getNumChannels());
+
+            for (int c = 0; c < buffer.getNumChannels(); ++c)
+                sound[(size_t) c].assign (buffer.getReadPointer (c), buffer.getReadPointer (c) + buffer.getNumSamples());
+
+            return sound;
+        }
+    };
+
+    //==============================================================================
     std::shared_ptr<LiveSong> liveSongFor (te::Edit& edit)
     {
         auto& songs = liveSongs();
@@ -234,13 +602,53 @@ namespace
     std::unique_ptr<tracktion::graph::Node> nodeFor (te::Edit& edit, const te::CreateNodeParams& params)
     {
         auto song = liveSongFor (edit);
+
+        // Each track's live inputs, as Tracktion would play them
+        std::vector<std::tuple<te::EditItemID, size_t, std::unique_ptr<tracktion::graph::Node>>> made;
+        LiveSong::Inputs channels;
+
+        if (whyNotLive (edit).isEmpty())
+        {
+            for (auto t : te::getAudioTracks (edit))
+            {
+                for (auto& n : te::createLiveInputNodesForTrack (*t, params.processState.playHeadState, params))
+                {
+                    auto& list = channels[t->itemID];
+                    made.emplace_back (t->itemID, list.size(), std::move (n));
+                    list.push_back (std::get<2> (made.back())->getNodeProperties().numberOfChannels);
+                }
+            }
+        }
+
+        song->setInputs (channels);
         juce::String whyNot;
 
         if (! song->build (params.sampleRate, params.blockSize, whyNot))
             return {};
 
-        return std::make_unique<LiveSongNode> (params.processState, std::move (song),
+        std::vector<LiveSongNode::Input> inputs;
+
+        for (auto& [id, index, n] : made)
+            inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index], params.blockSize) });
+
+        return std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
                                                (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);
+    }
+
+    std::unique_ptr<tracktion::graph::Node> clickNodeFor (te::Edit& edit, const te::CreateNodeParams& params, int numChannels)
+    {
+        // Only alongside the engine playing the song (this graph's song was built just before)
+        auto existing = liveSongs().find (&edit);
+
+        if (existing == liveSongs().end())
+            return {};
+
+        auto song = existing->second.lock();
+
+        if (song == nullptr || ! song->isLive())
+            return {};
+
+        return std::make_unique<LiveClickNode> (edit, std::move (song), numChannels, params.processState.playHeadState.playHead);
     }
 }
 
@@ -250,6 +658,11 @@ void LivePlayback::install (te::Engine&)
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)
     {
         return nodeFor (edit, params);
+    };
+
+    te::EditNodeBuilder::nodeForClick = [] (te::Edit& edit, const te::CreateNodeParams& params, int numChannels)
+    {
+        return clickNodeFor (edit, params, numChannels);
     };
 }
 
@@ -275,6 +688,11 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
 int64_t LivePlayback::getNumBlocksPlayed() noexcept
 {
     return blocksPlayed.load (std::memory_order_relaxed);
+}
+
+int64_t LivePlayback::getNumClickBlocksPlayed() noexcept
+{
+    return clickBlocksPlayed.load (std::memory_order_relaxed);
 }
 
 } // namespace elsewhere::engine

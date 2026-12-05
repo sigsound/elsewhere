@@ -349,8 +349,7 @@ nothing that plays sound depends on Tracktion's objects.
    Muting, soloing and switching tracks or devices on and off build a new graph straight away (Tracktion's
    own reads those as it plays). If a change means the engine can't play the song any more,
    Tracktion's next graph is its own. Tracktion still plays: songs with a track playing an input
-   (monitoring, recording, or the MIDI input the app gives the focused track, so most songs in the
-   app for now, until 9c), a track sent to another output, or anything `songFromEdit()` refuses
+   (until 9c), a track sent to another output, or anything `songFromEdit()` refuses
    (clips in slots until step 11). Test: every song from step 7's comparison, played live through a
    pretend interface (`te::HostedAudioDeviceInterface`), comes out the same to the bit on the engine
    as on Tracktion, and the engine is checked to have played every block; muting and unmuting as it
@@ -366,6 +365,25 @@ nothing that plays sound depends on Tracktion's objects.
    bit on the engine as on Tracktion, rendered and played live. Surge XT itself doesn't play the
    same twice, not even on Tracktion, so playing notes it's checked to sound as loud as on
    Tracktion and to start at the same time.
+
+   9c is done. Songs with tracks playing inputs play on the engine: monitoring an audio input through
+   a track's devices, playing an instrument from a MIDI input (and so the MIDI input the app gives the
+   focused track, which is most songs in the app), and recording. Tracktion still reads the inputs:
+   it builds a node for each input playing into a track (the same patch), and the engine's node
+   hands what each brought in that block to the engine's graph, where it's added to the track after
+   its clips, one input at a time, as Tracktion sums them. While an input records over a track's
+   clips in place of them, the clips fade out over a block and stay silent until it stops
+   (`Song::Track::clipsGate`), as on Tracktion. The click and the count-in are the engine's
+   (`engine::Click`): a sound on every beat, the bigger one on the first beat of each bar if bars are
+   emphasised, on when it's switched on, only while recording if it's set to, and through the
+   count-in, played after the song's output on the click's own output, the same sounds as before.
+   Tracktion still plays songs with a track playing another track. Test: through the pretend
+   interface, with a sine wave on its inputs and notes on its MIDI input, an input monitored through
+   an effect beside the track's clips, an instrument played live, the click with bars emphasised and
+   the tempo changing, and recording notes over a track's clips with a bar's count-in, each the same
+   to the bit on the engine as on Tracktion; each checked to change with what comes in (so the
+   inputs really play), the click checked to play on the engine, and the clips checked silent while
+   they're recorded over, on both.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and
@@ -384,6 +402,14 @@ nothing that plays sound depends on Tracktion's objects.
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
+16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
+    to render, for the songs from step 7's comparison and larger ones, at several block sizes and
+    thread counts, growing from `--perf-test` (which runs on both engines from 9d). Then the same for
+    whatever replaces JUCE, against JUCE. Results are kept in the repo so a change that slows the
+    engine shows up.
+17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
+    graph, devices, rendering, playback and recording, with reference documentation from the
+    headers, guides and examples, and a promise about what stays stable between versions.
 
 Steps 1 to 3 and 6 don't depend on each other's results and could go in any order; 7 needs 1 to 6; 9 needs
 7 and 8; 10 and 11 need 9; 13 needs everything that plays sound.

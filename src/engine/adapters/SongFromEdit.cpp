@@ -582,6 +582,9 @@ namespace
 
                     if (! clipsFrom (*at, tempo, track))
                         return false;
+
+                    if (choices.liveInputs)
+                        choices.liveInputs (*at, track);
                 }
                 else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
                 {

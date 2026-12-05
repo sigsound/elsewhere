@@ -55,6 +55,8 @@ namespace
         enum class Kind
         {
             clips,      // a track's clips
+            gate,       // a processor a track's clips play through on their own
+            source,     // something played live into a track: a processor making its own sound
             device,     // a device (passed by on a track that isn't heard)
             pass,       // passes its input on as it is
             silence,    // a track that isn't heard
@@ -74,6 +76,8 @@ namespace
         bool heard = true;
         int ownLatency = 0;
         std::shared_ptr<Clips> clips;
+        std::shared_ptr<Processor> processor;   // a gate's or source's
+        int sourceChannels = 0;                 // a source's
         int bus = 0;
         std::function<float()> level;
         bool receiveWired = false;
@@ -84,7 +88,7 @@ namespace
         std::vector<Step*> directInputs() const
         {
             if (kind == Kind::sum)      return inputs;
-            if (kind == Kind::clips)    return {};
+            if (kind == Kind::clips || kind == Kind::source)    return {};
             if (input != nullptr)       return { input };
             return {};
         }
@@ -96,6 +100,8 @@ namespace
         switch (s.kind)
         {
         case Step::Kind::clips:     return s.clips != nullptr ? s.clips->getNumChannels() : 0;
+        case Step::Kind::gate:      return channelsOf (*s.input);
+        case Step::Kind::source:    return s.sourceChannels;
         case Step::Kind::device:
             case Step::Kind::widen:     return 2;
         case Step::Kind::receive:   return s.input != nullptr ? channelsOf (*s.input) : 0;
@@ -148,7 +154,8 @@ namespace
         {
             switch (s.kind)
             {
-                case Step::Kind::clips:     return 0;
+                case Step::Kind::clips:
+                case Step::Kind::source:    return 0;
                 case Step::Kind::device:    return std::max (0, latencyOf (*s.input) + s.ownLatency);
                 case Step::Kind::delay:     return latencyOf (*s.input) + s.delay;
                 case Step::Kind::receive:   return s.input != nullptr ? std::max (0, latencyOf (*s.input)) : 0;
@@ -166,6 +173,7 @@ namespace
                     return l;
                 }
                 case Step::Kind::pass:
+                case Step::Kind::gate:
                 case Step::Kind::silence:
                 case Step::Kind::send:
                 case Step::Kind::gain:
@@ -189,11 +197,13 @@ namespace
 
                     return l;
                 }
-                case Step::Kind::clips:     return 0;
+                case Step::Kind::clips:
+                case Step::Kind::source:    return 0;
                 case Step::Kind::device:    return std::max (0, freshLatencyOf (*s.input) + s.ownLatency);
                 case Step::Kind::delay:     return freshLatencyOf (*s.input) + s.delay;
                 case Step::Kind::receive:   return s.input != nullptr ? std::max (0, freshLatencyOf (*s.input)) : 0;
                 case Step::Kind::pass:
+                case Step::Kind::gate:
                 case Step::Kind::silence:
                 case Step::Kind::send:
                 case Step::Kind::gain:
@@ -317,6 +327,29 @@ namespace
             auto* clips = make (Step::Kind::clips);
             clips->clips = t.clips;
             Step* node = silencedUnless (plays, clips);
+
+            // What its clips play through on their own, then what's played live into it
+            if (t.clipsGate != nullptr)
+            {
+                node = make (Step::Kind::gate, node);
+                node->processor = t.clipsGate;
+            }
+
+            if (! t.liveInputs.empty())
+            {
+                auto* sum = make (Step::Kind::sum);
+                sum->inputs.push_back (node);
+
+                for (auto& in : t.liveInputs)
+                {
+                    auto* source = make (Step::Kind::source);
+                    source->processor = in.processor;
+                    source->sourceChannels = in.channels;
+                    sum->inputs.push_back (source);
+                }
+
+                node = sum;
+            }
 
             // Tracks sending their sound to this one: tracks playing clips, then submix folders
             std::vector<const Song::Track*> inputs;
@@ -642,6 +675,15 @@ namespace
                     graph.connect (in, id);
                     break;
                 }
+
+                case Step::Kind::gate:
+                    id = addNode (s.processor, channelsOf (s)).id;
+                    connectInto (*s.input, id);
+                    break;
+
+                case Step::Kind::source:
+                    id = addNode (s.processor, channelsOf (s)).id;
+                    break;
 
                 case Step::Kind::silence:
                     id = addNode (std::make_shared<Silence>(), channelsOf (*s.input)).id;
