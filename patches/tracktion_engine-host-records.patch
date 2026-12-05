@@ -1,0 +1,150 @@
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
+index 55cefedd947..956cb9ce978 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
+@@ -442,6 +442,25 @@ public:
+                     }
+                 }
+ 
++                if (WaveInputDevice::hostRecords)
++                {
++                    WaveInputDevice::HostTakeSettings settings;
++                    settings.sampleRate = rc->sampleRate;
++                    settings.numChannels = (int) wi.getChannels().getNumChannels();
++                    settings.punch = rc->punchTimes;
++                    settings.mute = rc->muteTimes;
++                    settings.blocks = rc->recordingBlockRange;
++                    settings.adjustSamples = rc->adjustSamples;
++                    settings.triggerDb = wi.recordTriggerDb;
++                    settings.writer = std::move (rc->fileWriter);
++                    settings.thumbnail = rc->thumbnail;
++
++                    rc->hostTake = WaveInputDevice::hostRecords (wi, edit, settings);
++
++                    if (rc->hostTake == nullptr)
++                        rc->fileWriter = std::move (settings.writer);
++                }
++
+                 return rc;
+             }
+             else
+@@ -521,7 +540,8 @@ public:
+ 
+             for (auto& recContext : recordingContexts)
+                 if (recContext->targetID == targetID)
+-                    return recContext->punchTimes.getStart();
++                    return recContext->hostTake != nullptr ? recContext->hostTake->getPunchIn()
++                                                           : recContext->punchTimes.getStart();
+         }
+ 
+         return edit.getTransport().getTimeWhenStarted();
+@@ -652,6 +672,9 @@ public:
+                 recContext->recordingBlockRange = recContext->recordingBlockRange.withEnd (recContext->unloopedStopTime
+                                                                                            + recContext->adjustDurationAtStart);
+ 
++                if (recContext->hostTake != nullptr)
++                    recContext->hostTake->setBlocksEnd (recContext->recordingBlockRange.getEnd());
++
+                 // Unlock whilst doing potentially allocating ops to avoid priority inversion
+                 {
+                     contextLock.unlock();
+@@ -703,6 +726,7 @@ public:
+ 
+         std::mutex fileWriterLock;
+         std::unique_ptr<AudioFileWriter> fileWriter;
++        std::unique_ptr<WaveInputDevice::HostTake> hostTake;     // the host records it, if set
+ 
+         DiskSpaceCheckTask diskSpaceChecker { engine, file };
+         RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
+@@ -728,6 +752,9 @@ public:
+         {
+             assert (! isWaitingToClose.load (std::memory_order_acquire));
+             isWaitingToClose.store (true, std::memory_order_release);
++
++            if (hostTake != nullptr)
++                hostTake->stopTaking();
+         }
+ 
+         /** Blocks until there are no more pending samples to be written to this context.
+@@ -738,6 +765,15 @@ public:
+             assert (isWaitingToClose);
+ 
+             CRASH_TRACER
++
++            if (hostTake != nullptr)
++            {
++                hostTake->stopTaking();
++                hostTake->finish();
++                punchTimes = punchTimes.withStart (hostTake->getPunchIn());
++                hasHitThreshold = hostTake->hasHitThreshold();
++                return;
++            }
+             auto extractedFileWriter = [this]
+             {
+                 std::scoped_lock sl (fileWriterLock);
+@@ -1242,6 +1278,12 @@ public:
+ 
+             for (auto& recordingContext : recordingContexts)
+             {
++                if (recordingContext->hostTake != nullptr)
++                {
++                    recordingContext->muteTargetNow = recordingContext->hostTake->addBlock (blockStart, inputBuffer, numSamples);
++                    continue;
++                }
++
+                 const TimeRange blockRange (blockStart, TimeDuration::fromSamples (numSamples, recordingContext->sampleRate));
+ 
+                 recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
+index 48210f61aad..0c57b6e88df 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
+@@ -91,6 +91,48 @@ public:
+     RetrospectiveRecordBuffer* getRetrospectiveRecordBuffer()   { return retrospectiveBuffer.get(); }
+     void updateRetrospectiveBufferLength (double length) override;
+ 
++    //==============================================================================
++    /** A take recorded by the host in place of the device: given each block of the input, it
++        keeps what belongs in the take and writes it to the take's file.
++    */
++    struct HostTake
++    {
++        virtual ~HostTake() = default;
++
++        /** A block of the input (after its gain), starting at this time in the Edit, as if it
++            hadn't looped. Returns whether the target's own clips should be muted now. Audio thread. */
++        virtual bool addBlock (TimePosition blockStart, const juce::AudioBuffer<float>&, int numSamples) = 0;
++
++        /** Where the take starts: the punch-in, or where the trigger level was reached. */
++        virtual TimePosition getPunchIn() const = 0;
++        virtual bool hasHitThreshold() const = 0;
++
++        /** Records blocks up to this time, as if it hadn't looped. */
++        virtual void setBlocksEnd (TimePosition) = 0;
++
++        /** Keeps nothing more. */
++        virtual void stopTaking() = 0;
++
++        /** Blocks until everything kept is written, then closes the file. */
++        virtual void finish() = 0;
++    };
++
++    /** What a take is to record, as the device would have recorded it. */
++    struct HostTakeSettings
++    {
++        double sampleRate = 44100.0;
++        int numChannels = 2;
++        TimeRange punch, mute, blocks;
++        int adjustSamples = 0;
++        float triggerDb = 0.0f;
++        std::unique_ptr<AudioFileWriter> writer;
++        RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
++    };
++
++    /** If set and it returns a take, the host records it in place of the device (taking the
++        writer); otherwise the device records it. */
++    static inline std::function<std::unique_ptr<HostTake> (WaveInputDevice&, Edit&, HostTakeSettings&)> hostRecords;
++
+     //==============================================================================
+     WaveDeviceDescription deviceDescription;
+ 

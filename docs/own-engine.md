@@ -73,7 +73,9 @@ detection.
 `modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
-Tracktion's). Each one goes away with the piece of Tracktion it patches.
+Tracktion's), `host-plays-tracks`, `host-keeps-time` and `host-records` (the engine plays songs
+live, keeps their time and records their inputs). Each one goes away with the piece of Tracktion it
+patches.
 
 ## The engine's shape
 
@@ -435,6 +437,34 @@ nothing that plays sound depends on Tracktion's objects.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and
+    `--takes-test` pass on both engines.
+
+    In parts: 10a the engine records audio inputs (keeping what comes in and writing it to disk),
+    10b MIDI inputs (the phone's too, and retrospective capture), 10c the engine turns what's
+    recorded into clips and takes (punch, loop takes, merging, the file names), in place of
+    Tracktion.
+
+    10a is done. When the engine is on, it records every audio input (`engine::Recorder` in
+    `Recorder.h`): Tracktion's input device hands each block that comes in to the engine's take
+    (`patches/tracktion_engine-host-records.patch`), which keeps the samples that belong in it,
+    as Tracktion did (from the punch-in, later by the input's delay and the song's latency, with
+    silence first if the first block comes late, from the first block over the trigger level if
+    there is one, and up to where it's told to stop), and tells the track when to silence its
+    clips. On the audio thread it never waits on the disk or takes a lock: each take has a buffer of
+    its own, ten seconds long, and the engine's writer thread writes it to the take's file (a
+    thread that runs while anything records). Tracktion still opens the file, decides when takes
+    start and stop, and turns them into clips. In two places the engine keeps what Tracktion lost:
+    when the first block comes after the punch-in (recording started as the song plays), Tracktion
+    put silence in for the gap but then dropped the block itself, so everything after landed a
+    block early; and a take waiting for the trigger level started its file with silence for the
+    time it waited, though its clip starts where the level was reached. Test: `engine::Recorder`
+    on its own (`CoreTests.cpp`): the input's delay, a late first block, the trigger level,
+    stopping, silencing the track's clips, takes at once, and a writer that falls behind. Through
+    the pretend interface, an audio input recorded after a count-in, between punch markers over
+    a clip, and round a loop (a take for each pass) makes the same files to the sample as
+    Tracktion, and the same clips, with the engine checked to have recorded them (and not to
+    when it's switched off);
+    `--record-test`, which now plays and records on the engine as the app does, and
     `--takes-test` pass on both engines.
 11. **Clip launching.** `engine::Launcher`: slots, scenes, launch quantisation and the sync point, and the
     session recorder. Test: launch timing against the bar in an offline render; `--live-test`.

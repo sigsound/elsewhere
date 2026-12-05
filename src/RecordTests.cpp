@@ -3,6 +3,9 @@
 
 #include "RecordTests.h"
 #include "Project.h"
+#include "engine/adapters/LivePlayback.h"
+#include "engine/adapters/OwnEngine.h"
+#include "engine/adapters/Recording.h"
 
 namespace elsewhere::RecordTests
 {
@@ -47,6 +50,8 @@ namespace
               engine ("Elsewhere Record Test", nullptr, std::make_unique<Behaviour>()),
               hosted (engine.getDeviceManager().getHostedAudioDeviceInterface())
         {
+            engine::LivePlayback::install (engine);    // as the app does at launch: played and recorded by the engine, if it's on
+
             te::HostedAudioDeviceInterface::Parameters params;
             params.sampleRate = rate;
             params.blockSize = blockSize;
@@ -739,6 +744,12 @@ int run (const juce::StringArray& args)
     loopTake (log, outDir);
     monitoring (log, outDir);
     manyInputs (log, outDir);
+
+    // Every take above was kept and written by whichever engine is switched on
+    log.title ("Recorded by " + engine::describe());
+    log.check (engine::isOwn() ? engine::Recording::getNumTakesStarted() > 0 : engine::Recording::getNumTakesStarted() == 0,
+               engine::isOwn() ? juce::String (engine::Recording::getNumTakesStarted()) + " takes recorded by the engine"
+                               : juce::String ("none recorded by the engine"));
 
     log.title ("A late audio callback while recording, 48000 Hz, buffer 256, 12 s in real time");
     int lost = 0, lostQuiet = 0;

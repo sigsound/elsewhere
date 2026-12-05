@@ -22,9 +22,11 @@
 #include "SongFromEdit.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
+#include "Recording.h"
 #include "../Render.h"
 
 #include <random>
+#include <set>
 #include <sstream>
 
 namespace elsewhere::EngineTests
@@ -1569,6 +1571,8 @@ namespace
             engine::setOwn (onEngine);
 
             std::vector<std::vector<float>> out (2);
+            file.getParentDirectory().createDirectory();
+            const auto startedAt = juce::Time::getCurrentTime() - juce::RelativeTime::seconds (1.0);
             {
             auto edit = te::createEmptyEdit (engine, file);
             edit->filePathResolver = [audioFolder] (const juce::String& path)
@@ -1607,6 +1611,12 @@ namespace
             const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
+            const auto takesBefore = engine::Recording::getNumTakesStarted();
+            std::set<te::EditItemID> clipsBefore;
+
+            for (auto t : te::getAudioTracks (*edit))
+                for (auto* clip : t->getClips())
+                    clipsBefore.insert (clip->itemID);
 
             playback.setPosition (te::TimePosition::fromSeconds (from));
 
@@ -1648,6 +1658,44 @@ namespace
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             blocksPlayed = numBlocks;
             playback.stopAndDisconnect();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+            // What was recorded: the clips it made, and the files they play
+            engineTakes = engine::Recording::getNumTakesStarted() - takesBefore;
+            recordedClips.clear();
+            recordings.clear();
+
+            for (auto t : te::getAudioTracks (*edit))
+                for (auto* clip : t->getClips())
+                    if (auto* w = dynamic_cast<te::WaveAudioClip*> (clip))
+                        if (! clipsBefore.contains (clip->itemID))
+                            recordedClips.add (t->getName() + " " + clip->getName() + " from " + juce::String (clip->getPosition().getStart().inSeconds(), 6)
+                                                + " to " + juce::String (clip->getPosition().getEnd().inSeconds(), 6)
+                                                + ", " + juce::String (w->getNumTakes (false)) + " takes");
+
+            auto files = file.getParentDirectory().findChildFiles (juce::File::findFiles, true, "*.wav");
+            files.sort();
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+
+            for (auto& f : files)
+            {
+                if (f.getLastModificationTime() < startedAt || f.isAChildOf (audioFolder))
+                    continue;
+
+                std::vector<std::vector<float>> samples;
+
+                if (std::unique_ptr<juce::AudioFormatReader> reader { formats.createReaderFor (f) })
+                {
+                    juce::AudioBuffer<float> all ((int) reader->numChannels, (int) reader->lengthInSamples);
+                    reader->read (&all, 0, (int) reader->lengthInSamples, 0, true, true);
+
+                    for (int ch = 0; ch < all.getNumChannels(); ++ch)
+                        samples.emplace_back (all.getReadPointer (ch), all.getReadPointer (ch) + all.getNumSamples());
+                }
+
+                recordings.push_back ({ f.getRelativePathFrom (file.getParentDirectory()), std::move (samples) });
+            }
             }
 
             engine::setOwn (wasOwn);
@@ -1660,6 +1708,9 @@ namespace
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
+        int engineTakes = 0;        ///< how many takes the engine recorded, the last time
+        juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
+        std::vector<std::pair<juce::String, std::vector<std::vector<float>>>> recordings;  ///< the recorded files, the last time
         te::Engine engine;
         te::HostedAudioDeviceInterface& hosted;
     };
@@ -2482,6 +2533,7 @@ namespace
             LiveRig::Extras extras;
             bool click = false;
             bool loops = false;     ///< the transport loops, so the engine's time-keeping is what's checked
+            bool recordsOver = false;   ///< what's recorded takes the place of the track's clips as it records
         };
 
         std::vector<Case> cases;
@@ -2523,7 +2575,7 @@ namespace
             chords (*t, 48, 0.45);
             t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
             e.setCountInMode (te::Edit::CountIn::oneBar);
-        }, { route (false, true, true), [] (Playback& p) { p.record(); }, notes }, true });
+        }, { route (false, true, true), [] (Playback& p) { p.record(); }, notes }, true, false, true });
 
         // Going round a loop, with the click: the engine keeps time, and the click and clips
         // follow it round
@@ -2572,6 +2624,40 @@ namespace
             e.setCountInMode (te::Edit::CountIn::oneBar);
         }, { route (false, true, true), loopFrom (2.0, 4.5, true), notes }, true, true });
 
+        // Recording an audio input: the engine keeps and writes what comes in. With a bar's
+        // count-in, so it starts after the song does, and beside a track playing chords
+        auto besideChords = [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (2);
+            auto t = te::getAudioTracks (e);
+            chords (*t[1], 52, 0.4);
+            t[1]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        };
+
+        cases.push_back ({ "recording an audio input after a count-in", [&] (te::Edit& e)
+        {
+            besideChords (e);
+            e.setCountInMode (te::Edit::CountIn::oneBar);
+        }, { route (true, false, true), [] (Playback& p) { p.record(); }, sound }, true });
+
+        // Between punch markers, over a clip already there
+        cases.push_back ({ "recording an audio input between punch markers", [&] (te::Edit& e)
+        {
+            besideChords (e);
+            te::getAudioTracks (e)[0]->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
+        }, { route (true, false, true), [] (Playback& p)
+        {
+            p.setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (3.5) });
+            p.setPunching (true);
+            p.record();
+        }, sound } });
+
+        // Round a loop, one take for each time round
+        cases.push_back ({ "recording an audio input round a loop", [&] (te::Edit& e)
+        {
+            besideChords (e);
+        }, { route (true, false, true), loopFrom (2.0, 4.25, true), sound }, false, true });
+
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
@@ -2580,11 +2666,15 @@ namespace
 
             bool tracktionUsedEngine = false, engineUsedEngine = false;
             juce::String ignored, whyNot;
-            auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
-                                      1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
+            folder.getChildFile (stem).deleteRecursively();
+            auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
+                                      folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
-            auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
-                                 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
+            c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
+            const auto expectedClips = rig.recordedClips;
+            const auto expectedRecordings = rig.recordings;
+            auto got = rig.play (k.make, folder.getChildFile (stem).getChildFile ("engine").getChildFile ("song.tracktionedit"),
+                                 folder.getChildFile ("audio"), 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
             const auto clickBlocks = rig.clickBlocks;
             const auto timedBlocks = rig.timedBlocks;
             const auto workers = rig.workers;
@@ -2618,9 +2708,68 @@ namespace
                     }
                 }
 
+            // Where they part, what each played around it (Tracktion's, then the engine's)
+            juce::String around;
+
+            if (firstDifference >= 0)
+                for (auto i = (size_t) firstDifference; i < std::min ((size_t) firstDifference + 4, std::min (expected[0].size(), got[0].size())); ++i)
+                    around << " " << expected[0][i] << "/" << got[0][i];
+
             c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
                      firstDifference < 0 && peak > 0.001f,
-                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9));
+                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9)
+                                                              + "; from there:" + around);
+
+            // An audio input recorded: the engine wrote the takes, the same files to the sample
+            // as Tracktion's, and they became the same clips
+            if (k.extras.start && rig.recordings.size() + expectedRecordings.size() > 0)
+            {
+                c.check (label + ": the engine recorded the takes", rig.engineTakes > 0, juce::String (rig.engineTakes));
+                c.check (label + ": the same clips as Tracktion's (" + expectedClips.joinIntoString ("; ") + ")",
+                         ! expectedClips.isEmpty() && rig.recordedClips == expectedClips, rig.recordedClips.joinIntoString ("; "));
+
+                juce::String differences;
+                double longest = 0.0;
+                float loudest = 0.0f;
+
+                if (rig.recordings.size() != expectedRecordings.size())
+                    differences << (int) rig.recordings.size() << " files, not " << (int) expectedRecordings.size();
+
+                for (size_t f = 0; f < std::min (rig.recordings.size(), expectedRecordings.size()); ++f)
+                {
+                    const auto& [name, samples] = rig.recordings[f];
+                    const auto& [expectedName, expectedSamples] = expectedRecordings[f];
+
+                    if (name != expectedName || samples.size() != expectedSamples.size())
+                    {
+                        differences << " " << name << " (" << (int) samples.size() << " channels) against " << expectedName;
+                        continue;
+                    }
+
+                    for (size_t ch = 0; ch < samples.size(); ++ch)
+                    {
+                        longest = std::max (longest, (double) samples[ch].size() / rig.rate);
+
+                        for (auto v : samples[ch])
+                            loudest = std::max (loudest, std::abs (v));
+
+                        if (samples[ch] != expectedSamples[ch])
+                        {
+                            size_t at = 0;
+
+                            while (at < std::min (samples[ch].size(), expectedSamples[ch].size()) && samples[ch][at] == expectedSamples[ch][at])
+                                ++at;
+
+                            differences << " " << name << " channel " << (int) ch << ": " << (int) samples[ch].size() << " samples, not "
+                                        << (int) expectedSamples[ch].size() << ", first differs at " << (int) at;
+                        }
+                    }
+                }
+
+                c.check (label + ": the same " + juce::String ((int) expectedRecordings.size()) + " files as Tracktion's, to the sample (longest "
+                           + juce::String (longest, 2) + " s, peak " + juce::String (loudest, 3) + ")",
+                         differences.isEmpty() && loudest > 0.1f, differences);
+            }
 
             // And what's played in is heard: without it, it comes out differently
             if (k.extras.feed || k.extras.start)
@@ -2644,7 +2793,7 @@ namespace
             }
 
             // Recording over its clips with nothing played in, only the count-in is heard
-            if (k.extras.start && ! k.loops)
+            if (k.recordsOver)
             {
                 auto quiet = k.extras;
                 quiet.feed = {};

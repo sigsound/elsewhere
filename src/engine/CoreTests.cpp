@@ -3,6 +3,7 @@
 
 #include "CoreTests.h"
 #include "Processor.h"
+#include "Recorder.h"
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
@@ -12,6 +13,7 @@
 #include <cmath>
 
 #include <random>
+#include <thread>
 
 namespace elsewhere::engine::CoreTests
 {
@@ -461,6 +463,167 @@ namespace
                  halved && v[2].byte (2) == 127 && v[3].byte (2) == 127 && v[4].byte (2) == 100);
     }
 
+    //==============================================================================
+    /** A take's file kept in memory; it can be held shut, to stand for a disk that's slow. */
+    struct MemoryFile final : public RecordingFile
+    {
+        std::vector<float>& samples;
+        std::atomic<bool>* open = nullptr;
+
+        explicit MemoryFile (std::vector<float>& s, std::atomic<bool>* gate = nullptr) : samples (s), open (gate) {}
+
+        bool write (const float* const* channels, int, int numSamples) override
+        {
+            while (open != nullptr && ! open->load())
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+
+            samples.insert (samples.end(), channels[0], channels[0] + numSamples);
+            return true;
+        }
+    };
+
+    void recorderChecks (Checks& c)
+    {
+        // One channel at 1000 samples a second; each sample is its place in what came in
+        Recorder recorder;
+
+        auto take = [&] (Recorder::TakeSettings settings, double from, int blocks, std::vector<float>& file,
+                         std::function<float (int64_t)> signal = {}, std::atomic<bool>* gate = nullptr,
+                         std::vector<bool>* mutes = nullptr, std::function<void (Recorder::Take&, int)> each = {})
+        {
+            settings.sampleRate = 1000.0;
+            settings.numChannels = 1;
+            auto t = recorder.startTake (settings, std::make_unique<MemoryFile> (file, gate));
+            std::vector<float> block (100);
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                const auto start = (int64_t) std::llround (from * 1000.0) + b * 100;
+
+                for (int i = 0; i < 100; ++i)
+                    block[(size_t) i] = signal ? signal (start + i) : (float) (start + i);
+
+                const float* chans[] = { block.data() };
+                const bool mute = t->addBlock ((double) start / 1000.0, chans, 100);
+
+                if (mutes != nullptr)
+                    mutes->push_back (mute);
+
+                if (each)
+                    each (*t, b);
+            }
+
+            if (gate != nullptr)
+                gate->store (true);
+
+            t->finish();
+            return t;
+        };
+
+        auto runOf = [] (const std::vector<float>& f, float first, size_t length)
+        {
+            if (f.size() != length)
+                return false;
+
+            for (size_t i = 0; i < length; ++i)
+                if (f[i] != first + (float) i)
+                    return false;
+
+            return true;
+        };
+
+        Recorder::TakeSettings s;
+        s.punch = { 1.0, 2.0 };
+        s.blocks = { 1.0, 2.0 };
+        s.adjustSamples = 10;
+
+        {
+            std::vector<float> f;
+            take (s, 0.8, 15, f);
+            c.check ("recorder: keeps the blocks in the take, less the input's delay from the start",
+                     runOf (f, 1010.0f, 990), std::to_string (f.size()) + " samples, from " + (f.empty() ? "-" : std::to_string (f[0])));
+        }
+
+        {
+            // The first block comes 50 samples late (recording started as it played): that much
+            // less is dropped, the rest goes in as silence first, and the block follows, so
+            // everything after lands where it was played
+            std::vector<float> f;
+            take (s, 1.05, 10, f);
+            const bool silent = f.size() > 40 && std::all_of (f.begin(), f.begin() + 40, [] (float v) { return v == 0.0f; });
+            c.check ("recorder: a first block that comes late puts silence first, then the block",
+                     silent && f.size() == 1040 && runOf ({ f.begin() + 40, f.end() }, 1050.0f, 1000), std::to_string (f.size()) + " samples");
+        }
+
+        {
+            // Quiet until 1.3 s, then loud: the take starts at the first loud block
+            auto trig = s;
+            trig.triggerDb = -20.0f;
+            trig.adjustSamples = 0;
+            std::vector<float> f;
+            auto t = take (trig, 1.0, 10, f, [] (int64_t n) { return n >= 1300 ? 0.5f : 0.01f; });
+            c.check ("recorder: nothing is kept until the trigger level is reached, and the take starts there, with nothing before it",
+                     t->hasHitThreshold() && std::abs (t->getPunchIn() - 1.3) < 1.0e-9 && f.size() == 700 && f[0] == 0.5f,
+                     std::to_string (f.size()) + " samples from " + std::to_string (t->getPunchIn()));
+        }
+
+        {
+            // Told to stop at 1.5 s partway through, and the clips silenced between 1.25 and 1.35
+            auto stop = s;
+            stop.adjustSamples = 0;
+            stop.mute = { 1.25, 1.35 };
+            std::vector<float> f;
+            std::vector<bool> mutes;
+            take (stop, 1.0, 10, f, {}, nullptr, &mutes, [] (Recorder::Take& t, int b) { if (b == 2) t.setBlocksEnd (1.5); });
+            c.check ("recorder: records up to where it's told to stop",
+                     runOf (f, 1000.0f, 500), std::to_string (f.size()) + " samples");
+            c.check ("recorder: says when to silence the track's clips",
+                     mutes == std::vector<bool> { false, false, true, true, false, false, false, false, false, false });
+        }
+
+        {
+            // A disk that doesn't keep up: the take holds 65536 samples, and what doesn't fit is
+            // counted, never written out of order
+            auto slow = s;
+            slow.adjustSamples = 0;
+            slow.blocks = { 0.0, 1000.0 };
+            slow.bufferSeconds = 1.0;
+            std::atomic<bool> gate { false };
+            std::vector<float> f;
+            auto t = take (slow, 0.0, 700, f, {}, &gate);
+            c.check ("recorder: when the writer falls behind by more than the take holds, the rest is counted as dropped",
+                     t->getDroppedSamples() == 4500 && runOf (f, 0.0f, 65500),
+                     std::to_string (t->getDroppedSamples()) + " dropped, " + std::to_string (f.size()) + " written");
+        }
+
+        {
+            // Several takes at once, each into its own file
+            std::vector<float> a, b;
+            auto settings = s;
+            settings.sampleRate = 1000.0;
+            settings.numChannels = 1;
+            settings.adjustSamples = 0;
+            auto ta = recorder.startTake (settings, std::make_unique<MemoryFile> (a));
+            auto tb = recorder.startTake (settings, std::make_unique<MemoryFile> (b));
+            std::vector<float> block (100);
+
+            for (int n = 0; n < 10; ++n)
+            {
+                for (int i = 0; i < 100; ++i)
+                    block[(size_t) i] = (float) (1000 + n * 100 + i);
+
+                const float* chans[] = { block.data() };
+                ta->addBlock (1.0 + n * 0.1, chans, 100);
+                tb->addBlock (1.0 + n * 0.1, chans, 100);
+            }
+
+            c.check ("recorder: takes recording at once", recorder.getNumTakes() == 2);
+            ta->finish();
+            tb->finish();
+            c.check ("recorder: each writes its own file in full", runOf (a, 1000.0f, 1000) && runOf (b, 1000.0f, 1000) && recorder.getNumTakes() == 0);
+        }
+    }
+
     void volumeAndPanChecks (Checks& c)
     {
         using namespace Fader;
@@ -510,6 +673,7 @@ int run (std::ostream& log)
     tempoChecks (c);
     processorChecks (c);
     volumeAndPanChecks (c);
+    recorderChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
