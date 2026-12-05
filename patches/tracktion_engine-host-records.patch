@@ -1,5 +1,5 @@
 diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
-index 912a57e5417..255f427c55b 100644
+index 912a57e5417..a283de188d1 100644
 --- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
 +++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
 @@ -259,6 +259,10 @@ struct RetrospectiveMidiBuffer
@@ -85,7 +85,47 @@ index 912a57e5417..255f427c55b 100644
          if (recContext->recorded.getNumEvents() == 0)
              return {};
  
-@@ -1606,7 +1630,17 @@ bool MidiInputDevice::handleIncomingMessage (juce::MidiMessage& m)
+@@ -1143,6 +1167,39 @@ public:
+ 
+         const bool createTakes = mi.recordingEnabled && ! (mi.mergeRecordings || mi.replaceExistingClips);
+ 
++        if (MidiInputDevice::hostLaysOutMidi && ! mi.recordToNoteAutomation)
++        {
++            MidiInputDevice::HostMidiFacts facts;
++            facts.recorded = recordedRange;
++            facts.loop = loopRange;
++            facts.looping = isLooping;
++            facts.punching = wasPunchRecording;
++            facts.countIn = edit.getNumCountInBeats() > 0;
++            facts.keep = createTakes ? MidiInputDevice::HostMidiFacts::Keep::takes
++                                     : (mi.replaceExistingClips ? MidiInputDevice::HostMidiFacts::Keep::replace
++                                                                : MidiInputDevice::HostMidiFacts::Keep::merge);
++
++            if (auto clips = MidiInputDevice::hostLaysOutMidi (mi, recorded, facts))
++            {
++                Clip* takeClip = nullptr;
++
++                for (auto& c : *clips)
++                {
++                    if (auto clip = mi.addMidiAsTransaction (edit, clipOwner->getClipOwnerID(), c.takeOfLast ? takeClip : nullptr,
++                                                             std::move (c.sequence), c.position, c.merge, channelToApply))
++                    {
++                        takeClip = clip;
++                        createdClips.add (clip);
++                    }
++                }
++
++                for (juce::ScopedLock sl (consumerLock); auto c : consumers)
++                    c->discardRecordings (recContext->targetID);
++
++                return createdClips;
++            }
++        }
++
+         if (isLooping && recordingEnd > loopRange.getEnd())
+         {
+             juce::MidiMessageSequence replaceSequence;
+@@ -1606,7 +1663,17 @@ bool MidiInputDevice::handleIncomingMessage (juce::MidiMessage& m)
          m.setVelocity (1.0f);
  
      if (! retrospectiveRecordLock && retrospectiveBuffer != nullptr)
@@ -104,10 +144,10 @@ index 912a57e5417..255f427c55b 100644
      sendNoteOnToMidiKeyListeners (m);
      return true;
 diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-index 98763b221db..bf933a4ce58 100644
+index 98763b221db..479ece2aff9 100644
 --- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-@@ -107,6 +107,38 @@ public:
+@@ -107,6 +107,61 @@ public:
      MidiChannel getMidiChannelFor (int rawChannelNumber) const;
      MPESourceID getMPESourceID() const                              { return midiSourceID; }
  
@@ -143,11 +183,34 @@ index 98763b221db..bf933a4ce58 100644
 +    /** If set, asked for each input's history the first time it plays something. */
 +    static inline std::function<std::unique_ptr<HostMidiHistory> (MidiInputDevice&)> hostKeepsMidiHistory;
 +
++    /** What happened as a MIDI take recorded, for the host to say where it goes. */
++    struct HostMidiFacts
++    {
++        TimeRange recorded;             ///< from where it started to where it stopped, as if the Edit hadn't looped
++        TimeRange loop;                 ///< the loop, or the punch markers
++        bool looping = false, punching = false, countIn = false;
++        enum class Keep { merge, replace, takes } keep = Keep::merge;
++    };
++
++    /** A clip a MIDI take becomes, with its messages timed from the clip's start. */
++    struct HostMidiClip
++    {
++        juce::MidiMessageSequence sequence;
++        TimeRange position;
++        MergeMode merge = MergeMode::optional;
++        bool takeOfLast = false;        ///< another take of the clip before it
++    };
++
++    /** If set and it returns clips, the host decides where what a take recorded goes, and the
++        device puts it there. Not asked when recording to note expression. */
++    static inline std::function<std::optional<std::vector<HostMidiClip>> (MidiInputDevice&, const juce::MidiMessageSequence&,
++                                                                          const HostMidiFacts&)> hostLaysOutMidi;
++
      //==============================================================================
      /** Gets notified (lazily, not in real-time) when any MidiInputDevice's key's state changes. */
      struct MidiKeyChangeDispatcher
 diff --git a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
-index 55cefedd947..956cb9ce978 100644
+index 55cefedd947..1dba6c4f669 100644
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 @@ -442,6 +442,25 @@ public:
@@ -230,7 +293,103 @@ index 55cefedd947..956cb9ce978 100644
              auto extractedFileWriter = [this]
              {
                  std::scoped_lock sl (fileWriterLock);
-@@ -1242,6 +1278,12 @@ public:
+@@ -805,6 +841,24 @@ public:
+         auto& afm = engine.getAudioFileManager();
+         afm.forceFileUpdate (recordedFile);
+ 
++        if (WaveInputDevice::hostLaysOutTake && getProjectForEdit (edit) == nullptr)
++        {
++            WaveInputDevice::HostTakeFacts facts;
++            facts.file = recordedFile.getFile();
++            facts.punchIn = rc.punchTimes.getStart();
++            facts.stoppedAt = recordedRange.getEnd();
++            facts.fileSamples = recordedFile.getLengthInSamples();
++            facts.sampleRate = recordedFile.getSampleRate();
++            facts.hitThreshold = rc.hasHitThreshold;
++            facts.looping = isLooping;
++            facts.punching = isPunching;
++            facts.replacing = getWaveInput().mergeMode == 1;
++            facts.loop = { edit.getTransport().getLoopRange().getStart(), loopEnd };
++
++            if (auto layout = WaveInputDevice::hostLaysOutTake (getWaveInput(), facts))
++                return applyHostLayout (rc, recordedFile, destClipOwner, *layout);
++        }
++
+         auto recordedFileLength = TimeDuration::fromSeconds (recordedFile.getLength());
+ 
+         if (recordedFileLength <= 1ms)
+@@ -853,6 +907,70 @@ public:
+                                     recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
+     }
+ 
++    /** Puts a take where the host said it goes. */
++    tl::expected<Clip::Array, juce::String> applyHostLayout (const WaveRecordingContext& rc, const AudioFile& recordedFile,
++                                                             ClipOwner& destClipOwner, const WaveInputDevice::HostTakeLayout& layout)
++    {
++        using Outcome = WaveInputDevice::HostTakeLayout::Outcome;
++        auto& afm = edit.engine.getAudioFileManager();
++
++        switch (layout.outcome)
++        {
++            case Outcome::nothing:
++                return {};
++
++            case Outcome::neverHitThreshold:
++                recordedFile.deleteFile();
++                return tl::unexpected (TRANS("The device \"XZZX\" \nnever reached the trigger threshold set for recording (THRX).")
++                                         .replace ("XZZX", getWaveInput().getName())
++                                         .replace ("THRX", gainToDbString (dbToGain (getWaveInput().recordTriggerDb))));
++
++            case Outcome::neverReachedPunchIn:
++                recordedFile.deleteFile();
++                return tl::unexpected (TRANS("The device \"XZZX\" \nnever got as far as the punch-in marker, so didn't start recording!")
++                                         .replace ("XZZX", getWaveInput().getName()));
++
++            case Outcome::tooShort:
++                recordedFile.deleteFile();
++                return tl::unexpected (TRANS("The device \"XZZX\" \nrecorded a zero-length file which won't be added to the edit")
++                                         .replace ("XZZX", getWaveInput().getName()));
++
++            case Outcome::couldntCutTakes:
++                return tl::unexpected (TRANS("Couldn't create audio files for multiple takes"));
++
++            case Outcome::clip:
++                break;
++        }
++
++        const auto name = getNameForNewClip (destClipOwner);
++
++        if (layout.clear)
++            deleteRegion (destClipOwner, *layout.clear);
++
++        auto newClip = insertWaveClip (destClipOwner, name, recordedFile.getFile(), layout.clip, DeleteExistingClips::no);
++
++        if (newClip == nullptr)
++        {
++            TRACKTION_LOG_ERROR ("Couldn't insert new clip after recording");
++            edit.engine.getUIBehaviour().showWarningMessage (TRANS("Couldn't add the new recording to the project!"));
++            return {};
++        }
++
++        for (auto& f : layout.takes)
++        {
++            AudioFileUtils::applyBWAVStartTime (f, (SampleCount) tracktion::toSamples (newClip->getPosition().getStartOfSource(), rc.sampleRate));
++            afm.forceFileUpdate (AudioFile (edit.engine, f));
++        }
++
++        if (layout.takes.size() > 1)
++            for (auto& f : layout.takes)
++                newClip->addTake (f);
++
++        Clip::Array clips;
++        clips.add (newClip.get());
++        return clips;
++    }
++
+     tl::expected<Clip::Array, juce::String> applyLastRecording (const WaveRecordingContext& rc, const ProjectItem::Ptr projectItem,
+                                                                 const AudioFile& recordedFile, ClipOwner& destClipOwner,
+                                                                 TimeDuration recordedFileLength, TimeDuration newClipLen,
+@@ -1242,6 +1360,12 @@ public:
  
              for (auto& recordingContext : recordingContexts)
              {
@@ -244,10 +403,10 @@ index 55cefedd947..956cb9ce978 100644
  
                  recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
 diff --git a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-index 48210f61aad..0c57b6e88df 100644
+index 48210f61aad..f914322f3c7 100644
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-@@ -91,6 +91,48 @@ public:
+@@ -91,6 +91,74 @@ public:
      RetrospectiveRecordBuffer* getRetrospectiveRecordBuffer()   { return retrospectiveBuffer.get(); }
      void updateRetrospectiveBufferLength (double length) override;
  
@@ -292,6 +451,32 @@ index 48210f61aad..0c57b6e88df 100644
 +    /** If set and it returns a take, the host records it in place of the device (taking the
 +        writer); otherwise the device records it. */
 +    static inline std::function<std::unique_ptr<HostTake> (WaveInputDevice&, Edit&, HostTakeSettings&)> hostRecords;
++
++    /** What happened as a take recorded, for the host to say where it goes. */
++    struct HostTakeFacts
++    {
++        juce::File file;                ///< the recorded file
++        TimePosition punchIn, stoppedAt;
++        SampleCount fileSamples = 0;
++        double sampleRate = 44100.0;
++        bool hitThreshold = true, looping = false, punching = false, replacing = false;
++        TimeRange loop;
++    };
++
++    /** Where a recorded take goes. */
++    struct HostTakeLayout
++    {
++        enum class Outcome { clip, nothing, neverHitThreshold, neverReachedPunchIn, tooShort, couldntCutTakes };
++
++        Outcome outcome = Outcome::nothing;
++        ClipPosition clip;
++        std::optional<TimeRange> clear;     ///< cleared first, if set
++        juce::Array<juce::File> takes;      ///< the clip's takes, the recorded file first; just it if there's one
++    };
++
++    /** If set and it returns a layout, the host decides where a recorded take goes (cutting a
++        loop recording into takes itself), and the device puts it there. */
++    static inline std::function<std::optional<HostTakeLayout> (WaveInputDevice&, const HostTakeFacts&)> hostLaysOutTake;
 +
      //==============================================================================
      WaveDeviceDescription deviceDescription;

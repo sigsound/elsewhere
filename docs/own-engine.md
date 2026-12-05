@@ -484,6 +484,25 @@ nothing that plays sound depends on Tracktion's objects.
     tests recording far faster than real time) no longer drops what comes after: that waits in
     memory, in order, until the writer catches up, and only then does the audio thread allocate.
     `--record-test` on the engine, at forty times real time, now finishes all sixteen files.
+
+    10c is done. When the engine is on, it decides where each recording goes once recording
+    stops (`engine::TakeLayout` in `TakeLayout.h`; the same patch): for an audio take, where its
+    clip sits and where in its file it starts playing (only what's between punch markers is
+    heard), what it clears first if the input replaces what's there, and, round a loop, the
+    file cut into a take for each pass, which the engine writes itself; for a MIDI take, which
+    notes land in the clip (notes held over the start begin with it, notes still held at the
+    end stop there, a note played again before it's let go is let go first), and round a loop
+    each pass folded back onto the loop as a take of its own, merged in, or replacing what's
+    there. Tracktion still names and opens the recording's file, and puts the clips where the
+    engine says, into the song it holds until step 13. One thing the engine does differently:
+    Tracktion listed a loop recording's own file twice among its takes, and the engine lists
+    each pass once. Test: the layouts on their own (`CoreTests.cpp`); through the pretend
+    interface, MIDI recorded between punch markers, and round a loop merged in or replacing
+    what's there, and audio recorded between punch markers replacing the clip there, and round
+    a loop from partway round, all make the same clips, offsets, take files (to the sample) and
+    notes (to the beat) as Tracktion, besides the cases from 10a and 10b, with the engine
+    checked to have placed them (and not to when it's switched off). Recording is now the
+    engine's from the input to the clip.
 11. **Clip launching.** `engine::Launcher`: slots, scenes, launch quantisation and the sync point, and the
     session recorder. Test: launch timing against the bar in an offline render; `--live-test`.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,

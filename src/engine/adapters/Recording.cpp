@@ -5,6 +5,7 @@
 
 #include "../MidiRecorder.h"
 #include "../Recorder.h"
+#include "../TakeLayout.h"
 #include "OwnEngine.h"
 
 namespace elsewhere::engine::Recording
@@ -163,6 +164,180 @@ namespace
     private:
         MidiHistory history;
     };
+
+    //==============================================================================
+    std::atomic<int> takesLaidOut { 0 }, midiTakesLaidOut { 0 };
+
+    class FileReader final : public TakeLayout::AudioReader
+    {
+    public:
+        explicit FileReader (std::unique_ptr<juce::AudioFormatReader> r) : reader (std::move (r)) {}
+
+        int getNumChannels() const override     { return (int) reader->numChannels; }
+        int64_t getLength() const override      { return reader->lengthInSamples; }
+
+        bool read (float* const* channels, int numChannels, int64_t start, int numSamples) override
+        {
+            return reader->read (channels, numChannels, start, numSamples);
+        }
+
+        std::unique_ptr<juce::AudioFormatReader> reader;
+    };
+
+    class FileWriter final : public RecordingFile
+    {
+    public:
+        explicit FileWriter (std::unique_ptr<juce::AudioFormatWriter> w) : writer (std::move (w)) {}
+
+        bool write (const float* const* channels, int numChannels, int numSamples) override
+        {
+            return writer->writeFromFloatArrays (channels, numChannels, numSamples);
+        }
+
+        std::unique_ptr<juce::AudioFormatWriter> writer;
+    };
+
+    /** Cuts a loop recording into a take for each pass: a file for each pass after the first, and
+        the recorded file cut down to the first. Adds the take files after the recorded file. */
+    bool cutIntoTakes (te::Engine& engine, const juce::File& file, const std::vector<TakeLayout::Samples>& passes,
+                       juce::Array<juce::File>& takes)
+    {
+        std::unique_ptr<juce::AudioFormatReader> source (te::AudioFileUtils::createReaderFor (engine, file));
+
+        if (source == nullptr)
+            return false;
+
+        FileReader reader (std::move (source));
+        auto& r = *reader.reader;
+        const auto firstIsWhole = ! passes.empty() && passes[0] == TakeLayout::Samples { 0, r.lengthInSamples };
+        juce::File cutDown;
+
+        const bool ok = TakeLayout::writePasses (reader, passes, [&] (size_t pass) -> std::unique_ptr<RecordingFile>
+        {
+            juce::File to;
+
+            if (pass == 0)
+            {
+                if (firstIsWhole)
+                    return {};
+
+                to = cutDown = file.getNonexistentSibling (false);
+            }
+            else
+            {
+                to = file.getSiblingFile (file.getFileNameWithoutExtension() + "_take_" + juce::String ((int) pass + 1))
+                         .withFileExtension (file.getFileExtension())
+                         .getNonexistentSibling (false);
+                takes.add (to);
+            }
+
+            std::unique_ptr<juce::AudioFormatWriter> w (te::AudioFileUtils::createWriterFor (engine, to, r.sampleRate, r.numChannels,
+                                                                                             (int) r.bitsPerSample, r.metadataValues, 0));
+            return w != nullptr ? std::make_unique<FileWriter> (std::move (w)) : nullptr;
+        });
+
+        reader.reader.reset();
+
+        if (! ok)
+            return false;
+
+        if (cutDown != juce::File())
+        {
+            engine.getAudioFileManager().releaseFile (te::AudioFile (engine, file));
+
+            if (! cutDown.moveFileTo (file))
+                return false;
+        }
+
+        return true;
+    }
+
+    std::optional<te::WaveInputDevice::HostTakeLayout> layOutTake (te::Engine& engine, const te::WaveInputDevice::HostTakeFacts& f)
+    {
+        using Outcome = te::WaveInputDevice::HostTakeLayout::Outcome;
+
+        TakeLayout::AudioFacts facts;
+        facts.punchIn = f.punchIn.inSeconds();
+        facts.stoppedAt = f.stoppedAt.inSeconds();
+        facts.fileSamples = f.fileSamples;
+        facts.sampleRate = f.sampleRate;
+        facts.hitThreshold = f.hitThreshold;
+        facts.looping = f.looping;
+        facts.punching = f.punching;
+        facts.replacing = f.replacing;
+        facts.loop = rangeOf (f.loop);
+
+        const auto l = TakeLayout::layOutAudio (facts);
+        te::WaveInputDevice::HostTakeLayout out;
+        ++takesLaidOut;
+
+        switch (l.outcome)
+        {
+            case TakeLayout::AudioLayout::Outcome::nothing:              out.outcome = Outcome::nothing; return out;
+            case TakeLayout::AudioLayout::Outcome::neverHitThreshold:    out.outcome = Outcome::neverHitThreshold; return out;
+            case TakeLayout::AudioLayout::Outcome::neverReachedPunchIn:  out.outcome = Outcome::neverReachedPunchIn; return out;
+            case TakeLayout::AudioLayout::Outcome::tooShort:             out.outcome = Outcome::tooShort; return out;
+            case TakeLayout::AudioLayout::Outcome::clip:                 break;
+        }
+
+        out.outcome = Outcome::clip;
+        out.clip = { te::TimeRange (te::TimePosition::fromSeconds (l.clip.start), te::TimePosition::fromSeconds (l.clip.end)),
+                     te::TimeDuration::fromSeconds (l.offset) };
+
+        if (l.clear)
+            out.clear = te::TimeRange (te::TimePosition::fromSeconds (l.clear->start), te::TimePosition::fromSeconds (l.clear->end));
+
+        out.takes.add (f.file);
+
+        if (! l.passes.empty() && ! cutIntoTakes (engine, f.file, l.passes, out.takes))
+            out.outcome = Outcome::couldntCutTakes;
+
+        return out;
+    }
+
+    std::optional<std::vector<te::MidiInputDevice::HostMidiClip>> layOutMidi (const juce::MidiMessageSequence& sequence,
+                                                                              const te::MidiInputDevice::HostMidiFacts& f)
+    {
+        using Keep = te::MidiInputDevice::HostMidiFacts::Keep;
+
+        std::vector<MidiMessage> messages;
+        messages.reserve ((size_t) sequence.getNumEvents());
+
+        for (auto* e : sequence)
+            messages.push_back (toEngine (e->message));
+
+        TakeLayout::MidiFacts facts;
+        facts.start = f.recorded.getStart().inSeconds();
+        facts.stoppedAt = f.recorded.getEnd().inSeconds();
+        facts.looping = f.looping;
+        facts.punching = f.punching;
+        facts.countIn = f.countIn;
+        facts.keep = f.keep == Keep::takes ? TakeLayout::MidiKeep::takes
+                                           : (f.keep == Keep::replace ? TakeLayout::MidiKeep::replace : TakeLayout::MidiKeep::merge);
+        facts.loop = rangeOf (f.loop);
+
+        std::vector<te::MidiInputDevice::HostMidiClip> out;
+
+        for (auto& c : TakeLayout::layOutMidi (std::move (messages), facts))
+        {
+            te::MidiInputDevice::HostMidiClip clip;
+
+            for (auto& m : c.messages)
+                clip.sequence.addEvent (juce::MidiMessage (m.bytes.data(), (int) m.bytes.size(), m.time));
+
+            // Paired as the engine paired them: merging in goes by the pairs it's given
+            clip.sequence.updateMatchedPairs();
+
+            clip.position = { te::TimePosition::fromSeconds (c.position.start), te::TimePosition::fromSeconds (c.position.end) };
+            clip.merge = c.how == TakeLayout::MidiClip::How::merged ? te::MidiInputDevice::MergeMode::always
+                                                                   : te::MidiInputDevice::MergeMode::optional;
+            clip.takeOfLast = c.how == TakeLayout::MidiClip::How::takeOfLast;
+            out.push_back (std::move (clip));
+        }
+
+        ++midiTakesLaidOut;
+        return out;
+    }
 }
 
 void install (te::Engine&)
@@ -196,6 +371,25 @@ void install (te::Engine&)
         return std::make_unique<EngineMidiTake>();
     };
 
+    te::WaveInputDevice::hostLaysOutTake = [] (te::WaveInputDevice& device, const te::WaveInputDevice::HostTakeFacts& f)
+        -> std::optional<te::WaveInputDevice::HostTakeLayout>
+    {
+        if (! isOwn())
+            return std::nullopt;
+
+        return layOutTake (device.engine, f);
+    };
+
+    te::MidiInputDevice::hostLaysOutMidi = [] (te::MidiInputDevice&, const juce::MidiMessageSequence& sequence,
+                                               const te::MidiInputDevice::HostMidiFacts& f)
+        -> std::optional<std::vector<te::MidiInputDevice::HostMidiClip>>
+    {
+        if (! isOwn())
+            return std::nullopt;
+
+        return layOutMidi (sequence, f);
+    };
+
     te::MidiInputDevice::hostKeepsMidiHistory = [] (te::MidiInputDevice&) -> std::unique_ptr<te::MidiInputDevice::HostMidiHistory>
     {
         return std::make_unique<EngineMidiHistory>();
@@ -206,5 +400,7 @@ int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumMidiTakesStarted()        { return midiTakesStarted.load(); }
 int64_t getNumMidiMessagesKept()    { return midiHistoryKept.load(); }
 int getNumTakesRecording()  { return EngineTake::recording.load(); }
+int getNumTakesLaidOut()            { return takesLaidOut.load(); }
+int getNumMidiTakesLaidOut()        { return midiTakesLaidOut.load(); }
 
 } // namespace elsewhere::engine::Recording

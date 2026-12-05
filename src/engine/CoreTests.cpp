@@ -5,6 +5,7 @@
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
+#include "TakeLayout.h"
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
@@ -13,7 +14,9 @@
 
 #include <cmath>
 
+#include <iomanip>
 #include <random>
+#include <sstream>
 #include <thread>
 
 namespace elsewhere::engine::CoreTests
@@ -711,6 +714,247 @@ namespace
                  vp.parameters().size() == 2 && vp.parameters()[0]->getId() == "volume" && left[0] < 1.0f && left[0] > 0.0f
                    && std::abs (left[0] - right[0]) < 1.0e-6f && std::abs (third[3] - left[3]) < 1.0e-6f);
     }
+
+    void takeLayoutChecks (Checks& c)
+    {
+        using namespace TakeLayout;
+        using Outcome = AudioLayout::Outcome;
+
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+        auto rangeIs = [&] (Range r, double start, double end) { return near (r.start, start) && near (r.end, end); };
+        auto show = [] (Range r) { return std::to_string (r.start) + " to " + std::to_string (r.end); };
+
+        auto audio = [] (double punchIn, double stoppedAt, double fileSeconds)
+        {
+            AudioFacts f;
+            f.sampleRate = 48000.0;
+            f.punchIn = punchIn;
+            f.stoppedAt = stoppedAt;
+            f.fileSamples = static_cast<int64_t> (fileSeconds * 48000.0);
+            return f;
+        };
+
+        {
+            auto l = layOutAudio (audio (2.0, 5.0, 3.0));
+            c.check ("take layout: a take goes where it was recorded, from the start of its file",
+                     l.outcome == Outcome::clip && rangeIs (l.clip, 2.0, 5.0) && near (l.offset, 0.0) && ! l.clear && l.passes.empty(),
+                     show (l.clip));
+
+            l = layOutAudio (audio (2.0, 5.0, 1.0));
+            c.check ("take layout: no longer than its file", l.outcome == Outcome::clip && rangeIs (l.clip, 2.0, 3.0), show (l.clip));
+
+            c.check ("take layout: an empty file makes nothing", layOutAudio (audio (2.0, 5.0, 0.0)).outcome == Outcome::nothing);
+            c.check ("take layout: a take too short to keep says so", layOutAudio (audio (2.0, 2.005, 1.0)).outcome == Outcome::tooShort);
+
+            auto f = audio (2.0, 2.005, 1.0);
+            f.hitThreshold = false;
+            c.check ("take layout: and says if it never reached the trigger level", layOutAudio (f).outcome == Outcome::neverHitThreshold);
+
+            f = audio (3.0, 2.9, 1.0);
+            f.punching = true;
+            f.loop = { 3.0, 4.0 };
+            c.check ("take layout: or never got as far as the punch-in", layOutAudio (f).outcome == Outcome::neverReachedPunchIn);
+        }
+
+        {
+            // Between punch markers, recorded from before them: only what's between them is heard
+            auto f = audio (1.0, 5.0, 4.0);
+            f.punching = true;
+            f.loop = { 2.0, 3.5 };
+            auto l = layOutAudio (f);
+            c.check ("take layout: between punch markers, only what's between them, the audio staying where it was played",
+                     l.outcome == Outcome::clip && rangeIs (l.clip, 2.0, 3.5) && near (l.offset, 1.0) && ! l.clear,
+                     show (l.clip) + " from " + std::to_string (l.offset));
+
+            f.replacing = true;
+            l = layOutAudio (f);
+            c.check ("take layout: replacing, what's between the markers is cleared first",
+                     l.clear && rangeIs (*l.clear, 2.0, 3.5) && rangeIs (l.clip, 2.0, 3.5) && near (l.offset, 1.0),
+                     l.clear ? show (*l.clear) : std::string ("nothing cleared"));
+
+            f = audio (2.0, 5.0, 3.0);
+            f.replacing = true;
+            l = layOutAudio (f);
+            c.check ("take layout: replacing, without markers, where it was recorded is cleared",
+                     l.clear && rangeIs (*l.clear, 2.0, 5.0) && rangeIs (l.clip, 2.0, 5.0));
+        }
+
+        {
+            // Round a loop: the clip is the loop, and the file's cut into a take for each pass
+            auto f = audio (1.0, 6.0, 5.0);
+            f.looping = true;
+            f.loop = { 1.0, 2.5 };
+            auto l = layOutAudio (f);
+            const std::vector<Samples> passes { { 0, 72000 }, { 72000, 144000 }, { 144000, 216000 }, { 216000, 240000 } };
+            c.check ("take layout: round a loop, the clip is the loop, with a take for each pass",
+                     l.outcome == Outcome::clip && rangeIs (l.clip, 1.0, 2.5) && l.passes == passes,
+                     show (l.clip) + ", " + std::to_string (l.passes.size()) + " passes");
+
+            f.fileSamples = static_cast<int64_t> (4.55 * 48000.0);
+            c.check ("take layout: a last pass under a tenth of a second isn't a take", layOutAudio (f).passes.size() == 3);
+
+            f.fileSamples = 48000;
+            l = layOutAudio (f);
+            c.check ("take layout: stopped in the first pass, the file's kept whole",
+                     l.passes.size() == 1 && l.passes[0] == Samples { 0, 48000 });
+        }
+
+        {
+            // Cutting the file: each pass written from it, in order, a pass with no file skipped
+            struct Counting final : AudioReader
+            {
+                int getNumChannels() const override     { return 2; }
+                int64_t getLength() const override      { return 200000; }
+
+                bool read (float* const* channels, int numChannels, int64_t start, int numSamples) override
+                {
+                    for (int ch = 0; ch < numChannels; ++ch)
+                        for (int i = 0; i < numSamples; ++i)
+                            channels[ch][i] = static_cast<float> (start + i) * (ch == 0 ? 1.0f : -1.0f);
+
+                    return true;
+                }
+            };
+
+            struct Kept final : RecordingFile
+            {
+                explicit Kept (std::vector<float>& s) : samples (s) {}
+
+                bool write (const float* const* channels, int, int numSamples) override
+                {
+                    for (int i = 0; i < numSamples; ++i)
+                        samples.push_back (channels[0][i] == -channels[1][i] ? channels[0][i] : -1.0f);
+
+                    return true;
+                }
+
+                std::vector<float>& samples;
+            };
+
+            Counting reader;
+            std::vector<std::vector<float>> written (3);
+            std::vector<size_t> asked;
+            const bool ok = writePasses (reader, { { 0, 70000 }, { 70000, 140000 }, { 140000, 150000 } }, [&] (size_t pass)
+                                         -> std::unique_ptr<RecordingFile>
+            {
+                asked.push_back (pass);
+                return pass == 1 ? nullptr : std::make_unique<Kept> (written[pass]);
+            });
+
+            auto runs = [] (const std::vector<float>& v, float from, size_t n)
+            {
+                if (v.size() != n)
+                    return false;
+
+                for (size_t i = 0; i < n; ++i)
+                    if (v[i] != from + static_cast<float> (i))
+                        return false;
+
+                return true;
+            };
+
+            c.check ("take layout: each pass written to its own file, from where it is in the recording",
+                     ok && asked == std::vector<size_t> { 0, 1, 2 } && runs (written[0], 0.0f, 70000)
+                        && written[1].empty() && runs (written[2], 140000.0f, 10000),
+                     std::to_string (written[0].size()) + ", " + std::to_string (written[2].size()));
+        }
+
+        // MIDI
+        auto msg = [] (double time, uint8_t status, uint8_t data1, uint8_t data2)
+        {
+            const uint8_t bytes[] = { status, data1, data2 };
+            return MidiMessage (time, bytes, 3);
+        };
+
+        auto on = [&] (double t, uint8_t note) { return msg (t, 0x90, note, 100); };
+        auto off = [&] (double t, uint8_t note) { return msg (t, 0x80, note, 64); };
+        auto cc = [&] (double t) { return msg (t, 0xb0, 1, 50); };
+
+        auto describe = [] (const std::vector<MidiMessage>& messages)
+        {
+            std::ostringstream s;
+            s << std::fixed << std::setprecision (3);
+
+            for (auto& m : messages)
+            {
+                const auto kind = m.bytes[0] & 0xf0;
+                const bool isOff = kind == 0x80 || (kind == 0x90 && m.bytes[2] == 0);
+                s << (kind == 0xb0 ? "cc" : (isOff ? "off" : "on")) << (kind == 0xb0 ? "" : std::to_string (m.bytes[1])) << "@" << m.time << " ";
+            }
+
+            return s.str();
+        };
+
+        {
+            MidiFacts f;
+            f.start = 1.0;
+            f.stoppedAt = 3.0;
+            auto clips = layOutMidi ({ on (0.5, 60), cc (0.7), on (1.2, 62), off (1.4, 62), off (1.5, 60), cc (2.0), on (2.8, 64),
+                                       on (3.2, 65), off (3.3, 65), on (4.0, 67), off (4.1, 67) }, f);
+            const std::string expected = "on60@0.000 on62@0.200 off62@0.400 off60@0.500 cc@1.000 on64@1.800 off64@2.000 on65@2.200 off65@2.300 ";
+            c.check ("take layout: MIDI keeps what was played from the start; held notes begin with it, and notes still held stop at the end",
+                     clips.size() == 1 && rangeIs (clips[0].position, 1.0, 3.0) && clips[0].how == MidiClip::How::newClip
+                        && describe (clips[0].messages) == expected,
+                     clips.empty() ? std::string ("no clips") : describe (clips[0].messages));
+
+            clips = layOutMidi ({ on (1.2, 60), on (1.5, 60), off (1.7, 60) }, f);
+            c.check ("take layout: a note played again before it's let go is let go first",
+                     clips.size() == 1 && describe (clips[0].messages) == "on60@0.200 off60@0.500 on60@0.500 off60@0.700 ",
+                     clips.empty() ? std::string ("no clips") : describe (clips[0].messages));
+        }
+
+        {
+            MidiFacts f;
+            f.start = 1.5;
+            f.stoppedAt = 4.0;
+            f.punching = true;
+            f.loop = { 2.0, 3.0 };
+            auto clips = layOutMidi ({ on (1.8, 60), off (2.2, 60), on (2.9, 62), off (3.4, 62), on (3.2, 64), off (3.25, 64) }, f);
+            c.check ("take layout: MIDI between punch markers keeps only what's between them",
+                     clips.size() == 1 && rangeIs (clips[0].position, 2.0, 3.0)
+                        && describe (clips[0].messages) == "on60@0.000 off60@0.200 on62@0.900 off62@1.000 ",
+                     clips.empty() ? std::string ("no clips") : describe (clips[0].messages));
+
+            f.start = 1.0;
+            f.stoppedAt = 1.8;
+            c.check ("take layout: and nothing if it stopped before the punch-in", layOutMidi ({ on (1.2, 60), off (1.3, 60) }, f).empty());
+        }
+
+        {
+            MidiFacts f;
+            f.start = 1.0;
+            f.stoppedAt = 3.5;
+            f.looping = true;
+            f.loop = { 1.0, 2.0 };
+            f.keep = MidiKeep::takes;
+            const std::vector<MidiMessage> played { on (1.2, 60), off (1.4, 60), on (1.9, 62), cc (2.05), off (2.3, 62),
+                                                    on (2.5, 64), off (2.6, 64), on (3.1, 65), off (3.2, 65) };
+            auto clips = layOutMidi (played, f);
+            const std::vector<std::string> passes { "on60@0.200 off60@0.400 on62@0.900 off62@1.000 ",
+                                                    "on62@0.000 cc@0.050 off62@0.300 on64@0.500 off64@0.600 ",
+                                                    "on65@0.100 off65@0.200 " };
+
+            bool asTakes = clips.size() == 3;
+
+            for (size_t i = 0; asTakes && i < 3; ++i)
+                asTakes = describe (clips[i].messages) == passes[i] && rangeIs (clips[i].position, 1.0, 2.0)
+                           && clips[i].how == (i == 0 ? MidiClip::How::newClip : MidiClip::How::takeOfLast);
+
+            c.check ("take layout: MIDI round a loop, a take for each pass, notes held across a pass split between them",
+                     asTakes, std::to_string (clips.size()) + " clips" + (clips.size() > 1 ? ": " + describe (clips[1].messages) : std::string()));
+
+            f.keep = MidiKeep::merge;
+            clips = layOutMidi (played, f);
+            c.check ("take layout: merged, each pass is merged in",
+                     clips.size() == 3 && clips[0].how == MidiClip::How::merged && clips[2].how == MidiClip::How::merged
+                        && describe (clips[1].messages) == passes[1]);
+
+            f.keep = MidiKeep::replace;
+            clips = layOutMidi (played, f);
+            c.check ("take layout: replacing, the last pass played is kept",
+                     clips.size() == 1 && clips[0].how == MidiClip::How::newClip && describe (clips[0].messages) == passes[2]);
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -725,6 +969,7 @@ int run (std::ostream& log)
     volumeAndPanChecks (c);
     recorderChecks (c);
     midiRecorderChecks (c);
+    takeLayoutChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

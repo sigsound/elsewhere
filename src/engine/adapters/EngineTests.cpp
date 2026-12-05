@@ -1576,10 +1576,38 @@ namespace
 
         static void addNotes (std::vector<Note>& notes, te::Clip& clip)
         {
+            // Every take, each named with its clip and where the clip is
             if (auto* m = dynamic_cast<te::MidiClip*> (&clip))
-                for (auto* n : m->getSequence().getNotes())
-                    notes.push_back ({ clip.getName(), n->getNoteNumber(), n->getVelocity(),
-                                       n->getStartBeat().inBeats(), n->getLengthBeats().inBeats() });
+            {
+                const auto where = clip.getName() + " from " + juce::String (clip.getPosition().getStart().inSeconds(), 4)
+                                     + " to " + juce::String (clip.getPosition().getEnd().inSeconds(), 4);
+                const auto takes = std::max (1, m->getNumTakes (false));
+
+                for (int take = 0; take < takes; ++take)
+                    if (auto* list = takes > 1 ? m->getTakeSequence (take) : &m->getSequence())
+                        for (auto* n : list->getNotes())
+                            notes.push_back ({ where + (takes > 1 ? ", take " + juce::String (take + 1) : juce::String()),
+                                               n->getNoteNumber(), n->getVelocity(),
+                                               n->getStartBeat().inBeats(), n->getLengthBeats().inBeats() });
+            }
+        }
+
+        /** A recorded clip's takes: the files, each once (Tracktion listed the recorded file
+            twice when it cut a loop recording into takes), and how many times one was listed again. */
+        static juce::String describeTakes (te::WaveAudioClip& w)
+        {
+            if (! w.hasAnyTakes())
+                return ", no takes";
+
+            juce::StringArray files;
+
+            for (auto& ref : w.getTakes())
+                files.add (te::SourceFileReference::findFileFromString (w.edit, ref.toString()).getFileName());
+
+            const auto listed = files.size();
+            files.removeDuplicates (false);
+            return ", takes " + files.joinIntoString (", ")
+                     + (listed > files.size() ? " (" + juce::String (listed - files.size()) + " listed again)" : juce::String());
         }
 
         /** Plays a song live from a place for a while, on the engine or on Tracktion, and
@@ -1636,6 +1664,7 @@ namespace
             const auto takesBefore = engine::Recording::getNumTakesStarted();
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
             const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
+            const auto laidOutBefore = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut();
             std::set<te::EditItemID> clipsBefore;
 
             for (auto t : te::getAudioTracks (*edit))
@@ -1694,14 +1723,16 @@ namespace
             engineTakes = engine::Recording::getNumTakesStarted() - takesBefore;
             engineMidiTakes = engine::Recording::getNumMidiTakesStarted() - midiTakesBefore;
             engineMidiKept = engine::Recording::getNumMidiMessagesKept() - midiKeptBefore;
+            engineLaidOut = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut() - laidOutBefore;
             recordedClips.clear();
             recordedNotes.clear();
+            songNotes.clear();
             recordings.clear();
 
             for (auto t : te::getAudioTracks (*edit))
                 for (auto* clip : t->getClips())
-                    if (! clipsBefore.contains (clip->itemID) && ! extras.capture)
-                        addNotes (recordedNotes, *clip);
+                    if (! extras.capture)
+                        addNotes (clipsBefore.contains (clip->itemID) ? songNotes : recordedNotes, *clip);
 
             for (auto t : te::getAudioTracks (*edit))
                 for (auto* clip : t->getClips())
@@ -1709,7 +1740,8 @@ namespace
                         if (! clipsBefore.contains (clip->itemID))
                             recordedClips.add (t->getName() + " " + clip->getName() + " from " + juce::String (clip->getPosition().getStart().inSeconds(), 6)
                                                 + " to " + juce::String (clip->getPosition().getEnd().inSeconds(), 6)
-                                                + ", " + juce::String (w->getNumTakes (false)) + " takes");
+                                                + " playing from " + juce::String (clip->getPosition().getOffset().inSeconds(), 6)
+                                                + describeTakes (*w));
 
             auto files = file.getParentDirectory().findChildFiles (juce::File::findFiles, true, "*.wav");
             files.sort();
@@ -1749,7 +1781,9 @@ namespace
         int engineTakes = 0;        ///< how many takes the engine recorded, the last time
         int engineMidiTakes = 0;    ///< how many MIDI takes the engine recorded, the last time
         int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
+        int engineLaidOut = 0;      ///< how many takes, audio and MIDI, the engine placed, the last time
         std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
+        std::vector<Note> songNotes;    ///< the notes in the clips that were there before, the last time
         juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
         std::vector<std::pair<juce::String, std::vector<std::vector<float>>>> recordings;  ///< the recorded files, the last time
         te::Engine engine;
@@ -2538,7 +2572,13 @@ namespace
                         continue;
 
                     if (auto* m = dynamic_cast<te::MidiInputDevice*> (&device))
+                    {
                         m->mergeRecordings = ! armed;
+                        m->replaceExistingClips = false;
+                    }
+
+                    if (auto* w = dynamic_cast<te::WaveInputDevice*> (&device))
+                        w->setMergeMode (te::WaveInputDevice::getMergeModes()[0]);
 
                     [[maybe_unused]] auto r = in->setTarget (t->itemID, false, nullptr);
                     in->setRecordingEnabled (t->itemID, armed);
@@ -2577,6 +2617,7 @@ namespace
             bool loops = false;     ///< the transport loops, so the engine's time-keeping is what's checked
             bool recordsOver = false;   ///< what's recorded takes the place of the track's clips as it records
             bool byTheClock = false;    ///< its MIDI is stamped by the computer's clock, which the test runs faster than
+            bool mergesIn = false;      ///< what it records is merged into the clips already there
         };
 
         std::vector<Case> cases;
@@ -2701,6 +2742,76 @@ namespace
             besideChords (e);
         }, { route (true, false, true), loopFrom (2.0, 4.25, true), sound }, false, true });
 
+        // How what's recorded is kept: merged into what's there, replacing it, or as takes
+        auto routeKeeping = [route] (bool audio, std::function<void (te::InputDevice&)> keep)
+        {
+            return [=] (te::Edit& e)
+            {
+                route (audio, ! audio, true) (e);
+
+                for (auto* in : e.getAllInputDevices())
+                    if (! in->getInputDevice().isTrackDevice() && in->getInputDevice().getName() != "Test Phone")
+                        keep (in->getInputDevice());
+            };
+        };
+
+        auto punchFrom = [] (double start, double end)
+        {
+            return [=] (Playback& p)
+            {
+                p.setLoopRange ({ te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) });
+                p.setPunching (true);
+                p.record();
+            };
+        };
+
+        cases.push_back ({ "recording MIDI between punch markers, over its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 45, 0.5);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { route (false, true, true), punchFrom (2.1, 3.7), notes } });
+
+        cases.push_back ({ "recording MIDI round a loop, merged into its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 47, 0.5);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { routeKeeping (false, [] (te::InputDevice& d)
+        {
+            if (auto* m = dynamic_cast<te::MidiInputDevice*> (&d))
+                m->mergeRecordings = true;
+        }), loopFrom (0.5, 2.75, true), notes }, false, true, false, false, true });
+
+        cases.push_back ({ "recording MIDI round a loop, replacing its clips", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            chords (*t, 43, 0.5);
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { routeKeeping (false, [] (te::InputDevice& d)
+        {
+            if (auto* m = dynamic_cast<te::MidiInputDevice*> (&d))
+                m->replaceExistingClips = true;
+        }), loopFrom (0.5, 2.75, true), notes }, false, true });
+
+        cases.push_back ({ "recording an audio input between punch markers, replacing the clip there", [&] (te::Edit& e)
+        {
+            besideChords (e);
+            te::getAudioTracks (e)[0]->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
+        }, { routeKeeping (true, [] (te::InputDevice& d)
+        {
+            if (auto* w = dynamic_cast<te::WaveInputDevice*> (&d))
+                w->setMergeMode (te::WaveInputDevice::getMergeModes()[1]);
+        }), punchFrom (1.6, 4.1), sound } });
+
+        cases.push_back ({ "recording an audio input round a loop, starting partway round", [&] (te::Edit& e)
+        {
+            besideChords (e);
+        }, { route (true, false, true), loopFrom (0.5, 2.75, true), sound }, false, true });
+
         // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
         // captured. Only real and virtual inputs keep what was played; the pretend interface's
         // own doesn't
@@ -2772,9 +2883,10 @@ namespace
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
+            c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
             const auto expectedClips = rig.recordedClips;
             const auto expectedRecordings = rig.recordings;
-            const auto expectedNotes = rig.recordedNotes;
+            const auto expectedNotes = k.mergesIn ? rig.songNotes : rig.recordedNotes;
             const auto expectedCaptured = rig.capturedNotes;
 
             if (k.extras.start || k.extras.capture)
@@ -2789,6 +2901,9 @@ namespace
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
+
+            if (rig.engineTakes + rig.engineMidiTakes > 0)
+                c.check (label + ": the engine placed the takes", rig.engineLaidOut > 0, juce::String (rig.engineLaidOut));
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": with workers helping, all run as real-time audio work",
@@ -2833,8 +2948,22 @@ namespace
             if (k.extras.start && rig.recordings.size() + expectedRecordings.size() > 0)
             {
                 c.check (label + ": the engine recorded the takes", rig.engineTakes > 0, juce::String (rig.engineTakes));
+                // The same, but for Tracktion listing a loop recording's file twice among its takes
+                auto withoutRepeats = [] (juce::StringArray clips)
+                {
+                    for (auto& clip : clips)
+                        clip = clip.upToFirstOccurrenceOf (" (", false, false);
+
+                    return clips;
+                };
+
                 c.check (label + ": the same clips as Tracktion's (" + expectedClips.joinIntoString ("; ") + ")",
-                         ! expectedClips.isEmpty() && rig.recordedClips == expectedClips, rig.recordedClips.joinIntoString ("; "));
+                         ! expectedClips.isEmpty() && withoutRepeats (rig.recordedClips) == withoutRepeats (expectedClips),
+                         rig.recordedClips.joinIntoString ("; "));
+
+                if (k.loops)
+                    c.check (label + ": each take listed once", ! rig.recordedClips.joinIntoString (";").contains ("listed again"),
+                             rig.recordedClips.joinIntoString ("; "));
 
                 juce::String differences;
                 double longest = 0.0;
@@ -2882,20 +3011,32 @@ namespace
             // MIDI recorded: the engine kept what was played, and the same notes landed in the
             // same clips (MIDI that comes in is stamped by the computer's clock, so to within a
             // thousandth of a beat)
-            auto compareNotes = [] (const std::vector<LiveRig::Note>& a, const std::vector<LiveRig::Note>& b, bool timed, double& worst)
+            juce::String whereApart;
+
+            auto compareNotes = [&whereApart] (const std::vector<LiveRig::Note>& a, const std::vector<LiveRig::Note>& b, bool timed, double& worst)
             {
                 worst = 0.0;
+                whereApart = {};
 
                 if (a.size() != b.size())
                     return false;
 
+                auto show = [] (const LiveRig::Note& n)
+                {
+                    return n.clip + " " + juce::String (n.pitch) + " at " + juce::String (n.start, 4) + " for " + juce::String (n.length, 4);
+                };
+
                 for (size_t i = 0; i < a.size(); ++i)
                 {
+                    const auto apart = timed ? std::max (std::abs (a[i].start - b[i].start), std::abs (a[i].length - b[i].length)) : 0.0;
+
+                    if (whereApart.isEmpty() && (a[i].clip != b[i].clip || a[i].pitch != b[i].pitch || a[i].velocity != b[i].velocity || apart >= 0.001))
+                        whereApart = "; note " + juce::String ((int) i) + ": " + show (a[i]) + " against " + show (b[i]);
+
                     if (a[i].clip != b[i].clip || a[i].pitch != b[i].pitch || a[i].velocity != b[i].velocity)
                         return false;
 
-                    if (timed)
-                        worst = std::max ({ worst, std::abs (a[i].start - b[i].start), std::abs (a[i].length - b[i].length) });
+                    worst = std::max (worst, apart);
                 }
 
                 return worst < 0.001;
@@ -2905,10 +3046,26 @@ namespace
             {
                 double worst = 0.0;
                 c.check (label + ": the engine kept the MIDI takes", rig.engineMidiTakes > 0, juce::String (rig.engineMidiTakes));
+                // Both lists written out beside the songs, to see where they part
+                auto writeNotes = [] (const std::vector<LiveRig::Note>& notes, const juce::File& to)
+                {
+                    juce::String text;
+
+                    for (auto& n : notes)
+                        text << n.clip << " " << n.pitch << " " << n.velocity << " at " << juce::String (n.start, 6)
+                             << " for " << juce::String (n.length, 6) << "\n";
+
+                    to.replaceWithText (text);
+                };
+
+                writeNotes (expectedNotes, folder.getChildFile (stem).getChildFile ("tracktion-notes.txt"));
+                writeNotes (k.mergesIn ? rig.songNotes : rig.recordedNotes, folder.getChildFile (stem).getChildFile ("engine-notes.txt"));
+
                 c.check (label + ": the same " + juce::String ((int) expectedNotes.size()) + " notes recorded as Tracktion's"
                            + (k.byTheClock ? juce::String (", played by the clock") : juce::String()),
-                         compareNotes (expectedNotes, rig.recordedNotes, ! k.byTheClock, worst),
-                         juce::String ((int) rig.recordedNotes.size()) + " notes, apart by up to " + juce::String (worst, 6) + " beats");
+                         compareNotes (expectedNotes, k.mergesIn ? rig.songNotes : rig.recordedNotes, ! k.byTheClock, worst),
+                         juce::String ((int) (k.mergesIn ? rig.songNotes : rig.recordedNotes).size()) + " notes, apart by up to "
+                           + juce::String (worst, 6) + " beats" + whereApart);
             }
 
             // MIDI captured after it was played: the engine kept what each input played lately,
