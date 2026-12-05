@@ -416,6 +416,22 @@ nothing that plays sound depends on Tracktion's objects.
    hosted plug-in plays on the engine through the engine tests, rendered and live (Surge XT
    Effects with the tempo changing, and going round a loop), is checked against what Tracktion
    would have told it, field by field: 9650 blocks, none different.
+
+   9d-3 is done, and with it step 9. A song played live by the engine has worker threads helping
+   the audio thread, as many as Tracktion would use (none for a preview), run as real-time audio
+   work (`makeThisThreadRealtime()` in `RealtimeThread.h`: a time-constraint thread on macOS,
+   woken every block) and in the audio device's workgroup, which they rejoin when the device
+   changes. While the engine plays a song, Tracktion's own thread pool has no threads (the few
+   things left in its graph play on the audio thread), so the two don't compete for the cores
+   (`numThreadsFor` in `patches/tracktion_engine-host-keeps-time.patch`). `--perf-test` now plays
+   each run on Tracktion and then on the engine (`--tracktion-engine` or `--own-engine` for one),
+   and with `generated:<tracks>` makes a song to measure with, the same every time (tracks of
+   chords into the polysynth and an echo). Test: every live case in the engine tests now plays
+   with 7 workers helping, all running as real-time audio work, and still comes out the same to
+   the bit as on Tracktion. First numbers, a generated 48-track song at a 256-sample buffer on an
+   8-core Mac: the engine matches Tracktion with one to four cores (at four, 99% of blocks within
+   3.2 ms against Tracktion's 4.6), but with all eight its mean is 2.5 ms against Tracktion's 1.7:
+   the engine shares work across many workers less well yet, which step 16's benchmarks pick up.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and
@@ -436,7 +452,8 @@ nothing that plays sound depends on Tracktion's objects.
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
-    thread counts, growing from `--perf-test` (which runs on both engines from 9d). Then the same for
+    thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
+    at: how the engine shares a block's work among many workers, where it trails Tracktion. Then the same for
     whatever replaces JUCE, against JUCE. Results are kept in the repo so a change that slows the
     engine shows up.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the

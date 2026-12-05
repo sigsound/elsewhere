@@ -35,6 +35,10 @@ namespace elsewhere::engine
         /** How many blocks the engine has played live so far, for tests. */
         int64_t getNumBlocksPlayed() noexcept;
 
+        /** How many threads help the audio thread play a song live, and how many of them the
+            system agreed to run as real-time audio work, for tests. */
+        std::pair<int, int> getWorkers (te::Edit&);
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 

@@ -179,8 +179,27 @@ private:
 class Player
 {
 public:
+    /** The threads that help the audio thread. */
+    struct Workers
+    {
+        int count = 0;
+
+        /** Run as real-time audio work, woken every block, as the audio thread is (for playing
+            live; a render has no deadline). */
+        bool realtime = false;
+
+        /** Called on each worker as it starts on a block, before it helps (to join the audio
+            device's work, say); empty for nothing. */
+        std::function<void()> beforeEachBlock;
+    };
+
     explicit Player (int numWorkers = 0);
+    explicit Player (Workers);
     ~Player();
+
+    /** How many workers the system agreed to run as real-time audio work, for tests. */
+    int getNumRealtimeWorkers() const noexcept  { return realtimeWorkers.load(); }
+    int getNumWorkers() const noexcept          { return (int) workers.size(); }
 
     /** Compiles a graph against the plan playing now (or about to), and hands it over. */
     bool setGraph (const Graph&, const ProcessSpec&, std::string& error);
@@ -217,6 +236,8 @@ private:
     std::atomic<int> swaps { 0 };
 
     // Workers
+    Workers options;
+    std::atomic<int> realtimeWorkers { 0 };
     std::vector<std::thread> workers;
     std::unique_ptr<std::atomic<uint64_t>[]> workerBlock;   // the block each worker is in, 0 when idle
     std::atomic<uint64_t> block { 0 };

@@ -1644,6 +1644,7 @@ namespace
                            + " of " + juce::String (numBlocks) + " blocks";
 
             clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
+            workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             blocksPlayed = numBlocks;
             playback.stopAndDisconnect();
@@ -1657,6 +1658,7 @@ namespace
         int blockSize;
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
         te::Engine engine;
         te::HostedAudioDeviceInterface& hosted;
@@ -2585,11 +2587,15 @@ namespace
                                  1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
             const auto clickBlocks = rig.clickBlocks;
             const auto timedBlocks = rig.timedBlocks;
+            const auto workers = rig.workers;
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+            c.check (label + ": with workers helping, all run as real-time audio work",
+                     workers.first > 0 && workers.second == workers.first,
+                     juce::String (workers.second) + " of " + juce::String (workers.first));
 
             if (k.click)
                 c.check (label + ": the engine plays the click", clickBlocks > 0, juce::String (clickBlocks));

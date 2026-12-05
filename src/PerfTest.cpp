@@ -3,6 +3,8 @@
 
 #include "PerfTest.h"
 #include "Project.h"
+#include "engine/adapters/LivePlayback.h"
+#include "engine/adapters/OwnEngine.h"
 
 namespace elsewhere::PerfTest
 {
@@ -25,6 +27,10 @@ namespace
     {
         int cpus = 0, blocks = 0, overruns = 0;
         double budgetMs = 0, meanMs = 0, p99Ms = 0, maxMs = 0;
+        bool onEngine = false;          ///< Elsewhere's engine played it, every block
+        juce::String whyNotEngine;      ///< if it was meant to and didn't
+        std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time
+        juce::int64 engineBlocks = 0;   ///< how many blocks reached the engine
     };
 
     /** The "host" playhead: playing from the start, moving on one buffer per call. */
@@ -91,14 +97,50 @@ namespace
         float peak = 0;
     };
 
-    Result measure (const juce::File& editFile, int cpus, int blockSize, double seconds, juce::String& log)
+    /** A song to measure with, the same every time: tracks of chords on every beat, each into
+        Elsewhere's polysynth and then its echo. */
+    void generate (te::Engine& engine, const juce::File& editFile, int numTracks)
+    {
+        editFile.getParentDirectory().createDirectory();
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->ensureNumberOfAudioTracks (numTracks);
+        int index = 0;
+
+        for (auto t : te::getAudioTracks (*edit))
+        {
+            const int root = 36 + (index++ % 24);
+
+            if (auto clip = t->insertMIDIClip ("chords", { 0_tp, te::TimePosition::fromSeconds (120.0) }, nullptr))
+                for (int beat = 0; beat < 240; ++beat)
+                    for (int n : { root, root + 4, root + 7, root + 12 })
+                        clip->getSequence().addNote (n, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.8),
+                                                     90, 0, nullptr);
+
+            t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 1, nullptr);
+        }
+
+        te::EditFileOperations (*edit).save (true, true, false);
+    }
+
+    int generatedTracks = 0;    // --perf-test generated:<tracks>: a song made to measure with
+
+    Result measure (const juce::File& editFile, int cpus, int blockSize, double seconds, bool own, juce::String& log)
     {
         const double rate = 44100.0;
         Result r;
         r.cpus = cpus;
 
+        // Elsewhere's engine plays it live where it can, or Tracktion does
+        const bool wasOwn = elsewhere::engine::isOwn();
+        elsewhere::engine::setOwn (own);
+
         te::Engine engine ("Elsewhere Perf", nullptr, std::make_unique<Behaviour> (cpus));
         auto& hosted = engine.getDeviceManager().getHostedAudioDeviceInterface();
+        elsewhere::engine::LivePlayback::install (engine);   // as the app does at launch
+
+        if (generatedTracks > 0 && ! editFile.existsAsFile())
+            generate (engine, editFile, generatedTracks);
         te::HostedAudioDeviceInterface::Parameters params;
         params.sampleRate = rate;
         params.blockSize = blockSize;
@@ -145,10 +187,21 @@ namespace
 
             // Like a plug-in: the host's playhead says it's playing, and the edit follows it
             Driver driver (hosted, edit, blockSize, rate, (int) (seconds * rate / blockSize));
+            const auto blocksBefore = elsewhere::engine::LivePlayback::getNumBlocksPlayed();
             driver.startRealtimeThread (juce::Thread::RealtimeOptions().withPeriodMs (blockSize / rate * 1000.0));
 
             while (driver.isThreadRunning())
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+            const auto engineBlocks = elsewhere::engine::LivePlayback::getNumBlocksPlayed() - blocksBefore;
+            // (Under too much load the device mutes a late buffer rather than play it, so not
+            // every block reaches whichever engine is playing)
+            r.onEngine = own && elsewhere::engine::LivePlayback::playsOnEngine (edit, &r.whyNotEngine) && engineBlocks > 0;
+            r.engineBlocks = engineBlocks;
+            r.workers = elsewhere::engine::LivePlayback::getWorkers (edit);
+
+            if (own && ! r.onEngine && r.whyNotEngine.isEmpty())
+                r.whyNotEngine = "the engine played none of it";
 
 
             if (cpus == 1)
@@ -183,6 +236,7 @@ namespace
             }
         }
 
+        elsewhere::engine::setOwn (wasOwn);
         return r;
     }
 }
@@ -190,8 +244,15 @@ namespace
 int run (const juce::StringArray& args)
 {
     auto i = args.indexOf ("--perf-test");
-    auto editFile = juce::File (args[i + 1]);
     auto outDir = juce::File (args[i + 2]);
+    auto editFile = juce::File::isAbsolutePath (args[i + 1]) ? juce::File (args[i + 1]) : juce::File();
+
+    if (args[i + 1].startsWith ("generated:"))
+    {
+        generatedTracks = std::max (1, args[i + 1].fromFirstOccurrenceOf (":", false, false).getIntValue());
+        editFile = outDir.getChildFile ("Generated Project/Generated.elsewhere");
+        editFile.getParentDirectory().deleteRecursively();
+    }
     auto blockSize = args[i + 3].getIntValue() > 0 ? args[i + 3].getIntValue() : 256;
     auto seconds = args[i + 4].getDoubleValue() > 0 ? args[i + 4].getDoubleValue() : 20.0;
 
@@ -210,20 +271,41 @@ int run (const juce::StringArray& args)
 
     const char* strategyNames[] = { "conditionVariable", "realTime", "hybrid", "semaphore", "lightweightSemaphore", "lightweightSemHybrid" };
 
+    // Each on Tracktion, then on Elsewhere's engine (--tracktion-engine or --own-engine for one)
+    std::vector<bool> engines;
+
+    if (! args.contains ("--own-engine"))       engines.push_back (false);
+    if (! args.contains ("--tracktion-engine")) engines.push_back (true);
+
     for (auto [cpus, strategy] : runs)
     {
         if (strategy >= 0)
             te::EditPlaybackContext::setThreadPoolStrategy (strategy);
 
-        auto r = measure (editFile, cpus, blockSize, seconds, log);
+        for (auto own : engines)
+        {
+            auto r = measure (editFile, cpus, blockSize, seconds, own, log);
 
-        if (strategy >= 0)
-            log << strategyNames[strategy] << ": ";
+            if (strategy >= 0)
+                log << strategyNames[strategy] << ": ";
 
-        log << juce::String (r.cpus).paddedLeft (' ', 2) << " CPUs (" << (r.cpus - 1) << " worker threads): "
-            << "mean " << juce::String (r.meanMs, 3) << " ms, 99% " << juce::String (r.p99Ms, 3) << " ms, worst "
-            << juce::String (r.maxMs, 3) << " ms of " << juce::String (r.budgetMs, 2) << " ms; late "
-            << r.overruns << "/" << r.blocks << "\n";
+            log << (own ? "engine    " : "Tracktion ")
+                << juce::String (r.cpus).paddedLeft (' ', 2) << " CPUs (" << (own ? r.workers.first : r.cpus - 1) << " worker threads";
+
+            if (own)
+                log << ", " << r.workers.second << " real-time";
+
+            log << "): mean " << juce::String (r.meanMs, 3) << " ms, 99% " << juce::String (r.p99Ms, 3) << " ms, worst "
+                << juce::String (r.maxMs, 3) << " ms of " << juce::String (r.budgetMs, 2) << " ms; late "
+                << r.overruns << "/" << r.blocks;
+
+            if (own && ! r.onEngine)
+                log << "  (Tracktion played it: " << r.whyNotEngine << ")";
+            else if (own && r.engineBlocks < r.blocks)
+                log << "  (" << (r.blocks - r.engineBlocks) << " didn't reach it: before its graph was in, or muted late)";
+
+            log << "\n";
+        }
     }
 
     outDir.createDirectory();

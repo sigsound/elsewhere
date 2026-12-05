@@ -151,7 +151,7 @@ namespace
                      private juce::Timer
     {
     public:
-        explicit LiveSong (te::Edit& e) : edit (e), state (e.state)
+        explicit LiveSong (te::Edit& e) : edit (e), state (e.state), player (workersFor (e, *this))
         {
             state.addListener (this);
             startTimer (500);
@@ -189,6 +189,13 @@ namespace
 
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return false;
+
+            // The workers join the audio device's work as it is now
+            {
+                const juce::SpinLock::ScopedLockType sl (workgroupLock);
+                workgroup = edit.engine.getDeviceManager().deviceManager.getDeviceAudioWorkgroup();
+                workgroupChanges.fetch_add (1, std::memory_order_release);
+            }
 
             const ProcessSpec newSpec { sampleRate, std::max (1, blockSize), Playback (edit).getPosition().inSeconds() };
             std::string error;
@@ -264,10 +271,56 @@ namespace
             blocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
 
+        int getNumRealtimeWorkers() const noexcept      { return player.getNumRealtimeWorkers(); }
+        int getNumWorkers() const noexcept              { return player.getNumWorkers(); }
+
     private:
         te::Edit& edit;
         juce::ValueTree state;
+
+        // The audio device's work, which the workers join so the system schedules them with
+        // the audio thread (by its deadline, on the fast cores); set before the player starts
+        juce::AudioWorkgroup workgroup;
+        juce::SpinLock workgroupLock;
+        std::atomic<uint64_t> workgroupChanges { 0 };
+
         Player player;
+
+        /** As many workers as Tracktion would use for the song (none for a preview), run as
+            real-time audio work in the audio device's workgroup. */
+        static Player::Workers workersFor (te::Edit& e, LiveSong& song)
+        {
+            Player::Workers w;
+
+            if (e.getIsPreviewEdit())
+                return w;
+
+            const auto wg = e.engine.getDeviceManager().deviceManager.getDeviceAudioWorkgroup();
+            const auto most = wg ? (int) wg.getMaxParallelThreadCount() - 1 : juce::SystemStats::getNumCpus() - 1;
+            w.count = std::max (0, std::min (e.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1, most));
+            w.realtime = true;
+            w.beforeEachBlock = [&song] { song.joinWorkgroup(); };
+            return w;
+        }
+
+        /** On a worker: joins the audio device's workgroup, again whenever it changes. */
+        void joinWorkgroup() noexcept
+        {
+            thread_local juce::WorkgroupToken token;
+            thread_local uint64_t joined = 0;
+            const auto changes = workgroupChanges.load (std::memory_order_acquire);
+
+            if (changes == joined)
+                return;
+
+            joined = changes;
+            token.reset();
+            const juce::SpinLock::ScopedLockType sl (workgroupLock);
+
+            if (workgroup)
+                workgroup.join (token);
+        }
+
         Song song;
         std::unique_ptr<Graph> graph;
         ProcessSpec spec;
@@ -720,6 +773,15 @@ namespace
     };
 }
 
+std::pair<int, int> LivePlayback::getWorkers (te::Edit& edit)
+{
+    if (auto existing = liveSongs().find (&edit); existing != liveSongs().end())
+        if (auto song = existing->second.lock())
+            return { song->getNumWorkers(), song->getNumRealtimeWorkers() };
+
+    return {};
+}
+
 int64_t LivePlayback::getNumTimedBlocks() noexcept
 {
     return blocksTimed.load();
@@ -727,6 +789,17 @@ int64_t LivePlayback::getNumTimedBlocks() noexcept
 
 void LivePlayback::install (te::Engine&)
 {
+    // While the engine plays a song, its own workers do the work: Tracktion's graph has only
+    // the few things around it left, played on the audio thread
+    te::EditPlaybackContext::numThreadsFor = [] (te::Edit& edit) -> std::optional<size_t>
+    {
+        if (auto existing = liveSongs().find (&edit); existing != liveSongs().end())
+            if (auto song = existing->second.lock(); song != nullptr && song->isLive())
+                return 0;
+
+        return {};
+    };
+
     te::EditPlaybackContext::makePlayHead = [] (te::Edit&) -> std::unique_ptr<tracktion::graph::PlayHead>
     {
         if (! isOwn())

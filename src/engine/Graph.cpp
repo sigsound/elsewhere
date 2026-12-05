@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Graph.h"
+#include "RealtimeThread.h"
 #include "TempoMap.h"
 #include "VolumeAndPan.h"
 
@@ -658,8 +659,13 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
 }
 
 //==============================================================================
-Player::Player (int numWorkers)
+Player::Player (int numWorkers) : Player (Workers { numWorkers, false, {} })
 {
+}
+
+Player::Player (Workers w) : options (std::move (w))
+{
+    const auto numWorkers = options.count;
     workerBlock.reset (new std::atomic<uint64_t>[(size_t) std::max (1, numWorkers)]);
 
     for (int i = 0; i < std::max (1, numWorkers); ++i)
@@ -902,6 +908,9 @@ Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
 void Player::workerLoop (int index)
 {
     uint64_t seen = 0;
+    int realtimeBlockSize = 0;
+    double realtimeRate = 0.0;
+    bool isRealtime = false;
 
     while (! quit.load())
     {
@@ -926,6 +935,31 @@ void Player::workerLoop (int index)
 
         seen = number;
         workerBlock[(size_t) index].store (number);
+
+        // Real-time, woken every block, once it knows how long a block is (and again if that
+        // changes)
+        if (options.realtime)
+        {
+            if (auto* plan = active.load (std::memory_order_acquire))
+            {
+                const auto& spec = plan->spec;
+
+                if (spec.maxBlockSize != realtimeBlockSize || std::abs (spec.sampleRate - realtimeRate) > 0.5)
+                {
+                    realtimeBlockSize = spec.maxBlockSize;
+                    realtimeRate = spec.sampleRate;
+                    const bool ok = makeThisThreadRealtime ((double) spec.maxBlockSize / spec.sampleRate);
+
+                    if (ok != isRealtime)
+                        realtimeWorkers.fetch_add (ok ? 1 : -1);
+
+                    isRealtime = ok;
+                }
+            }
+        }
+
+        if (options.beforeEachBlock)
+            options.beforeEachBlock();
 
         if (! quit.load() && block.load() == number)
             if (auto* plan = active.load (std::memory_order_acquire))

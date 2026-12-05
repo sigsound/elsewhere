@@ -1,5 +1,5 @@
 diff --git a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
-index c71f9485381..64d050fee97 100644
+index c71f9485381..c7d7e5fe528 100644
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
 @@ -167,6 +167,15 @@ private:
@@ -28,17 +28,38 @@ index c71f9485381..64d050fee97 100644
      tracktion::graph::PlayHeadState playHeadState { playHead };
      ProcessState processState { playHeadState, tempoSequence };
  
+@@ -1110,7 +1120,15 @@ double EditPlaybackContext::getSampleRate() const
+ void EditPlaybackContext::updateNumCPUs()
+ {
+     if (nodePlaybackContext)
+-        nodePlaybackContext->setNumThreads ((size_t) edit.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1);
++    {
++        auto numThreads = (size_t) edit.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1;
++
++        if (numThreadsFor)
++            if (auto hosts = numThreadsFor (edit))
++                numThreads = *hosts;
++
++        nodePlaybackContext->setNumThreads (numThreads);
++    }
+ }
+ 
+ void EditPlaybackContext::setSpeedCompensation (double plusOrMinus)
 diff --git a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-index a852ebf76e2..de589bebf12 100644
+index a852ebf76e2..e8e2cb15943 100644
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -147,6 +147,10 @@ public:
+@@ -147,6 +147,14 @@ public:
      /** @internal */
      void blockUntilSyncPointChange();
  
 +    /** Elsewhere: makes the play head that keeps an edit's time as it plays live, for a host
 +        that keeps time itself; null (or no function) for the usual one. */
 +    static inline std::function<std::unique_ptr<tracktion::graph::PlayHead> (Edit&)> makePlayHead;
++
++    /** Elsewhere: how many threads should help play an edit's graph as it's built, for a host
++        that plays the tracks with threads of its own; nothing (or no function) for the usual. */
++    static inline std::function<std::optional<size_t> (Edit&)> numThreadsFor;
 +
      /** @see tracktion::graph::ThreadPoolStrategy */
      static void setThreadPoolStrategy (int);
