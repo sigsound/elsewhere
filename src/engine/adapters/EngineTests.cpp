@@ -11,6 +11,7 @@
 
 #include "../../HostedFormat.h"
 #include "../../Markers.h"
+#include "../../MidiCapture.h"
 #include "../../Mixing.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
@@ -1558,7 +1559,28 @@ namespace
 
             /** Fills each block's input (sound and MIDI) before it plays. */
             std::function<void (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)> feed;
+
+            /** Captures what was played on the MIDI inputs once it's played, before it stops.
+                (No initialiser, so the class's own default argument can make one: it starts false
+                in every brace-made Extras.) */
+            bool capture;
         };
+
+        /** A note in a clip that was recorded or captured. */
+        struct Note
+        {
+            juce::String clip;
+            int pitch = 0, velocity = 0;
+            double start = 0.0, length = 0.0;     ///< in beats, in the clip
+        };
+
+        static void addNotes (std::vector<Note>& notes, te::Clip& clip)
+        {
+            if (auto* m = dynamic_cast<te::MidiClip*> (&clip))
+                for (auto* n : m->getSequence().getNotes())
+                    notes.push_back ({ clip.getName(), n->getNoteNumber(), n->getVelocity(),
+                                       n->getStartBeat().inBeats(), n->getLengthBeats().inBeats() });
+        }
 
         /** Plays a song live from a place for a while, on the engine or on Tracktion, and
             returns what came out. */
@@ -1612,6 +1634,8 @@ namespace
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto takesBefore = engine::Recording::getNumTakesStarted();
+            const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
+            const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
             std::set<te::EditItemID> clipsBefore;
 
             for (auto t : te::getAudioTracks (*edit))
@@ -1657,13 +1681,27 @@ namespace
             workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             blocksPlayed = numBlocks;
+            capturedNotes.clear();
+
+            if (extras.capture)
+                for (auto* clip : MidiCapture::capture (*edit))
+                    addNotes (capturedNotes, *clip);
+
             playback.stopAndDisconnect();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
 
             // What was recorded: the clips it made, and the files they play
             engineTakes = engine::Recording::getNumTakesStarted() - takesBefore;
+            engineMidiTakes = engine::Recording::getNumMidiTakesStarted() - midiTakesBefore;
+            engineMidiKept = engine::Recording::getNumMidiMessagesKept() - midiKeptBefore;
             recordedClips.clear();
+            recordedNotes.clear();
             recordings.clear();
+
+            for (auto t : te::getAudioTracks (*edit))
+                for (auto* clip : t->getClips())
+                    if (! clipsBefore.contains (clip->itemID) && ! extras.capture)
+                        addNotes (recordedNotes, *clip);
 
             for (auto t : te::getAudioTracks (*edit))
                 for (auto* clip : t->getClips())
@@ -1709,6 +1747,9 @@ namespace
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
         int engineTakes = 0;        ///< how many takes the engine recorded, the last time
+        int engineMidiTakes = 0;    ///< how many MIDI takes the engine recorded, the last time
+        int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
+        std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
         juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
         std::vector<std::pair<juce::String, std::vector<std::vector<float>>>> recordings;  ///< the recorded files, the last time
         te::Engine engine;
@@ -2443,6 +2484,7 @@ namespace
 
         LiveRig rig (48000.0, 512, 2);
         auto& dm = rig.engine.getDeviceManager();
+        [[maybe_unused]] auto made = dm.createVirtualMidiDevice ("Test Phone");   // a virtual MIDI input, as the phone's is
         dm.rescanMidiDeviceList();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
 
@@ -2487,7 +2529,7 @@ namespace
                 {
                     auto& device = in->getInputDevice();
 
-                    if (device.isTrackDevice())
+                    if (device.isTrackDevice() || device.getName() == "Test Phone")
                         continue;
 
                     const bool isMidi = dynamic_cast<te::MidiInputDevice*> (&device) != nullptr;
@@ -2534,6 +2576,7 @@ namespace
             bool click = false;
             bool loops = false;     ///< the transport loops, so the engine's time-keeping is what's checked
             bool recordsOver = false;   ///< what's recorded takes the place of the track's clips as it records
+            bool byTheClock = false;    ///< its MIDI is stamped by the computer's clock, which the test runs faster than
         };
 
         std::vector<Case> cases;
@@ -2658,6 +2701,64 @@ namespace
             besideChords (e);
         }, { route (true, false, true), loopFrom (2.0, 4.25, true), sound }, false, true });
 
+        // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
+        // captured. Only real and virtual inputs keep what was played; the pretend interface's
+        // own doesn't
+        auto phone = [&dm]() -> te::VirtualMidiInputDevice*
+        {
+            for (auto& d : dm.getMidiInDevices())
+                if (d->getName() == "Test Phone")
+                    return dynamic_cast<te::VirtualMidiInputDevice*> (d.get());
+
+            return nullptr;
+        };
+
+        cases.push_back ({ "notes played on a virtual MIDI input, as the phone's, then captured", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            te::getAudioTracks (e)[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { [&] (te::Edit& e)
+        {
+            auto t = te::getAudioTracks (e)[0];
+
+            for (auto* in : e.getAllInputDevices())
+                if (&in->getInputDevice() == phone())
+                    [[maybe_unused]] auto r = in->setTarget (t->itemID, false, nullptr);
+        }, {}, [&] (int block, juce::AudioBuffer<float>& b, juce::MidiBuffer&)
+        {
+            juce::MidiBuffer played;
+            notes (block, b, played);
+
+            if (auto* p = phone())
+                for (auto meta : played)
+                    p->handleIncomingMidiMessage (meta.getMessage(), p->getMPESourceID());
+        }, true } });
+
+        // Recording what's played on it, armed, as the phone's input is
+        cases.push_back ({ "recording a virtual MIDI input, as the phone's", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            te::getAudioTracks (e)[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { [&] (te::Edit& e)
+        {
+            auto t = te::getAudioTracks (e)[0];
+
+            for (auto* in : e.getAllInputDevices())
+                if (&in->getInputDevice() == phone())
+                {
+                    [[maybe_unused]] auto r = in->setTarget (t->itemID, false, nullptr);
+                    in->setRecordingEnabled (t->itemID, true);
+                }
+        }, [] (Playback& p) { p.record(); }, [&] (int block, juce::AudioBuffer<float>& b, juce::MidiBuffer&)
+        {
+            juce::MidiBuffer played;
+            notes (block, b, played);
+
+            if (auto* p = phone())
+                for (auto meta : played)
+                    p->handleIncomingMidiMessage (meta.getMessage(), p->getMPESourceID());
+        } }, false, false, false, true });
+
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
@@ -2673,6 +2774,13 @@ namespace
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
             const auto expectedClips = rig.recordedClips;
             const auto expectedRecordings = rig.recordings;
+            const auto expectedNotes = rig.recordedNotes;
+            const auto expectedCaptured = rig.capturedNotes;
+
+            if (k.extras.start || k.extras.capture)
+                c.check (label + ": Tracktion keeps what's played on MIDI inputs when the engine's off",
+                         rig.engineMidiTakes == 0 && rig.engineMidiKept == 0,
+                         juce::String (rig.engineMidiTakes) + " takes, " + juce::String (rig.engineMidiKept) + " kept");
             auto got = rig.play (k.make, folder.getChildFile (stem).getChildFile ("engine").getChildFile ("song.tracktionedit"),
                                  folder.getChildFile ("audio"), 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
             const auto clickBlocks = rig.clickBlocks;
@@ -2769,6 +2877,60 @@ namespace
                 c.check (label + ": the same " + juce::String ((int) expectedRecordings.size()) + " files as Tracktion's, to the sample (longest "
                            + juce::String (longest, 2) + " s, peak " + juce::String (loudest, 3) + ")",
                          differences.isEmpty() && loudest > 0.1f, differences);
+            }
+
+            // MIDI recorded: the engine kept what was played, and the same notes landed in the
+            // same clips (MIDI that comes in is stamped by the computer's clock, so to within a
+            // thousandth of a beat)
+            auto compareNotes = [] (const std::vector<LiveRig::Note>& a, const std::vector<LiveRig::Note>& b, bool timed, double& worst)
+            {
+                worst = 0.0;
+
+                if (a.size() != b.size())
+                    return false;
+
+                for (size_t i = 0; i < a.size(); ++i)
+                {
+                    if (a[i].clip != b[i].clip || a[i].pitch != b[i].pitch || a[i].velocity != b[i].velocity)
+                        return false;
+
+                    if (timed)
+                        worst = std::max ({ worst, std::abs (a[i].start - b[i].start), std::abs (a[i].length - b[i].length) });
+                }
+
+                return worst < 0.001;
+            };
+
+            if (k.extras.start && ! expectedNotes.empty())
+            {
+                double worst = 0.0;
+                c.check (label + ": the engine kept the MIDI takes", rig.engineMidiTakes > 0, juce::String (rig.engineMidiTakes));
+                c.check (label + ": the same " + juce::String ((int) expectedNotes.size()) + " notes recorded as Tracktion's"
+                           + (k.byTheClock ? juce::String (", played by the clock") : juce::String()),
+                         compareNotes (expectedNotes, rig.recordedNotes, ! k.byTheClock, worst),
+                         juce::String ((int) rig.recordedNotes.size()) + " notes, apart by up to " + juce::String (worst, 6) + " beats");
+            }
+
+            // MIDI captured after it was played: the engine kept what each input played lately,
+            // and the same notes came back (where it lands goes by the computer's clock, which
+            // this test runs faster than)
+            if (k.extras.capture)
+            {
+                // Where the clip starts goes by the clock too, so a note at its very start may fall
+                // either side of it: the same notes, give or take that one
+                auto shorter = expectedCaptured, longer = rig.capturedNotes;
+
+                if (shorter.size() > longer.size())
+                    std::swap (shorter, longer);
+
+                double worst = 0.0;
+                const bool oneAtMost = longer.size() - shorter.size() <= 1;
+                const std::vector<LiveRig::Note> end (longer.end() - (std::ptrdiff_t) shorter.size(), longer.end());
+
+                c.check (label + ": the engine kept what was played", rig.engineMidiKept > 0, juce::String ((int) rig.engineMidiKept));
+                c.check (label + ": the same " + juce::String ((int) expectedCaptured.size()) + " notes captured as Tracktion's, give or take one at the start",
+                         shorter.size() > 10 && oneAtMost && compareNotes (end, shorter, false, worst),
+                         juce::String ((int) rig.capturedNotes.size()) + " notes");
             }
 
             // And what's played in is heard: without it, it comes out differently

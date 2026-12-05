@@ -3,6 +3,7 @@
 
 #include "Recording.h"
 
+#include "../MidiRecorder.h"
 #include "../Recorder.h"
 #include "OwnEngine.h"
 
@@ -91,6 +92,8 @@ namespace
 
             if (auto dropped = take->getDroppedSamples(); dropped > 0)
                 DBG ("Audio recording couldn't keep up: " << dropped << " samples dropped");
+            else if (auto waited = take->getOverflowedSamples(); waited > 0)
+                DBG ("Audio recording fell behind the disk: " << waited << " samples waited in memory");
         }
 
         static inline std::atomic<int> recording { 0 };
@@ -104,6 +107,62 @@ namespace
     {
         return { r.getStart().inSeconds(), r.getEnd().inSeconds() };
     }
+
+    //==============================================================================
+    std::atomic<int> midiTakesStarted { 0 };
+    std::atomic<int64_t> midiHistoryKept { 0 };
+
+    MidiMessage toEngine (const juce::MidiMessage& m)
+    {
+        return { m.getTimeStamp(), m.getRawData(), (size_t) m.getRawDataSize() };
+    }
+
+    juce::Array<juce::MidiMessage> fromEngine (const std::vector<MidiMessage>& messages)
+    {
+        juce::Array<juce::MidiMessage> out;
+        out.ensureStorageAllocated ((int) messages.size());
+
+        for (auto& m : messages)
+            out.add (juce::MidiMessage (m.bytes.data(), (int) m.bytes.size(), m.time));
+
+        return out;
+    }
+
+    class EngineMidiTake final : public te::MidiInputDevice::HostMidiTake
+    {
+    public:
+        void add (const juce::MidiMessage& m) override      { take_.add (toEngine (m)); }
+        juce::Array<juce::MidiMessage> take() override       { return fromEngine (take_.take()); }
+
+    private:
+        MidiTake take_;
+    };
+
+    /** An input's history: the engine's while the engine is switched on. */
+    class EngineMidiHistory final : public te::MidiInputDevice::HostMidiHistory
+    {
+    public:
+        bool add (const juce::MidiMessage& m, double cutoff) override
+        {
+            if (! isOwn())
+                return false;
+
+            history.add (toEngine (m), cutoff);
+            ++midiHistoryKept;
+            return true;
+        }
+
+        std::optional<juce::Array<juce::MidiMessage>> take() override
+        {
+            if (! isOwn())
+                return std::nullopt;
+
+            return fromEngine (history.take());
+        }
+
+    private:
+        MidiHistory history;
+    };
 }
 
 void install (te::Engine&)
@@ -127,9 +186,25 @@ void install (te::Engine&)
         ++takesStarted;
         return std::make_unique<EngineTake> (recorder().startTake (settings, std::move (file)), s.thumbnail);
     };
+
+    te::MidiInputDevice::hostRecordsMidi = [] (te::MidiInputDevice&, te::Edit&) -> std::unique_ptr<te::MidiInputDevice::HostMidiTake>
+    {
+        if (! isOwn())
+            return {};
+
+        ++midiTakesStarted;
+        return std::make_unique<EngineMidiTake>();
+    };
+
+    te::MidiInputDevice::hostKeepsMidiHistory = [] (te::MidiInputDevice&) -> std::unique_ptr<te::MidiInputDevice::HostMidiHistory>
+    {
+        return std::make_unique<EngineMidiHistory>();
+    };
 }
 
 int getNumTakesStarted()    { return takesStarted.load(); }
+int getNumMidiTakesStarted()        { return midiTakesStarted.load(); }
+int64_t getNumMidiMessagesKept()    { return midiHistoryKept.load(); }
 int getNumTakesRecording()  { return EngineTake::recording.load(); }
 
 } // namespace elsewhere::engine::Recording

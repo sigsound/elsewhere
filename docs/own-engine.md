@@ -466,6 +466,24 @@ nothing that plays sound depends on Tracktion's objects.
     when it's switched off);
     `--record-test`, which now plays and records on the engine as the app does, and
     `--takes-test` pass on both engines.
+
+    10b is done. When the engine is on, it keeps what's played on MIDI inputs, the phone's
+    included (it's a virtual MIDI input): each take, as it records, in an `engine::MidiTake`
+    (every message, stamped with where in the song it was played, in the order it came), and
+    what each input played lately, recording or not, in an `engine::MidiHistory`, to be captured
+    (`MidiRecorder.h`; the same patch). Tracktion still stamps what comes in, decides when takes
+    start and stop, and turns what the engine kept into clips and takes, the same as before.
+    Test: the two on their own (`CoreTests.cpp`); through the pretend interface, notes recorded
+    after a count-in and round a loop come out the same notes as Tracktion's, to the beat;
+    notes played on a virtual MIDI input, as the phone's, recorded, and captured after they were
+    played, come out the same notes (stamped by the computer's clock, which the test runs faster
+    than, so they're compared note for note but not in time, and give or take a note at the
+    start of a capture),
+    with the engine checked to have kept them (and not to when it's switched off).
+    An audio take whose writer falls the whole ten seconds behind (a disk that stalls, or the
+    tests recording far faster than real time) no longer drops what comes after: that waits in
+    memory, in order, until the writer catches up, and only then does the audio thread allocate.
+    `--record-test` on the engine, at forty times real time, now finishes all sixteen files.
 11. **Clip launching.** `engine::Launcher`: slots, scenes, launch quantisation and the sync point, and the
     session recorder. Test: launch timing against the bar in an offline render; `--live-test`.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,

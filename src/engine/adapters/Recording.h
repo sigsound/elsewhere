@@ -7,12 +7,20 @@
 
 namespace elsewhere::engine::Recording
 {
-    /** Has the engine record audio inputs in place of Tracktion's input devices, when the engine
-        is switched on: each take's audio is kept and written by `engine::Recorder`. Tracktion
-        still decides when takes start and stop, and turns them into clips. */
+    /** Has the engine record inputs in place of Tracktion's input devices, when the engine is
+        switched on: each audio take is kept and written by `engine::Recorder`, each MIDI take
+        kept by an `engine::MidiTake`, and what each MIDI input played lately by an
+        `engine::MidiHistory`, to be captured. Tracktion still decides when takes start and stop,
+        and turns them into clips. */
     void install (te::Engine&);
 
-    /** How many takes the engine has recorded since launch, and how many it's recording now. */
+    /** How many audio takes the engine has recorded since launch, and how many it's recording now. */
     int getNumTakesStarted();
     int getNumTakesRecording();
+
+    /** How many MIDI takes the engine has recorded since launch. */
+    int getNumMidiTakesStarted();
+
+    /** How many messages played on MIDI inputs the engine has kept, to be captured later. */
+    int64_t getNumMidiMessagesKept();
 }

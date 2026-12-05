@@ -32,7 +32,9 @@ public:
     thread hands it every block the input brings in, it keeps the samples that fall in the
     take (allowing for the time the input takes to arrive and the song's latency), and the
     recorder's writer thread writes them to the take's file, so the audio thread never waits
-    on the disk. Samples are kept to the sample the way recordings have always been.
+    on the disk. Samples are kept to the sample the way recordings have always been, and none
+    is lost if the writer falls behind: once it's the whole buffer behind, what comes in waits
+    in memory found for it then.
 
     Threads: start a take and finish it on the main thread; addBlock() on the audio thread.
 */
@@ -69,7 +71,8 @@ public:
             from that block; none if it's at or below -50 dB. */
         float triggerDb = -100.0f;
 
-        /** How much the take can hold before the writer catches up. */
+        /** How much the take holds, without the audio thread allocating or waiting, for the
+            writer to catch up. */
         double bufferSeconds = 10.0;
     };
 
@@ -100,7 +103,11 @@ public:
             once nothing more will be added. */
         void finish();
 
-        /** Samples dropped because the writer fell more than the buffer behind (none, normally). */
+        /** Samples that waited in memory found for them as they came, because the writer had
+            fallen the whole buffer behind (none, normally). */
+        int64_t getOverflowedSamples() const noexcept   { return overflowed.load (std::memory_order_relaxed); }
+
+        /** Samples lost because not even that memory could be found (none, ever, normally). */
         int64_t getDroppedSamples() const noexcept  { return dropped.load (std::memory_order_relaxed); }
 
         /** Whether the file refused something. */
@@ -120,13 +127,18 @@ public:
 
         std::atomic<double> punchIn, blocksEnd;
         std::atomic<bool> hitThreshold, stopped { false }, failed { false };
-        std::atomic<int64_t> dropped { 0 };
+        std::atomic<int64_t> dropped { 0 }, overflowed { 0 };
 
         // One ring per channel: the audio thread writes, the writer thread reads
         const int64_t capacity;
         std::vector<std::vector<float>> ring;
         std::atomic<int64_t> written { 0 }, read { 0 };
         bool finished = false;
+
+        // What comes in once the writer's the whole ring behind, after the ring
+        std::mutex overflowLock;
+        std::vector<std::vector<float>> overflow;
+        std::atomic<bool> overflowing { false };
 
         void push (const float* const* channels, int offset, int numSamples) noexcept;
         void pushSilence (int numSamples) noexcept;

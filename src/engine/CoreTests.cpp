@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
 #include "TempoMap.h"
@@ -582,8 +583,8 @@ namespace
         }
 
         {
-            // A disk that doesn't keep up: the take holds 65536 samples, and what doesn't fit is
-            // counted, never written out of order
+            // A disk that doesn't keep up: the take holds 65536 samples without allocating, and
+            // what comes in after that waits in memory, so nothing's lost or out of order
             auto slow = s;
             slow.adjustSamples = 0;
             slow.blocks = { 0.0, 1000.0 };
@@ -591,9 +592,10 @@ namespace
             std::atomic<bool> gate { false };
             std::vector<float> f;
             auto t = take (slow, 0.0, 700, f, {}, &gate);
-            c.check ("recorder: when the writer falls behind by more than the take holds, the rest is counted as dropped",
-                     t->getDroppedSamples() == 4500 && runOf (f, 0.0f, 65500),
-                     std::to_string (t->getDroppedSamples()) + " dropped, " + std::to_string (f.size()) + " written");
+            c.check ("recorder: when the writer falls behind by more than the take holds, the rest waits, and all of it is written in order",
+                     t->getOverflowedSamples() == 4500 && t->getDroppedSamples() == 0 && runOf (f, 0.0f, 70000),
+                     std::to_string (t->getOverflowedSamples()) + " waited, " + std::to_string (t->getDroppedSamples()) + " dropped, "
+                       + std::to_string (f.size()) + " written");
         }
 
         {
@@ -621,6 +623,54 @@ namespace
             ta->finish();
             tb->finish();
             c.check ("recorder: each writes its own file in full", runOf (a, 1000.0f, 1000) && runOf (b, 1000.0f, 1000) && recorder.getNumTakes() == 0);
+        }
+    }
+
+    void midiRecorderChecks (Checks& c)
+    {
+        auto message = [] (double time, uint8_t status, uint8_t note)
+        {
+            const uint8_t bytes[] = { status, note, 100 };
+            return MidiMessage (time, bytes, 3);
+        };
+
+        {
+            // As it came, even out of order in time, from two threads at once
+            MidiTake take;
+            take.add (message (2.0, 0x90, 60));
+            take.add (message (1.5, 0x80, 60));
+
+            std::thread other ([&] { for (int i = 0; i < 1000; ++i) take.add (message (3.0 + i, 0x90, 61)); });
+
+            for (int i = 0; i < 1000; ++i)
+                take.add (message (3.0 + i, 0x90, 62));
+
+            other.join();
+            auto all = take.take();
+            c.check ("midi take: keeps every message, in the order it came",
+                     all.size() == 2002 && all[0] == message (2.0, 0x90, 60) && all[1] == message (1.5, 0x80, 60),
+                     std::to_string (all.size()));
+            c.check ("midi take: taking empties it", take.size() == 0 && take.take().empty());
+
+            const uint8_t sysex[] = { 0xf0, 1, 2, 3, 4, 5, 6, 0xf7 };
+            take.add (MidiMessage (4.0, sysex, sizeof (sysex)));
+            c.check ("midi take: a long message whole", take.take()[0].bytes.size() == sizeof (sysex));
+        }
+
+        {
+            // Kept for as long as the cutoff allows: 30 s behind the newest
+            MidiHistory history;
+
+            for (int i = 0; i < 100; ++i)
+                history.add (message (i, 0x90, 60), (double) i - 30.0);
+
+            auto kept = history.take();
+            c.check ("midi history: keeps what's newer than the cutoff, and lets go of the rest",
+                     kept.size() == 31 && kept.front().time == 69.0 && kept.back().time == 99.0, std::to_string (kept.size()));
+
+            history.add (message (5.0, 0x90, 60), 10.0);
+            c.check ("midi history: a message older than the cutoff isn't kept, and taking empties it",
+                     history.size() == 0 && history.take().empty());
         }
     }
 
@@ -674,6 +724,7 @@ int run (std::ostream& log)
     processorChecks (c);
     volumeAndPanChecks (c);
     recorderChecks (c);
+    midiRecorderChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

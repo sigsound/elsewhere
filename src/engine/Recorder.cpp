@@ -114,7 +114,8 @@ Recorder::Take::Take (Recorder& r, TakeSettings s, std::unique_ptr<RecordingFile
       punchIn (s.punch.start), blocksEnd (s.blocks.end),
       hitThreshold (s.triggerDb <= -50.0f),
       capacity (std::max<int64_t> (1 << 16, static_cast<int64_t> (s.sampleRate * s.bufferSeconds))),
-      ring (static_cast<size_t> (std::max (0, s.numChannels)), std::vector<float> (static_cast<size_t> (capacity)))
+      ring (static_cast<size_t> (std::max (0, s.numChannels)), std::vector<float> (static_cast<size_t> (capacity))),
+      overflow (ring.size())
 {
 }
 
@@ -197,9 +198,29 @@ void Recorder::Take::push (const float* const* channels, int offset, int numSamp
     if (numSamples <= 0)
         return;
 
-    if (w - read.load (std::memory_order_acquire) + numSamples > capacity)
+    // The writer has fallen the whole buffer behind (a disk that stalls, or recording far faster
+    // than real time): rather than lose anything, what comes in waits in memory found for it
+    // now, in order, until the writer catches up. Only then does the audio thread allocate
+    if (overflowing.load (std::memory_order_acquire)
+         || w - read.load (std::memory_order_acquire) + numSamples > capacity)
     {
-        dropped.fetch_add (numSamples, std::memory_order_relaxed);
+        const std::scoped_lock sl (overflowLock);
+
+        try
+        {
+            for (size_t c = 0; c < overflow.size(); ++c)
+                for (int i = 0; i < numSamples; ++i)
+                    overflow[c].push_back (channels != nullptr ? channels[c][offset + i] : 0.0f);
+
+            overflowed.fetch_add (numSamples, std::memory_order_relaxed);
+        }
+        catch (...)
+        {
+            dropped.fetch_add (numSamples, std::memory_order_relaxed);
+        }
+
+        overflowing.store (true, std::memory_order_release);
+        recorder.notify();
         return;
     }
 
@@ -222,31 +243,62 @@ void Recorder::Take::pushSilence (int numSamples) noexcept
 
 bool Recorder::Take::drain()
 {
-    auto r = read.load (std::memory_order_relaxed);
-    const auto w = written.load (std::memory_order_acquire);
-
-    if (r == w)
-        return false;
-
     std::vector<const float*> pointers (ring.size());
+    bool wrote = false;
 
-    while (r < w)
+    auto writeOut = [&] (int numSamples)
     {
-        const auto start = r % capacity;
-        const auto chunk = std::min (w - r, capacity - start);
-
-        for (size_t c = 0; c < ring.size(); ++c)
-            pointers[c] = ring[c].data() + start;
-
         if (! failed.load (std::memory_order_relaxed)
-             && ! file->write (pointers.data(), static_cast<int> (ring.size()), static_cast<int> (chunk)))
+             && ! file->write (pointers.data(), static_cast<int> (ring.size()), numSamples))
             failed.store (true, std::memory_order_relaxed);
 
-        r += chunk;
-        read.store (r, std::memory_order_release);
+        wrote = true;
+    };
+
+    auto drainRing = [&]
+    {
+        auto r = read.load (std::memory_order_relaxed);
+        const auto w = written.load (std::memory_order_acquire);
+
+        while (r < w)
+        {
+            const auto start = r % capacity;
+            const auto chunk = std::min (w - r, capacity - start);
+
+            for (size_t c = 0; c < ring.size(); ++c)
+                pointers[c] = ring[c].data() + start;
+
+            writeOut (static_cast<int> (chunk));
+            r += chunk;
+            read.store (r, std::memory_order_release);
+        }
+    };
+
+    drainRing();
+
+    if (overflowing.load (std::memory_order_acquire))
+    {
+        // Nothing goes into the ring while it overflows, so what's left in it came before the
+        // overflow: that first, then the overflow, and only then may the ring fill again
+        drainRing();
+        std::vector<std::vector<float>> waiting (ring.size());
+
+        {
+            const std::scoped_lock sl (overflowLock);
+            std::swap (waiting, overflow);
+            overflowing.store (false, std::memory_order_release);
+        }
+
+        if (! waiting.empty() && ! waiting[0].empty())
+        {
+            for (size_t c = 0; c < waiting.size(); ++c)
+                pointers[c] = waiting[c].data();
+
+            writeOut (static_cast<int> (waiting[0].size()));
+        }
     }
 
-    return true;
+    return wrote;
 }
 
 void Recorder::Take::finish()
