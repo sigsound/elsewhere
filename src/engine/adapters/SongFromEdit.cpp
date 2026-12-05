@@ -5,12 +5,49 @@
 #include "FileReader.h"
 #include "ValueTreeMirror.h"
 #include "../Clips.h"
+#include "../TempoMap.h"
+#include "../../HostedFormat.h"
 #include "../../devices/DeviceBase.h"
+#include "../../host/HostPlugin.h"
 
 namespace elsewhere::engine
 {
 namespace
 {
+    /** Where the song is for a block, as a hosted plug-in is told: the engine's time and tempo
+        map, put the way plug-ins have always been given them. */
+    host::Transport hostTransportFor (const ProcessContext& ctx, double sampleRate)
+    {
+        host::Transport t;
+
+        if (ctx.tempo == nullptr)
+            return t;
+
+        const auto& tempo = *ctx.tempo;
+        const auto seconds = ctx.startSeconds;
+        const auto sig = tempo.timeSignatureAt (seconds);
+
+        t.valid = true;
+        t.playing = ctx.playing;
+        t.recording = ctx.transport.recording;
+        t.looping = ctx.transport.looping;
+        t.bpm = tempo.bpmAt (seconds);
+        t.barStartBeats = tempo.quarterNotesOfBarStart (seconds);
+        t.beats = std::max (t.barStartBeats, tempo.toQuarterNotes (seconds));
+        t.seconds = seconds;
+        t.samples = toSamples (seconds, sampleRate);
+        t.timeSigNumerator = (uint16_t) std::max (1, sig.numerator);
+        t.timeSigDenominator = (uint16_t) std::max (1, sig.denominator);
+
+        if (t.looping)
+        {
+            t.loopStartBeats = tempo.toQuarterNotes (ctx.transport.loopStartSeconds);
+            t.loopEndBeats = tempo.toQuarterNotes (ctx.transport.loopEndSeconds);
+        }
+
+        return t;
+    }
+
     /** One of Elsewhere's devices made on the engine's interface, played directly. */
     struct EngineDevice : Processor
     {
@@ -66,6 +103,7 @@ namespace
         {
             plugin->baseClassInitialise ({ te::TimePosition(), spec.sampleRate, spec.maxBlockSize });
             initialised = true;
+            sampleRate = spec.sampleRate;
             latency = juce::roundToInt (plugin->getLatencySeconds() * spec.sampleRate);
         }
 
@@ -81,6 +119,10 @@ namespace
 
                 midi.isAllNotesOff = ctx.midi->allNotesOff;
             }
+
+            // A plug-in hosted by Elsewhere is told where the song is by the engine
+            const auto transport = hostTransportFor (ctx, sampleRate);
+            const HostedTransport::Scoped given (transport);
 
             plugin->applyToBufferWithAutomation ({ &buffer, 0, ctx.numSamples, &midi, 0.0,
                                                    { te::TimePosition::fromSeconds (ctx.startSeconds), te::TimePosition::fromSeconds (ctx.endSeconds) },
@@ -105,6 +147,7 @@ namespace
         te::MidiMessageArray midi;
         bool initialised = false;
         int latency = 0;
+        double sampleRate = 48000.0;
     };
 
     //==============================================================================
@@ -662,6 +705,19 @@ bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& wh
     }
 
     return true;
+}
+
+TransportState transportStateOf (te::Edit& edit)
+{
+    auto& transport = edit.getTransport();
+    const auto loop = transport.getLoopRange();
+
+    TransportState t;
+    t.recording = transport.isRecording();
+    t.looping = transport.looping.get();
+    t.loopStartSeconds = loop.getStart().inSeconds();
+    t.loopEndSeconds = loop.getEnd().inSeconds();
+    return t;
 }
 
 te::Plugin::Array hostedPluginsIn (const Song& song)

@@ -172,6 +172,7 @@ private:
         o.endSeconds = r.time.getEnd().inSeconds();
         o.tailSeconds = r.endAllowance.inSeconds();
         o.numChannels = 2;
+        o.transport = transportStateOf (*r.edit);
 
         std::string error;
         hosted = std::make_unique<HostedPluginsRendering> (song);

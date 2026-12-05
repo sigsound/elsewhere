@@ -144,6 +144,7 @@ bool Render::Session::run (const Writer& write, std::string& error)
             ctx.rendering = true;
             ctx.jumped = jump;
             ctx.tempo = &tempo;
+            ctx.transport = impl->options.transport;
             player.process (ctx);
         };
 
@@ -161,6 +162,7 @@ bool Render::Session::run (const Writer& write, std::string& error)
             ctx.rendering = true;
             ctx.jumped = jumped;
             ctx.tempo = &tempo;
+            ctx.transport = impl->options.transport;
             player.process (ctx);
             return;
         }

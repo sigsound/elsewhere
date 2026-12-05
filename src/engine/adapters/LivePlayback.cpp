@@ -258,6 +258,7 @@ namespace
             ctx.jumped = jumped;
             ctx.firstOfLoop = firstOfLoop;
             ctx.lastOfLoop = lastOfLoop;
+            ctx.transport = transportStateOf (edit);
             ctx.tempo = getTempo();
             player.process (ctx);
             blocksPlayed.fetch_add (1, std::memory_order_relaxed);

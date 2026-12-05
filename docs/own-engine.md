@@ -404,6 +404,18 @@ nothing that plays sound depends on Tracktion's objects.
    same time to the sample, block by block; live, going round a loop with the click, and recording
    round a loop after a bar's count-in, come out the same to the bit on the engine as on Tracktion,
    with the engine checked to keep time for every block (and not to when it's switched off).
+
+   9d-2 is done. Plug-ins hosted by Elsewhere (CLAP, and VST3 and Audio Units through Elsewhere's
+   own hosts) are told where the song is by the engine as it plays them, in place of the
+   `juce::AudioPlayHead` Tracktion's plug-in wrapper gives: whether it's playing or recording,
+   the time in seconds and samples, the tempo and time signature, the position and the start of
+   the bar in quarter notes, and the loop, if it's on. The engine works these out from its own
+   time and tempo map (`TempoMap::toQuarterNotes()` and `quarterNotesOfBarStart()`), and the
+   graph hands each processor what the transport is set to do (`TransportState`, live and in
+   exports). With `--juce-plugins`, JUCE's own hosts still read the play head. Test: every block a
+   hosted plug-in plays on the engine through the engine tests, rendered and live (Surge XT
+   Effects with the tempo changing, and going round a loop), is checked against what Tracktion
+   would have told it, field by field: 9650 blocks, none different.
 10. **Recording.** `engine::Recorder`: audio and MIDI inputs to disk on a writer thread, monitoring,
     arming, punch and loop takes, retrospective MIDI capture, the phone's MIDI input, the same recording
     file names. Takes and comping keep their `ELSEWHERE_TAKES` data. Test: `--record-test` and

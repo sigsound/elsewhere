@@ -94,6 +94,13 @@ public:
     double beatsPerSecondAt (double seconds) const noexcept;
     TimeSignature timeSignatureAt (double seconds) const noexcept;
 
+    /** Quarter notes from the song's start, as plug-ins count where they are (a beat in 6/8,
+        an eighth note, is half of one). */
+    double toQuarterNotes (double seconds) const noexcept;
+
+    /** Where the bar playing at a time started, in quarter notes from the song's start. */
+    double quarterNotesOfBarStart (double seconds) const noexcept;
+
     //==============================================================================
     const std::vector<TempoChange>& tempos() const noexcept         { return tempoChanges; }
     const std::vector<TimeSigChange>& timeSigs() const noexcept     { return timeSigChanges; }
@@ -107,6 +114,7 @@ public:
         double secondsOfFirstBar = 0.0;     ///< where the first bar line at or after the start falls
         double beatsUntilFirstBar = 0.0;
         int barOfFirstBar = 0;              ///< that bar's number
+        double quarterNotesAtStart = 0.0;   ///< quarter notes from the song's start to this section's
         int numerator = 4, previousNumerator = 4, denominator = 4;
         bool triplets = false;
     };
@@ -119,6 +127,7 @@ private:
     std::vector<Section> sectionList;
 
     const Section& sectionAt (double seconds) const noexcept;
+    size_t sectionIndexAt (double seconds) const noexcept;
 };
 
 //==============================================================================

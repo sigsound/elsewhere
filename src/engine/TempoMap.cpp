@@ -134,7 +134,7 @@ TempoMap::TempoMap (std::vector<TempoChange> tempos, std::vector<TimeSigChange> 
     changes.erase (std::unique (changes.begin(), changes.end()), changes.end());
 
     const bool useDenominator = beatLength == BeatLength::followsTimeSignature;
-    double seconds = 0.0, beat = 0.0;
+    double seconds = 0.0, beat = 0.0, quarterNotes = 0.0;
     size_t nextTempo = 1, nextSig = 1;
     auto tempo = tempoChanges[0];
     auto sig = timeSigChanges[0];
@@ -173,6 +173,8 @@ TempoMap::TempoMap (std::vector<TempoChange> tempos, std::vector<TimeSigChange> 
             s.startBeat = beat;
             s.secondsPerBeat = useDenominator ? 240.0 / (bpm * s.denominator) : 60.0 / bpm;
             s.beatsPerSecond = 1.0 / s.secondsPerBeat;
+            s.quarterNotesAtStart = quarterNotes;
+            quarterNotes += 4 * beatsPerStep / s.denominator;
 
             if (! sectionList.empty())
             {
@@ -246,11 +248,16 @@ TempoMap TempoMap::fromSong (const Node& edit, BeatLength beatLength)
 //==============================================================================
 const TempoMap::Section& TempoMap::sectionAt (double seconds) const noexcept
 {
+    return sectionList[sectionIndexAt (seconds)];
+}
+
+size_t TempoMap::sectionIndexAt (double seconds) const noexcept
+{
     for (auto i = sectionList.size(); --i > 0;)
         if (sectionList[i].startSeconds <= seconds)
-            return sectionList[i];
+            return i;
 
-    return sectionList[0];
+    return 0;
 }
 
 // Where a time is worked out by adding a product to a start (here, below and when making the
@@ -321,6 +328,32 @@ TimeSignature TempoMap::timeSignatureAt (double seconds) const noexcept
 {
     auto& s = sectionAt (seconds);
     return { s.numerator, s.denominator };
+}
+
+double TempoMap::toQuarterNotes (double seconds) const noexcept
+{
+    auto& s = sectionAt (seconds);
+    const auto beats = (seconds - s.startSeconds) * s.beatsPerSecond;
+    return s.quarterNotesAtStart + 4.0 * beats / s.denominator;
+}
+
+double TempoMap::quarterNotesOfBarStart (double seconds) const noexcept
+{
+    // The latest section the bar could have started in: one whose first bar line (or the
+    // bar running into it) is at or before the time
+    for (auto i = (int) sectionIndexAt (seconds) + 1; --i >= 0;)
+    {
+        const auto& s = sectionList[(size_t) i];
+        const auto beatsSinceFirstBar = (seconds - s.secondsOfFirstBar) * s.beatsPerSecond;
+
+        if (beatsSinceFirstBar >= -s.beatsUntilFirstBar || i == 0)
+        {
+            const double lastBar = s.numerator * std::floor (beatsSinceFirstBar / s.numerator);
+            return s.quarterNotesAtStart + 4.0 * (s.beatsUntilFirstBar + lastBar) / s.denominator;
+        }
+    }
+
+    return 0.0;
 }
 
 } // namespace elsewhere::engine

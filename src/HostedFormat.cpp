@@ -20,6 +20,85 @@
 
 namespace elsewhere
 {
+//==============================================================================
+namespace HostedTransport
+{
+    namespace
+    {
+        thread_local const host::Transport* given = nullptr;
+        std::atomic<bool> checking { false };
+        std::atomic<juce::int64> numChecked { 0 }, numDiffering { 0 };
+        std::atomic<bool> noted { false };
+        juce::String firstDifference;
+        juce::SpinLock differenceLock;
+
+        const host::Transport* current() noexcept   { return given; }
+        bool isChecking() noexcept                  { return checking.load (std::memory_order_relaxed); }
+
+        /** Counts a block where what was given differs from the play head's (tests only). */
+        void check (const host::Transport& a, const host::Transport& b)
+        {
+            numChecked.fetch_add (1);
+            juce::String why;
+
+            auto field = [&why] (const char* name, auto x, auto y)
+            {
+                if (why.isEmpty() && ! juce::exactlyEqual ((double) x, (double) y))
+                    why << name << " " << juce::String ((double) x, 9) << " against " << juce::String ((double) y, 9);
+            };
+
+            field ("valid", a.valid, b.valid);
+            field ("playing", a.playing, b.playing);
+            field ("recording", a.recording, b.recording);
+            field ("looping", a.looping, b.looping);
+            field ("bpm", a.bpm, b.bpm);
+            field ("beats", a.beats, b.beats);
+            field ("seconds", a.seconds, b.seconds);
+            field ("bar start", a.barStartBeats, b.barStartBeats);
+            field ("loop start", a.loopStartBeats, b.loopStartBeats);
+            field ("loop end", a.loopEndBeats, b.loopEndBeats);
+            field ("samples", a.samples, b.samples);
+            field ("bar", a.barNumber, b.barNumber);
+            field ("numerator", a.timeSigNumerator, b.timeSigNumerator);
+            field ("denominator", a.timeSigDenominator, b.timeSigDenominator);
+
+            if (why.isNotEmpty())
+            {
+                numDiffering.fetch_add (1);
+
+                if (! noted.exchange (true))
+                {
+                    const juce::SpinLock::ScopedLockType sl (differenceLock);
+                    firstDifference = why + " (at " + juce::String (b.seconds, 6) + " s)";
+                }
+            }
+        }
+
+    }
+
+    Scoped::Scoped (const host::Transport& t) noexcept : previous (given)   { given = &t; }
+    Scoped::~Scoped() noexcept                                              { given = previous; }
+
+    void setChecking (bool b)
+    {
+        checking = b;
+        numChecked = 0;
+        numDiffering = 0;
+        noted = false;
+        const juce::SpinLock::ScopedLockType sl (differenceLock);
+        firstDifference = {};
+    }
+
+    juce::int64 getNumChecked() noexcept        { return numChecked.load(); }
+    juce::int64 getNumDiffering() noexcept      { return numDiffering.load(); }
+
+    juce::String getFirstDifference()
+    {
+        const juce::SpinLock::ScopedLockType sl (differenceLock);
+        return firstDifference;
+    }
+}
+
 namespace
 {
     juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
@@ -399,6 +478,19 @@ namespace
         }
 
         host::Transport transport()
+        {
+            if (auto* given = HostedTransport::current())
+            {
+                if (HostedTransport::isChecking())
+                    HostedTransport::check (*given, fromPlayHead());
+
+                return *given;
+            }
+
+            return fromPlayHead();
+        }
+
+        host::Transport fromPlayHead()
         {
             host::Transport t;
 

@@ -51,6 +51,10 @@ namespace elsewhere::engine
     /** The hosted plug-ins a song made by songFromEdit() plays. */
     te::Plugin::Array hostedPluginsIn (const Song&);
 
+    /** What an edit's transport is set to do now (recording, its loop), as hosted plug-ins are
+        told. Safe to call on the audio thread, as Tracktion does. */
+    TransportState transportStateOf (te::Edit&);
+
     /**
         Hosted plug-ins set up for an offline render as Tracktion sets them up for its own:
         told they're not playing in real time from before they're prepared until the render's

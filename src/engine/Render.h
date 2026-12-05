@@ -38,6 +38,10 @@ namespace Render
         double startSeconds = 0.0, endSeconds = 0.0;
         double tailSeconds = 0.0;
         int numChannels = 2;
+
+        /** What the transport's set to do while it renders (its loop, which hosted plug-ins
+            are told about). */
+        TransportState transport;
     };
 
     /** Takes each piece of the result, in order; returns false to stop. It may change the

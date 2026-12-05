@@ -132,6 +132,14 @@ struct MusicalPosition
     double beats = 0.0;
 };
 
+/** What the transport's set to do as a block plays, for processors (hosted plug-ins) that
+    follow it: whether it's recording, and the loop, if it's on, in seconds. */
+struct TransportState
+{
+    bool recording = false, looping = false;
+    double loopStartSeconds = 0.0, loopEndSeconds = 0.0;
+};
+
 /** Everything a processor gets for one block. */
 struct ProcessContext
 {
@@ -159,6 +167,8 @@ struct ProcessContext
     /** The song is going round a loop, and this block starts a pass round it (it comes straight
         after the end of the loop), or ends one at the loop's end. */
     bool firstOfLoop = false, lastOfLoop = false;
+
+    TransportState transport;
 
     /** The song's tempo map, from which a graph works out each processor's musical position;
         null to leave `musical` as it's given. */

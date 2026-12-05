@@ -9,6 +9,7 @@
 #include "../Transport.h"
 #include "../TreeXml.h"
 
+#include "../../HostedFormat.h"
 #include "../../Markers.h"
 #include "../../Mixing.h"
 #include "../../PluginMenu.h"
@@ -2538,12 +2539,23 @@ namespace
             };
         };
 
+        // (with a hosted effect after the instrument, if there is one, told where the song is
+        // as it goes round)
+        const auto surges = findSurge (rig.engine);
+
         cases.push_back ({ "going round a loop, with the click", [&] (te::Edit& e)
         {
             e.ensureNumberOfAudioTracks (1);
             auto t = te::getAudioTracks (e)[0];
             chords (*t, 50, 0.3);
             t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+
+            if (! surges.empty())
+            {
+                e.engine.getPluginManager().knownPluginList.addType (surges.front().fx);
+                t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surges.front().fx), 1, nullptr);
+            }
+
             e.clickTrackEnabled = true;
         }, { {}, loopFrom (1.25, 2.6, false), {} }, true, true });
 
@@ -2966,9 +2978,24 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
+    // Every block a hosted plug-in plays on the engine from here on, rendered or live, is told
+    // where the song is by the engine, and checked against what Tracktion would have told it
+    HostedTransport::setChecking (true);
+    const bool haveHostedPlugins = ! findSurge (engine).empty();
+
     songsAgainstTracktion (c, engine, outDir);
     liveChanges (c, outDir);
     liveInputsAndClick (c, outDir);
+
+    if (haveHostedPlugins)
+        c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "
+                   + juce::String (HostedTransport::getNumChecked()) + " blocks",
+                 HostedTransport::getNumChecked() > 1000 && HostedTransport::getNumDiffering() == 0,
+                 juce::String (HostedTransport::getNumDiffering()) + " differ; " + HostedTransport::getFirstDifference());
+    else
+        log << "SKIP hosted plug-ins: Surge XT isn't installed" << std::endl;
+
+    HostedTransport::setChecking (false);
     stretchedClipsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;

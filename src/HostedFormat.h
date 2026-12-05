@@ -7,7 +7,7 @@
 
 namespace elsewhere
 {
-namespace host { class Format; }
+namespace host { class Format; struct Transport; }
 
 //==============================================================================
 /**
@@ -45,6 +45,31 @@ private:
     std::unique_ptr<host::Format> format;
     const juce::String name;
 };
+
+//==============================================================================
+/**
+    Where the song is, for Elsewhere's own hosts to hand their plug-ins: given by whoever plays a
+    plug-in (the engine), for the plug-ins it plays on this thread, in place of the play head
+    the plug-in wrapper would give them. Without one, the play head's used.
+*/
+namespace HostedTransport
+{
+    /** Gives this thread's plug-ins a transport for as long as it lasts. */
+    struct Scoped
+    {
+        explicit Scoped (const host::Transport&) noexcept;
+        ~Scoped() noexcept;
+
+        const host::Transport* previous;
+    };
+
+    /** For tests: whether, given a transport, to work out the play head's as well and count
+        the blocks where the two differ in any way. */
+    void setChecking (bool);
+    juce::int64 getNumChecked() noexcept;
+    juce::int64 getNumDiffering() noexcept;
+    juce::String getFirstDifference();
+}
 
 //==============================================================================
 namespace PluginFormats
