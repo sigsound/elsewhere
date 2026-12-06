@@ -11,6 +11,7 @@
 #include "Session.h"
 #include "SessionRecording.h"
 #include "TakeLayout.h"
+#include "Transients.h"
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
@@ -1495,6 +1496,50 @@ namespace
                        + std::to_string (off) + " samples out");
         }
     }
+
+    void transientChecks (Checks& c)
+    {
+        // Silence with 5 ms bursts at 0.5, 0.59 (too close to the next to keep both), 1.0 and
+        // 2.4 seconds, at 48 kHz
+        struct Bursts final : AudioReader
+        {
+            int getNumChannels() const override         { return 1; }
+            double getSampleRate() const override       { return 48000.0; }
+            int64_t getLengthInSamples() const override { return 48000 * 3; }
+
+            bool read (const int*, float* const* dest, int, int64_t start, int numSamples) override
+            {
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    const auto at = start + i;
+                    float v = 0.0f;
+
+                    for (auto hit : { 24000, 28320, 48000, 115200 })
+                        if (at >= hit && at < hit + 240)
+                            v += ((at - hit) % 2 == 0 ? 0.5f : -0.5f) * (1.0f - (float) (at - hit) / 240.0f);
+
+                    dest[0][i] = v;
+                }
+
+                return true;
+            }
+        };
+
+        Bursts bursts;
+        const auto times = Transients::find (bursts);
+        auto near = [] (double a, double b) { return std::abs (a - b) < 0.002; };
+        std::string got;
+
+        for (auto t : times)
+            got += std::to_string (t) + " ";
+
+        c.check ("transients: each burst found where it starts, and of two too close together, the earlier dropped",
+                 times.size() == 3 && near (times[0], 0.59) && near (times[1], 1.0) && near (times[2], 2.4), got);
+
+        bool stopped = false;
+        const auto none = Transients::find (bursts, [&stopped] { return stopped = true; });
+        c.check ("transients: told to stop, it stops", stopped && none.empty());
+    }
 }
 
 int run (std::ostream& log)
@@ -1513,6 +1558,7 @@ int run (std::ostream& log)
     launcherChecks (c);
     sessionChecks (c);
     beatAudioChecks (c);
+    transientChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

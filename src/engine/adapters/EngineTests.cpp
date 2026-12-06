@@ -25,6 +25,8 @@
 #include "LivePlayback.h"
 #include "Recording.h"
 #include "Launching.h"
+#include "FileReader.h"
+#include "TransientsOf.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -3834,6 +3836,126 @@ namespace
 
     //==============================================================================
     /** Each kind of stretched clip's file, made by Tracktion and by the engine, compared. */
+    /** A test recording of hits: bursts of noise that die away, at uneven times, some too
+        close together to keep, one just across where a chunk of 32768 samples ends, and
+        quiet between. */
+    juce::File writeHits (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed)
+    {
+        f.getParentDirectory().createDirectory();
+        f.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> out (f.createOutputStream().release());
+        std::mt19937 rng (seed);
+        std::uniform_real_distribution<float> u (-1.0f, 1.0f);
+        juce::AudioBuffer<float> b (channels, (int) (rate * seconds));
+        b.clear();
+
+        std::vector<double> at { 0.0, 0.31, 0.37, 0.52, 32760.0 / rate, 0.94, 1.21, 1.26, 1.29, 1.7, 2.05, 2.4 };
+
+        for (double t = 2.7; t < seconds - 0.3; t += 0.13 + 0.2 * (double) (rng() % 100) / 100.0)
+            at.push_back (t);
+
+        for (auto t : at)
+        {
+            const auto loudness = 0.2f + 0.7f * (float) (rng() % 100) / 100.0f;
+            const auto start = (int) (t * rate);
+
+            for (int c = 0; c < channels; ++c)
+                for (int i = 0; i < (int) (0.25 * rate) && start + i < b.getNumSamples(); ++i)
+                    b.addSample (c, start + i, loudness * u (rng) * std::exp (-(float) i / (float) (0.03 * rate)));
+        }
+
+        // A little hiss under it all
+        for (int c = 0; c < channels; ++c)
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.addSample (c, i, 0.002f * u (rng));
+
+        if (out != nullptr)
+            if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits)))
+                w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+
+        return f;
+    }
+
+    void transientsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("transients");
+        folder.createDirectory();
+
+        const juce::Array<juce::File> files {
+            writeHits (folder.getChildFile ("hits-stereo48.wav"), 48000.0, 2, 24, 6.0, 51),
+            writeHits (folder.getChildFile ("hits-mono44.wav"), 44100.0, 1, 16, 5.0, 52),
+            writeHits (folder.getChildFile ("hits-float96.wav"), 96000.0, 2, 32, 4.0, 53),
+            writeTone (folder.getChildFile ("tone48.wav"), 48000.0, 2, 24, 3.0, 54)
+        };
+
+        const auto editFile = folder.getChildFile ("transients.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        // So the clips' files are found where they are
+        edit->editFileRetriever = [editFile] { return editFile; };
+        edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+
+        for (auto& file : files)
+        {
+            const auto name = file.getFileNameWithoutExtension();
+            const te::AudioFile af (engine, file);
+
+            auto clip = track->insertWaveClip (name, file, { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) }, te::TimeDuration() }, true);
+
+            if (clip == nullptr)
+            {
+                c.check ("transients: " + name + ": a clip to find them in", false);
+                continue;
+            }
+
+            // Tracktion's, found in the background
+            auto& wtm = clip->getWarpTimeManager();
+
+            for (int i = 0; i < 400 && ! wtm.getTransientTimes().first; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            const auto [ready, theirs] = wtm.getTransientTimes();
+
+            // The engine's, straight, and through its finder
+            std::vector<double> ours;
+
+            if (auto reader = engine::FileReader::open (engine, file))
+                ours = engine::Transients::find (*reader);
+
+            std::optional<std::vector<double>> found;
+
+            for (int i = 0; i < 400 && ! (found = engine::transientsOf (engine, file)); ++i)
+                engine::transientFinder().waitUntilDone();
+
+            bool same = ready && (size_t) theirs.size() == ours.size();
+            juce::String apart;
+
+            for (size_t i = 0; same && i < ours.size(); ++i)
+                if (theirs[(int) i].inSeconds() != ours[i])
+                {
+                    same = false;
+                    apart = ", first apart: " + juce::String (theirs[(int) i].inSeconds(), 6) + " against " + juce::String (ours[i], 6);
+                }
+
+            c.check ("transients: " + name + ": the same " + juce::String ((int) ours.size()) + " hits as Tracktion finds, to the sample",
+                     same && (name.startsWith ("tone") || ours.size() > 10),
+                     juce::String (ready ? "" : "Tracktion never finished; ") + juce::String (theirs.size()) + " against "
+                       + juce::String ((int) ours.size()) + apart);
+            c.check ("transients: " + name + ": the same found in the background", found.has_value() && *found == ours);
+
+            // And for the clip, as the app asks: the engine's when it's on
+            auto forClip = engine::transientsOf (*clip);
+            bool clipSame = forClip.has_value() && (size_t) forClip->size() == ours.size();
+
+            for (size_t i = 0; clipSame && i < ours.size(); ++i)
+                clipSame = (*forClip)[(int) i].inSeconds() == ours[i];
+
+            c.check ("transients: " + name + ": the same for its clip", clipSame);
+        }
+    }
+
     void stretchedClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("stretched");
@@ -4020,6 +4142,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     const int coreFailures = engine::CoreTests::run (log);
 
     Checks c { log, outDir };
+
     xmlAgainstJuce (c);
     mirrorFuzz (c);
 
@@ -4063,6 +4186,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
     HostedTransport::setChecking (false);
     stretchedClipsAgainstTracktion (c, engine, outDir);
+    transientsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

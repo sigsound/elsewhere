@@ -12,6 +12,7 @@
 #include "PianoRollLayers.h"
 #include "Routing.h"
 #include "drums/DrumSectionEditor.h"
+#include "engine/adapters/TransientsOf.h"
 
 namespace elsewhere
 {
@@ -1403,13 +1404,11 @@ public:
         }
 
         // Transients (helpful for placing markers)
-        auto [ready, transients] = wtm.getTransientTimes();
-
-        if (ready)
+        if (auto transients = engine::transientsOf (*clip))
         {
             g.setColour (Colours::textDim.withAlpha (0.35f));
 
-            for (auto t : transients)
+            for (auto t : *transients)
             {
                 auto x = timeToX (warping ? wtm.sourceTimeToWarpTime (t).inSeconds() : t.inSeconds());
                 g.drawVerticalLine (juce::roundToInt (x), markersArea.getBottom(), markersArea.getBottom() + 6.0f);

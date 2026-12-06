@@ -625,6 +625,22 @@ nothing that plays sound depends on Tracktion's objects.
     looks are each kept (`--device-test`).
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
+
+    In parts: 12a transient detection; 12b waveform thumbnails (the views' waveforms drawn from
+    the engine's summaries of files); 12c freeze and bounce rendered by the engine, and frozen
+    tracks played by it; 12d what's left: measuring a mix's level, and working out when a
+    stretched clip's file needs making again.
+
+    12a is done. Where the hits are in an audio file (for Tab to transient, and the marks
+    under a clip's waveform in its editor) is found by the engine (`Transients.h`): its first
+    channel followed for where its level jumps, as it always has been, in the background the
+    first time a file is asked about, and kept while the file's the same. The app asks
+    through `engine::transientsOf`, which goes to Tracktion's warp time manager with the
+    engine off. Test: bursts found where they start, the earlier of two too close together
+    dropped, and stopping when told (`CoreTests.cpp`); and for files of hits at three rates,
+    in 16-bit, 24-bit and floating point, mono and stereo, one across where a chunk ends, and
+    a tone, the same hits as Tracktion finds, to the sample: straight, in the background, and
+    asked for by a clip (`EngineTests.cpp`).
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from
     step 1 turns round: the engine's tree is the song, and Tracktion's edit becomes a mirror kept up to
     date from it, for the code not moved yet and for `--tracktion-engine`. Collaboration moves onto the

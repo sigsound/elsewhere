@@ -4,14 +4,15 @@
 #pragma once
 
 #include "EditViewState.h"
+#include "engine/adapters/TransientsOf.h"
 
 namespace elsewhere
 {
 //==============================================================================
 /**
     Tab to transient: moves the playhead to the next (or previous) hit in the focused track's
-    audio, using the engine's transient detection (which runs in the background the first
-    time a file is asked about).
+    audio, using the engine's transient detection (engine::Transients, which runs in the
+    background the first time a file is asked about).
 */
 namespace Transients
 {
@@ -23,10 +24,12 @@ namespace Transients
             return juce::Array<te::TimePosition>();
 
         auto& wtm = clip.getWarpTimeManager();
-        auto [ready, sourceTimes] = wtm.getTransientTimes();
+        const auto found = engine::transientsOf (clip);
 
-        if (! ready)
+        if (! found)
             return {};
+
+        const auto& sourceTimes = *found;
 
         auto pos = clip.getPosition();
         auto speed = clip.getSpeedRatio() > 0.0 ? clip.getSpeedRatio() : 1.0;
