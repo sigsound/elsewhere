@@ -5,6 +5,7 @@
 
 #include "Tree.h"
 
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -46,6 +47,14 @@ namespace song
             As operations it's the child erased and a copy inserted, which is what this does
             unless the writer can do better. */
         virtual void moveTo (const Node& child, const Node& newParent, size_t index, Undo = Undo::yes);
+
+        /** An id for something new: one past the highest in the song, unless the writer hands
+            them out some other way (from a collaborator's range, say). */
+        virtual uint64_t newItemId();
+
+        /** Fills in what whoever holds the song puts on every new device as it's made (after
+            the device's own properties, before anything it's made for). */
+        virtual void madeDevice (Node&) {}
     };
 
     /** A Writer that changes a Tree directly. */
@@ -111,6 +120,48 @@ namespace song
 
     /** Moves dragged tracks there, keeping their order (if they can go, see canMoveTracks). */
     void moveTracks (Writer&, const std::vector<const Node*>& tracks, const Node& target, Drop, const Moved& = {});
+
+    //==============================================================================
+    /*
+        Sends. Each track that's heard on its own (not a return, and not inside a submix, which
+        sends for it) has a send for every return bus, made silent and after its fader, so the
+        mixer can show one knob per return. A send is a device on the track (a PLUGIN of type
+        "auxsend" with its bus in "busNum").
+    */
+
+    /** The buses the song's returns carry, each once, lowest first. */
+    std::vector<int> returnBuses (const Node& song);
+
+    /** A track's devices, in order. */
+    std::vector<const Node*> devicesOf (const Node& track);
+
+    /** A track's send to a bus, or null. */
+    const Node* sendFor (const Node& track, int bus);
+
+    /** Whether a track has sends of its own: one that plays clips or a folder, not a return,
+        and not part of a submix. */
+    bool sendsOnItsOwn (const Node& song, const Node& track);
+
+    /** Gives a track a silent send after its fader (before its meter) for each return bus it
+        hasn't one for, if it has sends of its own (see sendsOnItsOwn). */
+    void ensureSends (Writer&, const Node& track);
+
+    /** ensureSends for every track. */
+    void ensureSendsOnAllTracks (Writer&);
+
+    /** Takes a track's sends off (as when it joins a submix, which sends for it). */
+    void removeSends (Writer&, const Node& track);
+
+    /** Takes a device out of whatever it's in. */
+    void removeDevice (Writer&, const Node& device);
+
+    /** Whether a send comes before the track's fader (the first "volume" device), so the fader
+        doesn't change how much is sent. */
+    bool isPreFader (const Node& track, const Node& send);
+
+    /** Moves a send to just before the fader, or back to just after it (before the meter, where
+        new sends go). Nothing for a track without a fader. */
+    void setPreFader (Writer&, const Node& track, const Node& send, bool pre);
 }
 
 } // namespace elsewhere::engine

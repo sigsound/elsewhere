@@ -5408,6 +5408,326 @@ namespace
         history.reset();
     }
 
+    /** Sends made, taken off and put before or after the fader through the engine leave an edit
+        just as Tracktion's own calls did: as returns are made, as tracks move into and out of
+        submixes, and as sends are switched, step by step, with the engine's history and with the
+        engine off, and undo and redo the same. */
+    void sendsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("sends");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("sends.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, true);
+            auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+            auto plain = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr, false);
+            auto b = e.insertNewAudioTrack (te::TrackInsertPoint (plain.get(), nullptr), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, plain.get()), nullptr);
+            xml = e.state.toXmlString();
+        }
+
+        // Tracktion's own calls, as the app made them before
+        struct Before
+        {
+            static void ensureSends (te::Track& t)
+            {
+                if (Mixing::isReturnTrack (t) || t.isMasterTrack() || ! (t.isAudioTrack() || t.isFolderTrack()) || t.isPartOfSubmix())
+                    return;
+
+                for (auto bus : Mixing::getReturnBuses (t.edit))
+                {
+                    if (Mixing::findSend (t, bus) != nullptr)
+                        continue;
+
+                    if (auto p = t.edit.getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
+                    {
+                        if (auto send = dynamic_cast<te::AuxSendPlugin*> (p.get()))
+                        {
+                            send->busNumber = bus;
+                            send->setGainDb (-100.0f);
+                        }
+
+                        int index = t.pluginList.size();
+
+                        for (int i = 0; i < t.pluginList.size(); ++i)
+                            if (dynamic_cast<te::LevelMeterPlugin*> (t.pluginList[i]) != nullptr)
+                                index = i;
+
+                        t.pluginList.insertPlugin (p, index, nullptr);
+                    }
+                }
+            }
+
+            static void ensureAll (te::Edit& edit)
+            {
+                for (auto t : te::getAllTracks (edit))
+                    ensureSends (*t);
+            }
+
+            static void removeSends (te::Track& t)
+            {
+                for (auto p : t.pluginList.getPlugins())
+                    if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
+                        p->deleteFromParent();
+            }
+
+            static void setPreFader (te::Track& t, te::AuxSendPlugin& send, bool pre)
+            {
+                auto vol = Mixing::findVolume (t);
+
+                if (vol == nullptr || Mixing::isPreFader (t, send) == pre)
+                    return;
+
+                te::Plugin::Ptr keep (&send);
+                send.removeFromParent();
+
+                int index = t.pluginList.indexOf (vol);
+
+                if (! pre)
+                {
+                    index = t.pluginList.size();
+
+                    for (int i = 0; i < t.pluginList.size(); ++i)
+                        if (dynamic_cast<te::LevelMeterPlugin*> (t.pluginList[i]) != nullptr)
+                            index = i;
+                }
+
+                t.pluginList.insertPlugin (keep, index, nullptr);
+            }
+
+            static void createReturn (te::Edit& edit)
+            {
+                auto buses = Mixing::getReturnBuses (edit);
+                int bus = 0;
+
+                while (buses.contains (bus))
+                    ++bus;
+
+                if (bus >= 8)
+                    return;
+
+                auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr);
+                const bool isReverb = bus % 2 == 0;
+                auto name = Mixing::busLetter (bus) + " " + (isReverb ? "Reverb" : "Delay");
+                track->state.setProperty (Mixing::returnBusProp, bus, nullptr);
+                track->setName (name);
+                track->setColour (juce::Colour (0xff8b8e94));
+                edit.setAuxBusName (bus, name);
+
+                if (auto ret = edit.getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
+                {
+                    if (auto r = dynamic_cast<te::AuxReturnPlugin*> (ret.get()))
+                        r->busNumber = bus;
+
+                    track->pluginList.insertPlugin (ret, 0, nullptr);
+                }
+
+                if (auto fx = edit.getPluginCache().createNewPlugin (isReverb ? "elsewhereReverb" : "elsewhereEcho", {}))
+                {
+                    track->pluginList.insertPlugin (fx, 1, nullptr);
+
+                    for (auto param : fx->getAutomatableParameters())
+                    {
+                        if (param->paramID == "mix" || param->paramID == "echo")
+                            param->setParameter (param->getValueRange().getEnd(), juce::sendNotification);
+                        else if (param->paramID == "dry")
+                            param->setParameter (param->getValueRange().getStart(), juce::sendNotification);
+                    }
+                }
+
+                ensureAll (edit);
+            }
+        };
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto reference = te::loadEditFromState (engine, state.createCopy());
+        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
+        auto engineOff = te::loadEditFromState (engine, state.createCopy());
+        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
+        const std::array<te::Edit*, 3> edits { reference.get(), viaEngine.get(), engineOff.get() };
+
+        // Undoing the first return, Tracktion's own undo takes away the list of bus names it
+        // made on demand (still holding it, to name the next bus in a list that's no longer in
+        // the song); the engine's leaves a child made on demand in the song (see 13a). So that
+        // list is left out of what's compared while undoing.
+        bool undoing = false;
+
+        auto text = [&undoing] (te::Edit& e)
+        {
+            auto v = e.state.createCopy();
+            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
+
+            if (undoing)
+                v.removeChild (v.getChildWithName ("AUXBUSNAMES"), nullptr);
+
+            return v.toXmlString();
+        };
+
+        juce::String firstDifferent;
+
+        auto same = [&] (const juce::String& when)
+        {
+            const auto want = text (*reference);
+            const bool ok = text (*viaEngine) == want && text (*engineOff) == want;
+
+            if (! ok && firstDifferent.isEmpty())
+            {
+                firstDifferent = when;
+                folder.getChildFile ("tracktion.xml").replaceWithText (want);
+                folder.getChildFile ("engine.xml").replaceWithText (text (*viaEngine));
+                folder.getChildFile ("engine-off.xml").replaceWithText (text (*engineOff));
+            }
+
+            return ok;
+        };
+
+        juce::Random random (3131);
+        constexpr int steps = 160;
+        int sameSteps = 0, returns = 0, switched = 0;
+        const char* kinds[] = { "a return", "sends", "sends taken off", "a send switched", "a move" };
+        std::vector<int> stepKinds;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int numTracks = te::getAllTracks (*reference).size();
+            const int what = step < 2 ? 0 : (random.nextInt (9) == 0 ? 0 : 1 + random.nextInt (4));
+            const int which = random.nextInt (numTracks);
+            const int other = random.nextInt (numTracks);
+            const int sendPick = random.nextInt (8);
+            const bool pre = random.nextBool();
+            const auto where = (Mixing::TrackDrop) random.nextInt (3);
+
+            stepKinds.push_back (what);
+
+            for (auto* e : edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const auto all = te::getAllTracks (*e);
+                auto& t = *all[which];
+                const bool before = e == reference.get();
+
+                switch (what)
+                {
+                    case 0:
+                        if (before) Before::createReturn (*e); else Mixing::createReturnTrack (*e);
+                        returns += before ? 1 : 0;
+                        break;
+
+                    case 1:
+                        if (before) Before::ensureSends (t); else Mixing::ensureSends (t);
+                        break;
+
+                    case 2:
+                        if (before) Before::removeSends (t); else engine::edits::removeSends (t);
+                        break;
+
+                    case 3:
+                    {
+                        auto sends = Mixing::getSends (t);
+
+                        if (auto* send = sends[sendPick % juce::jmax (1, sends.size())])
+                        {
+                            switched += before && Mixing::isPreFader (t, *send) != pre ? 1 : 0;
+
+                            if (before) Before::setPreFader (t, *send, pre); else Mixing::setPreFader (t, *send, pre);
+                        }
+
+                        break;
+                    }
+
+                    default:
+                    {
+                        // A track moved as the app moves them, with its sends kept right
+                        auto& target = *all[other];
+
+                        if (! Mixing::canMoveTracks (*e, { &t }, target, where))
+                            break;
+
+                        auto parent = where == Mixing::TrackDrop::into ? &target : target.getParentTrack();
+                        auto siblings = parent != nullptr ? parent->getAllSubTracks (false) : te::getTopLevelTracks (*e);
+                        const int from = where == Mixing::TrackDrop::into ? siblings.size() - 1
+                                       : siblings.indexOf (&target) - (where == Mixing::TrackDrop::before ? 1 : 0);
+                        te::Track* preceding = nullptr;
+
+                        for (int i = from; i >= 0; --i)
+                            if (siblings[i] != &t)
+                            {
+                                preceding = siblings[i];
+                                break;
+                            }
+
+                        if (before)
+                        {
+                            te::Track::Ptr keep (&t);
+                            const bool wasGrouped = t.isPartOfSubmix();
+                            e->moveTrack (&t, te::TrackInsertPoint (parent, preceding));
+
+                            if (t.isPartOfSubmix())
+                            {
+                                if (! wasGrouped)
+                                    Before::removeSends (t);
+                            }
+                            else
+                            {
+                                Before::ensureSends (t);
+                            }
+                        }
+                        else
+                        {
+                            Mixing::moveTracks (*e, { &t }, target, where);
+                        }
+
+                        break;
+                    }
+                }
+            }
+
+            if (same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("sends: made, taken off and switched before and after the fader through the engine leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (returns) + " returns made, " + juce::String (switched)
+                 + " sends switched), with the engine's history and with the engine off",
+                 sameSteps == steps, firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        undoing = true;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().undo();
+
+            undoneSame = same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        undoing = false;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().redo();
+
+            redoneSame = same ("redoing step " + juce::String (step) + " (" + kinds[stepKinds[(size_t) step]] + ")") && redoneSame;
+        }
+
+        c.check ("sends: and undone and redone step by step the same (but for the bus names made on demand, which the engine's undo leaves)",
+                 undoneSame && redoneSame, firstDifferent);
+
+        history.reset();
+    }
+
     void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("routing");
@@ -5991,6 +6311,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     routingAgainstTracktion (c, engine, outDir);
     songEditsAgainstTracktion (c, engine, outDir);
     trackMovesAgainstTracktion (c, engine, outDir);
+    sendsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

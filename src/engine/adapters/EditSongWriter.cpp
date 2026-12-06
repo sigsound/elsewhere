@@ -75,6 +75,17 @@ void EditSongWriter::moveTo (const Node& child, const Node& newParent, size_t in
     p.addChild (v, (int) std::min (index, (size_t) std::numeric_limits<int>::max()), um);
 }
 
+uint64_t EditSongWriter::newItemId()
+{
+    return edit.createNewItemID().getRawID();
+}
+
+void EditSongWriter::madeDevice (Node& device)
+{
+    if (edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges())
+        device.set ("remapOnTempoChange", "1");
+}
+
 te::Track* EditSongWriter::trackFor (const Node& n) const
 {
     return te::findTrackForState (edit, mirror->sourceFor (n));
@@ -183,6 +194,51 @@ namespace edits
                 if (auto* t = w.trackFor (now))
                     moved (*t, wasPartOfSubmix);
         });
+    }
+
+    void ensureSends (te::Track& t)         { onTrack (t, [] (auto& w, auto& n) { song::ensureSends (w, n); }); }
+    void removeSends (te::Track& t)
+    {
+        for (auto* p : t.pluginList.getPlugins())
+        {
+            if (dynamic_cast<te::AuxSendPlugin*> (p) == nullptr)
+                continue;
+
+            // What Tracktion still holds for a device (its window, lanes showing its
+            // controls) goes as it always has, then the engine takes it out
+            te::Plugin::Ptr keep (p);
+
+            if (auto mpl = p->getMacroParameterList())
+                mpl->hideMacroParametersFromTracks();
+
+            for (auto track : te::getAllTracks (t.edit))
+                track->hideAutomatableParametersForSource (p->itemID);
+
+            p->hideWindowForShutdown();
+            p->deselect();
+
+            EditSongWriter w (t.edit);
+
+            if (auto* n = w.nodeFor (p->state))
+                song::removeDevice (w, *n);
+        }
+    }
+
+    void ensureSendsOnAllTracks (te::Edit& edit)
+    {
+        EditSongWriter w (edit);
+        song::ensureSendsOnAllTracks (w);
+    }
+
+    void setPreFader (te::Track& t, te::Plugin& send, bool pre)
+    {
+        te::Plugin::Ptr keep (&send);
+        EditSongWriter w (t.edit);
+        auto* n = w.nodeFor (t);
+        auto* s = w.nodeFor (send.state);
+
+        if (n != nullptr && s != nullptr && s->parent() == n)
+            song::setPreFader (w, *n, *s, pre);
     }
 }
 

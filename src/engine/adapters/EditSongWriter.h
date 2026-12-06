@@ -35,6 +35,12 @@ public:
         track, so what Tracktion holds for it is kept. */
     void moveTo (const Node& child, const Node& newParent, size_t index, Undo) override;
 
+    /** The edit's next item id (the engine's, from the collaborator's range once claimed). */
+    uint64_t newItemId() override;
+
+    /** Marks a new device to follow tempo changes, if the app has every device do so. */
+    void madeDevice (Node&) override;
+
     /** The engine's node for part of the edit (a track's state, say), or nullptr. */
     const Node* nodeFor (const juce::ValueTree&) const;
     const Node* nodeFor (const te::Track& t) const          { return nodeFor (t.state); }
@@ -73,6 +79,12 @@ namespace edits
     /** Moves dragged tracks there, keeping their order, telling `moved` of each (see song::moveTracks). */
     void moveTracks (te::Edit&, const juce::Array<te::Track*>&, te::Track& target, song::Drop,
                      const std::function<void (te::Track&, bool wasPartOfSubmix)>& moved = {});
+
+    /** Sends (see song::ensureSends and the rest). */
+    void ensureSends (te::Track&);
+    void ensureSendsOnAllTracks (te::Edit&);
+    void removeSends (te::Track&);
+    void setPreFader (te::Track&, te::Plugin& send, bool pre);
 }
 
 } // namespace elsewhere::engine

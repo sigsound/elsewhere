@@ -2085,6 +2085,62 @@ namespace
         c.check ("track moves: not onto themselves", order() == "2 4' 5' 3 1 6 7 8 ", order());
     }
 
+    void sendChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT>
+              <TRACK id="1"><PLUGIN type="volume" id="2"/><PLUGIN type="level" id="3"/></TRACK>
+              <FOLDERTRACK id="4"><PLUGIN type="volume" id="5"/><TRACK id="6"/></FOLDERTRACK>
+              <TRACK id="7"/>
+              <TRACK id="8" elsewhereReturnBus="1"/>
+              <TRACK id="9" elsewhereReturnBus="0"/>
+              <TRACK id="10" elsewhereReturnBus="1"/>
+            </EDIT>)"));
+
+        song::TreeWriter w (tree);
+        auto& root = tree.root();
+        auto types = [] (const Node& t)
+        {
+            std::string s;
+            for (size_t i = 0; i < t.numChildren(); ++i)
+            {
+                auto& d = t.child (i);
+                s += std::string (d.hasType ("PLUGIN") ? d.get ("type") : std::string_view (d.type()))
+                       + (d.has ("busNum") ? std::string (d.get ("busNum")) : "") + " ";
+            }
+            return s;
+        };
+
+        c.check ("sends: the returns' buses, each once, lowest first", song::returnBuses (root) == std::vector<int> { 0, 1 });
+
+        song::ensureSendsOnAllTracks (w);
+        auto& first = root.child (0);
+        c.check ("sends: one for each bus, after the fader and before the meter", types (first) == "volume auxsend0 auxsend1 level ", types (first));
+        c.check ("sends: made silent, with new ids, as a send has always been made",
+                 first.child (1).properties() == std::vector<Property> { { "type", "auxsend" }, { "id", "11" }, { "enabled", "1" },
+                                                                          { "quickParamName", "send level" }, { "busNum", "0" }, { "auxSendSliderPos", "0.0" } }
+                 && first.child (2).get ("id") == "12");
+        c.check ("sends: a submix sends for what's in it, and a track with no devices gets them on the end",
+                 types (root.child (1)) == "volume auxsend0 auxsend1 TRACK " && types (root.child (1).child (3)) == ""
+                 && types (root.child (2)) == "auxsend0 auxsend1 ", types (root.child (1)) + "/" + types (root.child (2)));
+        c.check ("sends: returns don't send", types (root.child (3)) == "" && types (root.child (4)) == "");
+
+        const auto before = root.count();
+        song::ensureSendsOnAllTracks (w);
+        c.check ("sends: none made twice", root.count() == before);
+
+        song::setPreFader (w, first, *song::sendFor (first, 1), true);
+        c.check ("sends: switched before the fader", types (first) == "auxsend1 volume auxsend0 level " && song::isPreFader (first, *song::sendFor (first, 1)), types (first));
+
+        song::setPreFader (w, first, *song::sendFor (first, 1), false);
+        c.check ("sends: and back after it, before the meter", types (first) == "volume auxsend0 auxsend1 level ", types (first));
+
+        song::setPreFader (w, root.child (2), *song::sendFor (root.child (2), 0), true);
+        c.check ("sends: nothing to switch on a track with no fader", types (root.child (2)) == "auxsend0 auxsend1 ");
+
+        song::removeSends (w, first);
+        c.check ("sends: taken off", types (first) == "volume level ");
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2603,6 +2659,7 @@ int run (std::ostream& log)
     songChecks (c);
     songEditChecks (c);
     trackMoveChecks (c);
+    sendChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

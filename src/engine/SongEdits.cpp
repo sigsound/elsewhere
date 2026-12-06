@@ -4,6 +4,7 @@
 #include "SongEdits.h"
 #include "Song.h"
 #include "Values.h"
+#include "Collaboration.h"
 
 #include <algorithm>
 #include <map>
@@ -41,7 +42,12 @@ void Writer::moveTo (const Node& child, const Node& newParent, size_t index, Und
 
     std::shared_ptr<const Node> copy = child.clone();
     apply (Op::erase (parent->path(), (size_t) parent->indexOf (child)), undo);
-    apply (Op::insert (newParent.path(), index, std::move (copy)), undo);
+    apply (Op::insert (newParent.path(), std::min (index, newParent.numChildren()), std::move (copy)), undo);
+}
+
+uint64_t Writer::newItemId()
+{
+    return Collaboration::ItemIds::next (root());
 }
 
 bool canMute (const Node& track) noexcept
@@ -300,6 +306,186 @@ void moveTracks (Writer& w, const std::vector<const Node*>& tracks, const Node& 
         if (moved)
             moved (*now, wasGrouped);
     }
+}
+
+//==============================================================================
+std::vector<int> returnBuses (const Node& song)
+{
+    std::vector<int> buses;
+
+    for (auto& t : tracksOf (song))
+        if (t.node.hasType ("TRACK"))
+            if (const int bus = returnBus (t.node); bus >= 0 && std::find (buses.begin(), buses.end(), bus) == buses.end())
+                buses.push_back (bus);
+
+    std::sort (buses.begin(), buses.end());
+    return buses;
+}
+
+std::vector<const Node*> devicesOf (const Node& track)
+{
+    std::vector<const Node*> devices;
+
+    for (size_t i = 0; i < track.numChildren(); ++i)
+        if (track.child (i).hasType ("PLUGIN"))
+            devices.push_back (&track.child (i));
+
+    return devices;
+}
+
+namespace
+{
+    bool isSend (const Node& device)                { return device.get ("type") == "auxsend"; }
+    int busOf (const Node& send)                    { return Values::getInt (send, "busNum", 0); }
+
+    /** Where a device goes in a track's tree to be at a place among its devices, as devices
+        have always been put in: before the one there, or after the last (or on the end). */
+    size_t treeIndexFor (const Node& track, const std::vector<const Node*>& devices, size_t place)
+    {
+        if (place < devices.size())
+            return (size_t) track.indexOf (*devices[place]);
+
+        if (! devices.empty())
+            return (size_t) track.indexOf (*devices.back()) + 1;
+
+        return track.numChildren();
+    }
+
+    /** Where a send goes after the fader: before the (last) meter, or on the end. */
+    size_t afterFaderPlace (const std::vector<const Node*>& devices)
+    {
+        size_t place = devices.size();
+
+        for (size_t i = 0; i < devices.size(); ++i)
+            if (devices[i]->get ("type") == "level")
+                place = i;
+
+        return place;
+    }
+
+    const Node* faderOf (const std::vector<const Node*>& devices)
+    {
+        for (auto* d : devices)
+            if (d->get ("type") == "volume")
+                return d;
+
+        return nullptr;
+    }
+}
+
+const Node* sendFor (const Node& track, int bus)
+{
+    for (auto* d : devicesOf (track))
+        if (isSend (*d) && busOf (*d) == bus)
+            return d;
+
+    return nullptr;
+}
+
+bool sendsOnItsOwn (const Node& song, const Node& track)
+{
+    return isTrackOrFolder (track) && ! isReturnTrack (track) && ! Routing (song).isPartOfSubmix (track);
+}
+
+void ensureSends (Writer& w, const Node& track)
+{
+    if (! sendsOnItsOwn (w.root(), track))
+        return;
+
+    const auto path = track.path();
+
+    for (const int bus : returnBuses (w.root()))
+    {
+        auto* t = w.root().at (path);
+
+        if (t == nullptr || sendFor (*t, bus) != nullptr)
+            continue;
+
+        // A send as one has always been made: silent (its fader at the bottom)
+        auto send = std::make_shared<Node> ("PLUGIN");
+        send->set ("type", "auxsend");
+        send->set ("id", std::to_string (w.newItemId()));
+        send->set ("enabled", "1");
+        send->set ("quickParamName", "send level");
+        w.madeDevice (*send);
+        send->set ("busNum", std::to_string (bus));
+        send->set ("auxSendSliderPos", "0.0");
+
+        const auto devices = devicesOf (*t);
+        w.apply (Op::insert (path, treeIndexFor (*t, devices, afterFaderPlace (devices)), std::move (send)));
+    }
+}
+
+void ensureSendsOnAllTracks (Writer& w)
+{
+    // Each found again by its id, as a send put in a folder moves what's in it along
+    std::vector<std::pair<std::string, std::string>> items;
+
+    for (auto& t : tracksOf (w.root()))
+        items.emplace_back (t.node.type(), std::string (t.node.get ("id")));
+
+    for (auto& [type, id] : items)
+        for (auto& t : tracksOf (w.root()))
+            if (t.node.type() == type && t.node.get ("id") == id)
+            {
+                ensureSends (w, t.node);
+                break;
+            }
+}
+
+void removeSends (Writer& w, const Node& track)
+{
+    const auto path = track.path();
+
+    for (;;)
+    {
+        auto* t = w.root().at (path);
+        const Node* send = nullptr;
+
+        for (auto* d : t != nullptr ? devicesOf (*t) : std::vector<const Node*>())
+            if (isSend (*d))
+                send = send == nullptr ? d : send;
+
+        if (send == nullptr)
+            return;
+
+        removeDevice (w, *send);
+    }
+}
+
+void removeDevice (Writer& w, const Node& device)
+{
+    if (auto* parent = device.parent())
+        w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (device)));
+}
+
+bool isPreFader (const Node& track, const Node& send)
+{
+    const auto devices = devicesOf (track);
+    auto* fader = faderOf (devices);
+    return fader != nullptr && track.indexOf (send) < track.indexOf (*fader);
+}
+
+void setPreFader (Writer& w, const Node& track, const Node& send, bool pre)
+{
+    if (faderOf (devicesOf (track)) == nullptr || isPreFader (track, send) == pre)
+        return;
+
+    // Where it goes among the devices once it's taken out
+    auto devices = devicesOf (track);
+    std::erase (devices, &send);
+
+    const size_t place = pre ? (size_t) (std::find (devices.begin(), devices.end(), faderOf (devices)) - devices.begin())
+                             : afterFaderPlace (devices);
+
+    // The tree index as it'll be with the send out
+    size_t index = treeIndexFor (track, devices, place);
+    const auto at = (size_t) track.indexOf (send);
+
+    if (index > at)
+        --index;
+
+    w.moveTo (send, track, index);
 }
 
 } // namespace elsewhere::engine::song

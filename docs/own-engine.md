@@ -844,6 +844,24 @@ nothing that plays sound depends on Tracktion's objects.
     and with the engine off, giving the same answers and leaving the edit, sends and all, as
     Tracktion's moves did at every step, undone back to the start and redone step by step the
     same (`EngineTests.cpp`).
+
+    13d-3 is done: sends are made and taken off through the engine. Every track heard on its
+    own (not a return, and not inside a submix, which sends for it) has a send for each
+    return bus, made silent and put after its fader, before its meter; the engine works out
+    which are missing and makes each as a send has always been made (a new item id from the
+    edit, so a collaborator's come from their own range, and whatever the app puts on every
+    new device), takes a track's sends off as it joins a submix, and switches a send before
+    or after the fader. What Tracktion still holds for a device going (its window, lanes
+    showing its controls) is let go as it always has been, before the engine takes it out.
+    Making a return track is still Tracktion's (it's a new track with devices in it, which
+    comes with making tracks), but its sends are the engine's. One difference, from 13a:
+    undoing the first return, Tracktion's own undo took away the list of bus names it made on
+    demand, while still holding it; the engine's leaves it in the song. Test: sends made,
+    switched and taken off case by case (`CoreTests.cpp`); and 160 random steps (returns
+    made, sends made and taken off, sends switched, tracks moved into and out of submixes)
+    through the engine with its history and with the engine off, leaving the edit as
+    Tracktion's calls did at every step, and undone and redone step by step the same
+    (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

@@ -64,42 +64,12 @@ namespace Mixing
     /** Makes sure the track has a (silent, post-fader) send for every return bus. */
     inline void ensureSends (te::Track& t)
     {
-        if (isReturnTrack (t) || t.isMasterTrack() || ! (t.isAudioTrack() || t.isFolderTrack()))
-            return;
-
-        // Tracks inside a group send via the group
-        if (t.isPartOfSubmix())
-            return;
-
-        for (auto bus : getReturnBuses (t.edit))
-        {
-            if (findSend (t, bus) != nullptr)
-                continue;
-
-            if (auto p = t.edit.getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {}))
-            {
-                if (auto send = dynamic_cast<te::AuxSendPlugin*> (p.get()))
-                {
-                    send->busNumber = bus;
-                    send->setGainDb (-100.0f);
-                }
-
-                // After the fader (post-fader send), before the meter
-                int index = t.pluginList.size();
-
-                for (int i = 0; i < t.pluginList.size(); ++i)
-                    if (dynamic_cast<te::LevelMeterPlugin*> (t.pluginList[i]) != nullptr)
-                        index = i;
-
-                t.pluginList.insertPlugin (p, index, nullptr);
-            }
-        }
+        engine::edits::ensureSends (t);
     }
 
     inline void ensureSendsOnAllTracks (te::Edit& edit)
     {
-        for (auto t : te::getAllTracks (edit))
-            ensureSends (*t);
+        engine::edits::ensureSendsOnAllTracks (edit);
     }
 
     /** Creates return track A, B, C... with a reverb or delay already loaded. */
@@ -192,9 +162,7 @@ namespace Mixing
             last = t;
 
             // Children send through the group now
-            for (auto p : t->pluginList.getPlugins())
-                if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
-                    p->deleteFromParent();
+            engine::edits::removeSends (*t);
         }
 
         ensureSends (*folder);
@@ -245,9 +213,7 @@ namespace Mixing
             if (t.isPartOfSubmix())
             {
                 if (! wasGrouped)
-                    for (auto p : t.pluginList.getPlugins())
-                        if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
-                            p->deleteFromParent();
+                    engine::edits::removeSends (t);
             }
             else
             {
@@ -295,25 +261,11 @@ namespace Mixing
 
     inline void setPreFader (te::Track& t, te::AuxSendPlugin& send, bool pre)
     {
-        auto vol = findVolume (t);
-        if (vol == nullptr || isPreFader (t, send) == pre)
+        if (findVolume (t) == nullptr || isPreFader (t, send) == pre)
             return;
 
-        te::Plugin::Ptr keep (&send);
         t.edit.getUndoManager().beginNewTransaction (pre ? "Pre-fader send" : "Post-fader send");
-        send.removeFromParent();
-
-        int index = t.pluginList.indexOf (vol);
-        if (! pre)
-        {
-            // Straight after the fader (before the meter), like the sends ensureSends adds
-            index = t.pluginList.size();
-            for (int i = 0; i < t.pluginList.size(); ++i)
-                if (dynamic_cast<te::LevelMeterPlugin*> (t.pluginList[i]) != nullptr)
-                    index = i;
-        }
-
-        t.pluginList.insertPlugin (keep, index, nullptr);
+        engine::edits::setPreFader (t, send, pre);
     }
 
     inline te::VolumeAndPanPlugin* findVolume (te::Track& t)
