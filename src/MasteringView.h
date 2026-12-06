@@ -276,7 +276,7 @@ private:
     void remove (te::AudioTrack& t)
     {
         edit.getUndoManager().beginNewTransaction ("Remove Song");
-        edit.deleteTrack (&t);
+        engine::edits::deleteTrack (&t);
         Mastering::arrange (edit);
     }
 

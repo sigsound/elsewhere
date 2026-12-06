@@ -289,6 +289,116 @@ namespace edits
             song::addDefaultDevices (w, n, ! asSubmix);
         });
     }
+
+    te::AudioTrack::Ptr duplicateTrack (te::AudioTrack& track)
+    {
+        auto& edit = track.edit;
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (track);
+
+        if (n == nullptr)
+            return {};
+
+        auto* copy = song::duplicateTrack (w, *n);
+
+        if (copy == nullptr)
+            return {};
+
+        te::AudioTrack::Ptr made (dynamic_cast<te::AudioTrack*> (w.trackFor (*copy)));
+
+        if (made != nullptr)
+            edit.engine.getUIBehaviour().newTrackCreated (*made);
+
+        return made;
+    }
+
+    void deleteTrack (te::Track* t)
+    {
+        if (t == nullptr)
+            return;
+
+        te::Track::Ptr hold (t);
+        auto& edit = t->edit;
+
+        if (! te::containsTrack (edit, *t))
+            return;
+
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (*t); n == nullptr || ! song::canDelete (*n))
+            return;
+
+        // What Tracktion holds for the track lets go of it first, as it always has
+        t->deselect();
+        t->setFrozen (false, te::Track::groupFreeze);
+
+        if (auto modifiers = t->getModifierList())
+            for (auto mod : modifiers->getModifiers())
+                mod->remove();
+
+        // In case things in the track (notes, say) are selected
+        for (te::SelectionManager::Iterator sm; sm.next();)
+            if (sm->getEdit() == &edit)
+                sm->deselectAll();
+
+        auto audioTracks = te::getAudioTracks (edit);
+        auto& inputs = edit.getEditInputDevices();
+
+        auto letGoOfInputs = [&] (te::AudioTrack& at)
+        {
+            // A track's own input device recording into nothing now: switched off
+            for (auto* idi : inputs.getDevicesForTargetTrack (at))
+                if (idi->owner.isTrackDevice())
+                    idi->owner.setEnabled (false);
+
+            auto& wave = at.getWaveInputDevice();
+            auto& midi = at.getMidiInputDevice();
+            const bool clearWave = wave.isEnabled();
+            const bool clearMidi = midi.isEnabled();
+
+            if (clearWave || clearMidi)
+            {
+                edit.getTransport().freePlaybackContext();
+
+                for (auto other : audioTracks)
+                {
+                    if (clearWave)  inputs.clearInputsOfDevice (*other, wave, &edit.getUndoManager());
+                    if (clearMidi)  inputs.clearInputsOfDevice (*other, midi, &edit.getUndoManager());
+                }
+            }
+        };
+
+        auto closeWindows = [] (te::Track& track)
+        {
+            for (auto f : track.pluginList)
+                if (auto ep = dynamic_cast<te::ExternalPlugin*> (f))
+                    ep->hideWindowForShutdown();
+        };
+
+        if (auto ft = dynamic_cast<te::FolderTrack*> (t))
+        {
+            for (auto at : ft->getAllAudioSubTracks (true))
+            {
+                closeWindows (*at);
+                letGoOfInputs (*at);
+                inputs.clearAllInputs (*at, &edit.getUndoManager());
+            }
+        }
+        else
+        {
+            closeWindows (*t);
+
+            if (auto at = dynamic_cast<te::AudioTrack*> (t))
+            {
+                letGoOfInputs (*at);
+                inputs.clearAllInputs (*at, &edit.getUndoManager());
+            }
+        }
+
+        // Then the engine takes it out
+        if (auto* n = w.nodeFor (*t))
+            song::deleteTrack (w, *n);
+    }
 }
 
 } // namespace elsewhere::engine

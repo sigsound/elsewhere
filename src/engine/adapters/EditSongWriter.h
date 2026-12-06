@@ -91,6 +91,14 @@ namespace edits
         the app told of each. */
     te::AudioTrack::Ptr insertNewAudioTrack (te::Edit&, te::Track* folder, te::Track* preceding, bool withDevices = true);
     te::FolderTrack::Ptr insertNewFolderTrack (te::Edit&, te::Track* folder, te::Track* preceding, bool asSubmix);
+
+    /** A copy of a track just after it, with ids of its own; the app is told of it. */
+    te::AudioTrack::Ptr duplicateTrack (te::AudioTrack&);
+
+    /** Deletes a track: what Tracktion holds for it (selection, inputs, windows) lets go, then
+        the engine takes it out of the song. Nothing for the master, markers, tempo or chords,
+        or a track that isn't in its edit. */
+    void deleteTrack (te::Track*);
 }
 
 } // namespace elsewhere::engine

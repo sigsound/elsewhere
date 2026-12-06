@@ -227,7 +227,7 @@ namespace Showcase
         edit.tempoSequence.getTempo (0)->setBpm (bpm);
 
         for (auto t : te::getAudioTracks (edit))
-            edit.deleteTrack (t);
+            engine::edits::deleteTrack (t);
 
         // The recorded parts, written into the project's samples like any recording
         const double rate = 44100.0;

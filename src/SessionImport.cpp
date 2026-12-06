@@ -86,7 +86,7 @@ void removePlaceholderTracks (te::Edit& edit)
 {
     for (auto t : te::getAudioTracks (edit))
         if (! Mixing::isReturnTrack (*t) && t->getClips().isEmpty())
-            edit.deleteTrack (t);
+            engine::edits::deleteTrack (t);
 }
 
 te::WaveAudioClip::Ptr addAudioClip (te::AudioTrack& track, const juce::String& name, const juce::File& file,

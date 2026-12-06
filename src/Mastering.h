@@ -690,7 +690,7 @@ namespace Mastering
         edit.state.setProperty (targetId, defaultTarget, nullptr);
 
         for (auto t : te::getAudioTracks (edit))
-            edit.deleteTrack (t);
+            engine::edits::deleteTrack (t);
 
         if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
             edit.getMasterPluginList().insertPlugin (chain, 0, nullptr);

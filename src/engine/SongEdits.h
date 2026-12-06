@@ -183,6 +183,23 @@ namespace song
 
     /** A new folder: a submix (with a fader and a meter of its own) or a VCA folder. */
     const Node* insertFolderTrack (Writer&, const Node* folder, const Node* preceding, bool asSubmix);
+
+    //==============================================================================
+    /** Gives a copy of part of the song ids of its own: everything in it with an id gets a new
+        one, in the order they come, and whatever points to one of them points to its new one
+        (what points outside the copy still does; lists of ids keep only those in it). */
+    void giveNewIds (Node& copy, const std::function<uint64_t()>& newId);
+
+    /** Puts a copy of a track that plays clips just after it, everything in it with ids of its
+        own, and returns it. */
+    const Node* duplicateTrack (Writer&, const Node& track);
+
+    /** Whether a track can be deleted: any but the master, markers, tempo and chords. */
+    bool canDelete (const Node& track) noexcept;
+
+    /** Takes a track (and whatever's in it) out of the song; other tracks stop showing it as
+        a ghost. What else holds on to it (inputs recording into it, say) lets go first. */
+    void deleteTrack (Writer&, const Node& track);
 }
 
 } // namespace elsewhere::engine

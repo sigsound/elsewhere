@@ -274,7 +274,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     if (isNewProject && mastering == nullptr)
     {
         for (auto t : te::getAudioTracks (edit))
-            edit.deleteTrack (t);
+            engine::edits::deleteTrack (t);
 
         addTrack (true);
         addTrack (false);
@@ -648,7 +648,7 @@ void MainComponent::importSomewhereBeat (const juce::File& folder, te::TimePosit
             {
                 after = old.getFirst()->getSiblingTrack (-1, false);
                 for (auto* t : old)
-                    edit.deleteTrack (t);
+                    engine::edits::deleteTrack (t);
             }
         }
 
@@ -745,7 +745,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         if (! af.isValid())
         {
             failed.add (originals[i].getFileName());
-            edit.deleteTrack (track.get());
+            engine::edits::deleteTrack (track.get());
             lastTrack = nullptr;
             continue;
         }
@@ -1345,7 +1345,7 @@ void MainComponent::deleteSelected()
         {
             selectionManager.deselectAll();
             viewState->focusTrack (nullptr);
-            edit.deleteTrack (t);
+            engine::edits::deleteTrack (t);
         }
     }
 }
@@ -1380,11 +1380,7 @@ void MainComponent::duplicateSelected()
     }
 
     if (auto t = dynamic_cast<te::AudioTrack*> (selectionManager.getFirstItemOfType<te::Track>()))
-    {
-        auto state = t->state.createCopy();
-        te::EditItemID::remapIDs (state, nullptr, edit);
-        edit.insertTrack (state, t->state.getParent(), t->state, nullptr);
-    }
+        engine::edits::duplicateTrack (*t);
 }
 
 void MainComponent::splitAtPlayhead()

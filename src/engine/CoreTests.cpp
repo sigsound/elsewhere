@@ -2224,6 +2224,65 @@ namespace
                  sub == &root.child (0) && sub->numChildren() == 2 && sub->child (0).get ("type") == "volume");
     }
 
+    void duplicateAndDeleteChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT>
+              <TEMPOSEQUENCE/>
+              <MARKERTRACK id="1"/>
+              <TRACK id="10" ghostTracks="11" source="12">
+                <MIDICLIP id="20" source="99"><COMPSECTION track="10"/></MIDICLIP>
+                <PLUGIN type="volume" id="21"/>
+                <PLUGIN type="auxsend" id="22"/>
+                <AUTOMATIONCURVE paramID="21" pluginID="22" targetID="7"/>
+                <CLIPSLOTS hiddenClips="20|30" lockedClips=""/>
+              </TRACK>
+              <TRACK id="11" ghostTracks="10,12|10"/>
+              <TRACK id="12" ghostTracks="11"/>
+              <FOLDERTRACK id="13"><TRACK id="14"/></FOLDERTRACK>
+              <MASTERTRACK id="2"/>
+            </EDIT>)"));
+
+        song::TreeWriter w (tree);
+        auto& root = tree.root();
+        auto line = [] (const Node& n) { return Xml::write (n).substr (Xml::write (n).find ('\n') + 1); };
+
+        auto* copy = song::duplicateTrack (w, root.child (2));
+        const std::string expected =
+            "\r\n<TRACK id=\"23\" ghostTracks=\"\" source=\"12\">\r\n"
+            "  <MIDICLIP id=\"24\" source=\"99\">\r\n    <COMPSECTION track=\"23\"/>\r\n  </MIDICLIP>\r\n"
+            "  <PLUGIN type=\"volume\" id=\"25\"/>\r\n  <PLUGIN type=\"auxsend\" id=\"26\"/>\r\n"
+            "  <AUTOMATIONCURVE paramID=\"25\" pluginID=\"26\" targetID=\"7\"/>\r\n"
+            "  <CLIPSLOTS hiddenClips=\"24\" lockedClips=\"\"/>\r\n</TRACK>\r\n";
+        const bool copied = copy == &root.child (3) && line (*copy) == expected;
+        c.check ("duplicate: just after the track, ids of its own pointing among themselves, what points outside kept, lists only of its own",
+                 copied, copied ? "" : (copy != nullptr ? line (*copy) : "none"));
+        c.check ("duplicate: the track copied is left as it was", root.child (2).get ("id") == "10" && root.child (2).child (0).get ("id") == "20");
+        c.check ("duplicate: only tracks that play clips", song::duplicateTrack (w, root.child (6)) == nullptr && song::duplicateTrack (w, root.child (1)) == nullptr);
+
+        // Deleting: others stop ghosting it
+        song::deleteTrack (w, root.child (2));
+        c.check ("delete: taken out, and no longer a ghost on others (lists written as they always have been)",
+                 root.child (2).get ("id") == "23" && root.child (3).get ("id") == "11" && root.child (3).get ("ghostTracks") == "12"
+                   && root.child (4).get ("ghostTracks") == "11", line (root));
+
+        song::deleteTrack (w, root.child (4));
+        c.check ("delete: a list of ghosts left empty goes altogether", ! root.child (3).has ("ghostTracks") && root.child (4).hasType ("FOLDERTRACK"), line (root));
+
+        song::deleteTrack (w, root.child (4));
+        c.check ("delete: a folder goes with what's in it", root.numChildren() == 5 && root.child (4).hasType ("MASTERTRACK"));
+
+        song::deleteTrack (w, root.child (4));
+        song::deleteTrack (w, root.child (1));
+        c.check ("delete: never the master or markers", root.numChildren() == 5 && ! song::canDelete (root.child (4)) && ! song::canDelete (root.child (1))
+                                                          && song::canDelete (root.child (2)));
+
+        // Ids handed out one after another, even by a writer that repeats itself until one's used
+        Tree small (Xml::read (R"(<EDIT><TRACK id="5" groupID="9"><PLUGIN id="6"/></TRACK></EDIT>)"));
+        auto n = small.root().child (0).clone();
+        song::giveNewIds (*n, [] { return uint64_t (40); });
+        c.check ("new ids: each different, in the order they come", n->get ("id") == "40" && n->get ("groupID") == "41" && n->child (0).get ("id") == "42");
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2744,6 +2803,7 @@ int run (std::ostream& log)
     trackMoveChecks (c);
     sendChecks (c);
     newTrackChecks (c);
+    duplicateAndDeleteChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

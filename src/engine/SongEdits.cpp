@@ -584,4 +584,199 @@ const Node* insertFolderTrack (Writer& w, const Node* folder, const Node* preced
     return track;
 }
 
+//==============================================================================
+namespace
+{
+    /** The ids in a list of them ("1001,1002", or with "|" between), in order. */
+    std::vector<std::string> idsIn (std::string_view list)
+    {
+        std::vector<std::string> ids;
+        size_t start = 0;
+
+        for (size_t i = 0; i <= list.size(); ++i)
+            if (i == list.size() || list[i] == ',' || list[i] == '|')
+            {
+                if (i > start)
+                    ids.emplace_back (list.substr (start, i - start));
+
+                start = i + 1;
+            }
+
+        return ids;
+    }
+
+    std::string listOf (const std::vector<std::string>& ids)
+    {
+        std::string list;
+
+        for (auto& id : ids)
+            list += (list.empty() ? "" : ",") + id;
+
+        return list;
+    }
+
+    // What names something with an id of its own, what points to another's, and what lists them
+    bool declaresId (std::string_view name) noexcept   { return name == "id" || name == "groupID"; }
+
+    bool isClip (const Node& n) noexcept
+    {
+        for (auto* t : { "AUDIOCLIP", "MIDICLIP", "MARKERCLIP", "STEPCLIP", "CHORDCLIP", "ARRANGERCLIP", "EDITCLIP", "CONTAINERCLIP" })
+            if (n.hasType (t))
+                return true;
+
+        return false;
+    }
+
+    bool refersToId (const Node& n, std::string_view name) noexcept
+    {
+        for (auto* p : { "currentAutoParamPluginID", "currentAutoParamTag", "targetID", "sourceTrack",
+                         "src", "dst", "pluginID", "rackType", "paramID" })
+            if (name == p)
+                return true;
+
+        return (name == "source" && ! isClip (n)) || (name == "track" && n.hasType ("COMPSECTION"));
+    }
+
+    bool listsIds (std::string_view name) noexcept
+    {
+        return name == "hiddenClips" || name == "lockedClips" || name == "ghostTracks" || name == "renderTracks";
+    }
+
+    void collectIds (const Node& n, std::vector<std::string>& order)
+    {
+        for (auto& p : n.properties())
+            if (declaresId (p.name) && ! p.value.empty() && std::find (order.begin(), order.end(), p.value) == order.end())
+                order.push_back (p.value);
+
+        for (size_t i = 0; i < n.numChildren(); ++i)
+            collectIds (n.child (i), order);
+    }
+
+    void applyIds (Node& n, const std::map<std::string, std::string>& newIds)
+    {
+        // Copied, as setting one changes the list
+        const auto props = n.properties();
+
+        for (auto& p : props)
+        {
+            if (declaresId (p.name) || refersToId (n, p.name))
+            {
+                // One that points outside what's being given new ids keeps pointing there
+                if (auto i = newIds.find (p.value); i != newIds.end())
+                    n.set (p.name, i->second);
+            }
+            else if (listsIds (p.name))
+            {
+                // Lists keep only what's being given new ids
+                std::vector<std::string> kept;
+
+                for (auto& id : idsIn (p.value))
+                    if (auto i = newIds.find (id); i != newIds.end())
+                        kept.push_back (i->second);
+
+                n.set (p.name, listOf (kept));
+            }
+        }
+
+        for (size_t i = 0; i < n.numChildren(); ++i)
+            applyIds (n.child (i), newIds);
+    }
+}
+
+void giveNewIds (Node& copy, const std::function<uint64_t()>& newId)
+{
+    std::vector<std::string> order;
+    collectIds (copy, order);
+
+    std::map<std::string, std::string> newIds;
+    uint64_t last = 0;
+
+    for (auto& old : order)
+    {
+        // Each a different one, even from a writer that hands out the same until it's used
+        auto id = newId();
+        id = std::max (id, last + 1);
+        last = id;
+        newIds[old] = std::to_string (id);
+    }
+
+    applyIds (copy, newIds);
+}
+
+const Node* duplicateTrack (Writer& w, const Node& track)
+{
+    auto* parent = track.parent();
+
+    if (parent == nullptr || ! track.hasType ("TRACK"))
+        return nullptr;
+
+    // A copy with ids of its own (pointing among themselves), just after the one it copies
+    auto copy = track.clone();
+    giveNewIds (*copy, [&w] { return w.newItemId(); });
+
+    const auto id = std::string (copy->get ("id"));
+    const auto path = parent->path();
+    const auto index = (size_t) parent->indexOf (track) + 1;
+
+    w.apply (Op::insert (path, index, std::shared_ptr<const Node> (std::move (copy))));
+
+    if (auto* p = w.root().at (path))
+        return itemIn (*p, "TRACK", id, index);
+
+    return nullptr;
+}
+
+bool canDelete (const Node& track) noexcept
+{
+    for (auto* t : { "MASTERTRACK", "MARKERTRACK", "TEMPOTRACK", "CHORDTRACK" })
+        if (track.hasType (t))
+            return false;
+
+    return track.parent() != nullptr;
+}
+
+void deleteTrack (Writer& w, const Node& track)
+{
+    auto* parent = track.parent();
+
+    if (parent == nullptr || ! canDelete (track))
+        return;
+
+    const auto type = track.type();
+    const auto id = std::string (track.get ("id"));
+    const auto path = parent->path();
+
+    // Other tracks stop showing it as a ghost (as ever, not a step that undoes)
+    std::vector<std::vector<size_t>> ghosting;
+
+    w.root().visit ([&] (const Node& n)
+    {
+        if (n.hasType ("TRACK") && type == "TRACK" && ! id.empty())
+        {
+            const auto ids = idsIn (n.get ("ghostTracks"));
+
+            if (std::find (ids.begin(), ids.end(), id) != ids.end())
+                ghosting.push_back (n.path());
+        }
+    });
+
+    for (auto& at : ghosting)
+        if (auto* n = w.root().at (at))
+        {
+            auto ids = idsIn (n->get ("ghostTracks"));
+            std::erase (ids, id);
+
+            // A list left empty goes altogether, as it always has
+            if (ids.empty())
+                w.apply (Op::remove (at, "ghostTracks"), Writer::Undo::no);
+            else
+                w.apply (Op::set (at, "ghostTracks", listOf (ids)), Writer::Undo::no);
+        }
+
+    // Then out it goes (found again, as the song may have changed)
+    if (auto* p = w.root().at (path))
+        if (auto* t = itemIn (*p, type, id, 0))
+            w.apply (Op::erase (path, (size_t) p->indexOf (*t)));
+}
+
 } // namespace elsewhere::engine::song

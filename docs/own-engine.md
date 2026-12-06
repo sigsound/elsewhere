@@ -881,6 +881,24 @@ nothing that plays sound depends on Tracktion's objects.
     tracks moved) through the engine with its history and with the engine off, leaving the edit
     as Tracktion's calls did at every step, then undone as far as Tracktion's undo goes and
     redone step by step the same (`EngineTests.cpp`).
+
+    13d-5 is done: tracks are duplicated and deleted through the engine. A duplicate is a copy
+    put just after the track, with everything in it given a new item id in the order they
+    come; whatever in the copy points to one of those (a device's automation, a comp's
+    section, a hidden clip) points to its new one, what points outside the copy still does,
+    and lists of ids keep only those in the copy, as Tracktion's remapping did. Deleting takes
+    the track (and whatever's in it) out of the song, never the master, markers, tempo or
+    chords; other tracks stop showing it as a ghost, without an undo step, and a ghost list
+    left empty goes altogether, as Tracktion's track did when told its list had emptied.
+    What Tracktion still holds for a track going (its selection, inputs recording into it,
+    device windows, modifiers) lets go first, as it always has. Deleting from the track
+    headers, the keyboard, the mixer, mastering, imports and the showcase goes this way, and
+    duplicating from the keyboard. Test: duplicates (ids, references, lists) and deletes
+    (ghosts, folders, what can't go) case by case (`CoreTests.cpp`); and 200 random steps
+    (tracks duplicated, deleted and made, clips added, ghosts switched) through the engine
+    with its history and with the engine off, leaving the edit as Tracktion's calls did at
+    every step, then undone as far as Tracktion's undo goes and redone step by step the same
+    (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

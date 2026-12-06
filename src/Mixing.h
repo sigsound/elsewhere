@@ -170,7 +170,7 @@ namespace Mixing
     }
 
     /** Moves a group's tracks back out and deletes the group. */
-    inline void ungroup (te::Edit& edit, te::FolderTrack& folder)
+    inline void ungroup (te::Edit&, te::FolderTrack& folder)
     {
         auto children = folder.getAllSubTracks (false);
         te::Track* preceding = &folder;
@@ -182,7 +182,7 @@ namespace Mixing
             ensureSends (*t);
         }
 
-        edit.deleteTrack (&folder);
+        engine::edits::deleteTrack (&folder);
     }
 
     //==============================================================================

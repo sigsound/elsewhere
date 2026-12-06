@@ -350,7 +350,7 @@ inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<v
     m.addItem ("Delete Track", [trackRef, &edit, &evs]
     {
         evs.selectionManager.deselectAll();
-        edit.deleteTrack (trackRef.get());
+        engine::edits::deleteTrack (trackRef.get());
     });
 
     m.showMenuAsync ({}, [trackRef] (int result) { applyColourChoice (*trackRef, result); });

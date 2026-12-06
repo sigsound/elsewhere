@@ -5920,6 +5920,169 @@ namespace
         history.reset();
     }
 
+    void duplicateAndDeleteAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("duplicate-delete");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("duplicate-delete.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, true);
+            auto inside = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            auto last = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+            first->insertMIDIClip ({ te::TimePosition(), te::TimePosition::fromSeconds (2.0) }, nullptr);
+            inside->insertMIDIClip ({ te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (3.0) }, nullptr);
+            last->setTrackToGhost (first.get(), true);
+            xml = e.state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto reference = te::loadEditFromState (engine, state.createCopy());
+        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
+        auto engineOff = te::loadEditFromState (engine, state.createCopy());
+        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
+        const std::array<te::Edit*, 3> edits { reference.get(), viaEngine.get(), engineOff.get() };
+
+        auto text = [] (te::Edit& e)
+        {
+            auto v = e.state.createCopy();
+            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
+            return v.toXmlString();
+        };
+
+        juce::String firstDifferent;
+
+        auto same = [&] (const juce::String& when)
+        {
+            const auto want = text (*reference);
+            const bool ok = text (*viaEngine) == want && text (*engineOff) == want;
+
+            if (! ok && firstDifferent.isEmpty())
+            {
+                firstDifferent = when;
+                folder.getChildFile ("tracktion.xml").replaceWithText (want);
+                folder.getChildFile ("engine.xml").replaceWithText (text (*viaEngine));
+                folder.getChildFile ("engine-off.xml").replaceWithText (text (*engineOff));
+            }
+
+            return ok;
+        };
+
+        juce::Random random (5151);
+        constexpr int steps = 200;
+        int sameSteps = 0, duplicated = 0, deleted = 0;
+        const char* kinds[] = { "a duplicate", "a delete", "a new track", "a clip", "a ghost" };
+        std::vector<int> stepKinds;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto tracksNow = te::getAllTracks (*reference);
+            const int numTracks = tracksNow.size();
+
+            // Fewer deletes while there are few tracks, so the song keeps some
+            int what = random.nextInt (5);
+            const int pick = random.nextInt (numTracks), other = random.nextInt (numTracks);
+
+            if (what == 1 && te::getAudioTracks (*reference).size() < 4)
+                what = 0;
+
+            stepKinds.push_back (what);
+
+            for (auto* e : edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const auto all = te::getAllTracks (*e);
+                auto* t = all[pick];
+                auto* at = dynamic_cast<te::AudioTrack*> (t);
+                const bool before = e == reference.get();
+
+                switch (what)
+                {
+                    case 0:
+                        if (at == nullptr)
+                            break;
+
+                        if (before)
+                        {
+                            auto copy = at->state.createCopy();
+                            te::EditItemID::remapIDs (copy, nullptr, *e);
+                            e->insertTrack (copy, at->state.getParent(), at->state, nullptr);
+                        }
+                        else
+                        {
+                            engine::edits::duplicateTrack (*at);
+                        }
+
+                        duplicated += before ? 1 : 0;
+                        break;
+
+                    case 1:
+                        if (at == nullptr && ! t->isFolderTrack())
+                            break;
+
+                        if (before) e->deleteTrack (t); else engine::edits::deleteTrack (t);
+                        deleted += before ? 1 : 0;
+                        break;
+
+                    case 2:
+                        if (before) e->insertNewAudioTrack (te::TrackInsertPoint (nullptr, t), nullptr);
+                        else engine::edits::insertNewAudioTrack (*e, nullptr, t);
+                        break;
+
+                    case 3:
+                        if (at != nullptr)
+                            at->insertMIDIClip ({ te::TimePosition::fromSeconds (step), te::TimePosition::fromSeconds (step + 1.0) }, nullptr);
+                        break;
+
+                    default:
+                        if (auto* ghost = dynamic_cast<te::AudioTrack*> (all[other]); at != nullptr && ghost != nullptr && ghost != at)
+                            at->setTrackToGhost (ghost, ! at->getGhostTracks().contains (ghost));
+                        break;
+                }
+            }
+
+            if (same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("duplicate and delete: tracks duplicated and deleted through the engine (beside new tracks, clips and ghosts) leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (duplicated) + " duplicated, " + juce::String (deleted)
+                 + " deleted), with the engine's history and with the engine off",
+                 sameSteps == steps, firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference->getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().undo();
+
+            undoneSame = same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().redo();
+
+            redoneSame = same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("duplicate and delete: and undone and redone step by step the same, " + juce::String (undone) + " steps back",
+                 undone > 30 && undoneSame && redoneSame, firstDifferent);
+
+        history.reset();
+    }
+
     void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("routing");
@@ -6505,6 +6668,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     trackMovesAgainstTracktion (c, engine, outDir);
     sendsAgainstTracktion (c, engine, outDir);
     newTracksAgainstTracktion (c, engine, outDir);
+    duplicateAndDeleteAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
