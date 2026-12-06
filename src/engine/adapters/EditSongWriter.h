@@ -31,9 +31,16 @@ public:
     const Node& root() const override;
     void apply (const Op&, Undo) override;
 
+    /** Takes the very tree out of the edit and puts it in the new parent, as Tracktion moves a
+        track, so what Tracktion holds for it is kept. */
+    void moveTo (const Node& child, const Node& newParent, size_t index, Undo) override;
+
     /** The engine's node for part of the edit (a track's state, say), or nullptr. */
     const Node* nodeFor (const juce::ValueTree&) const;
     const Node* nodeFor (const te::Track& t) const          { return nodeFor (t.state); }
+
+    /** The edit's track for one of the engine's nodes, or nullptr. */
+    te::Track* trackFor (const Node&) const;
 
 private:
     te::Edit& edit;
@@ -54,6 +61,18 @@ namespace edits
 
     /** A click on a track's solo button (see song::clickSolo). */
     void clickSolo (te::Track&, bool justThisOne);
+
+    /** Moves a track into a folder (or the top of the song, given none), just after `preceding`
+        (see song::moveTrack). */
+    void moveTrack (te::Track&, te::Track* folder, te::Track* preceding);
+
+    /** See song::movableTracks and song::canMoveTracks. */
+    juce::Array<te::Track*> movableTracks (te::Edit&, const juce::Array<te::Track*>&);
+    bool canMoveTracks (te::Edit&, const juce::Array<te::Track*>&, te::Track& target, song::Drop);
+
+    /** Moves dragged tracks there, keeping their order, telling `moved` of each (see song::moveTracks). */
+    void moveTracks (te::Edit&, const juce::Array<te::Track*>&, te::Track& target, song::Drop,
+                     const std::function<void (te::Track&, bool wasPartOfSubmix)>& moved = {});
 }
 
 } // namespace elsewhere::engine

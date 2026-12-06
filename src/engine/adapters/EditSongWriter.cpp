@@ -62,6 +62,24 @@ void EditSongWriter::apply (const Op& op, Undo undo)
     }
 }
 
+void EditSongWriter::moveTo (const Node& child, const Node& newParent, size_t index, Undo undo)
+{
+    auto v = mirror->sourceFor (child);
+    auto p = mirror->sourceFor (newParent);
+
+    if (! v.isValid() || ! p.isValid() || ! v.getParent().isValid())
+        return;
+
+    auto* um = undo == Undo::yes ? &edit.getUndoManager() : nullptr;
+    v.getParent().removeChild (v, um);
+    p.addChild (v, (int) std::min (index, (size_t) std::numeric_limits<int>::max()), um);
+}
+
+te::Track* EditSongWriter::trackFor (const Node& n) const
+{
+    return te::findTrackForState (edit, mirror->sourceFor (n));
+}
+
 //==============================================================================
 namespace edits
 {
@@ -81,6 +99,91 @@ namespace edits
     void setSoloed (te::Track& t, bool on)          { onTrack (t, [on] (auto& w, auto& n) { song::setSoloed (w, n, on); }); }
     void setSoloIsolated (te::Track& t, bool on)    { onTrack (t, [on] (auto& w, auto& n) { song::setSoloIsolated (w, n, on); }); }
     void clickSolo (te::Track& t, bool justOne)     { onTrack (t, [justOne] (auto& w, auto& n) { song::clickSolo (w, n, justOne); }); }
+
+    namespace
+    {
+        // Tracks leaving one list of tracks for another live on only while something holds them
+        juce::ReferenceCountedArray<te::Track> held (const juce::Array<te::Track*>& tracks)
+        {
+            juce::ReferenceCountedArray<te::Track> keep;
+
+            for (auto* t : tracks)
+                keep.add (t);
+
+            return keep;
+        }
+
+        std::vector<const Node*> nodesFor (const EditSongWriter& w, const juce::Array<te::Track*>& tracks)
+        {
+            std::vector<const Node*> nodes;
+
+            for (auto* t : tracks)
+                nodes.push_back (t != nullptr ? w.nodeFor (*t) : nullptr);
+
+            return nodes;
+        }
+
+        void keepSelectionOnScreen (te::Edit& edit)
+        {
+            for (te::SelectionManager::Iterator sm; sm.next();)
+                if (sm->getEdit() == &edit)
+                    sm->keepSelectedObjectsOnScreen();
+        }
+    }
+
+    void moveTrack (te::Track& t, te::Track* folder, te::Track* preceding)
+    {
+        te::Track::Ptr keep (&t);
+        EditSongWriter w (t.edit);
+        auto* n = w.nodeFor (t);
+        auto* f = folder != nullptr ? w.nodeFor (*folder) : nullptr;
+        auto* p = preceding != nullptr ? w.nodeFor (*preceding) : nullptr;
+
+        // A folder or track that isn't in the song is as good as none, as it always has been
+        if (n != nullptr)
+            song::moveTrack (w, *n, f, p);
+
+        keepSelectionOnScreen (t.edit);
+    }
+
+    juce::Array<te::Track*> movableTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks)
+    {
+        EditSongWriter w (edit);
+        juce::Array<te::Track*> result;
+
+        for (auto* n : song::movableTracks (w.root(), nodesFor (w, tracks)))
+            if (auto* t = w.trackFor (*n))
+                result.add (t);
+
+        return result;
+    }
+
+    bool canMoveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, song::Drop where)
+    {
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (target);
+        return n != nullptr && song::canMoveTracks (w.root(), nodesFor (w, tracks), *n, where);
+    }
+
+    void moveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, song::Drop where,
+                     const std::function<void (te::Track&, bool)>& moved)
+    {
+        const auto keep = held (tracks);
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (target);
+
+        if (n == nullptr)
+            return;
+
+        song::moveTracks (w, nodesFor (w, tracks), *n, where, [&] (const Node& now, bool wasPartOfSubmix)
+        {
+            keepSelectionOnScreen (edit);
+
+            if (moved)
+                if (auto* t = w.trackFor (now))
+                    moved (*t, wasPartOfSubmix);
+        });
+    }
 }
 
 } // namespace elsewhere::engine

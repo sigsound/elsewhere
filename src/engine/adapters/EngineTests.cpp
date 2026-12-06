@@ -37,6 +37,7 @@
 #include "../Launcher.h"
 #include "../Render.h"
 
+#include <array>
 #include <random>
 #include <set>
 #include <sstream>
@@ -5131,6 +5132,282 @@ namespace
         history.reset();
     }
 
+    /** Tracks moved through the engine (dragged, singly, into and out of folders) leave an edit
+        just as Tracktion's own moves did, step by step, with the engine's history and with the
+        engine off, and undo and redo the same. */
+    void trackMovesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("track-moves");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("track-moves.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            // Tracks, a plain folder with a submix folder in it, an empty folder, and two returns
+            auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            auto outer = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, false);
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (outer.get(), nullptr), nullptr, true);
+            auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (outer.get(), sub.get()), nullptr);
+            auto empty = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, outer.get()), nullptr, false);
+            auto last = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, empty.get()), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, last.get()), nullptr);
+            Mixing::createReturnTrack (e);
+            Mixing::createReturnTrack (e);
+            Mixing::ensureSendsOnAllTracks (e);
+            xml = e.state.toXmlString();
+        }
+
+        // Tracktion's own moves, as the app made them before
+        struct Before
+        {
+            static juce::Array<te::Track*> movable (te::Edit& edit, juce::Array<te::Track*> tracks)
+            {
+                const auto all = tracks;
+
+                tracks.removeIf ([&all] (te::Track* t)
+                {
+                    if (t == nullptr || t->isMasterTrack() || Mixing::isReturnTrack (*t) || ! (t->isAudioTrack() || t->isFolderTrack()))
+                        return true;
+
+                    for (auto p = t->getParentTrack(); p != nullptr; p = p->getParentTrack())
+                        if (all.contains (p))
+                            return true;
+
+                    return false;
+                });
+
+                auto order = te::getAllTracks (edit);
+                std::sort (tracks.begin(), tracks.end(), [&order] (auto* x, auto* y) { return order.indexOf (x) < order.indexOf (y); });
+                return tracks;
+            }
+
+            static bool canMove (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, Mixing::TrackDrop where)
+            {
+                auto moving = movable (edit, tracks);
+
+                if (moving.isEmpty() || target.isMasterTrack() || ! (target.isAudioTrack() || target.isFolderTrack()))
+                    return false;
+
+                if (Mixing::isReturnTrack (target))
+                {
+                    auto top = te::getTopLevelTracks (edit);
+                    auto before = top[top.indexOf (&target) - 1];
+
+                    if (where != Mixing::TrackDrop::before || (before != nullptr && Mixing::isReturnTrack (*before)))
+                        return false;
+                }
+
+                if (where == Mixing::TrackDrop::into && ! target.isFolderTrack())
+                    return false;
+
+                for (auto t = &target; t != nullptr; t = t->getParentTrack())
+                    if (moving.contains (t))
+                        return false;
+
+                return true;
+            }
+
+            static void move (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, Mixing::TrackDrop where)
+            {
+                if (! canMove (edit, tracks, target, where))
+                    return;
+
+                auto moving = movable (edit, tracks);
+                juce::ReferenceCountedArray<te::Track> keep;
+
+                for (auto t : moving)
+                    keep.add (t);
+
+                auto parent = where == Mixing::TrackDrop::into ? &target : target.getParentTrack();
+                auto siblings = parent != nullptr ? parent->getAllSubTracks (false) : te::getTopLevelTracks (edit);
+                int from = where == Mixing::TrackDrop::into ? siblings.size() - 1
+                         : siblings.indexOf (&target) - (where == Mixing::TrackDrop::before ? 1 : 0);
+                te::Track* preceding = nullptr;
+
+                for (int i = from; i >= 0; --i)
+                    if (! moving.contains (siblings[i]))
+                    {
+                        preceding = siblings[i];
+                        break;
+                    }
+
+                for (auto t : moving)
+                {
+                    const bool wasGrouped = t->isPartOfSubmix();
+                    edit.moveTrack (t, te::TrackInsertPoint (parent, preceding));
+                    preceding = t;
+
+                    if (t->isPartOfSubmix())
+                    {
+                        if (! wasGrouped)
+                            for (auto p : t->pluginList.getPlugins())
+                                if (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr)
+                                    p->deleteFromParent();
+                    }
+                    else
+                    {
+                        Mixing::ensureSends (*t);
+                    }
+                }
+            }
+        };
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto reference = te::loadEditFromState (engine, state.createCopy());
+        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
+        auto engineOff = te::loadEditFromState (engine, state.createCopy());
+        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
+        const std::array<te::Edit*, 3> edits { reference.get(), viaEngine.get(), engineOff.get() };
+
+        auto text = [] (te::Edit& e)
+        {
+            auto v = e.state.createCopy();
+            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
+            return v.toXmlString();
+        };
+
+        juce::String firstDifferent;
+
+        auto same = [&] (const juce::String& when)
+        {
+            const auto want = text (*reference);
+            const bool ok = text (*viaEngine) == want && text (*engineOff) == want;
+
+            if (! ok && firstDifferent.isEmpty())
+            {
+                firstDifferent = when;
+                folder.getChildFile ("tracktion.xml").replaceWithText (want);
+                folder.getChildFile ("engine.xml").replaceWithText (text (*viaEngine));
+                folder.getChildFile ("engine-off.xml").replaceWithText (text (*engineOff));
+            }
+
+            return ok;
+        };
+
+        juce::Random random (2727);
+        constexpr int steps = 400;
+        int sameSteps = 0, sameAnswers = 0, answers = 0, moved = 0;
+        juce::String firstWrongAnswer;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int numTracks = te::getAllTracks (*reference).size();
+            const bool drag = random.nextInt (4) != 0;
+            juce::Array<int> picked;
+
+            for (int n = 1 + random.nextInt (3); --n >= 0;)
+                picked.add (random.nextInt (numTracks + 1) - 1);       // -1: none
+
+            const int targetIndex = random.nextInt (numTracks);
+            const auto where = (Mixing::TrackDrop) random.nextInt (3);
+            const int folderPick = random.nextInt (numTracks + 2) - 2;  // below 0: none
+            const int precedingPick = random.nextInt (numTracks + 1) - 1;
+
+            juce::Array<bool> canMove;
+            juce::Array<juce::Array<int>> movable;
+
+            for (auto* e : edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const auto all = te::getAllTracks (*e);
+                auto at = [&all] (int i) -> te::Track* { return i >= 0 ? all[i] : nullptr; };
+
+                juce::Array<te::Track*> tracks;
+
+                for (int i : picked)
+                    tracks.add (at (i));
+
+                auto& target = *all[targetIndex];
+                const bool before = e == reference.get();
+
+                if (drag)
+                {
+                    canMove.add (before ? Before::canMove (*e, tracks, target, where) : Mixing::canMoveTracks (*e, tracks, target, where));
+                    juce::Array<int> m;
+
+                    for (auto* t : before ? Before::movable (*e, tracks) : Mixing::movableTracks (*e, tracks))
+                        m.add (all.indexOf (t));
+
+                    movable.add (m);
+
+                    if (before)
+                        Before::move (*e, tracks, target, where);
+                    else
+                        Mixing::moveTracks (*e, tracks, target, where);
+                }
+                else
+                {
+                    // As the app moves them: tracks and folders, into folders
+                    auto* f = folderPick >= 0 && at (folderPick)->isFolderTrack() ? at (folderPick) : nullptr;
+                    auto* p = at (precedingPick);
+                    auto* t = at (picked[0] >= 0 ? picked[0] : targetIndex);
+
+                    if (! (t->isAudioTrack() || t->isFolderTrack()))
+                        continue;
+
+                    if (before)
+                        e->moveTrack (t, te::TrackInsertPoint (f, p));
+                    else
+                        engine::edits::moveTrack (*t, f, p);
+                }
+            }
+
+            if (drag)
+            {
+                ++answers;
+
+                if (canMove[1] == canMove[0] && canMove[2] == canMove[0] && movable[1] == movable[0] && movable[2] == movable[0])
+                    ++sameAnswers;
+                else if (firstWrongAnswer.isEmpty())
+                    firstWrongAnswer = "step " + juce::String (step);
+
+                moved += canMove[0] ? 1 : 0;
+            }
+
+            if (same ("step " + juce::String (step) + (drag ? " (a drag)" : " (a move)")))
+                ++sameSteps;
+        }
+
+        c.check ("track moves: which dragged tracks can move, and where, worked out by the engine as Tracktion's did, "
+                 + juce::String (answers) + " drags (" + juce::String (moved) + " that could go)",
+                 sameAnswers == answers, firstWrongAnswer);
+        c.check ("track moves: tracks dragged and moved through the engine leave the edit as Tracktion's moves did, "
+                 + juce::String (steps) + " steps, sends kept right, with the engine's history and with the engine off",
+                 sameSteps == steps, firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().undo();
+
+            undoneSame = same ("undoing step " + juce::String (steps - 1 - step)) && undoneSame;
+        }
+
+        undoneSame = undoneSame && text (*viaEngine) == text (*te::loadEditFromState (engine, state.createCopy()));
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().redo();
+
+            redoneSame = same ("redoing step " + juce::String (step)) && redoneSame;
+        }
+
+        c.check ("track moves: and undone, back to the start, and redone step by step the same", undoneSame && redoneSame, firstDifferent);
+
+        history.reset();
+    }
+
     void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("routing");
@@ -5713,6 +5990,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     audioClipsAgainstTracktion (c, engine, outDir);
     routingAgainstTracktion (c, engine, outDir);
     songEditsAgainstTracktion (c, engine, outDir);
+    trackMovesAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

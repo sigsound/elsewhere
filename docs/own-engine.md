@@ -829,6 +829,21 @@ nothing that plays sound depends on Tracktion's objects.
     rename that undoes, made through the engine with its history and with the engine off,
     leaving the edit as Tracktion's own calls do at every step, and undone and redone step by
     step the same (`EngineTests.cpp`).
+
+    13d-2 is done: tracks move through the engine. Which tracks of a drag can move (tracks and
+    folders, not returns or the master, not one whose folder is going too), whether they can
+    go where they're dropped (not into themselves, not among the returns, though just before
+    the first is fine), and where each lands (just after the one it follows, as tracks have
+    always moved, or into a folder after what's there) are worked out from the engine's tree;
+    each move goes through the writer, which takes the very track out of the edit and puts it
+    in its new place, so Tracktion keeps what it holds for it. Dragging tracks in the track
+    list and headers, grouping and ungrouping, and putting a song in order for mastering all
+    move tracks this way; a track's sends, which are devices, are still put right by the app
+    as each one lands. Test: what can move, where, and moves within and between folders case by
+    case (`CoreTests.cpp`); and 400 random drags and moves, through the engine with its history
+    and with the engine off, giving the same answers and leaving the edit, sends and all, as
+    Tracktion's moves did at every step, undone back to the start and redone step by step the
+    same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

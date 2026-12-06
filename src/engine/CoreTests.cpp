@@ -2010,6 +2010,81 @@ namespace
         tree.removeListener (&heard);
     }
 
+    void trackMoveChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT>
+              <TEMPOSEQUENCE/>
+              <TRACK id="1"/>
+              <FOLDERTRACK id="2"><PLUGIN type="volume"/><TRACK id="3"/><TRACK id="4"/></FOLDERTRACK>
+              <TRACK id="5"/>
+              <TRACK id="6" elsewhereReturnBus="0"/>
+              <TRACK id="7" elsewhereReturnBus="1"/>
+              <MASTERTRACK id="8"/>
+            </EDIT>)"));
+
+        song::TreeWriter w (tree);
+        auto& root = tree.root();
+        auto byId = [&root] (const char* id) -> const Node*
+        {
+            const Node* found = nullptr;
+            root.visit ([&] (const Node& n) { if (n.get ("id") == id && found == nullptr) found = &n; });
+            return found;
+        };
+        auto order = [&root]
+        {
+            std::string ids;
+            for (auto& t : song::tracksOf (root))
+                ids += std::string (t.node.get ("id")) + (t.node.parent() != &root ? "'" : "") + " ";
+            return ids;
+        };
+
+        auto* t1 = byId ("1"); auto* f2 = byId ("2"); auto* t3 = byId ("3"); auto* t4 = byId ("4");
+        auto* t5 = byId ("5"); auto* r6 = byId ("6"); auto* r7 = byId ("7"); auto* m8 = byId ("8");
+
+        c.check ("track moves: returns, by their bus", song::returnBus (*r7) == 1 && song::isReturnTrack (*r6) && ! song::isReturnTrack (*t5));
+        c.check ("track moves: what can move leaves out returns, the master and what's in a folder that's moving, in the song's order",
+                 song::movableTracks (root, { t5, r6, t3, m8, f2, nullptr, t1 }) == std::vector<const Node*> { t1, f2, t5 });
+        c.check ("track moves: nothing goes into itself, into a track or among the returns (but just before the first)",
+                 ! song::canMoveTracks (root, { f2 }, *t3, song::Drop::after)
+                 && ! song::canMoveTracks (root, { t1 }, *t5, song::Drop::into)
+                 && ! song::canMoveTracks (root, { t1 }, *r7, song::Drop::before)
+                 && ! song::canMoveTracks (root, { t1 }, *r6, song::Drop::after)
+                 && song::canMoveTracks (root, { t1 }, *r6, song::Drop::before)
+                 && ! song::canMoveTracks (root, { r6 }, *t1, song::Drop::before)
+                 && song::canMoveTracks (root, { t1 }, *f2, song::Drop::into));
+
+        // Within a folder: after the one it follows
+        song::moveTrack (w, *t3, f2, t4);
+        c.check ("track moves: within a folder, after the one it follows", order() == "1 2 4' 3' 5 6 7 8 ", order());
+
+        // Into a folder, with nothing to follow: just after what's first there, as always
+        auto* moved = song::moveTrack (w, *t1, f2, nullptr);
+        c.check ("track moves: into a folder with nothing to follow, after what's first there", order() == "2 1' 4' 3' 5 6 7 8 " && moved != nullptr && moved->get ("id") == "1", order());
+        c.check ("track moves: moved as a copy by a writer that can't do better, and handed back", moved == byId ("1") && moved != t1);
+
+        song::moveTrack (w, *f2, f2, nullptr);
+        song::moveTrack (w, *f2, byId ("4"), nullptr);
+        c.check ("track moves: a folder doesn't go into itself", byId ("2")->parent() == &root);
+
+        // Dragging tracks out of a folder, before another
+        std::vector<std::string> told;
+        song::moveTracks (w, { byId ("3"), byId ("1") }, *t5, song::Drop::before, [&] (const Node& n, bool wasPart)
+        {
+            told.push_back (std::string (n.get ("id")) + (wasPart ? " from a submix" : ""));
+        });
+        c.check ("track moves: dragged out of a submix, keeping their order, each told of where it is and where it was",
+                 order() == "2 4' 1 3 5 6 7 8 " && told == std::vector<std::string> { "1 from a submix", "3 from a submix" }, order());
+
+        song::moveTracks (w, { byId ("5") }, *byId ("4"), song::Drop::after);
+        c.check ("track moves: dragged after one in a folder goes into the folder", order() == "2 4' 5' 1 3 6 7 8 ", order());
+
+        song::moveTracks (w, { byId ("1") }, *byId ("6"), song::Drop::before);
+        c.check ("track moves: dragged to just before the returns", order() == "2 4' 5' 3 1 6 7 8 ", order());
+
+        song::moveTracks (w, { byId ("3"), byId ("2") }, *byId ("2"), song::Drop::after);
+        c.check ("track moves: not onto themselves", order() == "2 4' 5' 3 1 6 7 8 ", order());
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2527,6 +2602,7 @@ int run (std::ostream& log)
     collaborationChecks (c);
     songChecks (c);
     songEditChecks (c);
+    trackMoveChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

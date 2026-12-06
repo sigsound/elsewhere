@@ -3,6 +3,11 @@
 
 #include "SongEdits.h"
 #include "Song.h"
+#include "Values.h"
+
+#include <algorithm>
+#include <map>
+#include <optional>
 
 namespace elsewhere::engine::song
 {
@@ -25,6 +30,18 @@ namespace
     {
         return w.root().at (path);
     }
+}
+
+void Writer::moveTo (const Node& child, const Node& newParent, size_t index, Undo undo)
+{
+    auto* parent = child.parent();
+
+    if (parent == nullptr)
+        return;
+
+    std::shared_ptr<const Node> copy = child.clone();
+    apply (Op::erase (parent->path(), (size_t) parent->indexOf (child)), undo);
+    apply (Op::insert (newParent.path(), index, std::move (copy)), undo);
 }
 
 bool canMute (const Node& track) noexcept
@@ -64,6 +81,225 @@ void clickSolo (Writer& w, const Node& track, bool justThisOne)
 
     if (auto* n = now (w, self))
         setSoloed (w, *n, ! onlyThisOne);
+}
+
+//==============================================================================
+namespace
+{
+    bool isTrackOrFolder (const Node& n) noexcept       { return n.hasType ("TRACK") || n.hasType ("FOLDERTRACK"); }
+
+    /** The track a track is in (a folder, or an automation track's own), or null at the top. */
+    const Node* parentTrack (const Node& n) noexcept
+    {
+        auto* p = n.parent();
+        return p != nullptr && Track::isTrack (*p) ? p : nullptr;
+    }
+
+    std::map<const Node*, size_t> orderOf (const Node& song)
+    {
+        std::map<const Node*, size_t> order;
+
+        for (auto& t : tracksOf (song))
+            order.emplace (&t.node, order.size());
+
+        return order;
+    }
+
+    bool isOrIsIn (const Node& n, const Node& outer) noexcept
+    {
+        for (auto* p = &n; p != nullptr; p = p->parent())
+            if (p == &outer)
+                return true;
+
+        return false;
+    }
+
+    /** The child of a parent with a type and id (an item that was moved there), near an index. */
+    const Node* itemIn (const Node& parent, const std::string& type, const std::string& id, size_t near)
+    {
+        auto is = [&] (const Node& n) { return n.type() == type && n.get ("id") == id; };
+
+        if (near < parent.numChildren() && is (parent.child (near)))
+            return &parent.child (near);
+
+        for (size_t i = 0; i < parent.numChildren(); ++i)
+            if (is (parent.child (i)))
+                return &parent.child (i);
+
+        return nullptr;
+    }
+}
+
+int returnBus (const Node& track) noexcept
+{
+    return track.has ("elsewhereReturnBus") ? Values::getInt (track, "elsewhereReturnBus", -1) : -1;
+}
+
+std::vector<const Node*> tracksIn (const Node& folderOrSong)
+{
+    std::vector<const Node*> tracks;
+
+    for (size_t i = 0; i < folderOrSong.numChildren(); ++i)
+        if (Track::isTrack (folderOrSong.child (i)))
+            tracks.push_back (&folderOrSong.child (i));
+
+    return tracks;
+}
+
+std::vector<const Node*> movableTracks (const Node& song, std::vector<const Node*> tracks)
+{
+    const auto all = tracks;
+    auto contains = [&all] (const Node* n) { return std::find (all.begin(), all.end(), n) != all.end(); };
+
+    std::erase_if (tracks, [&] (const Node* t)
+    {
+        if (t == nullptr || ! isTrackOrFolder (*t) || isReturnTrack (*t))
+            return true;
+
+        for (auto* p = parentTrack (*t); p != nullptr; p = parentTrack (*p))
+            if (contains (p))
+                return true;
+
+        return false;
+    });
+
+    // In the song's order (anything not in it first, as it's never been found there)
+    const auto order = orderOf (song);
+    auto place = [&order] (const Node* n) { auto i = order.find (n); return i != order.end() ? (long) i->second : -1L; };
+    std::sort (tracks.begin(), tracks.end(), [&] (const Node* a, const Node* b) { return place (a) < place (b); });
+    return tracks;
+}
+
+bool canMoveTracks (const Node& song, const std::vector<const Node*>& tracks, const Node& target, Drop where)
+{
+    const auto moving = movableTracks (song, tracks);
+    auto isMoving = [&moving] (const Node* n) { return std::find (moving.begin(), moving.end(), n) != moving.end(); };
+
+    if (moving.empty() || ! isTrackOrFolder (target))
+        return false;
+
+    if (isReturnTrack (target))
+    {
+        const auto top = tracksIn (song);
+        const auto at = std::find (top.begin(), top.end(), &target);
+        const Node* before = at != top.end() && at != top.begin() ? *(at - 1) : nullptr;
+
+        if (where != Drop::before || (before != nullptr && isReturnTrack (*before)))
+            return false;
+    }
+
+    if (where == Drop::into && ! target.hasType ("FOLDERTRACK"))
+        return false;
+
+    for (auto* t = &target; t != nullptr; t = parentTrack (*t))
+        if (isMoving (t))
+            return false;
+
+    return true;
+}
+
+const Node* moveTrack (Writer& w, const Node& track, const Node* folder, const Node* preceding)
+{
+    auto* oldParent = track.parent();
+    const Node& newParent = folder != nullptr ? *folder : w.root();
+
+    if (oldParent == nullptr || isOrIsIn (newParent, track))
+        return &track;
+
+    const int currentIndex = oldParent->indexOf (track);
+    const int precedingIndex = preceding != nullptr ? newParent.indexOf (*preceding) : 0;
+
+    if (oldParent != &newParent)
+    {
+        // Put in just after the one it follows (at the start, if that isn't there)
+        const auto index = (size_t) std::max (0, precedingIndex + 1);
+        const auto near = std::min (index, newParent.numChildren());
+        const auto type = track.type();
+        const auto id = std::string (track.get ("id"));
+        w.moveTo (track, newParent, index);   // (track is gone now, if the writer made a copy)
+        return itemIn (newParent, type, id, near);
+    }
+
+    int newIndex = precedingIndex < currentIndex ? precedingIndex + 1 : precedingIndex;
+
+    if (currentIndex < 0 || newIndex < 0)
+        return &track;
+
+    newIndex = std::min (newIndex, (int) oldParent->numChildren() - 1);
+
+    if (newIndex != currentIndex)
+        w.apply (Op::move (oldParent->path(), (size_t) currentIndex, (size_t) newIndex));
+
+    return &track;
+}
+
+void moveTracks (Writer& w, const std::vector<const Node*>& tracks, const Node& target, Drop where, const Moved& moved)
+{
+    if (! canMoveTracks (w.root(), tracks, target, where))
+        return;
+
+    // Each track is found again by its id before it's used, as whoever holds the song may
+    // change it as tracks come and go
+    struct Item { std::string type, id; };
+    auto itemOf = [] (const Node* n) { return n != nullptr ? std::optional<Item> ({ n->type(), std::string (n->get ("id")) }) : std::nullopt; };
+    auto find = [&w] (const std::optional<Item>& item) -> const Node*
+    {
+        if (item)
+            for (auto& t : tracksOf (w.root()))
+                if (t.node.type() == item->type && t.node.get ("id") == item->id)
+                    return &t.node;
+
+        return nullptr;
+    };
+
+    const auto moving = movableTracks (w.root(), tracks);
+    auto isMoving = [&moving] (const Node* n) { return std::find (moving.begin(), moving.end(), n) != moving.end(); };
+
+    const Node* folder = where == Drop::into ? &target : parentTrack (target);
+    const auto siblings = tracksIn (folder != nullptr ? *folder : w.root());
+
+    // The track they go after, skipping any that are themselves moving
+    const auto at = std::find (siblings.begin(), siblings.end(), &target);
+    const long targetIndex = at != siblings.end() ? (long) (at - siblings.begin()) : -1L;
+    long from = where == Drop::into ? (long) siblings.size() - 1
+                                    : targetIndex - (where == Drop::before ? 1 : 0);
+    const Node* preceding = nullptr;
+
+    for (long i = from; i >= 0; --i)
+    {
+        if (! isMoving (siblings[(size_t) i]))
+        {
+            preceding = siblings[(size_t) i];
+            break;
+        }
+    }
+
+    std::vector<std::optional<Item>> items;
+
+    for (auto* t : moving)
+        items.push_back (itemOf (t));
+
+    const auto folderItem = itemOf (folder);
+    auto precedingItem = itemOf (preceding);
+
+    for (auto& item : items)
+    {
+        auto* track = find (item);
+
+        if (track == nullptr)
+            continue;
+
+        const bool wasGrouped = Routing (w.root()).isPartOfSubmix (*track);
+        auto* now = moveTrack (w, *track, find (folderItem), find (precedingItem));
+
+        if (now == nullptr)
+            continue;
+
+        precedingItem = item;
+
+        if (moved)
+            moved (*now, wasGrouped);
+    }
 }
 
 } // namespace elsewhere::engine::song

@@ -299,7 +299,7 @@ namespace Mastering
                 }
         }
 
-        edit.moveTrack (&song, te::TrackInsertPoint (nullptr, preceding));
+        engine::edits::moveTrack (song, nullptr, preceding);
 
         if (auto* newFirst = getSongs (edit).getFirst(); newFirst != oldFirst)
         {
