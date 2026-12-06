@@ -25,6 +25,7 @@
 #include "SomewhereControlDevice.h"
 #include "../Modulators.h"
 #include "../SessionRecorder.h"
+#include "../engine/adapters/OwnEngine.h"
 #include "../drums/DrumTrack.h"
 #include "../drums/DrumSectionEditor.h"
 #include "../Mixing.h"
@@ -5607,6 +5608,121 @@ int run (te::Engine& engine, const juce::File& outDir)
                    "recording while launching: the clip appears on the timeline where it played (" + d2.joinIntoString (", ") + " beats)");
             track->playSlotClips = false;
             edit->setCountInMode (countIn);
+        }
+
+        // The engine's handles against Tracktion's: the same launches make the same takes, and
+        // the engine's miss none however quickly they come. Each run on a song of its own, made
+        // with the engine on or off (a clip's handle is the engine's if it's on when it's made)
+        struct Step { double at; int clip; bool play; };
+
+        auto recordSession = [&] (bool own, const std::vector<Step>& steps, double seconds, double lookEvery)
+        {
+            const bool wasOwn = engine::isOwn();
+            engine::setOwn (own);
+            std::vector<std::pair<double, double>> takes;
+            bool enginesHandles = false;
+
+            {
+                auto song = te::createEmptyEdit (engine, outDir.getChildFile (own ? "session-rec-engine.tracktionedit" : "session-rec-tracktion.tracktionedit"));
+                song->ensureNumberOfAudioTracks (1);
+                song->getSceneList().ensureNumberOfScenes (2);
+                auto t = te::getAudioTracks (*song)[0];
+                t->getClipSlotList().ensureNumberOfSlots (2);
+                std::vector<te::Clip*> clips;
+
+                for (int i = 0; i < 2; ++i)
+                {
+                    auto& sts = song->tempoSequence;
+                    auto c = te::insertMIDIClip (*t->getClipSlotList().getClipSlots()[i], "Loop " + juce::String (i + 1),
+                                                 { sts.toTime (te::BeatPosition()), sts.toTime (te::BeatPosition::fromBeats (4.0)) });
+                    c->getSequence().addNote (60 + i, te::BeatPosition(), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+                    c->setLoopRangeBeats ({ te::BeatPosition(), te::BeatDuration::fromBeats (4.0) });
+                    clips.push_back (c.get());
+                }
+
+                enginesHandles = engine::Launching::engineHandleOf (clips[0]->getLaunchHandle()) != nullptr;
+
+                te::test_utilities::EnginePlayer player (engine, { .sampleRate = sr, .blockSize = block, .inputChannels = 0, .outputChannels = 2,
+                                                                    .inputNames = {}, .outputNames = {} });
+                SessionRecorder recorder (*song);
+                Playback tc (*song);
+                tc.connect();
+                tc.setPosition (te::TimePosition());
+                song->setCountInMode (te::Edit::CountIn::none);
+                t->playSlotClips = true;
+                tc.record();
+
+                size_t next = 0;
+                double sinceLook = 0.0;
+                const double step = block / sr;
+
+                for (double now = 0.0; now < seconds; now += step)
+                {
+                    for (; next < steps.size() && steps[next].at <= now; ++next)
+                        if (auto lh = clips[(size_t) steps[next].clip]->getLaunchHandle())
+                        {
+                            if (steps[next].play)
+                                lh->play ({});
+                            else
+                                lh->stop ({});
+                        }
+
+                    player.process (block);
+
+                    if ((sinceLook += step) >= lookEvery)
+                    {
+                        recorder.update();
+                        sinceLook = 0.0;
+                    }
+                }
+
+                tc.stop();
+                recorder.update();
+
+                auto& sts = song->tempoSequence;
+
+                for (auto c : t->getClips())
+                    takes.push_back ({ sts.toBeats (c->getPosition().getStart()).inBeats(), sts.toBeats (c->getPosition().getEnd()).inBeats() });
+
+                std::sort (takes.begin(), takes.end());
+            }
+
+            engine::setOwn (wasOwn);
+            return std::make_pair (takes, enginesHandles);
+        };
+
+        auto show = [] (const std::vector<std::pair<double, double>>& v)
+        {
+            juce::StringArray d;
+
+            for (auto& [a, b] : v)
+                d.add (juce::String (a, 3) + "-" + juce::String (b, 3));
+
+            return d.joinIntoString (", ");
+        };
+
+        {
+            // Launched, launched again as it plays, another launched beside it, both stopped
+            const std::vector<Step> steps { { 0.5, 0, true }, { 1.6, 0, true }, { 2.1, 1, true }, { 2.9, 0, false }, { 3.4, 1, false } };
+            auto [onEngine, engineHandles] = recordSession (true, steps, 4.0, 0.02);
+            auto [onTracktion, tracktionHandles] = recordSession (false, steps, 4.0, 0.02);
+            bool same = onEngine.size() == onTracktion.size() && onEngine.size() == 3;
+
+            for (size_t i = 0; same && i < onEngine.size(); ++i)
+                same = std::abs (onEngine[i].first - onTracktion[i].first) < 1.0e-6 && std::abs (onEngine[i].second - onTracktion[i].second) < 1.0e-6;
+
+            check (r, engineHandles && ! tracktionHandles && same,
+                   "recording while launching: the same takes from the engine's handles as from Tracktion's (" + show (onEngine) + " against "
+                       + show (onTracktion) + ")");
+        }
+
+        {
+            // Launched, stopped and launched again quicker than the recorder looks: the engine
+            // keeps each time it played
+            const std::vector<Step> steps { { 0.5, 0, true }, { 0.56, 0, false }, { 0.62, 0, true }, { 1.3, 0, false }, { 1.35, 1, true }, { 1.42, 1, false } };
+            auto [onEngine, engineHandles] = recordSession (true, steps, 2.5, 0.5);
+            check (r, engineHandles && onEngine.size() == 3,
+                   "recording while launching quicker than the recorder looks: every time a clip played is kept (" + show (onEngine) + ")");
         }
     }
 

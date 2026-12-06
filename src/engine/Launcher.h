@@ -3,7 +3,9 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
+#include <cstdint>
 #include <functional>
 #include <optional>
 
@@ -105,6 +107,30 @@ namespace Launcher
         /** The song beats it played for the time before. */
         std::optional<Beats> getLastPlayedRange() const noexcept;
 
+        /** One time it played: numbered from 1 in the order they started, and the song beats it
+            played for (as if the song hadn't looped). Each start is a new time, whether it was
+            launched or started again as it loops. */
+        struct Run
+        {
+            uint64_t number = 0;
+            Beats played;
+        };
+
+        static constexpr int maxFinished = 32;
+
+        /** The times it's played: the latest it's finished (up to maxFinished, oldest first),
+            how many it's finished in all, and the one it's playing now, if it is. Each is kept
+            as it plays, so whoever looks now and then misses none, however short. Any thread. */
+        struct Runs
+        {
+            std::array<Run, maxFinished> finished {};
+            int numFinished = 0;
+            uint64_t totalFinished = 0;
+            std::optional<Run> playing;
+        };
+
+        Runs getRuns() const noexcept;
+
     private:
         /** A copy of T, written and read whole by any thread, never torn; each holds it only
             for the copy. */
@@ -147,6 +173,13 @@ namespace Launcher
         struct Current
         {
             double startBeat = 0.0, startMonotonicBeat = 0.0, duration = 0.0;
+            uint64_t run = 0;
+        };
+
+        struct Finished
+        {
+            std::array<Run, maxFinished> runs {};     ///< a ring: the latest is at (total - 1) % maxFinished
+            uint64_t total = 0;
         };
 
         std::atomic<PlayState> playState { PlayState::stopped };
@@ -154,7 +187,13 @@ namespace Launcher
         Locked<std::optional<Beats>> lastPlayed;
         Locked<std::optional<Current>> current, syncFrom;
         Locked<std::optional<double>> loopLength;
+        Locked<Finished> finished;
+        uint64_t runsStarted = 0;       ///< audio thread only
         std::atomic<double> nudgeBeats { 0.0 };
+
+        /** A run starting now, and the one it ends (played for so long), if any. Audio thread. */
+        Current startRun (double startBeat, double startMonotonicBeat, double duration) noexcept;
+        void finishRun (const std::optional<Current>&, double duration) noexcept;
 
         std::optional<Next> peekNext() const noexcept;
         void pushNext (QueueState, std::optional<double>) noexcept;

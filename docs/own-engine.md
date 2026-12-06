@@ -604,6 +604,25 @@ nothing that plays sound depends on Tracktion's objects.
     offset, faded, quieter and panned; a mono clip round part of itself beside a stereo one, the
     tempo changing; MIDI clips looped, offset and quantised, the tempo changing; and audio and
     MIDI clips with the transport going round a loop.
+
+    11c is done. The session recorder (what's played from the Session while the song records,
+    written into the Arrangement as takes) works from the engine's handles. Each handle keeps
+    every time its clip played as it plays (`LaunchHandle::getRuns`): numbered, with the song
+    beats it played for, ended by a stop, a launch again or a start again as it loops. What
+    turns runs into takes is the engine's (`SessionRecording.h`): every run that plays while
+    the song records becomes a take, one already playing when recording starts included (cut
+    at the record point as it's written), and one whose clip goes while it plays keeps what it
+    played. The app's `SessionRecorder` looks 30 times a second and writes the takes. Before,
+    it only saw what each clip was playing when it looked, so a clip launched and stopped (or
+    launched again) between two looks was lost; now none is, however quick. Handles Tracktion
+    keeps (made while the engine's off) are still looked at the old way.
+
+    Test: runs kept as a handle stops partway through a block, is launched again and starts
+    again as it loops; takes from quick launches between two looks, none from before
+    recording, a clip playing since before it records and one gone as it plays
+    (`CoreTests.cpp`); and, played block by block, the same launches recorded with the engine's
+    handles and with Tracktion's make the same takes, and launches quicker than the recorder
+    looks are each kept (`--device-test`).
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from

@@ -9,6 +9,7 @@
 #include "Processor.h"
 #include "Recorder.h"
 #include "Session.h"
+#include "SessionRecording.h"
 #include "TakeLayout.h"
 #include "TempoMap.h"
 #include "Tree.h"
@@ -768,6 +769,99 @@ namespace
                      std::abs (launchOffset (nextBar, 9.0, Beats { 4.0, 10.0 }) - 1.0) < 1.0e-12,
                      std::to_string (launchOffset (nextBar, 9.0, Beats { 4.0, 10.0 })));
             c.check ("launcher: never before the song starts", std::abs (launchOffset (nextBar, -3.0, std::nullopt) - 3.0) < 1.0e-12);
+        }
+
+        auto near = [] (Beats a, double start, double end) { return std::abs (a.start - start) < 1.0e-9 && std::abs (a.end - end) < 1.0e-9; };
+
+        {
+            // Each time it plays is kept as it ends: stopped partway through a block, launched
+            // again as it plays, and started again as it loops
+            LaunchHandle h;
+            h.play (1.0);
+            h.advance (block (0.75, 0.5));
+            h.stop (1.5);
+            h.advance (block (1.25, 0.5));
+            h.play (std::nullopt);
+            h.advance (block (1.75, 0.5));
+            h.play (2.5);
+            h.advance (block (2.25, 0.5));
+            h.setLooping (1.0);
+            h.advance (block (2.75, 0.5));
+            h.advance (block (3.25, 0.5));
+
+            const auto runs = h.getRuns();
+            const bool ok = runs.numFinished == 3 && runs.totalFinished == 3
+                              && runs.finished[0].number == 1 && near (runs.finished[0].played, 1.0, 1.5)
+                              && runs.finished[1].number == 2 && near (runs.finished[1].played, 1.75, 2.5)
+                              && runs.finished[2].number == 3 && near (runs.finished[2].played, 2.5, 3.5)
+                              && runs.playing && runs.playing->number == 4 && near (runs.playing->played, 3.5, 3.75);
+            std::string got;
+
+            for (int i = 0; i < runs.numFinished; ++i)
+                got += std::to_string (runs.finished[(size_t) i].number) + ": " + std::to_string (runs.finished[(size_t) i].played.start)
+                         + "-" + std::to_string (runs.finished[(size_t) i].played.end) + "  ";
+
+            c.check ("launcher: each time a clip plays is kept as it ends, stopped, launched again or started again as it loops", ok, got);
+        }
+
+        {
+            // Recording: runs while it records become takes, however many come between looks;
+            // what finished before is left out, and what's playing when it stops ends there
+            LaunchHandle a, b;
+            SessionRecording rec;
+            a.play (std::nullopt);
+            a.advance (block (0.0, 1.0));
+            a.stop (std::nullopt);
+            a.advance (block (1.0, 1.0));
+            b.play (std::nullopt);
+            b.advance (block (1.0, 1.0));
+            rec.look (1, a.getRuns());
+            rec.look (2, b.getRuns());
+            rec.doneLooking();
+
+            rec.start (1.5);
+
+            for (double at = 2.0; at < 3.0; at += 0.25)
+            {
+                a.play (std::nullopt);
+                a.advance (block (at, 0.125));
+                a.stop (std::nullopt);
+                a.advance (block (at + 0.125, 0.125));
+                b.advance (block (at, 0.25));
+            }
+
+            rec.look (1, a.getRuns());
+            rec.look (2, b.getRuns());
+            rec.doneLooking();
+            const auto during = rec.takeFinished();
+
+            b.advance (block (3.0, 0.5));
+            rec.look (1, a.getRuns());
+            rec.look (2, b.getRuns());
+            rec.doneLooking();
+            rec.stop();
+            const auto after = rec.takeFinished();
+
+            c.check ("session recording: four quick launches between two looks are four takes, none from before it records",
+                     during.size() == 4 && during[0].clip == 1 && near (during[0].played, 2.0, 2.125) && near (during[3].played, 2.75, 2.875),
+                     std::to_string (during.size()) + " takes");
+            c.check ("session recording: a clip playing since before it records ends where it got to when it stops (cut later, by whoever writes it)",
+                     after.size() == 1 && after[0].clip == 2 && near (after[0].played, 1.0, 3.5),
+                     std::to_string (after.size()) + " takes");
+
+            // A clip gone while it plays keeps what it played; once it's stopped, nothing more
+            rec.start (4.0);
+            b.advance (block (3.5, 1.0));
+            rec.look (1, a.getRuns());
+            rec.look (2, b.getRuns());
+            rec.doneLooking();
+            rec.look (1, a.getRuns());
+            rec.doneLooking();
+            const auto gone = rec.takeFinished();
+            rec.stop();
+            c.check ("session recording: a clip gone while it plays keeps what it played",
+                     gone.size() == 1 && gone[0].clip == 2 && near (gone[0].played, 1.0, 4.5) && rec.takeFinished().empty(),
+                     std::to_string (gone.size()) + " takes");
         }
     }
 

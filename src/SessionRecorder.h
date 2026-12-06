@@ -4,6 +4,8 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/SessionRecording.h"
+#include "engine/adapters/Launching.h"
 
 namespace elsewhere
 {
@@ -13,9 +15,13 @@ namespace elsewhere
 
     While the transport is recording, every clip you launch in the Session view is
     written onto the same track's timeline, at exactly the beats it played (from the
-    engine's launch handles, so launch quantisation is honoured). A clip that was already
+    clips' launch handles, so launch quantisation is honoured). A clip that was already
     playing when you pressed record is captured from the record point on. Whatever was
     on the timeline underneath is replaced.
+
+    What's played becomes takes in `engine::SessionRecording`. The engine's handles keep
+    every time a clip played as it plays, so none is missed however short; a handle
+    Tracktion keeps (made while the engine was off) is looked at 30 times a second.
 
     The tracks keep playing their Session clips afterwards; press "Back to Arrangement"
     to hear the recorded version.
@@ -57,126 +63,159 @@ public:
     }
 
 private:
-    struct Take
-    {
-        te::AudioTrack::Ptr track;
-        te::Clip::Ptr clip;
-        te::BeatPosition start, end;
-    };
-
     te::Edit& edit;
-    std::map<te::EditItemID, Take> open;
+    engine::SessionRecording recording;
     bool wasRecording = false;
     te::BeatPosition recordStart;
     int numCaptured = 0;
 
+    /** Each clip looked at, to write its takes from (even once it's gone from its slot). */
+    struct Looked
+    {
+        te::AudioTrack::Ptr track;
+        te::Clip::Ptr clip;
+    };
+
+    std::map<uint64_t, Looked> looked;
+
+    /** A handle Tracktion keeps (made while the engine was off): what it's played, worked out
+        from what it's playing each time it's looked at, so a run shorter than that is missed. */
+    struct Polled
+    {
+        uint64_t numStarted = 0;
+        std::optional<engine::Launcher::LaunchHandle::Run> playing;
+        std::vector<engine::Launcher::LaunchHandle::Run> finished;
+    };
+
+    std::map<uint64_t, Polled> polled;
+
     void timerCallback() override   { update(); }
 
+    static engine::Launcher::Beats toEngine (te::BeatRange r)
+    {
+        return { r.getStart().inBeats(), r.getEnd().inBeats() };
+    }
+
+    engine::Launcher::LaunchHandle::Runs runsOf (uint64_t id, te::LaunchHandle& lh)
+    {
+        using Run = engine::Launcher::LaunchHandle::Run;
+        auto& p = polled[id];
+
+        auto finish = [&p] (engine::Launcher::Beats played)
+        {
+            p.finished.push_back (Run { p.playing->number, played });
+
+            if (p.finished.size() > (size_t) engine::Launcher::LaunchHandle::maxFinished)
+                p.finished.erase (p.finished.begin());
+
+            p.playing.reset();
+        };
+
+        if (lh.getPlayingStatus() == te::LaunchHandle::PlayState::playing)
+        {
+            if (auto range = lh.getPlayedRange())
+            {
+                // Launched again (a new start): the run before ends here
+                if (p.playing && std::abs (p.playing->played.start - range->getStart().inBeats()) > 1.0e-3)
+                    finish ({ p.playing->played.start, range->getStart().inBeats() });
+
+                if (! p.playing)
+                    p.playing = Run { ++p.numStarted, toEngine (*range) };
+                else
+                    p.playing->played = toEngine (*range);
+            }
+        }
+        else if (p.playing)
+        {
+            auto played = p.playing->played;
+
+            if (auto last = lh.getLastPlayedRange(); last && std::abs (last->getStart().inBeats() - played.start) < 1.0e-3)
+                played.end = last->getEnd().inBeats();
+
+            finish (played);
+        }
+
+        engine::Launcher::LaunchHandle::Runs runs;
+        runs.numFinished = (int) p.finished.size();
+        runs.totalFinished = p.finished.empty() ? 0 : p.finished.back().number;
+
+        for (size_t i = 0; i < p.finished.size(); ++i)
+            runs.finished[i] = p.finished[i];
+
+        runs.playing = p.playing;
+        return runs;
+    }
+
 public:
-    /** Checks the launch handles (the timer calls this; tests can call it directly). */
+    /** Looks at what the clips have played (the timer calls this; tests can call it directly). */
     void update()
     {
         Playback transport (edit);
-        const bool recording = transport.isRecording();
+        const bool isRecording = transport.isRecording();
 
-        if (recording && ! wasRecording)
+        if (isRecording && ! wasRecording)
         {
-            open.clear();
             numCaptured = 0;
             recordStart = edit.tempoSequence.toBeats (transport.getTimeWhenStarted());
+            recording.start (recordStart.inBeats());
         }
 
-        if (recording)
-            poll();
-        else if (wasRecording)
-            finishAll();
-
-        wasRecording = recording;
-    }
-
-private:
-    void poll()
-    {
-        std::set<te::EditItemID> seen;
+        std::set<uint64_t> present;
 
         for (auto track : te::getAudioTracks (edit))
         {
             for (auto slot : track->getClipSlotList().getClipSlots())
             {
                 auto clip = slot->getClip();
-                if (clip == nullptr) continue;
+
+                if (clip == nullptr)
+                    continue;
+
                 auto lh = clip->getLaunchHandle();
-                if (lh == nullptr) continue;
 
-                const auto key = clip->itemID;
-                seen.insert (key);
-                auto it = open.find (key);
-                const bool playing = lh->getPlayingStatus() == te::LaunchHandle::PlayState::playing;
+                if (lh == nullptr)
+                    continue;
 
-                if (playing)
-                {
-                    if (auto range = lh->getPlayedRange())
-                    {
-                        // Relaunched (a new start): the previous run ends here
-                        if (it != open.end() && std::abs ((it->second.start - range->getStart()).inBeats()) > 1.0e-3)
-                        {
-                            it->second.end = range->getStart();
-                            finish (it->second);
-                            open.erase (it);
-                            it = open.end();
-                        }
+                const auto id = clip->itemID.getRawID();
+                looked[id] = { track, clip };
+                present.insert (id);
 
-                        if (it == open.end())
-                            open[key] = { track, clip, range->getStart(), range->getEnd() };
-                        else
-                            it->second.end = range->getEnd();
-                    }
-                }
-                else if (it != open.end())
-                {
-                    if (auto last = lh->getLastPlayedRange(); last && std::abs ((last->getStart() - it->second.start).inBeats()) < 1.0e-3)
-                        it->second.end = last->getEnd();
-
-                    finish (it->second);
-                    open.erase (it);
-                }
+                // The engine's handle keeps every run as it plays; Tracktion's is looked at
+                if (auto handle = engine::Launching::engineHandleOf (lh))
+                    recording.look (id, handle->getRuns());
+                else
+                    recording.look (id, runsOf (id, *lh));
             }
         }
 
-        // Clips deleted while playing: keep what was heard
-        for (auto it = open.begin(); it != open.end();)
-        {
-            if (seen.count (it->first) == 0) { finish (it->second); it = open.erase (it); }
-            else ++it;
-        }
-    }
+        recording.doneLooking();
 
-    void finishAll()
-    {
-        // Recording stopped: everything still playing ends at the stop point
-        for (auto& [key, take] : open)
+        if (! isRecording && wasRecording)
+            recording.stop();
+
+        for (auto& take : recording.takeFinished())
+            if (auto it = looked.find (take.clip); it != looked.end())
+                if (it->second.track != nullptr && it->second.clip != nullptr
+                     && writeTake (*it->second.track, *it->second.clip,
+                                   { te::BeatPosition::fromBeats (take.played.start), te::BeatPosition::fromBeats (take.played.end) },
+                                   recordStart) != nullptr)
+                    ++numCaptured;
+
+        // Clips no longer in a slot are let go of, once their takes are written
+        for (auto it = looked.begin(); it != looked.end();)
         {
-            if (auto lh = take.clip->getLaunchHandle())
+            if (present.count (it->first) != 0)
             {
-                if (auto range = lh->getPlayedRange())
-                    take.end = range->getEnd();
-                else if (auto last = lh->getLastPlayedRange(); last && std::abs ((last->getStart() - take.start).inBeats()) < 1.0e-3)
-                    take.end = last->getEnd();
+                ++it;
             }
-
-            finish (take);
+            else
+            {
+                polled.erase (it->first);
+                it = looked.erase (it);
+            }
         }
 
-        open.clear();
-    }
-
-    void finish (const Take& take)
-    {
-        if (take.track == nullptr || take.clip == nullptr)
-            return;
-
-        if (writeTake (*take.track, *take.clip, { take.start, take.end }, recordStart) != nullptr)
-            ++numCaptured;
+        wasRecording = isRecording;
     }
 };
 

@@ -10,7 +10,9 @@ namespace elsewhere::engine::Launcher
 {
 LaunchHandle::LaunchHandle (const LaunchHandle& other)
 {
-    current.store (other.current.load());
+    const auto c = other.current.load();
+    current.store (c);
+    runsStarted = c ? c->run : 0;
 }
 
 LaunchHandle::PlayState LaunchHandle::getPlayingStatus() const noexcept
@@ -89,6 +91,49 @@ std::optional<Beats> LaunchHandle::getLastPlayedRange() const noexcept
     return lastPlayed.load();
 }
 
+LaunchHandle::Runs LaunchHandle::getRuns() const noexcept
+{
+    Runs r;
+
+    // What it's playing first: a run that finishes in between is then among those finished
+    if (auto c = current.load(); c && playState.load (std::memory_order_acquire) == PlayState::playing)
+        r.playing = Run { c->run, Beats::from (c->startBeat, c->duration) };
+
+    finished.lock();
+    const auto total = finished.value.total;
+    const auto count = (int) std::min<uint64_t> (total, (uint64_t) maxFinished);
+
+    for (int i = 0; i < count; ++i)
+        r.finished[(size_t) i] = finished.value.runs[(size_t) ((total - (uint64_t) count + (uint64_t) i) % maxFinished)];
+
+    finished.unlock();
+    r.numFinished = count;
+    r.totalFinished = total;
+
+    // The one it was playing may have finished since: it's then among those
+    if (r.playing && count > 0 && r.playing->number <= r.finished[(size_t) count - 1].number)
+        r.playing.reset();
+
+    return r;
+}
+
+LaunchHandle::Current LaunchHandle::startRun (double startBeat, double startMonotonicBeat, double duration) noexcept
+{
+    return Current { startBeat, startMonotonicBeat, duration, ++runsStarted };
+}
+
+void LaunchHandle::finishRun (const std::optional<Current>& c, double duration) noexcept
+{
+    if (! c || c->run == 0)
+        return;
+
+    finished.lock();
+    auto& f = finished.value;
+    f.runs[(size_t) (f.total % maxFinished)] = Run { c->run, Beats::from (c->startBeat, std::max (0.0, duration)) };
+    ++f.total;
+    finished.unlock();
+}
+
 std::optional<LaunchHandle::Next> LaunchHandle::peekNext() const noexcept
 {
     if (! next.tryLock())
@@ -149,6 +194,10 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
         {
             split.playing1 = false;
             keepLastPlayed (cs);
+
+            if (cs)
+                finishRun (cs, cs->duration);
+
             current.store (std::nullopt);
             setPlaying (PlayState::stopped);
             clearQueued();
@@ -199,7 +248,8 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
             split.playStart2 = split.range2.start;
             split.isSplit = true;
 
-            current.store (Current { *split.playStart2, monoBeats.start + first, second });
+            finishRun (cs, cs->duration - second);
+            current.store (startRun (*split.playStart2, monoBeats.start + first, second));
         }
     };
 
@@ -217,7 +267,11 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
             split.playing1 = true;
             split.range1 = songBeats;
             split.playStart1 = songBeats.start;
-            current.store (Current { songBeats.start, monoBeats.start, duration });
+
+            if (cs)
+                finishRun (cs, cs->duration);
+
+            current.store (startRun (songBeats.start, monoBeats.start, duration));
             setPlaying (PlayState::playing);
             clearQueued();
         }
@@ -229,7 +283,11 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
                 split.playing1 = true;
                 split.range1 = songBeats;
                 split.playStart1 = from->startBeat;
-                current.store (Current { from->startBeat, from->startMonotonicBeat, monoBeats.end - from->startMonotonicBeat });
+
+                if (cs)
+                    finishRun (cs, cs->duration);
+
+                current.store (startRun (from->startBeat, from->startMonotonicBeat, monoBeats.end - from->startMonotonicBeat));
                 syncFrom.store (std::nullopt);
             }
             else
@@ -239,8 +297,11 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
                 split.playStart1 = split.range1.start;
                 keepLastPlayed (cs);
 
+                if (cs)
+                    finishRun (cs, cs->duration);
+
                 const auto sinceLaunch = monoBeats.end - *queued->position;
-                current.store (Current { songBeats.end - sinceLaunch, *queued->position, sinceLaunch });
+                current.store (startRun (songBeats.end - sinceLaunch, *queued->position, sinceLaunch));
             }
 
             setPlaying (PlayState::playing);
@@ -259,17 +320,20 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
             split.range2 = Beats::endingAt (songBeats.end, second);
             split.isSplit = true;
 
+            if (cs)
+                finishRun (cs, cs->duration + first);
+
             if (auto from = syncFrom.load())
             {
                 split.playStart2 = from->startBeat;
                 syncFrom.store (std::nullopt);
-                current.store (Current { from->startBeat, from->startMonotonicBeat, monoBeats.end - from->startMonotonicBeat });
+                current.store (startRun (from->startBeat, from->startMonotonicBeat, monoBeats.end - from->startMonotonicBeat));
             }
             else
             {
                 split.playStart2 = split.range2.start;
                 keepLastPlayed (cs);
-                current.store (Current { *split.playStart2, *queued->position, second });
+                current.store (startRun (*split.playStart2, *queued->position, second));
             }
 
             setPlaying (PlayState::playing);
@@ -296,6 +360,10 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
         split.playing1 = false;
         split.range1 = songBeats;
         keepLastPlayed (cs);
+
+        if (cs)
+            finishRun (cs, cs->duration);
+
         current.store (std::nullopt);
         setPlaying (PlayState::stopped);
         clearQueued();
@@ -313,6 +381,10 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
         split.isSplit = true;
 
         keepLastPlayed (cs);
+
+        if (cs)
+            finishRun (cs, cs->duration + first);
+
         current.store (std::nullopt);
         setPlaying (PlayState::stopped);
         clearQueued();
