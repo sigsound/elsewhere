@@ -4,6 +4,11 @@
 #pragma once
 
 #include "Project.h"
+#include "engine/Collaboration.h"
+#include "engine/adapters/EditHistory.h"
+#include "engine/adapters/EditItemIds.h"
+
+#include <limits>
 
 namespace elsewhere
 {
@@ -311,6 +316,7 @@ namespace Collab
         Identity identity;
         bool active = false, applyingRemote = false;
         std::shared_ptr<bool> aliveToken = std::make_shared<bool> (true);   // for callbacks that outlive us
+        std::unique_ptr<engine::ValueTreeMirror> ownSong;    // (when the edit's history doesn't keep one)
 
         juce::int64 lamport = 0, mySeq = 0;
         std::map<juce::String, juce::int64> appliedSeq;       // highest seq applied per user
@@ -440,124 +446,152 @@ namespace Collab
             active = false;
         }
 
-        /** Each collaborator allocates new item IDs from their own range, so things created
-            at the same time on two machines can never get the same ID. */
+        /** Each collaborator makes new items with IDs from their own range, so things made at
+            the same time on two machines can never get the same ID. The engine hands them out
+            while it's on; otherwise the edit counts on from where the range is up to. */
         void claimIDRange()
         {
-            const juce::uint64 slot = 1 + ((juce::uint64) (identity.userId.hashCode64() & 0x7fffffff) % 4000);
-            const juce::uint64 base = slot << 40, top = base + (1ull << 40);
-            juce::uint64 highest = base;
+            if (auto* ids = engine::EditItemIds::of (edit))
+            {
+                ids->claim (identity.userId.toStdString());
+                return;
+            }
 
-            for (auto id : te::EditItemID::findAllIDs (edit.state))
-                if (id.getRawID() >= base && id.getRawID() < top)
-                    highest = std::max (highest, id.getRawID());
-
-            edit.setNextItemIDRaw (highest + 1);
+            const auto range = engine::Collaboration::ItemIds::rangeFor (identity.userId.toStdString());
+            edit.setNextItemIDRaw (engine::Collaboration::ItemIds::next (song().tree().root(), range));
         }
 
         //==============================================================================
-        // Addressing nodes: a path of steps from the edit root. Items with an "id" are
-        // found by ID, anything else by its index among siblings of the same type.
-        static juce::var stepFor (const juce::ValueTree& node)
+        // Addressing nodes: a path of steps from the edit root, worked out on the engine's tree
+        // of the song (see engine/Collaboration.h). Items with an "id" are found by ID, Elsewhere's
+        // own by their "cid", anything else by its index among siblings of the same type.
+
+        /** The engine's copy of the song: the one the edit's history keeps when the engine's on,
+            otherwise one of our own. */
+        const engine::ValueTreeMirror& song()
+        {
+            if (auto* history = engine::EditHistory::of (edit))
+                return history->getMirror();
+
+            if (ownSong == nullptr)
+                ownSong = std::make_unique<engine::ValueTreeMirror> (edit.state);
+
+            return *ownSong;
+        }
+
+        static juce::var toVar (const engine::Collaboration::Step& s)
         {
             juce::DynamicObject::Ptr step = new juce::DynamicObject();
-            step->setProperty ("t", node.getType().toString());
+            step->setProperty ("t", juce::String::fromUTF8 (s.type.data(), (int) s.type.size()));
 
-            if (node.hasProperty (te::IDs::id))
+            switch (s.by)
             {
-                step->setProperty ("id", node[te::IDs::id]);
-            }
-            else if (node.hasProperty (cidProp))
-            {
-                step->setProperty ("cid", node[cidProp]);
-            }
-            else
-            {
-                auto parent = node.getParent();
-                int n = 0;
-
-                for (int i = 0; i < parent.getNumChildren(); ++i)
-                {
-                    auto c = parent.getChild (i);
-                    if (c == node) break;
-                    if (c.getType() == node.getType()) ++n;
-                }
-
-                step->setProperty ("n", n);
+                case engine::Collaboration::Step::By::id:     step->setProperty ("id", juce::String::fromUTF8 (s.key.data(), (int) s.key.size())); break;
+                case engine::Collaboration::Step::By::cid:    step->setProperty ("cid", juce::String::fromUTF8 (s.key.data(), (int) s.key.size())); break;
+                case engine::Collaboration::Step::By::place:  step->setProperty ("n", (int) s.place); break;
             }
 
             return juce::var (step.get());
         }
 
-        juce::var pathTo (juce::ValueTree node) const
+        static engine::Collaboration::Step stepFromVar (const juce::var& v)
         {
-            juce::Array<juce::var> steps;
+            engine::Collaboration::Step s;
+            s.type = v["t"].toString().toStdString();
 
-            while (node.isValid() && node != edit.state)
+            if (v.hasProperty ("id"))
             {
-                steps.insert (0, stepFor (node));
-                node = node.getParent();
+                s.by = engine::Collaboration::Step::By::id;
+                s.key = v["id"].toString().toStdString();
+            }
+            else if (v.hasProperty ("cid"))
+            {
+                s.by = engine::Collaboration::Step::By::cid;
+                s.key = v["cid"].toString().toStdString();
+            }
+            else
+            {
+                const auto n = (int) v["n"];
+                s.place = n >= 0 ? (size_t) n : std::numeric_limits<size_t>::max();
             }
 
-            if (node != edit.state)
-                return {};   // not part of this edit
+            return s;
+        }
+
+        static engine::Collaboration::Path pathFromVar (const juce::var& path)
+        {
+            engine::Collaboration::Path steps;
+
+            if (auto* array = path.getArray())
+                for (auto& step : *array)
+                    steps.push_back (stepFromVar (step));
 
             return steps;
         }
 
-        static juce::ValueTree findChild (const juce::ValueTree& parent, const juce::var& step)
+        /** A node's type and the properties that name it, for one that may no longer be in the
+            song (a child just taken out, or added and taken out again before it was sent). */
+        static std::unique_ptr<engine::Node> namesOf (const juce::ValueTree& node)
         {
-            juce::Identifier type (step["t"].toString());
+            auto n = std::make_unique<engine::Node> (node.getType().toString().toStdString());
 
-            if (step.hasProperty ("id"))
-            {
-                auto id = step["id"].toString();
+            for (auto* name : { "id", "cid" })
+                if (node.hasProperty (name))
+                    n->set (name, node[name].toString().toStdString());
 
-                for (int i = 0; i < parent.getNumChildren(); ++i)
-                    if (auto c = parent.getChild (i); c.hasType (type) && c[te::IDs::id].toString() == id)
-                        return c;
+            return n;
+        }
 
-                return {};
-            }
+        juce::var stepFor (const juce::ValueTree& node)
+        {
+            if (auto* n = song().nodeFor (node))
+                return toVar (engine::Collaboration::stepFor (*n));
 
-            if (step.hasProperty ("cid"))
-            {
-                auto cid = step["cid"].toString();
+            return toVar (engine::Collaboration::stepFor (*namesOf (node)));
+        }
 
-                for (int i = 0; i < parent.getNumChildren(); ++i)
-                    if (auto c = parent.getChild (i); c.hasType (type) && c[cidProp].toString() == cid)
-                        return c;
+        juce::var pathTo (const juce::ValueTree& node)
+        {
+            auto& mirror = song();
+            auto* n = mirror.nodeFor (node);
 
-                return {};
-            }
+            if (n == nullptr)
+                return {};   // not part of this edit
 
-            int n = (int) step["n"];
+            juce::Array<juce::var> steps;
 
-            for (int i = 0; i < parent.getNumChildren(); ++i)
-                if (auto c = parent.getChild (i); c.hasType (type) && n-- == 0)
-                    return c;
+            if (auto path = engine::Collaboration::pathTo (*n, mirror.tree().root()))
+                for (auto& step : *path)
+                    steps.add (toVar (step));
+
+            return steps;
+        }
+
+        juce::ValueTree findChild (const juce::ValueTree& parent, const juce::var& step)
+        {
+            auto& mirror = song();
+
+            if (auto* p = mirror.nodeFor (parent))
+                if (auto* c = engine::Collaboration::findChild (*p, stepFromVar (step)))
+                    return mirror.sourceFor (*c);
 
             return {};
         }
 
-        juce::ValueTree resolve (const juce::var& path) const
+        juce::ValueTree resolve (const juce::var& path)
         {
-            auto node = edit.state;
+            auto& mirror = song();
 
-            if (auto* steps = path.getArray())
-                for (auto& step : *steps)
-                    if (! (node = findChild (node, step)).isValid())
-                        return {};
+            if (auto* n = engine::Collaboration::resolve (mirror.tree().root(), pathFromVar (path)))
+                return mirror.sourceFor (*n);
 
-            return node;
+            return {};
         }
 
         /** Identifies an item (anything with an engine ID or an Elsewhere cid) across machines. */
         static juce::String itemKey (const juce::ValueTree& node)
         {
-            if (node.hasProperty (te::IDs::id))   return node.getType().toString() + ":" + node[te::IDs::id].toString();
-            if (node.hasProperty (cidProp))       return node.getType().toString() + ":" + node[cidProp].toString();
-            return {};
+            return juce::String::fromUTF8 (engine::Collaboration::itemKey (*namesOf (node)).c_str());
         }
 
         // Values are written with their type and full precision, so a fader at 0.5488116145133972
@@ -598,23 +632,7 @@ namespace Collab
             any version name things alike. */
         static juce::String keyFor (const juce::var& path, const juce::String& prop)
         {
-            juce::String key;
-
-            if (auto* steps = path.getArray())
-            {
-                for (auto& step : *steps)
-                {
-                    key << step["t"].toString();
-
-                    if (step.hasProperty ("id"))        key << "#" << step["id"].toString();
-                    else if (step.hasProperty ("cid"))  key << "@" << step["cid"].toString();
-                    else                                key << "[" << (int) step["n"] << "]";
-
-                    key << "/";
-                }
-            }
-
-            return key + prop;
+            return juce::String::fromUTF8 (engine::Collaboration::keyFor (pathFromVar (path), prop.toStdString()).c_str());
         }
 
         static juce::String keyOf (const juce::var& opData)
@@ -624,38 +642,20 @@ namespace Collab
 
         //==============================================================================
         // What not to sync: things that are per-machine or per-session
-        static bool isExcludedTree (juce::ValueTree v)
+        bool isExcludedTree (const juce::ValueTree& v)
         {
-            for (; v.isValid(); v = v.getParent())
-            {
-                if (v.hasType (te::IDs::INPUTDEVICES) || v.hasType (te::IDs::TRANSPORT)
-                     || (v.hasType (te::IDs::PLUGIN) && v[te::IDs::type].toString() == "elsewhereLiveTap"))   // per-machine
-                    return true;
-
-                // A drum section's notes are derived from its settings: every machine generates
-                // them itself (deterministically), so only the settings are shared. Otherwise two
-                // people changing a section at once would merge both sets of notes.
-                if (v.hasType (te::IDs::SEQUENCE) && (bool) v.getParent().getProperty ("tdSection", false))
-                    return true;
-            }
-
-            return false;
+            auto* n = song().nodeFor (v);
+            return n != nullptr && engine::Collaboration::isExcludedTree (*n);
         }
 
-        /** Child types that only ever appear once under their parent. */
         static bool isSingletonType (const juce::Identifier& type)
         {
-            static const juce::StringArray singletons { "MODIFIERS", "MODIFIERASSIGNMENTS", "MACROPARAMETERS", "CLIPSLOTS", "OUTPUTDEVICES",
-                                                        "SEQUENCE", "LOOPINFO", "WARPTIME", "EFFECTS", "PATTERNGENERATOR", "ELSEWHERE_COMMENTS" };
-            return singletons.contains (type.toString());
+            return engine::Collaboration::isSingletonType (type.toString().toStdString());
         }
 
         static bool isExcludedProperty (const juce::Identifier& prop)
         {
-            static const juce::StringArray excluded { "lastSignificantChange", "modifiedBy", "windowX", "windowY", "windowLocked",
-                                                      "elsewhereCollabClock", "creationTime", "appVersion", "elsewhereSavedBy",
-                                                      "playSlotClips" };   // Session vs Arrangement playback is per performer
-            return excluded.contains (prop.toString());
+            return engine::Collaboration::isExcludedProperty (prop.toString().toStdString());
         }
 
         //==============================================================================
@@ -696,10 +696,10 @@ namespace Collab
 
         /** The transport is per machine (where your playhead is, what you're recording), apart
             from the loop: that's part of the song everyone's working on. */
-        static bool isSharedTransportProperty (const juce::ValueTree& v, const juce::Identifier& prop)
+        bool isSharedTransportProperty (const juce::ValueTree& v, const juce::Identifier& prop)
         {
-            return v.hasType (te::IDs::TRANSPORT) && v.getParent().hasType (te::IDs::EDIT)
-                    && (prop == te::IDs::loopPoint1 || prop == te::IDs::loopPoint2 || prop == te::IDs::looping);
+            auto* n = song().nodeFor (v);
+            return n != nullptr && engine::Collaboration::isSharedTransportProperty (*n, prop.toString().toStdString());
         }
 
         void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& prop) override
@@ -797,31 +797,16 @@ namespace Collab
             if (path.isVoid())
                 return;
 
-            juce::DynamicObject::Ptr step = new juce::DynamicObject();
-            step->setProperty ("t", child.getType().toString());
+            // Named from where it was among its parent's children
+            auto* parentNode = song().nodeFor (parent);
 
-            if (child.hasProperty (te::IDs::id))
-            {
-                step->setProperty ("id", child[te::IDs::id]);
-            }
-            else if (child.hasProperty (cidProp))
-            {
-                step->setProperty ("cid", child[cidProp]);
-            }
-            else
-            {
-                // Index among same-type siblings at the time it was removed
-                int n = 0;
-                for (int i = 0; i < index && i < parent.getNumChildren(); ++i)
-                    if (parent.getChild (i).hasType (child.getType()))
-                        ++n;
-                step->setProperty ("n", n);
-            }
+            if (parentNode == nullptr)
+                return;
 
             juce::DynamicObject::Ptr op = new juce::DynamicObject();
             op->setProperty ("k", "remove");
             op->setProperty ("p", path);
-            op->setProperty ("c", juce::var (step.get()));
+            op->setProperty ("c", toVar (engine::Collaboration::stepForRemoved (*parentNode, *namesOf (child), (size_t) index)));
             addLocal (op);
         }
 

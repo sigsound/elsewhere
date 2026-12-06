@@ -30,6 +30,8 @@
 #include "Waveform.h"
 #include "RenderQueue.h"
 #include "EditHistory.h"
+#include "EditItemIds.h"
+#include "../Collaboration.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -4479,6 +4481,263 @@ namespace
         c.check ("undo: what Tracktion made on demand and holds stays in the song", own.scenesKept && runs[0].scenesKept);
     }
 
+    /** Collaboration's names for nodes as they were before the engine worked them out, kept
+        here to check the engine's are the same (so copies from before and after understand
+        each other). */
+    namespace NamesBefore
+    {
+        juce::var stepFor (const juce::ValueTree& node)
+        {
+            juce::DynamicObject::Ptr step = new juce::DynamicObject();
+            step->setProperty ("t", node.getType().toString());
+
+            if (node.hasProperty ("id"))
+                step->setProperty ("id", node["id"]);
+            else if (node.hasProperty ("cid"))
+                step->setProperty ("cid", node["cid"]);
+            else
+            {
+                auto parent = node.getParent();
+                int n = 0;
+
+                for (int i = 0; i < parent.getNumChildren(); ++i)
+                {
+                    auto c = parent.getChild (i);
+                    if (c == node) break;
+                    if (c.getType() == node.getType()) ++n;
+                }
+
+                step->setProperty ("n", n);
+            }
+
+            return juce::var (step.get());
+        }
+
+        juce::var pathTo (juce::ValueTree node, const juce::ValueTree& root)
+        {
+            juce::Array<juce::var> steps;
+
+            for (; node.isValid() && node != root; node = node.getParent())
+                steps.insert (0, stepFor (node));
+
+            return steps;
+        }
+
+        juce::ValueTree resolve (const juce::ValueTree& root, const juce::var& path)
+        {
+            auto node = root;
+
+            if (auto* steps = path.getArray())
+            {
+                for (auto& step : *steps)
+                {
+                    juce::Identifier type (step["t"].toString());
+                    juce::ValueTree found;
+
+                    if (step.hasProperty ("id") || step.hasProperty ("cid"))
+                    {
+                        const auto prop = step.hasProperty ("id") ? "id" : "cid";
+
+                        for (const auto& c : node)
+                            if (c.hasType (type) && c[prop].toString() == step[prop].toString()) { found = c; break; }
+                    }
+                    else
+                    {
+                        int n = (int) step["n"];
+
+                        for (const auto& c : node)
+                            if (c.hasType (type) && n-- == 0) { found = c; break; }
+                    }
+
+                    if (! (node = found).isValid())
+                        return {};
+                }
+            }
+
+            return node;
+        }
+
+        juce::String keyFor (const juce::var& path, const juce::String& prop)
+        {
+            juce::String key;
+
+            if (auto* steps = path.getArray())
+            {
+                for (auto& step : *steps)
+                {
+                    key << step["t"].toString();
+
+                    if (step.hasProperty ("id"))        key << "#" << step["id"].toString();
+                    else if (step.hasProperty ("cid"))  key << "@" << step["cid"].toString();
+                    else                                key << "[" << (int) step["n"] << "]";
+
+                    key << "/";
+                }
+            }
+
+            return key + prop;
+        }
+    }
+
+    /** What collaborators call each part of a song, and the ids they make new items with: the
+        engine's the same as before. */
+    void collaborationAgainstBefore (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        namespace Ids = engine::Collaboration::ItemIds;
+
+        // Ranges placed by the same hash of the user's id as before
+        bool sameHash = true, sameRange = true;
+        juce::String firstDifferent;
+
+        for (const char* utf8 : { "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb", "0f3a9c2e71d4b856", "Zo\xc3\xab", "", "\xe5\x90\x8d\xe5\x89\x8d" })
+        {
+            const auto user = juce::String::fromUTF8 (utf8);
+            const auto text = user.toStdString();
+            sameHash = sameHash && Ids::hash (text) == (uint64_t) user.hashCode64();
+
+            const juce::uint64 slot = 1 + ((juce::uint64) (user.hashCode64() & 0x7fffffff) % 4000);
+            sameRange = sameRange && Ids::rangeFor (text).first == (slot << 40);
+
+            if (! sameHash && firstDifferent.isEmpty())
+                firstDifferent = user;
+        }
+
+        c.check ("collaboration: a user's id hashed as it always has been", sameHash, firstDifferent);
+        c.check ("collaboration: each collaborator's range of ids where it always was", sameRange);
+
+        // Every part of an edit named the same as before, and found again by either
+        auto folder = outDir.getChildFile ("collaboration");
+        folder.createDirectory();
+        const auto tone = writeTone (folder.getChildFile ("tone.wav"), 44100.0, 2, 24, 2.0, 61);
+        const auto editFile = folder.getChildFile ("names.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->editFileRetriever = [editFile] { return editFile; };
+        edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+        edit->ensureNumberOfAudioTracks (3);
+        auto tracks = te::getAudioTracks (*edit);
+
+        if (auto clip = tracks[0]->insertMIDIClip ("notes", { 0_tp, te::TimePosition::fromSeconds (2.0) }, nullptr))
+            for (int n = 0; n < 3; ++n)
+                clip->getSequence().addNote (60 + n, te::BeatPosition::fromBeats (n), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+
+        tracks[1]->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.5) }, {} }, false);
+        tracks[1]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+        tracks[2]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+
+        juce::ValueTree comment ("COMMENT");
+        comment.setProperty ("cid", "c-41", nullptr);
+        edit->state.getOrCreateChildWithName ("ELSEWHERE_COMMENTS", nullptr).appendChild (comment, nullptr);
+
+        engine::ValueTreeMirror mirror (edit->state);
+        int nodes = 0, keysDiffer = 0, notFound = 0;
+        juce::String firstKeyDifferent;
+
+        std::function<void (const juce::ValueTree&)> visit = [&] (const juce::ValueTree& v)
+        {
+            ++nodes;
+            const auto before = NamesBefore::pathTo (v, edit->state);
+            auto* n = mirror.nodeFor (v);
+            std::optional<engine::Collaboration::Path> now;
+
+            if (n != nullptr)
+                now = engine::Collaboration::pathTo (*n, mirror.tree().root());
+
+            if (! now)
+            {
+                ++notFound;
+            }
+            else
+            {
+                const auto keyNow = juce::String (engine::Collaboration::keyFor (*now, "x"));
+                const auto keyBefore = NamesBefore::keyFor (before, "x");
+
+                if (keyNow != keyBefore)
+                {
+                    if (firstKeyDifferent.isEmpty())
+                        firstKeyDifferent = keyBefore + " / " + keyNow;
+
+                    ++keysDiffer;
+                }
+
+                // Found again: the engine's way from the old path, and the old way from the engine's
+                auto* again = engine::Collaboration::resolve (mirror.tree().root(), *now);
+                juce::Array<juce::var> nowAsVar;
+
+                for (auto& step : *now)
+                {
+                    juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                    o->setProperty ("t", juce::String (step.type));
+
+                    if (step.by == engine::Collaboration::Step::By::id)          o->setProperty ("id", juce::String (step.key));
+                    else if (step.by == engine::Collaboration::Step::By::cid)    o->setProperty ("cid", juce::String (step.key));
+                    else                                                         o->setProperty ("n", (int) step.place);
+
+                    nowAsVar.add (juce::var (o.get()));
+                }
+
+                if (again != n || NamesBefore::resolve (edit->state, nowAsVar) != v)
+                    ++notFound;
+            }
+
+            for (const auto& child : v)
+                visit (child);
+        };
+
+        visit (edit->state);
+        c.check ("collaboration: every part of an edit named as it was before (" + juce::String (nodes) + " nodes)", keysDiffer == 0, firstKeyDifferent);
+        c.check ("collaboration: and found again from the engine's name, by the engine and as before", notFound == 0, juce::String (notFound));
+
+        // New items' ids: the engine hands out what the edit would have, and from a
+        // collaborator's range once they've claimed it
+        const bool wasOwn = engine::isOwn();
+        uint64_t ids[2][3] {};
+
+        for (int own = 0; own < 2; ++own)
+        {
+            engine::setOwn (own == 1);
+            const auto file = folder.getChildFile (own ? "ids-engine.tracktionedit" : "ids-tracktion.tracktionedit");
+            auto e = te::createEmptyEdit (engine, file);
+            std::unique_ptr<engine::EditHistory> history;
+            std::unique_ptr<engine::EditItemIds> itemIds;
+
+            if (own == 1)
+            {
+                history = std::make_unique<engine::EditHistory> (*e);
+                itemIds = std::make_unique<engine::EditItemIds> (*e, history->tree());
+            }
+
+            e->ensureNumberOfAudioTracks (2);
+            ids[own][0] = te::getAudioTracks (*e)[1]->itemID.getRawID();
+
+            const auto range = Ids::rangeFor ("aaaaaaaaaaaaaaaa");
+
+            if (itemIds != nullptr)
+                itemIds->claim ("aaaaaaaaaaaaaaaa");
+            else
+                e->setNextItemIDRaw (Ids::next (*engine::toNode (e->state), range));
+
+            e->ensureNumberOfAudioTracks (4);
+            ids[own][1] = te::getAudioTracks (*e)[2]->itemID.getRawID();
+            ids[own][2] = te::getAudioTracks (*e)[3]->itemID.getRawID();
+
+            if (own == 1)
+            {
+                c.check ("item ids: a collaborator's new items from their range", range.contains (ids[1][1]) && ids[1][2] > ids[1][1],
+                         juce::String ((juce::int64) ids[1][1]) + ", " + juce::String ((juce::int64) ids[1][2]));
+                c.check ("item ids: handed out by the engine when it's on", e->itemIDSource != nullptr);
+            }
+
+            itemIds.reset();
+            history.reset();
+        }
+
+        engine::setOwn (wasOwn);
+        c.check ("item ids: the same as the edit would have given, before and after a range is claimed",
+                 std::equal (std::begin (ids[0]), std::end (ids[0]), std::begin (ids[1])),
+                 juce::String ((juce::int64) ids[0][0]) + "/" + juce::String ((juce::int64) ids[1][0]) + ", "
+                   + juce::String ((juce::int64) ids[0][1]) + "/" + juce::String ((juce::int64) ids[1][1]));
+    }
+
     /** A stretched clip's file made again when what it's made from changes, however little,
         and not when it doesn't. */
     void stretchedFilesMadeAgain (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -4778,6 +5037,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     stretchedClipsAgainstTracktion (c, engine, outDir);
     stretchedFilesMadeAgain (c, engine, outDir);
     undoAgainstTracktion (c, engine, outDir);
+    collaborationAgainstBefore (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

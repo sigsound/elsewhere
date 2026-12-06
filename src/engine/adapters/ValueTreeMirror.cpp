@@ -82,6 +82,14 @@ std::vector<size_t> ValueTreeMirror::pathTo (const juce::ValueTree& v) const
     return path;
 }
 
+const Node* ValueTreeMirror::nodeFor (const juce::ValueTree& v) const
+{
+    if (! mirrors (v))
+        return nullptr;
+
+    return mirror.root().at (pathTo (v));
+}
+
 juce::ValueTree ValueTreeMirror::sourceAt (const std::vector<size_t>& path) const
 {
     auto v = source;

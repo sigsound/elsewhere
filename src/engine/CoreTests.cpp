@@ -4,6 +4,7 @@
 #include "CoreTests.h"
 #include "BeatAudio.h"
 #include "Clips.h"
+#include "Collaboration.h"
 #include "History.h"
 #include "Launcher.h"
 #include "MidiRecorder.h"
@@ -1944,6 +1945,85 @@ namespace
         c.check ("history: 300 songs of 12 transactions with others' changes between, undone and redone exactly", why.empty(), why);
     }
 
+    void collaborationChecks (Checks& c)
+    {
+        namespace C = Collaboration;
+
+        auto node = [] (const std::string& type, std::initializer_list<std::pair<std::string, std::string>> props = {})
+        {
+            auto n = std::make_unique<Node> (type);
+
+            for (auto& [k, v] : props)
+                n->set (k, v);
+
+            return n;
+        };
+
+        auto song = node ("EDIT");
+        auto& root = *song;
+        auto& t1 = root.insert (node ("TRACK", { { "id", "1001" } }));
+        t1.insert (node ("CLIPSLOTS"));
+        t1.insert (node ("PLUGIN", { { "type", "volume" } }));
+        t1.insert (node ("MODIFIERS"));
+        t1.insert (node ("PLUGIN", { { "type", "level" } }));
+        auto& t2 = root.insert (node ("TRACK", { { "id", "1099511627777" } }));
+        t2.insert (node ("SEQUENCE"));
+        auto& comments = root.insert (node ("ELSEWHERE_COMMENTS"));
+        comments.insert (node ("COMMENT", { { "cid", "c-1" } }));
+        auto& section = root.insert (node ("MIDICLIP", { { "id", "1003" }, { "tdSection", "1" } }));
+        auto& notes = section.insert (node ("SEQUENCE"));
+        auto& devices = root.insert (node ("INPUTDEVICES"));
+        devices.insert (node ("INPUTDEVICE"));
+        root.insert (node ("TRANSPORT"));
+
+        // Every node found again from its path
+        bool allFound = true;
+        root.visit ([&] (const Node& n)
+        {
+            auto path = C::pathTo (n, root);
+            allFound = allFound && path && C::resolve (root, *path) == &n;
+        });
+        c.check ("collaboration: every node found again from its path", allFound);
+
+        auto level = C::pathTo (t1.child (3), root);
+        c.check ("collaboration: an item by its id, anything else by its place among its type",
+                 level && C::keyFor (*level, "volume") == "TRACK#1001/PLUGIN[1]/volume", level ? C::keyFor (*level, "volume") : "");
+        auto comment = C::pathTo (comments.child (0), root);
+        c.check ("collaboration: Elsewhere's own items by their cid",
+                 comment && C::keyFor (*comment, "text") == "ELSEWHERE_COMMENTS[0]/COMMENT@c-1/text", comment ? C::keyFor (*comment, "text") : "");
+        c.check ("collaboration: items named the same everywhere", C::itemKey (t2) == "TRACK:1099511627777" && C::itemKey (comments.child (0)) == "COMMENT:c-1"
+                                                                    && C::itemKey (t1.child (0)).empty());
+
+        // A child taken out: named from where it was, among those of its type before it
+        auto taken = t1.take (3);
+        auto removed = C::stepForRemoved (t1, *taken, 3);
+        c.check ("collaboration: a child taken out named from where it was", removed.type == "PLUGIN" && removed.by == C::Step::By::place && removed.place == 1);
+        t1.insert (std::move (taken), 3);
+
+        c.check ("collaboration: what's per machine or worked out on each isn't shared",
+                 C::isExcludedTree (devices.child (0)) && C::isExcludedTree (notes) && ! C::isExcludedTree (t2.child (0)) && ! C::isExcludedTree (t1));
+        c.check ("collaboration: the loop's shared, the rest of the transport isn't",
+                 C::isSharedTransportProperty (root.child (root.numChildren() - 1), "looping") && ! C::isSharedTransportProperty (root.child (root.numChildren() - 1), "position"));
+        c.check ("collaboration: saved-by and window places aren't shared", C::isExcludedProperty ("lastSignificantChange") && C::isExcludedProperty ("windowX") && ! C::isExcludedProperty ("volume"));
+        c.check ("collaboration: true and false as text has always been read",
+                 C::isTrue ("1") && C::isTrue (" 2") && C::isTrue ("True") && C::isTrue (" yes ") && ! C::isTrue ("0") && ! C::isTrue ("") && ! C::isTrue ("no") && ! C::isTrue ("x1"));
+
+        // Item ids
+        namespace Ids = C::ItemIds;
+        c.check ("item ids: read as they've always been", Ids::parse ("1001") == 1001 && Ids::parse (" 12x") == 12 && Ids::parse ("abc") == 0 && Ids::parse ("") == 0);
+        c.check ("item ids: the next one past the highest", Ids::next (root) == 1099511627778ull);
+        c.check ("item ids: the first is 1001", Ids::next (Node ("EDIT")) == 1001);
+        c.check ("item ids: hashed by code point, times 101", Ids::hash ("abc") == 999494 && Ids::hash ("\xc3\xa9") == 233 && Ids::hash ("") == 0);
+
+        const auto range = Ids::rangeFor ("aaaaaaaaaaaaaaaa");
+        c.check ("item ids: a collaborator's range, of 2^40, past the ids anyone starts with",
+                 range.end - range.first == (1ull << 40) && range.first >= (1ull << 40) && range.first % (1ull << 40) == 0);
+        c.check ("item ids: a collaborator's next is the first of their range past its start", Ids::next (root, range) == range.first + 1);
+        t2.set ("groupID", std::to_string (range.first + 41));
+        c.check ("item ids: and one past the highest of theirs", Ids::next (root, range) == range.first + 42);
+        c.check ("item ids: two people, two ranges", Ids::rangeFor ("bbbbbbbbbbbbbbbb").first != range.first);
+    }
+
     void stretchKeyChecks (Checks& c)
     {
         Stretch::Job job;
@@ -2132,6 +2212,7 @@ int run (std::ostream& log)
     summaryChecks (c);
     stretchKeyChecks (c);
     historyChecks (c);
+    collaborationChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

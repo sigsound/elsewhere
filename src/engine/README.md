@@ -53,6 +53,12 @@ So far:
   prepared on the main thread, played through on a render thread.
 - `StableSort.h`: a stable sort that doesn't allocate, which MIDI is sorted with so equal times keep the
   order they've always had.
+- `History.h`: undo and redo as operations on the tree, in named transactions. Each change kept comes with
+  the one that undoes it; changes it doesn't keep (someone else's, or bookkeeping) carry what it keeps
+  along with them, so undoing never lands on the wrong node.
+- `Collaboration.h`: how people working on the same song name its parts to each other (a path of steps by
+  id, by Elsewhere's own cid, or by place among children of a type, and keys for each property), what
+  isn't shared, and each collaborator's own range of item ids.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
@@ -74,8 +80,13 @@ So far:
   each played by the engine when it can and by Tracktion when it can't (the reason is logged), and
   written exactly as renders always have been.
 - `adapters/ValueTreeMirror.h`: keeps an engine tree in step with a live `juce::ValueTree`, such as a
-  Tracktion edit's state, change by change. Nothing uses it yet: it's how the engine will see the song while
-  Tracktion still holds it.
+  Tracktion edit's state, change by change, and finds either's node for the other's. It's how the engine
+  sees the song while Tracktion still holds it.
+- `adapters/EditHistory.h`: an edit's undo and redo kept by `History`, in place of its UndoManager, with a
+  clip or track put back the very one taken out.
+- `adapters/EditItemIds.h`: new items' ids handed out by the engine from its tree of the song, from a
+  collaborator's range once they've claimed one. Collaboration (`src/Collab.h`) names the song's parts
+  through `Collaboration.h` on the same tree.
 
 `--engine-test <outDir> [--projects <dir>] [--device-baseline <file>]` runs the engine's own tests (`CoreTests.cpp`, `GraphTests.cpp` and `SongTests.cpp`, no frameworks),
 then checks it against JUCE and Tracktion (`adapters/EngineTests.cpp`): random trees and every project file

@@ -738,6 +738,28 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's undo gives, named the same, with the clip and track put back the ones taken
     out and the scenes Tracktion made still in the song (`EngineTests.cpp`); and tracks moved
     into and out of groups undone with their sends (`RoutingTests.cpp`).
+
+    13b is done. Collaboration names the song's parts through the engine (`Collaboration.h`):
+    each node by a path of steps (an item by its id, Elsewhere's own by its cid, anything else
+    by its place among its parent's children of that type), each property by its node's path
+    and name for last-writer-wins, worked out on the engine's tree of the song (the history's,
+    or a mirror of its own with the engine off) and found again there. The names are the ones
+    collaboration has always used, so copies from before and after share a folder. What isn't
+    shared (inputs, the transport but its loop, a live tap, drum sections' notes, saved-by
+    stamps) is the engine's to say too. New items' ids are the engine's (`EditItemIds.h`): it
+    hands them out from its tree, one past the highest or from a collaborator's own range once
+    they've claimed it, placed by the same hash of their user id as before, through a hook in
+    Tracktion's edit (`patches/tracktion_engine-item-id-range.patch`). With the engine off,
+    the edit counts for itself from where the engine says the range is up to. What stays at
+    the edge until the song moves (13c onwards): hearing changes and writing their values,
+    since collaboration's messages carry each value's type (a double, a whole number, a
+    switch) and the engine's tree holds text. Test: names, keys, removed children, what isn't
+    shared, ids and ranges case by case (`CoreTests.cpp`); every node of an edit named as before
+    and found again either way, users' ids hashed as JUCE hashes them, and ids the same as the
+    edit would have given, from the range once claimed (`EngineTests.cpp`); and two people
+    editing at once through a laggy synced folder, and over the live connection, end up with
+    the same song, with the engine on and off (`scripts/tests/collab-sync.sh`,
+    `scripts/tests/collab-network.sh`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

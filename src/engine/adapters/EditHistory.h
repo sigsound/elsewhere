@@ -33,6 +33,7 @@ public:
 
     const History& history() const noexcept     { return kept; }
     const Tree& tree() const noexcept           { return mirror.tree(); }
+    const ValueTreeMirror& getMirror() const noexcept   { return mirror; }
 
     /** The engine's history for an edit, if it has one. */
     static EditHistory* of (te::Edit&);

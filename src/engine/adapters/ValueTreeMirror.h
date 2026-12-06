@@ -49,6 +49,12 @@ public:
     /** The juce::ValueTree a path leads to in the source, or an invalid one. */
     juce::ValueTree sourceAt (const std::vector<size_t>& path) const;
 
+    /** The engine's node for one of the source's, or nullptr if it isn't part of the source. */
+    const Node* nodeFor (const juce::ValueTree&) const;
+
+    /** The source's juce::ValueTree for one of the engine's nodes. */
+    juce::ValueTree sourceFor (const Node& n) const     { return sourceAt (n.path()); }
+
 private:
     juce::ValueTree source;
     Tree mirror;

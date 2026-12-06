@@ -9,6 +9,7 @@
 #include "History.h"
 #include "HiddenFiles.h"
 #include "engine/adapters/EditHistory.h"
+#include "engine/adapters/EditItemIds.h"
 #include "engine/adapters/OwnEngine.h"
 #include "io/adapters/DeviceLayer.h"
 #include "HostedFormat.h"
@@ -120,9 +121,12 @@ public:
 
         edit->getUndoManager().clearUndoHistory();
 
-        // Undo and redo kept by the engine while it's on
+        // Undo and redo kept by the engine while it's on, and new items' ids handed out by it
         if (engine::isOwn())
+        {
             history = std::make_unique<engine::EditHistory> (*edit);
+            itemIds = std::make_unique<engine::EditItemIds> (*edit, history->tree());
+        }
 
         acquireLock();
 
@@ -718,6 +722,7 @@ private:
     juce::File editFile;
     std::unique_ptr<te::Edit> edit;
     std::unique_ptr<engine::EditHistory> history;   // (goes before the edit)
+    std::unique_ptr<engine::EditItemIds> itemIds;   // (goes before the history)
     juce::Time lastSaveTime;
     bool recoveryPending = false, openedFromRecovery = false, unreadable = false;
     juce::StringArray quietTracks;

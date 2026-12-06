@@ -1,8 +1,22 @@
+diff --git a/modules/tracktion_engine/model/edit/tracktion_Edit.cpp b/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
+index 97b429a..42adc35 100644
+--- a/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
++++ b/modules/tracktion_engine/model/edit/tracktion_Edit.cpp
+@@ -1300,6 +1300,9 @@ Edit::SaveInhibitor::~SaveInhibitor()
+ //==============================================================================
+ EditItemID Edit::createNewItemID (const std::vector<EditItemID>& idsToAvoid) const
+ {
++    if (itemIDSource)
++        return itemIDSource (idsToAvoid);
++
+     if (nextID == 0)
+     {
+         auto existingIDs = EditItemID::findAllIDs (state);
 diff --git a/modules/tracktion_engine/model/edit/tracktion_Edit.h b/modules/tracktion_engine/model/edit/tracktion_Edit.h
-index e075cbda38d..f0030fd35b1 100644
+index e075cbd..fa800b3 100644
 --- a/modules/tracktion_engine/model/edit/tracktion_Edit.h
 +++ b/modules/tracktion_engine/model/edit/tracktion_Edit.h
-@@ -482,6 +482,11 @@ public:
+@@ -482,6 +482,15 @@ public:
      /** Returns a new EditItemID to use for a new EditItem, avoiding some IDs. */
      EditItemID createNewItemID (const std::vector<EditItemID>& idsToAvoid) const;
  
@@ -10,6 +24,10 @@ index e075cbda38d..f0030fd35b1 100644
 +        collaborator on a shared Edit its own ID range so concurrently created items
 +        can't collide. */
 +    void setNextItemIDRaw (uint64_t nextRawID) const noexcept     { nextID = nextRawID; }
++
++    /** If set, hands out every new EditItemID in place of the Edit's own count (given the
++        IDs to avoid). Used to have something else keep the count. */
++    std::function<EditItemID (const std::vector<EditItemID>&)> itemIDSource;
 +
      //==============================================================================
      /** Returns and Clip[s] with the given linkGroupID.
