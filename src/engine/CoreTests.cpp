@@ -2002,6 +2002,52 @@ namespace
                        && f.fadeOutSlows() && ! f.fadeInSlows() && g.fadeInCurve() == song::AudioClip::Curve::linear);
         }
 
+        // Routing: outputs by number, circles broken, submixes, mute and solo through folders
+        {
+            auto routed = parse (R"xml(<EDIT>
+                  <TRACK id="1"><OUTPUTDEVICES><DEVICE name="track 3 (Bus)"/></OUTPUTDEVICES></TRACK>
+                  <FOLDERTRACK id="2" solo="1"><PLUGIN type="vca"/><PLUGIN type="text"/>
+                    <TRACK id="3" mute="1"><OUTPUTDEVICES><DEVICE name="track 1"/></OUTPUTDEVICES></TRACK>
+                  </FOLDERTRACK>
+                  <TRACK id="4"><OUTPUTDEVICES><DEVICE name="track 3"/></OUTPUTDEVICES></TRACK>
+                  <FOLDERTRACK id="5" process="0"><PLUGIN type="volume"/>
+                    <TRACK id="6"><OUTPUTDEVICES><DEVICE name="track 5"/></OUTPUTDEVICES></TRACK>
+                  </FOLDERTRACK>
+                  <TRACK id="7"><OUTPUTDEVICES><DEVICE name="track 6"/></OUTPUTDEVICES></TRACK>
+                  <TRACK id="8"><OUTPUTDEVICES><DEVICE name="track 5"/></OUTPUTDEVICES></TRACK>
+                  <TRACK id="9"><OUTPUTDEVICES><DEVICE name="track 5"/></OUTPUTDEVICES></TRACK>
+                  <TRACK id="10"><OUTPUTDEVICES><DEVICE name="(default audio output)"/></OUTPUTDEVICES></TRACK>
+                </EDIT>)xml");
+
+            const song::Routing r (*routed);
+            std::map<uint64_t, const Node*> byId;
+
+            for (auto& t : r.tracks())
+                byId[t.id()] = &t.node;
+
+            auto dest = [&] (uint64_t id) -> uint64_t
+            {
+                auto* d = r.destination (*byId[id]);
+                return d != nullptr ? song::Track { *d }.id() : 0;
+            };
+
+            c.check ("song: a track goes to the Nth that plays clips, not to itself, round a circle, or to an output that isn't a track",
+                     r.audioTrackNumber (*byId[4]) == 3 && dest (1) == 4 && dest (3) == 1 && dest (4) == 0
+                       && dest (7) == 0 && dest (8) == 0 && dest (9) == 7 && dest (10) == 0 && dest (2) == 0,
+                     std::to_string (dest (1)) + " " + std::to_string (dest (7)) + " " + std::to_string (dest (9)));
+
+            c.check ("song: a folder with a device of its own is a submix, going where the first track in it goes; with only "
+                     "VCAs and notes it isn't",
+                     ! r.isSubmix (*byId[2]) && r.isSubmix (*byId[5]) && r.isPartOfSubmix (*byId[6]) && ! r.isPartOfSubmix (*byId[3])
+                       && dest (5) == 7 && dest (6) == 7);
+
+            c.check ("song: soloing a folder solos what's in it and what that goes to; a muted track isn't heard, nor is "
+                     "anything not soloed while something is; switching a folder off switches off what's in it",
+                     r.anySoloed() && r.isSoloed (*byId[3], true) && ! r.isHeard (*byId[3]) && r.isSoloed (*byId[2], true)
+                       && r.isHeard (*byId[2]) && ! r.isHeard (*byId[10]) && ! r.isProcessing (*byId[6])
+                       && ! r.isProcessing (*byId[5]) && r.isProcessing (*byId[1]));
+        }
+
         // Channels and notes as they've always been read
         auto channelOf = [&] (const char* xml) { auto n = parse (xml); return song::MidiClip { { *n } }.channel(); };
         c.check ("song: a MIDI clip's channel, missing or 0 the first and past 16 the last",

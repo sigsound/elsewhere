@@ -61,7 +61,8 @@ So far:
   isn't shared, and each collaborator's own range of item ids.
 - `Song.h`: typed views over the tree (`engine::song`): tracks in the song's order, their clips, a MIDI
   clip's channel and notes, and what a MIDI clip plays, worked out as songs have always played them; an
-  audio clip's place, loop, speed and fades.
+  audio clip's place, loop, speed and fades; and `Routing`, which tracks are heard and where each one's
+  sound goes.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,

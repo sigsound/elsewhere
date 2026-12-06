@@ -4929,6 +4929,131 @@ namespace
                  same == (int) clips.size(), firstDifferent);
     }
 
+    //==============================================================================
+    /** Which tracks are heard and where each one's sound goes, worked out from the engine's
+        tree the same as Tracktion works it out, through every sort of muting, soloing,
+        isolating and switching off, in and out of folders and submixes. */
+    void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("routing");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("routing.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->editFileRetriever = [editFile] { return editFile; };
+        auto& e = *edit;
+
+        for (auto t : te::getAudioTracks (e))
+            e.deleteTrack (t);
+
+        // A track, a submix folder in a plain folder (with a track sent elsewhere from inside
+        // it), a folder with nothing of its own, a bus, tracks sent to it, and one sent through
+        // another to it
+        auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+        auto outer = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, false);
+        auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (outer.get(), nullptr), nullptr, true);
+        auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+        auto b = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+        auto d = e.insertNewAudioTrack (te::TrackInsertPoint (outer.get(), sub.get()), nullptr);
+        auto empty = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, outer.get()), nullptr, false);
+        auto inEmpty = e.insertNewAudioTrack (te::TrackInsertPoint (empty.get(), nullptr), nullptr);
+        auto bus = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, empty.get()), nullptr);
+        auto via = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, bus.get()), nullptr);
+        auto viaVia = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, via.get()), nullptr);
+
+        via->getOutput().setOutputToTrack (bus.get());
+        d->getOutput().setOutputToTrack (bus.get());
+        a->getOutput().setOutputToTrack (bus.get());
+        viaVia->getOutput().setOutputToTrack (via.get());
+        inEmpty->getOutput().setOutputToTrack (first.get());
+
+        auto tracks = te::getAllTracks (e);
+        juce::Random random (4242);
+        int rounds = 0, sameRounds = 0;
+        juce::String firstDifferent;
+
+        auto describe = [] (te::Track* t) { return t != nullptr ? t->getName() : juce::String ("none"); };
+
+        for (int round = 0; round < 400; ++round)
+        {
+            for (auto t : tracks)
+            {
+                if (dynamic_cast<te::AudioTrack*> (t) == nullptr && dynamic_cast<te::FolderTrack*> (t) == nullptr)
+                    continue;
+
+                // Mostly off, so a round has a few of each
+                t->state.setProperty (te::IDs::mute, random.nextInt (7) == 0, nullptr);
+                t->state.setProperty (te::IDs::solo, random.nextInt (9) == 0, nullptr);
+                t->state.setProperty (te::IDs::soloIsolate, random.nextInt (12) == 0, nullptr);
+                t->setProcessing (random.nextInt (14) != 0);
+            }
+
+            e.updateMuteSoloStatuses();
+
+            engine::ValueTreeMirror mirror (e.state);
+            const engine::song::Routing routing (mirror.tree().root());
+            std::map<const engine::Node*, te::Track*> trackFor;
+
+            for (auto t : tracks)
+                if (auto* n = mirror.nodeFor (t->state))
+                    trackFor[n] = t;
+
+            juce::StringArray differ;
+
+            for (auto t : tracks)
+            {
+                auto* n = mirror.nodeFor (t->state);
+
+                if (n == nullptr)
+                {
+                    differ.add (t->getName() + " isn't in the tree");
+                    continue;
+                }
+
+                auto* at = dynamic_cast<te::AudioTrack*> (t);
+                auto* ft = dynamic_cast<te::FolderTrack*> (t);
+
+                te::Track* theirDest = at != nullptr ? at->getOutput().getDestinationTrack()
+                                     : ft != nullptr && ft->getOutput() != nullptr ? ft->getOutput()->getDestinationTrack() : nullptr;
+                auto* ourDestNode = routing.destination (*n);
+                auto* ourDest = ourDestNode != nullptr ? trackFor[ourDestNode] : nullptr;
+
+                auto compare = [&] (const char* what, bool mine, bool theirs)
+                {
+                    if (mine != theirs)
+                        differ.add (t->getName() + " " + what + (mine ? " (ours)" : " (Tracktion's)"));
+                };
+
+                compare ("heard", routing.isHeard (*n), t->shouldBePlayed());
+                compare ("processing", routing.isProcessing (*n), t->isProcessing (true));
+                compare ("muted", routing.isMuted (*n, true), t->isMuted (true));
+                compare ("soloed", routing.isSoloed (*n, true), t->isSolo (true));
+                compare ("isolated", routing.isSoloIsolated (*n, true), t->isSoloIsolate (true));
+                compare ("part of a submix", routing.isPartOfSubmix (*n), t->isPartOfSubmix());
+
+                if (ft != nullptr)
+                    compare ("a submix", routing.isSubmix (*n), ft->isSubmixFolder());
+
+                if (at != nullptr && routing.audioTrackNumber (*n) != at->getAudioTrackNumber())
+                    differ.add (t->getName() + " numbered " + juce::String (routing.audioTrackNumber (*n)));
+
+                if (ourDest != theirDest)
+                    differ.add (t->getName() + " goes to " + describe (ourDest) + ", Tracktion's to " + describe (theirDest));
+            }
+
+            ++rounds;
+
+            if (differ.isEmpty())
+                ++sameRounds;
+            else if (firstDifferent.isEmpty())
+                firstDifferent = "round " + juce::String (round) + ": " + differ.joinIntoString ("; ");
+        }
+
+        c.check ("routing: which tracks are heard and where each goes, worked out from the engine's tree the same as Tracktion "
+                   "works it out, " + juce::String (rounds) + " rounds of muting, soloing, isolating and switching off, in and out "
+                   "of folders and submixes",
+                 sameRounds == rounds, firstDifferent);
+    }
+
     void collaborationAgainstBefore (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         namespace Ids = engine::Collaboration::ItemIds;
@@ -5388,6 +5513,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     collaborationAgainstBefore (c, engine, outDir);
     midiClipsAgainstTracktion (c, engine, outDir);
     audioClipsAgainstTracktion (c, engine, outDir);
+    routingAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

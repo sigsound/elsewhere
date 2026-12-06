@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -57,6 +58,67 @@ namespace song
 
     /** Every track in the song, in its order, each folder before what's in it. */
     std::vector<Track> tracksOf (const Node& edit);
+
+    //==============================================================================
+    /**
+        How a song's tracks are heard, worked out the way songs have always been played: where
+        each one's sound goes, which folders are submixes, and which tracks are heard as they're
+        muted, soloed and isolated.
+
+        - A track goes to another (that plays clips) when its output is set to "track N", the
+          Nth that plays clips in the song's order, unless that's itself or would send the
+          sound round in a circle (a circle is broken everywhere round it). A submix folder's
+          sound goes where the first track in it that plays clips sends its own.
+        - A folder is a submix if it has a device of its own (other than a VCA or a note).
+        - A track is muted by its own mute, its folder's (or, out of any folder, the mute of
+          the track it goes to).
+        - A track is soloed by its own solo, a folder's around it, the solo of the track it
+          goes to (unless it's in a submix), and a folder by anything in it being soloed;
+          isolated the same way.
+        - With anything soloed, only what's soloed or isolated is heard, and a track that
+          something soloed goes into (other than from inside a submix); nothing muted is.
+        - A track plays only while it and every folder around it are switched on.
+
+        Made from a song as it is then; make another when it changes.
+    */
+    class Routing
+    {
+    public:
+        explicit Routing (const Node& edit);
+
+        const std::vector<Track>& tracks() const noexcept      { return all; }
+
+        /** A track's place among those that play clips, from 1, or 0 for another kind. */
+        int audioTrackNumber (const Node& track) const;
+
+        /** The track (one that plays clips) a track's sound goes to, or null for the song's
+            output (or for a folder that isn't a submix, which has no sound of its own). */
+        const Node* destination (const Node& track) const;
+
+        bool isSubmix (const Node& folder) const;
+        bool isPartOfSubmix (const Node& track) const;
+
+        bool isMuted (const Node& track, bool includingWhatItGoesTo) const;
+        bool isSoloed (const Node& track, bool includingIndirect) const;
+        bool isSoloIsolated (const Node& track, bool includingIndirect) const;
+        bool anySoloed() const noexcept                        { return anySolo; }
+
+        /** Whether it's heard as the song plays. */
+        bool isHeard (const Node& track) const;
+
+        /** Whether it and every folder around it are switched on. */
+        bool isProcessing (const Node& track) const;
+
+    private:
+        std::vector<Track> all;
+        std::map<const Node*, int> numbers;
+        std::map<const Node*, const Node*> destinations;
+        bool anySolo = false;
+
+        const Node* folderOf (const Node&) const;
+        const Node* outputTrackOf (const Node&) const;
+        bool feedsInto (const Node& track, const Node& into) const;
+    };
 
     //==============================================================================
     /** A clip: where it is in the song and what it plays from. */

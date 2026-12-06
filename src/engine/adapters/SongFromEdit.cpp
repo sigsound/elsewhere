@@ -14,6 +14,7 @@
 #include "../../devices/DeviceBase.h"
 #include "../../host/HostPlugin.h"
 
+#include <optional>
 #include <set>
 
 namespace elsewhere::engine
@@ -1090,6 +1091,34 @@ namespace
                 if (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr)
                     ids[t] = (int) ids.size() + 1;
 
+            // How the tracks are heard and where each one's sound goes, from the engine's tree
+            // of the song when it has one
+            const ValueTreeMirror* mirror = nullptr;
+            std::optional<song::Routing> routing;
+            std::map<const Node*, te::Track*> trackFor;
+
+            if (auto* history = EditHistory::of (edit))
+            {
+                mirror = &history->getMirror();
+                routing.emplace (mirror->tree().root());
+
+                for (auto t : tracks)
+                    if (auto* n = mirror->nodeFor (t->state))
+                        trackFor[n] = t;
+            }
+
+            auto nodeOf = [&] (te::Track* t) -> const Node*
+            {
+                return routing ? mirror->nodeFor (t->state) : nullptr;
+            };
+
+            auto outputOf = [&] (const Node& n) -> int
+            {
+                auto* dest = routing->destination (n);
+                auto i = dest != nullptr ? trackFor.find (dest) : trackFor.end();
+                return i != trackFor.end() ? idOf (i->second) : 0;
+            };
+
             for (auto t : tracks)
             {
                 const auto id = idOf (t);
@@ -1100,8 +1129,9 @@ namespace
                 Song::Track track;
                 track.id = id;
                 track.folder = idOf (t->getParentFolderTrack());
-                track.heard = t->shouldBePlayed();
-                track.plays = t->isProcessing (true);
+                auto* node = nodeOf (t);
+                track.heard = node != nullptr ? routing->isHeard (*node) : t->shouldBePlayed();
+                track.plays = node != nullptr ? routing->isProcessing (*node) : t->isProcessing (true);
                 track.keepsPlaying = choices.keepPlaying.contains (t->itemID);
 
                 if (auto at = dynamic_cast<te::AudioTrack*> (t))
@@ -1119,7 +1149,7 @@ namespace
                         return fail ("a track that goes nowhere");
 
                     track.kind = Song::Track::Kind::audio;
-                    track.output = idOf (at->getOutput().getDestinationTrack());
+                    track.output = node != nullptr ? outputOf (*node) : idOf (at->getOutput().getDestinationTrack());
 
                     if (playsFrozen)
                     {
@@ -1140,10 +1170,18 @@ namespace
                 else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
                 {
                     track.kind = Song::Track::Kind::folder;
-                    track.submix = ft->isSubmixFolder();
+                    if (node != nullptr)
+                    {
+                        track.submix = routing->isSubmix (*node);
+                        track.output = outputOf (*node);
+                    }
+                    else
+                    {
+                        track.submix = ft->isSubmixFolder();
 
-                    if (auto* output = ft->getOutput())
-                        track.output = idOf (output->getDestinationTrack());
+                        if (auto* output = ft->getOutput())
+                            track.output = idOf (output->getDestinationTrack());
+                    }
                 }
 
                 // Its modulators before and after its devices, as Tracktion plays them

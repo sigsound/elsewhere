@@ -788,6 +788,20 @@ nothing that plays sound depends on Tracktion's objects.
     Test: loops and fades case by case (`CoreTests.cpp`); and six clips (offset, faded, fades
     longer than the clip, looped in seconds and in beats, sped up, across a tempo ramp and in
     7/8) read from the tree exactly as Tracktion's clips say (`EngineTests.cpp`).
+
+    13c-3 is done: which tracks are heard and where each one's sound goes come from the
+    engine's tree (`Song.h`'s `Routing`), worked out as songs have always been played: a track
+    set to "track N" goes to the Nth that plays clips (not to itself, nor round a circle), a
+    folder with a device of its own is a submix and goes where the first track in it goes,
+    mutes reach down through folders and back from what a track goes to, solos and isolates
+    reach through folders, up from what's in them and back from what a track goes to, a track
+    something soloed goes into is heard, and switching a folder off switches off what's in
+    it. A circle of tracks set to go to each other (which the app doesn't make) is broken all
+    the way round, where Tracktion would keep whichever was set first. Test: outputs by
+    number, circles, submixes, muting, soloing and switching off case by case
+    (`CoreTests.cpp`); and 400 rounds of muting, soloing, isolating and switching off tracks
+    and folders (a submix in a folder, a track sent out of it, tracks sent to a bus and
+    through another) worked out exactly as Tracktion works them out (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

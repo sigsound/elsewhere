@@ -102,6 +102,275 @@ std::vector<Track> tracksOf (const Node& edit)
 }
 
 //==============================================================================
+namespace
+{
+    /** The number at the end of some text, as it's always been read ("track 12" is 12). */
+    int trailingNumber (std::string_view text)
+    {
+        auto end = text.size(), start = end;
+
+        while (start > 0 && text[start - 1] >= '0' && text[start - 1] <= '9')
+            --start;
+
+        if (start == end)
+            return 0;
+
+        long long n = 0;
+
+        for (auto i = start; i < end && n < 100000000; ++i)
+            n = n * 10 + (text[i] - '0');
+
+        return (start > 0 && text[start - 1] == '-') ? (int) -n : (int) n;
+    }
+
+    /** The track a track's output is set to: "track N" (up to any bracket), or 0. */
+    int outputNumber (const Node& track)
+    {
+        auto* devices = track.firstChild ("OUTPUTDEVICES");
+        auto* device = devices != nullptr ? devices->firstChild ("DEVICE") : nullptr;
+
+        if (device == nullptr)
+            return 0;
+
+        auto name = device->get ("name");
+
+        if (name.substr (0, 6) != "track ")
+            return 0;
+
+        if (auto bracket = name.find ('('); bracket != std::string_view::npos)
+            name = name.substr (0, bracket);
+
+        while (! name.empty() && (unsigned char) name.back() <= ' ')
+            name.remove_suffix (1);
+
+        return trailingNumber (name);
+    }
+}
+
+Routing::Routing (const Node& edit) : all (tracksOf (edit))
+{
+    int n = 0;
+    std::map<int, const Node*> byNumber;
+
+    for (auto& t : all)
+        if (t.kind() == Track::Kind::audio)
+        {
+            numbers[&t.node] = ++n;
+            byNumber[n] = &t.node;
+        }
+
+    // Where each is set to go, then without anything that would go round in a circle
+    std::map<const Node*, const Node*> wanted;
+
+    for (auto& t : all)
+        if (t.kind() == Track::Kind::audio)
+            if (auto i = byNumber.find (outputNumber (t.node)); i != byNumber.end() && i->second != &t.node)
+                wanted[&t.node] = i->second;
+
+    for (auto& [from, to] : wanted)
+    {
+        bool circle = false;
+        size_t steps = 0;
+
+        for (auto* t = to; t != nullptr && ! circle && steps <= wanted.size(); ++steps)
+        {
+            circle = t == from;
+            auto i = wanted.find (t);
+            t = i != wanted.end() ? i->second : nullptr;
+        }
+
+        if (! circle)
+            destinations[from] = to;
+    }
+
+    for (auto& t : all)
+        if (isSoloed (t.node, true))
+            anySolo = true;
+}
+
+int Routing::audioTrackNumber (const Node& track) const
+{
+    auto i = numbers.find (&track);
+    return i != numbers.end() ? i->second : 0;
+}
+
+const Node* Routing::folderOf (const Node& track) const
+{
+    auto* p = track.parent();
+    return p != nullptr && p->hasType ("FOLDERTRACK") ? p : nullptr;
+}
+
+bool Routing::isSubmix (const Node& folder) const
+{
+    if (! folder.hasType ("FOLDERTRACK"))
+        return false;
+
+    for (size_t i = 0; i < folder.numChildren(); ++i)
+        if (auto& c = folder.child (i); c.hasType ("PLUGIN") && c.get ("type") != "vca" && c.get ("type") != "text")
+            return true;
+
+    return false;
+}
+
+bool Routing::isPartOfSubmix (const Node& track) const
+{
+    for (auto* p = folderOf (track); p != nullptr; p = folderOf (*p))
+        if (isSubmix (*p))
+            return true;
+
+    return false;
+}
+
+const Node* Routing::outputTrackOf (const Node& track) const
+{
+    if (track.hasType ("TRACK"))
+    {
+        auto i = destinations.find (&track);
+        return i != destinations.end() ? i->second : nullptr;
+    }
+
+    // A submix folder's goes where the first track in it that plays clips sends its own
+    if (track.hasType ("FOLDERTRACK") && isSubmix (track))
+    {
+        const Node* first = nullptr;
+
+        track.visit ([&first, &track] (const Node& n)
+        {
+            if (first == nullptr && &n != &track && n.hasType ("TRACK"))
+                first = &n;
+        });
+
+        return first != nullptr ? outputTrackOf (*first) : nullptr;
+    }
+
+    return nullptr;
+}
+
+const Node* Routing::destination (const Node& track) const      { return outputTrackOf (track); }
+
+bool Routing::isMuted (const Node& track, bool includingWhatItGoesTo) const
+{
+    if (Values::getBool (track, "mute", false))
+        return true;
+
+    if (! includingWhatItGoesTo)
+        return false;
+
+    if (track.hasType ("TRACK"))
+    {
+        if (auto* p = folderOf (track))
+            return isMuted (*p, true);
+
+        if (auto* d = outputTrackOf (track))
+            return isMuted (*d, true);
+    }
+    else if (track.hasType ("FOLDERTRACK"))
+    {
+        if (auto* p = folderOf (track))
+            return isMuted (*p, true);
+    }
+
+    return false;
+}
+
+namespace
+{
+    /** Whether anything in a folder (however deep) has a switch set on itself. */
+    bool anyInside (const Node& folder, std::string_view property)
+    {
+        bool found = false;
+
+        folder.visit ([&] (const Node& n)
+        {
+            if (! found && &n != &folder && (n.hasType ("TRACK") || n.hasType ("FOLDERTRACK")))
+                found = Values::getBool (n, property, false);
+        });
+
+        return found;
+    }
+}
+
+bool Routing::isSoloed (const Node& track, bool includingIndirect) const
+{
+    if (! (track.hasType ("TRACK") || track.hasType ("FOLDERTRACK")))
+        return false;
+
+    if (Values::getBool (track, "solo", false))
+        return true;
+
+    if (! includingIndirect)
+        return false;
+
+    for (auto* p = folderOf (track); p != nullptr; p = folderOf (*p))
+        if (Values::getBool (*p, "solo", false))
+            return true;
+
+    if (! isPartOfSubmix (track))
+        if (auto* d = outputTrackOf (track))
+            return isSoloed (*d, true);
+
+    return track.hasType ("FOLDERTRACK") && anyInside (track, "solo");
+}
+
+bool Routing::isSoloIsolated (const Node& track, bool includingIndirect) const
+{
+    if (! (track.hasType ("TRACK") || track.hasType ("FOLDERTRACK")))
+        return false;
+
+    if (Values::getBool (track, "soloIsolate", false))
+        return true;
+
+    if (! includingIndirect)
+        return false;
+
+    for (auto* p = folderOf (track); p != nullptr; p = folderOf (*p))
+        if (Values::getBool (*p, "soloIsolate", false))
+            return true;
+
+    if (! isPartOfSubmix (track))
+        if (auto* d = outputTrackOf (track))
+            return isSoloIsolated (*d, true);
+
+    return track.hasType ("FOLDERTRACK") && anyInside (track, "soloIsolate");
+}
+
+bool Routing::feedsInto (const Node& track, const Node& into) const
+{
+    size_t steps = 0;
+
+    for (auto* d = outputTrackOf (track); d != nullptr && steps <= all.size(); d = outputTrackOf (*d), ++steps)
+        if (d == &into)
+            return true;
+
+    return false;
+}
+
+bool Routing::isHeard (const Node& track) const
+{
+    // A track something soloed goes into is heard (not counting what's in a submix, which
+    // goes in through its folder)
+    if (anySolo && track.hasType ("TRACK"))
+        for (auto& t : all)
+            if (&t.node != &track && (t.node.hasType ("TRACK") || isSubmix (t.node)) && ! isPartOfSubmix (t.node)
+                 && feedsInto (t.node, track) && isSoloed (t.node, true))
+                return true;
+
+    if (anySolo && ! (isSoloed (track, true) || isSoloIsolated (track, true)))
+        return false;
+
+    return ! isMuted (track, true);
+}
+
+bool Routing::isProcessing (const Node& track) const
+{
+    for (auto* p = track.parent(); p != nullptr && Track::isTrack (*p); p = p->parent())
+        if (! Values::getBool (*p, "process", true))
+            return false;
+
+    return Values::getBool (track, "process", true);
+}
+
+//==============================================================================
 bool Clip::kindOf (const Node& n, Kind& kind) noexcept
 {
     const auto& t = n.type();
