@@ -88,6 +88,49 @@ namespace song
     };
 
     //==============================================================================
+    /** An audio clip: where in its file it plays from, how it loops, its fades and level. */
+    struct AudioClip : Clip
+    {
+        /** How a fade is shaped (as the song keeps it). */
+        enum class Curve { linear = 1, convex = 2, concave = 3, sCurve = 4 };
+
+        double gainDb() const noexcept;             ///< its own level, apart from the clip's
+        double pan() const noexcept;                ///< -1 to 1
+
+        /** Whether it follows the song's tempo, its key, and how far it's transposed. */
+        bool autoTempo() const noexcept;
+        bool autoPitch() const noexcept;
+        double pitchChange() const noexcept;
+
+        /** Whether it may play from a file made for it (stretched, say). */
+        bool proxyAllowed() const noexcept;
+
+        /** Whether it loops: in beats if it follows the tempo, otherwise in seconds. */
+        bool looping() const noexcept;
+
+        /** The part of its file it loops round, in seconds of the file, as it's always been
+            worked out: a loop in beats at the tempo where the clip starts, a beat a quarter
+            note whatever the time signature. Nothing for a clip that doesn't loop. */
+        struct Range { double start = 0.0, end = 0.0; };
+        Range loopRange (const TempoMap&) const noexcept;
+
+        /** Its fades as they play: each as long as it's set, unless the two together are
+            longer than the clip, when they share its length in proportion. A clip that fades
+            across the clips either side of it has its fades worked out from them. */
+        double fadeInSeconds() const noexcept;
+        double fadeOutSeconds() const noexcept;
+        bool autoCrossfade() const noexcept;
+
+        Curve fadeInCurve() const noexcept;
+        Curve fadeOutCurve() const noexcept;
+
+        /** Whether a fade slows the clip down (as a tape starting or stopping) rather than
+            fading its level. */
+        bool fadeInSlows() const noexcept;
+        bool fadeOutSlows() const noexcept;
+    };
+
+    //==============================================================================
     /** A message a MIDI clip plays, timed in seconds from the clip's start. */
     struct MidiEvent
     {

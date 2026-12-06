@@ -149,6 +149,59 @@ bool Clip::muted() const noexcept                   { return Values::getBool (no
 double Clip::gainDb() const noexcept                { return Values::getDouble (node, "volDb", 0.0); }
 
 //==============================================================================
+double AudioClip::gainDb() const noexcept           { return Values::getDouble (node, "gain", 0.0); }
+double AudioClip::pan() const noexcept              { return Values::getDouble (node, "pan", 0.0); }
+bool AudioClip::autoTempo() const noexcept          { return Values::getBool (node, "autoTempo", false); }
+bool AudioClip::autoPitch() const noexcept          { return Values::getBool (node, "autoPitch", false); }
+double AudioClip::pitchChange() const noexcept      { return Values::getDouble (node, "pitchChange", 0.0); }
+bool AudioClip::proxyAllowed() const noexcept       { return Values::getBool (node, "proxyAllowed", true); }
+bool AudioClip::autoCrossfade() const noexcept      { return Values::getBool (node, "autoCrossfade", false); }
+bool AudioClip::fadeInSlows() const noexcept        { return Values::getInt (node, "fadeInBehaviour", 0) == 1; }
+bool AudioClip::fadeOutSlows() const noexcept       { return Values::getInt (node, "fadeOutBehaviour", 0) == 1; }
+
+bool AudioClip::looping() const noexcept
+{
+    return autoTempo() ? loopLengthBeats() > 0.0 : Values::getDouble (node, "loopLength", 0.0) > 0.0;
+}
+
+AudioClip::Range AudioClip::loopRange (const TempoMap& tempo) const noexcept
+{
+    if (! (looping() && autoTempo()))
+    {
+        const auto start = Values::getDouble (node, "loopStart", 0.0);
+        return { start, start + Values::getDouble (node, "loopLength", 0.0) };
+    }
+
+    const auto bps = tempo.bpmAt (startSeconds()) / 60.0;     // whatever the time signature, as it always has been
+    return { loopStartBeats() / bps, (loopStartBeats() + loopLengthBeats()) / bps };
+}
+
+namespace
+{
+    AudioClip::Curve curveFrom (int n) noexcept
+    {
+        return n >= 1 && n <= 4 ? (AudioClip::Curve) n : AudioClip::Curve::linear;
+    }
+}
+
+AudioClip::Curve AudioClip::fadeInCurve() const noexcept    { return curveFrom (Values::getInt (node, "fadeInType", 1)); }
+AudioClip::Curve AudioClip::fadeOutCurve() const noexcept   { return curveFrom (Values::getInt (node, "fadeOutType", 1)); }
+
+double AudioClip::fadeInSeconds() const noexcept
+{
+    const auto in = Values::getDouble (node, "fadeIn", 0.0), out = Values::getDouble (node, "fadeOut", 0.0);
+    const auto length = lengthSeconds();
+    return in + out > length ? in * length / (in + out) : in;
+}
+
+double AudioClip::fadeOutSeconds() const noexcept
+{
+    const auto in = Values::getDouble (node, "fadeIn", 0.0), out = Values::getDouble (node, "fadeOut", 0.0);
+    const auto length = lengthSeconds();
+    return in + out > length ? out * length / (in + out) : out;
+}
+
+//==============================================================================
 int Note::pitch() const noexcept                { return std::clamp (Values::getInt (node, "p", 0), 0, 127); }
 double Note::startBeat() const noexcept         { return Values::getDouble (node, "b", 0.0); }
 double Note::lengthBeats() const noexcept       { return std::max (0.0, Values::getDouble (node, "l", 0.0)); }
@@ -405,7 +458,7 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
     const auto endBeat = tempo.toBeats (start + length);
 
     if (loopLength > 0.0)
-        source = looped (source, loopStart, loopLength, endBeat - startBeat, offsetSeconds() * tempo.beatsPerSecondAt (start));
+        source = looped (source, loopStart, loopLength, endBeat - startBeat, offsetSeconds() * (tempo.bpmAt (start) / 60.0));
 
     // Quantising, of beats in the song
     std::string_view quantiseName;

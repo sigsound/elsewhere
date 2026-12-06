@@ -777,6 +777,17 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`); and nine clips (looped, offset, quantised, across a tempo ramp and in
     6/8, with controllers, program changes and system exclusive) playing the same as
     Tracktion's, message for message and in the same order (`EngineTests.cpp`).
+
+    13c-2 is done: Arrangement audio clips are placed from the engine's tree too (`Song.h`'s
+    `AudioClip`): where each starts and ends, where in its file it starts, its speed, the part
+    of its file it loops round (in seconds, or in beats at the tempo where it starts for a clip
+    that follows the tempo), its fades (sharing the clip in proportion when together they're
+    longer) and their shapes. Still Tracktion's until their own parts of 13: which file a clip
+    plays (its own, or one made for it), its channels, whether it's stretched, a fade worked
+    out from the clips either side of it, and its level as it changes while the song plays.
+    Test: loops and fades case by case (`CoreTests.cpp`); and six clips (offset, faded, fades
+    longer than the clip, looped in seconds and in beats, sped up, across a tempo ramp and in
+    7/8) read from the tree exactly as Tracktion's clips say (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

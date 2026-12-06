@@ -4779,6 +4779,156 @@ namespace
         }
     }
 
+    //==============================================================================
+    /** Audio clips of every sort read from the engine's tree of the song: where each is, the
+        part of its file it loops round, its speed, fades and level, the same as Tracktion's
+        clips say. */
+    void audioClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("audio-clips");
+        folder.createDirectory();
+        const auto tone = writeTone (folder.getChildFile ("tone.wav"), 44100.0, 2, 24, 4.0, 61);
+        const auto editFile = folder.getChildFile ("audio.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->editFileRetriever = [editFile] { return editFile; };
+        edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+        edit->ensureNumberOfAudioTracks (2);
+        auto tracks = te::getAudioTracks (*edit);
+
+        auto& tempo = edit->tempoSequence;
+        tempo.getTempo (0)->setBpm (97.0);
+        tempo.insertTempo (te::BeatPosition::fromBeats (6.0), 131.0, 0.4f);
+        tempo.insertTempo (te::BeatPosition::fromBeats (14.0), 131.0, 1.0f);
+
+        if (auto ts = tempo.insertTimeSig (te::BeatPosition::fromBeats (16.0)))
+        {
+            ts->numerator = 7;
+            ts->denominator = 8;
+        }
+
+        std::vector<te::WaveAudioClip*> clips;
+
+        auto addClip = [&] (int track, double start, double end, double offset) -> te::WaveAudioClip*
+        {
+            auto clip = tracks[track]->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
+                                                                       te::TimeDuration::fromSeconds (offset) }, false);
+            if (clip != nullptr)
+                clips.push_back (clip.get());
+
+            return clip.get();
+        };
+
+        addClip (0, 0.0, 1.7, 0.0);
+
+        if (auto* a = addClip (0, 2.0, 5.3, 0.37))
+        {
+            a->setFadeIn (te::TimeDuration::fromSeconds (0.4));
+            a->setFadeOut (te::TimeDuration::fromSeconds (0.9));
+            a->setFadeInType (te::AudioFadeCurve::convex);
+            a->setFadeOutType (te::AudioFadeCurve::sCurve);
+            a->setGainDB (-4.5f);
+            a->setPan (0.3f);
+        }
+
+        if (auto* a = addClip (0, 6.0, 7.0, 0.1))
+        {
+            // Fades longer than the clip share it
+            a->setFadeIn (te::TimeDuration::fromSeconds (0.8));
+            a->setFadeOut (te::TimeDuration::fromSeconds (0.7));
+            a->setFadeOutBehaviour (te::AudioClipBase::speedRamp);
+            a->setMuted (true);
+        }
+
+        if (auto* a = addClip (1, 0.5, 6.5, 0.2))
+            a->setLoopRange ({ te::TimePosition::fromSeconds (0.3), te::TimePosition::fromSeconds (1.45) });
+
+        if (auto* a = addClip (1, 7.1, 11.9, 0.0))
+        {
+            a->setAutoTempo (true);
+            a->setLoopRangeBeats ({ te::BeatPosition::fromBeats (0.5), te::BeatPosition::fromBeats (3.25) });
+        }
+
+        if (auto* a = addClip (1, 12.4, 15.0, 0.05))
+        {
+            a->setSpeedRatio (1.37);
+            a->setFadeInType (te::AudioFadeCurve::concave);
+            a->setFadeIn (te::TimeDuration::fromSeconds (0.25));
+        }
+
+        std::function<void (juce::ValueTree)> asText = [&] (juce::ValueTree v)
+        {
+            for (int i = 0; i < v.getNumProperties(); ++i)
+                if (const auto name = v.getPropertyName (i); v[name].isDouble())
+                    v.setProperty (name, v[name].toString(), nullptr);
+
+            for (auto child : v)
+                asText (child);
+        };
+
+        asText (edit->state);
+
+        engine::ValueTreeMirror mirror (edit->state);
+        const auto tempoMap = engine::TempoMap::fromSong (mirror.tree().root());
+        int same = 0;
+        juce::String firstDifferent;
+
+        for (size_t index = 0; index < clips.size(); ++index)
+        {
+            auto* a = clips[index];
+            auto* node = mirror.nodeFor (a->state);
+
+            if (node == nullptr)
+            {
+                if (firstDifferent.isEmpty())
+                    firstDifferent = "clip " + juce::String ((int) index) + " isn't in the engine's tree";
+
+                continue;
+            }
+
+            const engine::song::AudioClip clip { { *node } };
+            const auto position = a->getPosition();
+            const auto loop = a->getLoopRange();
+            const auto ours = clip.loopRange (tempoMap);
+            juce::StringArray differ;
+
+            auto compare = [&] (const char* what, double mine, double theirs)
+            {
+                if (mine != theirs)
+                    differ.add (juce::String (what) + " " + juce::String (mine, 17) + " vs " + juce::String (theirs, 17));
+            };
+
+            compare ("start", clip.startSeconds(), position.getStart().inSeconds());
+            compare ("end", clip.endSeconds(), position.getEnd().inSeconds());
+            compare ("offset", clip.offsetSeconds(), position.getOffset().inSeconds());
+            compare ("start beat", tempoMap.toBeats (clip.startSeconds()), a->getStartBeat().inBeats());
+            compare ("end beat", tempoMap.toBeats (clip.endSeconds()), a->getEndBeat().inBeats());
+            compare ("speed", clip.speed(), a->getSpeedRatio());
+            compare ("looping", clip.looping() ? 1 : 0, a->isLooping() ? 1 : 0);
+            compare ("loop start", ours.start, loop.getStart().inSeconds());
+            compare ("loop end", ours.end, loop.getEnd().inSeconds());
+            compare ("fade in", clip.fadeInSeconds(), a->getFadeIn().inSeconds());
+            compare ("fade out", clip.fadeOutSeconds(), a->getFadeOut().inSeconds());
+            compare ("fade in curve", (int) clip.fadeInCurve(), (int) a->getFadeInType());
+            compare ("fade out curve", (int) clip.fadeOutCurve(), (int) a->getFadeOutType());
+            compare ("fade in slows", clip.fadeInSlows() ? 1 : 0, a->getFadeInBehaviour() == te::AudioClipBase::speedRamp ? 1 : 0);
+            compare ("fade out slows", clip.fadeOutSlows() ? 1 : 0, a->getFadeOutBehaviour() == te::AudioClipBase::speedRamp ? 1 : 0);
+            compare ("gain", (float) clip.gainDb(), a->getGainDB());
+            compare ("pan", (float) clip.pan(), a->getPan());
+            compare ("mute", clip.muted() ? 1 : 0, a->isMuted() ? 1 : 0);
+            compare ("follows the tempo", clip.autoTempo() ? 1 : 0, a->getAutoTempo() ? 1 : 0);
+
+            if (differ.isEmpty())
+                ++same;
+            else if (firstDifferent.isEmpty())
+                firstDifferent = "clip " + juce::String ((int) index) + ": " + differ.joinIntoString ("; ");
+        }
+
+        c.check ("audio clips: where each is, what it loops round, its speed, fades and level read from the engine's tree "
+                   "the same as Tracktion's clips say, " + juce::String ((int) clips.size()) + " clips (offset, faded, fades longer "
+                   "than the clip, looped in seconds and in beats, sped up, across a tempo ramp and in 7/8)",
+                 same == (int) clips.size(), firstDifferent);
+    }
+
     void collaborationAgainstBefore (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         namespace Ids = engine::Collaboration::ItemIds;
@@ -5237,6 +5387,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     undoAgainstTracktion (c, engine, outDir);
     collaborationAgainstBefore (c, engine, outDir);
     midiClipsAgainstTracktion (c, engine, outDir);
+    audioClipsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

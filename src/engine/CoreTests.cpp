@@ -1977,6 +1977,31 @@ namespace
                  clips.size() == 2 && song::Clip { *clips[0] }.lengthSeconds() == 0.0 && song::Clip { *clips[1] }.lengthSeconds() == 0.0
                    && song::Clip { *clips[1] }.startSeconds() == 2.0 && song::Clip { *clips[1] }.speed() == 1.0);
 
+        // Audio clips: loops in seconds or beats, fades sharing a short clip
+        {
+            auto edit = parse (R"(<EDIT><TEMPOSEQUENCE><TEMPO startBeat="0" bpm="120" curve="1"/><TIMESIG numerator="4" denominator="4" startBeat="0"/></TEMPOSEQUENCE></EDIT>)");
+            const auto tempo = TempoMap::fromSong (*edit);
+            auto inSeconds = parse (R"(<AUDIOCLIP start="1" length="4" loopStart="0.5" loopLength="1.25" loopStartBeats="3" loopLengthBeats="2"/>)");
+            auto inBeats = parse (R"(<AUDIOCLIP start="1" length="4" autoTempo="1" loopStart="0.5" loopLength="1.25" loopStartBeats="3" loopLengthBeats="2"/>)");
+            auto unlooped = parse (R"(<AUDIOCLIP start="1" length="4" autoTempo="1" loopStart="0.5" loopLength="1.25"/>)");
+            const song::AudioClip s { { *inSeconds } }, b { { *inBeats } }, u { { *unlooped } };
+            const auto rs = s.loopRange (tempo), rb = b.loopRange (tempo), ru = u.loopRange (tempo);
+
+            c.check ("song: an audio clip loops in seconds, or in beats at the tempo where it starts if it follows the tempo",
+                     s.looping() && rs.start == 0.5 && rs.end == 1.75 && b.looping() && rb.start == 1.5 && rb.end == 2.5
+                       && ! u.looping() && ru.start == 0.5 && ru.end == 1.75);
+
+            auto faded = parse (R"(<AUDIOCLIP start="0" length="1" fadeIn="0.75" fadeOut="0.5" fadeInType="3" fadeOutType="9" fadeOutBehaviour="1"/>)");
+            auto fits = parse (R"(<AUDIOCLIP start="0" length="2" fadeIn="0.75" fadeOut="0.5"/>)");
+            const song::AudioClip f { { *faded } }, g { { *fits } };
+
+            c.check ("song: an audio clip's fades share it in proportion when together they're longer, with their shapes",
+                     std::abs (f.fadeInSeconds() - 0.6) < 1e-12 && std::abs (f.fadeOutSeconds() - 0.4) < 1e-12
+                       && g.fadeInSeconds() == 0.75 && g.fadeOutSeconds() == 0.5
+                       && f.fadeInCurve() == song::AudioClip::Curve::concave && f.fadeOutCurve() == song::AudioClip::Curve::linear
+                       && f.fadeOutSlows() && ! f.fadeInSlows() && g.fadeInCurve() == song::AudioClip::Curve::linear);
+        }
+
         // Channels and notes as they've always been read
         auto channelOf = [&] (const char* xml) { auto n = parse (xml); return song::MidiClip { { *n } }.channel(); };
         c.check ("song: a MIDI clip's channel, missing or 0 the first and past 16 the last",
