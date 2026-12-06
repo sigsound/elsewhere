@@ -108,6 +108,19 @@ public:
         Returns how many were played by the engine. */
     static int renderAndWait (const std::vector<te::PlannedRenderJob>&, int timeoutMs = 60000);
 
+    /** Has the engine do Tracktion's blocking renders to a file (a track's bounce and freeze,
+        and the like) when it can play them, behind the same progress bar; the rest are left to
+        Tracktion, with the reason logged. Once, at start-up. */
+    static void installForFiles();
+
+    /** One of those renders, now: false if the engine can't play it (Tracktion's to do), or
+        true once it's done, with `error` set if it failed. */
+    static bool renderToFile (const te::Renderer::Parameters&, const juce::String& description,
+                              bool showProgress, juce::String& error);
+
+    /** How many of those the engine has done (for tests). */
+    static int getNumFileRendersByEngine();
+
 private:
     std::vector<JobPtr> jobs;
     bool started = false;

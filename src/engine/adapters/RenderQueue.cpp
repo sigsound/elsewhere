@@ -571,6 +571,86 @@ void RenderQueue::startNextJob()
         onFinished();
 }
 
+//==============================================================================
+namespace
+{
+    /** One of Tracktion's blocking renders played by the engine, run as Tracktion runs its
+        own: as a job behind the progress bar, or straight through. */
+    struct FileRenderTask final : te::ThreadPoolJobWithProgress
+    {
+        explicit FileRenderTask (const juce::String& name) : ThreadPoolJobWithProgress (name) {}
+        ~FileRenderTask() override      { prepareForJobDeletion(); }
+
+        JobStatus runJob() override
+        {
+            if (shouldExit() && render != nullptr)
+                render->cancel();
+
+            if (! finished)
+                std::this_thread::sleep_for (std::chrono::milliseconds (5));
+
+            return finished ? jobHasFinished : jobNeedsRunningAgain;
+        }
+
+        float getCurrentTaskProgress() override     { return render != nullptr ? render->getProgress() : 0.0f; }
+        bool canCancel() const override             { return true; }
+
+        static inline std::atomic<int> numByEngine { 0 };
+
+        std::unique_ptr<EngineRender> render;
+        std::atomic<bool> finished { false };
+        juce::String error;
+    };
+}
+
+void RenderQueue::installForFiles()
+{
+    te::Renderer::fileRenderer = [] (const te::Renderer::Parameters& p, const juce::String& description, bool showProgress, juce::String& error)
+    {
+        return renderToFile (p, description, showProgress, error);
+    };
+}
+
+bool RenderQueue::renderToFile (const te::Renderer::Parameters& p, const juce::String& description, bool showProgress, juce::String& error)
+{
+    const auto name = description.isNotEmpty() ? description : p.destFile.getFileName();
+    FileRenderTask task (name);
+    juce::String whyNot;
+
+    task.render = EngineRender::start (p, [&task] (bool ok, juce::String problem)
+    {
+        if (! ok)
+            task.error = problem;
+
+        task.finished = true;
+    }, whyNot);
+
+    if (task.render == nullptr)
+    {
+        juce::Logger::writeToLog ("Render: " + name + " on Tracktion (" + whyNot + ")");
+        return false;
+    }
+
+    juce::Logger::writeToLog ("Render: " + name + " on the engine");
+    ++FileRenderTask::numByEngine;
+
+    if (showProgress && p.engine != nullptr)
+        p.engine->getUIBehaviour().runTaskWithProgressBar (task);
+
+    // Straight through, or what's left if the progress bar was closed
+    while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+    {}
+
+    task.render.reset();
+    error = task.error;
+    return true;
+}
+
+int RenderQueue::getNumFileRendersByEngine()
+{
+    return FileRenderTask::numByEngine;
+}
+
 int RenderQueue::renderAndWait (const std::vector<te::PlannedRenderJob>& planned, int timeoutMs)
 {
     RenderQueue queue;

@@ -660,6 +660,21 @@ nothing that plays sound depends on Tracktion's objects.
     between times, nothing before the file's start (where Tracktion's shows whatever it
     last drew in those columns), and a file that changes shown as it is now
     (`EngineTests.cpp`).
+
+    12c is done. A track's bounce and freeze, and Tracktion's other renders straight to a
+    file, are rendered by the engine (`RenderQueue::renderToFile`, through a hook a patch
+    adds to Tracktion's `Renderer`), behind the same progress bar, written as before; one
+    the engine can't play yet is left to Tracktion, with the reason logged. Played live, a
+    frozen track plays its freeze file (from the start, for as long as the track and
+    what's routed into it last) and the devices after its freeze point, and what's routed
+    into it doesn't play; rendered, it plays everything it's made of, as it always has. A
+    track frozen with others into a folder is still Tracktion's to play. A render of some
+    tracks now leaves out one routed into a track that isn't rendered (it had gone straight
+    to the output). Test: a bounce and a freeze of a track with another routed into it,
+    the same to the bit as Tracktion's and done by the engine only when it's on; and two
+    frozen tracks (an instrument with a track routed into it, its fader and an effect after
+    the freeze point, and a mono clip) rendered and played live the same to the bit as
+    Tracktion, each freezing on whichever plays it (`EngineTests.cpp`).
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from
     step 1 turns round: the engine's tree is the song, and Tracktion's edit becomes a mirror kept up to
     date from it, for the code not moved yet and for `--tracktion-engine`. Collaboration moves onto the

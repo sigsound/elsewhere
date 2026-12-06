@@ -45,6 +45,11 @@ namespace elsewhere::engine
             played live into it (Song::Track::input); empty for nothing live. */
         std::function<void (te::AudioTrack&, Song::Track&)> liveInputs;
 
+        /** Whether frozen tracks play their frozen sound (with the devices after their freeze
+            point), as a song played live does, rather than all they're made of, as a render
+            does. Tracks routed into a frozen track then don't play. */
+        bool frozen = false;
+
         /** For a song played live: its Session clips play, launched as they're launched, with
             what carries on between its graphs kept here. Null for a render, which plays the
             Arrangement alone (refusing a song with Session clips playing or about to). */

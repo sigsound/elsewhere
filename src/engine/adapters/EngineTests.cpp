@@ -28,6 +28,7 @@
 #include "FileReader.h"
 #include "TransientsOf.h"
 #include "Waveform.h"
+#include "RenderQueue.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -1749,9 +1750,19 @@ namespace
             void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&) override {}
         };
 
+        /** Runs renders (a track's freeze, say) straight through, with no progress bar. */
+        struct Interface : public te::UIBehaviour
+        {
+            void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& job) override
+            {
+                while (job.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+                {}
+            }
+        };
+
         LiveRig (double sampleRate, int block, int inputChannels = 0)
             : rate (sampleRate), blockSize (block),
-              engine ("Elsewhere Live Test", nullptr, std::make_unique<Behaviour>()),
+              engine ("Elsewhere Live Test", std::make_unique<Interface>(), std::make_unique<Behaviour>()),
               hosted (engine.getDeviceManager().getHostedAudioDeviceInterface())
         {
             te::HostedAudioDeviceInterface::Parameters params;
@@ -2394,6 +2405,29 @@ namespace
             add (*ret, "elsewhereReverb");
             add (*sub, "elsewhereEQ");
         }, 4.5, 1.0, 1.1 });
+
+        // Frozen: played live from their frozen sound (made by whichever plays it), rendered
+        // from all they're made of
+        cases.push_back ({ "frozen tracks: an instrument with a track routed into it, its fader and an effect after the freeze point, and a mono clip", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+            notes (*t[0], 0.0, 3.0, 48, 80);
+            addAtStart (*t[0], "elsewherePoly");
+            add (*t[0], "elsewhereEcho");
+
+            if (auto vp = t[0]->getVolumePlugin())
+                vp->setVolumeDb (-3.0f);
+
+            notes (*t[1], 0.5, 3.0, 60, 81);
+            addAtStart (*t[1], "elsewhereMono");
+            t[1]->getOutput().setOutputToTrack (t[0]);
+
+            wave (*t[2], mono44, 0.2, 2.8, 0.5);
+            addAtStart (*t[2], "elsewhereCompressor");
+
+            t[0]->setFrozen (true, te::Track::individualFreeze);
+            t[2]->setFrozen (true, te::Track::individualFreeze);
+        }, 4.0, 1.0 });
 
         // Clips played in beats (their stretched files switched off, as one moved from a slot):
         // audio stretched to the tempo as it's rendered, and MIDI
@@ -4131,6 +4165,111 @@ namespace
         }
     }
 
+    /** A track bounced, and frozen, by Tracktion and by the engine (through Tracktion's own
+        renders, as the app asks for them), which should come out the same to the bit. */
+    void bounceAndFreezeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("bounce");
+        folder.createDirectory();
+        const auto stereo48 = writeTone (folder.getChildFile ("stereo48.wav"), 48000.0, 2, 24, 4.0, 71);
+
+        auto make = [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (3);
+            auto t = te::getAudioTracks (e);
+
+            for (auto [track, root, type] : { std::tuple { t[0], 48, "elsewherePoly" }, std::tuple { t[1], 60, "elsewhereMono" } })
+            {
+                auto clip = track->insertMIDIClip ("notes", { 0_tp, te::TimePosition::fromSeconds (3.0) }, nullptr);
+
+                for (int n = 0; n < 12; ++n)
+                    clip->getSequence().addNote (root + (n * 5) % 12, te::BeatPosition::fromBeats (n * 0.5), te::BeatDuration::fromBeats (0.4),
+                                                 60 + n * 5, 0, nullptr);
+
+                track->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (type, {}), 0, nullptr);
+            }
+
+            t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereEcho", {}), -1, nullptr);
+
+            if (auto vp = t[0]->getVolumePlugin())
+                vp->setVolumeDb (-2.0f);
+
+            t[1]->getOutput().setOutputToTrack (t[0]);
+            t[2]->insertWaveClip ("tone", stereo48, { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (3.5) }, {} }, false);
+            return t;
+        };
+
+        auto read = [&engine] (const juce::File& f)
+        {
+            juce::AudioBuffer<float> b;
+
+            if (std::unique_ptr<juce::AudioFormatReader> r { te::AudioFileUtils::createReaderFor (engine, f) })
+            {
+                b.setSize ((int) r->numChannels, (int) r->lengthInSamples);
+                r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+            }
+
+            return b;
+        };
+
+        auto same = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, juce::String& why)
+        {
+            if (a.getNumChannels() != b.getNumChannels() || a.getNumSamples() != b.getNumSamples())
+            {
+                why = juce::String (a.getNumChannels()) + "x" + juce::String (a.getNumSamples()) + " against "
+                        + juce::String (b.getNumChannels()) + "x" + juce::String (b.getNumSamples());
+                return false;
+            }
+
+            for (int ch = 0; ch < a.getNumChannels(); ++ch)
+                for (int i = 0; i < a.getNumSamples(); ++i)
+                    if (a.getSample (ch, i) != b.getSample (ch, i))
+                    {
+                        why = "first differs at " + juce::String (i) + " on " + juce::String (ch);
+                        return false;
+                    }
+
+            return a.getMagnitude (0, a.getNumSamples()) > 0.001f;
+        };
+
+        const bool wasOwn = engine::isOwn();
+        juce::AudioBuffer<float> bounced[2], frozen[2];
+        int byEngine[2] = {};
+
+        for (int own = 0; own < 2; ++own)
+        {
+            engine::setOwn (own == 1);
+            const auto editFile = folder.getChildFile (own ? "engine.tracktionedit" : "tracktion.tracktionedit");
+            auto edit = te::createEmptyEdit (engine, editFile);
+            edit->editFileRetriever = [editFile] { return editFile; };
+            edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+            auto t = make (*edit);
+            const auto before = engine::RenderQueue::getNumFileRendersByEngine();
+
+            // Bounced as the track's menu bounces it
+            juce::BigInteger which;
+            which.setBit (te::getAllTracks (*edit).indexOf (t[0]));
+            const auto file = folder.getChildFile (own ? "bounce-engine.wav" : "bounce-tracktion.wav");
+            file.deleteFile();
+            te::Renderer::renderToFile ("Bouncing", file, *edit, { 0_tp, edit->getLength() }, which, true, true, {}, true);
+            bounced[own] = read (file);
+
+            // Frozen
+            t[0]->setFrozen (true, te::Track::individualFreeze);
+            frozen[own] = read (te::TemporaryFileManager::getFreezeFileForTrack (*t[0]));
+            byEngine[own] = engine::RenderQueue::getNumFileRendersByEngine() - before;
+        }
+
+        engine::setOwn (wasOwn);
+
+        juce::String why;
+        c.check ("bounce: a track with what's routed into it, the same to the bit as Tracktion's", same (bounced[1], bounced[0], why), why);
+        why = {};
+        c.check ("freeze: the same to the bit as Tracktion's", same (frozen[1], frozen[0], why), why);
+        c.check ("bounce and freeze: rendered by the engine when it's on, by Tracktion when it's off",
+                 byEngine[0] == 0 && byEngine[1] == 2, juce::String (byEngine[0]) + " and " + juce::String (byEngine[1]));
+    }
+
     void stretchedClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("stretched");
@@ -4363,6 +4502,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     stretchedClipsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
+    bounceAndFreezeAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

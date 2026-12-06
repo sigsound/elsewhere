@@ -184,6 +184,7 @@ namespace
             auto newTempo = std::make_shared<TempoMap>();
             SongChoices choices;
             choices.meters = true;
+            choices.frozen = true;
             std::vector<SessionTrack> newSessionTracks;
             choices.liveInputs = [this, blockSize, &newSessionTracks] (te::AudioTrack& t, Song::Track& track)
             {
@@ -881,6 +882,7 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
         Session::Memory memory;
         SongChoices choices;
         choices.meters = true;
+        choices.frozen = true;
         choices.session = &memory;
         songFromEdit (edit, song, tempo, reason, choices);
     }

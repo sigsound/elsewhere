@@ -1,0 +1,70 @@
+diff --git a/modules/tracktion_engine/model/export/tracktion_Renderer.cpp b/modules/tracktion_engine/model/export/tracktion_Renderer.cpp
+index c22dab055df..27a4f2eaf70 100644
+--- a/modules/tracktion_engine/model/export/tracktion_Renderer.cpp
++++ b/modules/tracktion_engine/model/export/tracktion_Renderer.cpp
+@@ -606,6 +606,8 @@ bool Renderer::RenderTask::addMidiMetaDataAndWriteToFile (juce::File destFile, j
+ 
+ 
+ //==============================================================================
++Renderer::FileRenderer Renderer::fileRenderer;
++
+ bool Renderer::renderToFile (const juce::String& taskDescription,
+                              const juce::File& outputFile,
+                              Edit& edit,
+@@ -648,7 +650,14 @@ bool Renderer::renderToFile (const juce::String& taskDescription,
+         if (useACID)
+             addAcidInfo (edit, r);
+ 
+-        if (auto task = render_utils::createRenderTask (r, taskDescription, nullptr, nullptr))
++        juce::String error;
++
++        if (fileRenderer && fileRenderer (r, taskDescription, useThread, error))
++        {
++            if (error.isNotEmpty())
++                outputFile.deleteFile();
++        }
++        else if (auto task = render_utils::createRenderTask (r, taskDescription, nullptr, nullptr))
+         {
+             if (useThread)
+             {
+@@ -689,6 +698,21 @@ juce::File Renderer::renderToFile (const juce::String& taskDescription, const Pa
+          && ! r.destFile.isDirectory())
+     {
+         auto& ui = r.edit->engine.getUIBehaviour();
++        juce::String error;
++
++        if (fileRenderer && fileRenderer (r, taskDescription, true, error))
++        {
++            turnOffAllPlugins (*r.edit);
++
++            if (error.isNotEmpty())
++            {
++                r.destFile.deleteFile();
++                ui.showWarningMessage (error);
++                return {};
++            }
++
++            return r.destFile.existsAsFile() ? r.destFile : juce::File();
++        }
+ 
+         if (auto task = render_utils::createRenderTask (r, taskDescription, nullptr, nullptr))
+         {
+diff --git a/modules/tracktion_engine/model/export/tracktion_Renderer.h b/modules/tracktion_engine/model/export/tracktion_Renderer.h
+index e968c60ebdf..2005159ed84 100644
+--- a/modules/tracktion_engine/model/export/tracktion_Renderer.h
++++ b/modules/tracktion_engine/model/export/tracktion_Renderer.h
+@@ -239,6 +239,14 @@ public:
+     /** Renders an Edit to a file given by the Parameters. */
+     static juce::File renderToFile (const juce::String& taskDescription, const Parameters&);
+ 
++    /** If set, asked to do each of the blocking renders to a file below before Tracktion does
++        it: returns false to leave it to Tracktion, or true once it's rendered it (with `error`
++        set if that failed). `showProgress` says whether to run it behind the UIBehaviour's
++        progress bar. */
++    using FileRenderer = std::function<bool (const Parameters&, const juce::String& taskDescription,
++                                             bool showProgress, juce::String& error)>;
++    static FileRenderer fileRenderer;
++
+     /** Renders an Edit to a file within the given time range and the track indicies described by the BigInteger. */
+     static bool renderToFile (const juce::String& taskDescription,
+                               const juce::File& outputFile,

@@ -12,6 +12,8 @@
 #include "../../devices/DeviceBase.h"
 #include "../../host/HostPlugin.h"
 
+#include <set>
+
 namespace elsewhere::engine
 {
 namespace
@@ -213,6 +215,7 @@ namespace
         juce::String whyNot;
         std::map<te::Track*, int> ids;
         bool hasModulators = false;
+        std::set<int> frozenTracks;
 
         /** The tracks a render picks, with everything in a submix folder it picks (unless it
             picks something else in or around that folder too), as renders always have. */
@@ -312,6 +315,28 @@ namespace
                 kept.push_back (std::move (track));
             }
 
+            // One that isn't picked plays only for the track it goes to, so not when that
+            // doesn't play either (nor what goes into it)
+            for (bool more = true; more;)
+            {
+                more = false;
+                std::set<int> keptIds;
+
+                for (auto& track : kept)
+                    keptIds.insert (track.id);
+
+                const auto before = kept.size();
+
+                std::erase_if (kept, [&] (const Song::Track& track)
+                {
+                    auto* t = byId[track.id];
+                    return track.kind == Song::Track::Kind::audio && ! picked.contains (t) && ! t->isPartOfSubmix()
+                             && goesToATrack (*t) && keptIds.count (track.output) == 0;
+                });
+
+                more = kept.size() != before;
+            }
+
             song.tracks = std::move (kept);
             return true;
         }
@@ -332,11 +357,65 @@ namespace
             return 0;
         }
 
+        /** A frozen track's sound: its freeze file, from the start for as long as the track
+            (and what's routed into it) lasts, as it is, in the track's channels. */
+        bool frozenFrom (te::AudioTrack& at, const TempoMap& tempo, Song::Track& track)
+        {
+            auto reader = FileReader::open (edit.engine, te::TemporaryFileManager::getFreezeFileForTrack (at));
+
+            if (reader == nullptr)
+                return fail ("a frozen track whose sound isn't ready");
+
+            Clips::Audio c;
+            c.endSeconds = at.getLengthIncludingInputTracks().inSeconds();
+
+            for (auto& channel : at.getChannelConfiguration())
+                c.channels.push_back (channel.indexInDevice);
+
+            if (c.channels.empty() || c.channels.size() > 2)
+                return fail ("a frozen track with more than two channels");
+
+            c.level = [] { return Clips::Audio::Level(); };
+            c.reader = std::move (reader);
+
+            auto clips = std::make_shared<Clips> (tempo);
+            clips->add (std::move (c));
+            track.clips = std::move (clips);
+            return true;
+        }
+
+        /** Tracks routed into a frozen one (or into those) are in its frozen sound already. */
+        void dropWhatGoesIntoFrozen()
+        {
+            if (frozenTracks.empty())
+                return;
+
+            auto gone = frozenTracks;
+
+            for (bool more = true; more;)
+            {
+                more = false;
+
+                for (auto& t : song.tracks)
+                    if (t.kind == Song::Track::Kind::audio && gone.count (t.output) > 0 && gone.insert (t.id).second)
+                        more = true;
+            }
+
+            std::erase_if (song.tracks, [this, &gone] (const Song::Track& t)
+            {
+                return gone.count (t.id) > 0 && frozenTracks.count (t.id) == 0;
+            });
+        }
+
         /** A chain of devices, as Tracktion plays it. */
         bool devicesFrom (te::PluginList& list, bool heard, std::vector<Song::Device>& devices)
         {
             for (auto p : list)
             {
+                // Those before a frozen track's freeze point are in its frozen sound
+                if (choices.frozen && p->isFrozen())
+                    continue;
+
                 if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
                 {
                     if (choices.meters && p->isEnabled())
@@ -929,10 +1008,13 @@ namespace
 
                 if (auto at = dynamic_cast<te::AudioTrack*> (t))
                 {
-                    if (at->isFrozen (te::Track::individualFreeze) || at->isFrozen (te::Track::groupFreeze))
-                        return fail ("a frozen track");
+                    // Frozen, it plays its frozen sound instead of its clips (live, not in a render)
+                    const bool playsFrozen = choices.frozen && at->isFrozen (te::Track::individualFreeze);
 
-                    if (at->getCompGroup() != -1)
+                    if (choices.frozen && at->isFrozen (te::Track::groupFreeze))
+                        return fail ("a track frozen with the others going to its output");
+
+                    if (! playsFrozen && at->getCompGroup() != -1)
                         return fail ("a comped track");
 
                     if (! at->createsOutput())
@@ -941,11 +1023,21 @@ namespace
                     track.kind = Song::Track::Kind::audio;
                     track.output = idOf (at->getOutput().getDestinationTrack());
 
-                    if (! clipsFrom (*at, tempo, track) || ! sessionFrom (*at, tempo, track))
-                        return false;
+                    if (playsFrozen)
+                    {
+                        if (! frozenFrom (*at, tempo, track))
+                            return false;
 
-                    if (choices.liveInputs)
-                        choices.liveInputs (*at, track);
+                        frozenTracks.insert (track.id);
+                    }
+                    else
+                    {
+                        if (! clipsFrom (*at, tempo, track) || ! sessionFrom (*at, tempo, track))
+                            return false;
+
+                        if (choices.liveInputs)
+                            choices.liveInputs (*at, track);
+                    }
                 }
                 else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
                 {
@@ -964,6 +1056,8 @@ namespace
 
                 song.tracks.push_back (std::move (track));
             }
+
+            dropWhatGoesIntoFrozen();
 
             if (! pick())
                 return false;
