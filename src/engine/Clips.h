@@ -15,6 +15,9 @@
 
 namespace elsewhere::engine
 {
+class BeatAudio;
+namespace Session { class LoopingMidi; }
+
 //==============================================================================
 /**
     A track's clips, played as the song plays: what starts a track's chain.
@@ -25,6 +28,10 @@ namespace elsewhere::engine
     jump, or a block that begins where a clip does) a clip first sends what sets the scene:
     each channel's latest controllers, program and pitch bend up to that point, and the notes
     already held there, all just after the block's start.
+
+    A clip can instead be played in beats (`Midi::inBeats`, `Audio::inBeats`): its MIDI or its
+    file's sound timed to the song's beats as it plays, from its offset and round its loop,
+    audio stretched to the song's tempo (see Session::LoopingMidi and BeatAudio).
 
     An audio clip plays part of a file: from its offset, looping if it has a loop, at its
     speed (resampled, pitch and all), at its level and pan, with its fades. Where the song
@@ -56,6 +63,10 @@ public:
 
         /** Where its MIDI says it came from (see MidiBuffer); 0 to have one given. */
         uint32_t source = 0;
+
+        /** Played in beats instead: what plays it, given where it sits in the song's beats.
+            Its messages, channels and level are then the player's, not these. */
+        std::shared_ptr<Session::LoopingMidi> inBeats;
 
         /** Adds a message, in seconds from the clip's start. Add them in time order. */
         void add (const uint8_t* data, size_t size, double seconds);
@@ -107,6 +118,11 @@ public:
         std::shared_ptr<AudioReader> reader;
         std::vector<int> channels;
 
+        /** Played in beats instead: what plays it (its file, channels, level and all), given
+            where it sits in the song's beats. Its offset, loop, speed, reader and level are
+            then the player's, not these; its channels must be the player's. */
+        std::shared_ptr<BeatAudio> inBeats;
+
         /** Its level, read each block: a gain (0 while it's muted) and a pan (-1 to 1, used
             by a stereo clip only). */
         struct Level { float gain = 1.0f, pan = 0.0f; };
@@ -146,6 +162,7 @@ private:
 
     void insert (std::unique_ptr<Playing>);
     void play (Playing&, ProcessContext&, double start, double end);
+    void playInBeats (Playing&, ProcessContext&, double start, double end);
     void setTheScene (Playing&, MidiBuffer&, double localTime);
     void playAudio (Playing&, ProcessContext&);
 };

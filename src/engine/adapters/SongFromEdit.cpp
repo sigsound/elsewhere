@@ -483,8 +483,9 @@ namespace
             return {};
         }
 
-        /** A Session MIDI clip, played in beats from where it's launched. */
-        bool sessionMidi (te::MidiClip& mc, std::unique_ptr<Session::LoopingMidi>& player)
+        /** A MIDI clip played in beats: a Session clip (with no range, from where it's
+            launched), or one in the Arrangement whose stretched file is switched off. */
+        bool beatMidi (te::MidiClip& mc, std::optional<Session::Beats> range, std::unique_ptr<Session::LoopingMidi>& player)
         {
             if (mc.getMPEMode())
                 return fail ("an MPE clip");
@@ -503,6 +504,9 @@ namespace
             clip.firstChannel = channel;
             clip.endChannel = channel + 1;
 
+            if (range)
+                clip.range = *range;
+
             const auto loop = mc.getLoopRangeBeats();
             clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
             clip.offset = mc.getOffsetInBeats().inBeats();
@@ -517,7 +521,8 @@ namespace
                 return Session::LoopingMidi::Level { level.getGain(), level.isMute() };
             };
 
-            player = std::make_unique<Session::LoopingMidi> (std::move (clip), choices.session->midi (mc.itemID.getRawID()));
+            player = std::make_unique<Session::LoopingMidi> (std::move (clip), choices.session != nullptr ? choices.session->midi (mc.itemID.getRawID())
+                                                                                                          : nullptr);
             return true;
         }
 
@@ -533,7 +538,7 @@ namespace
                 return fail ("a container clip");
 
             if (ac.canUseProxy())
-                return fail ("a Session clip played from its stretched file");
+                return fail ("a clip in beats played from its stretched file");
 
             if (ac.isUsingARA())
                 return fail ("an audio clip edited in a plug-in");
@@ -618,7 +623,8 @@ namespace
             combine (li.getDenominator());
 
             clip.reader = std::move (reader);
-            player = std::make_unique<BeatAudio> (std::move (clip), choices.session->audio (ac.itemID.getRawID()));
+            player = std::make_unique<BeatAudio> (std::move (clip), choices.session != nullptr ? choices.session->audio (ac.itemID.getRawID())
+                                                                                               : nullptr);
             return true;
         }
 
@@ -665,7 +671,7 @@ namespace
 
                 if (mc != nullptr)
                 {
-                    if (! sessionMidi (*mc, midiPlayer))
+                    if (! beatMidi (*mc, std::nullopt, midiPlayer))
                         return false;
                 }
                 else
@@ -726,13 +732,29 @@ namespace
 
         bool midiClip (te::MidiClip& mc, Clips& clips)
         {
-            if (! mc.canUseProxy())
-                return fail ("a MIDI clip played in beats");
-
             if (mc.getMPEMode())
                 return fail ("an MPE clip");
 
             const auto position = mc.getPosition();
+
+            // Played in beats as the song plays
+            if (! mc.canUseProxy())
+            {
+                std::unique_ptr<Session::LoopingMidi> player;
+
+                if (! beatMidi (mc, Session::Beats { mc.getStartBeat().inBeats(), mc.getEndBeat().inBeats() }, player))
+                    return false;
+
+                Clips::Midi c;
+                c.startSeconds = position.getStart().inSeconds();
+                c.endSeconds = position.getEnd().inSeconds();
+                c.headSeconds = mc.getHead().inSeconds();
+                c.tailSeconds = mc.getTail().inSeconds();
+                c.inBeats = std::move (player);
+                clips.add (std::move (c));
+                return true;
+            }
+
             const auto level = mc.getLiveClipLevel();
             const auto channel = mc.getMidiChannel().getChannelNumber();
 
@@ -770,7 +792,7 @@ namespace
         bool audioClip (te::AudioClipBase& ac, Clips& clips)
         {
             if (! ac.canUseProxy())
-                return fail ("an audio clip stretched as it plays (its stretched file switched off)");
+                return audioClipInBeats (ac, clips);
 
             if (ac.isUsingARA())
                 return fail ("an audio clip edited in a plug-in");
@@ -831,6 +853,51 @@ namespace
             }
 
             c.reader = std::move (reader);
+            clips.add (std::move (c));
+            return true;
+        }
+
+        /** An audio clip in the Arrangement whose stretched file is switched off (as a clip
+            moved there from a slot is): stretched to the song's tempo as it plays. */
+        bool audioClipInBeats (te::AudioClipBase& ac, Clips& clips)
+        {
+            if (! ac.getAutoTempo() && ! ac.getAutoPitch())
+                return fail ("an audio clip stretched as it plays that doesn't follow the tempo");
+
+            std::unique_ptr<BeatAudio> player;
+            bool nothingToPlay = false;
+
+            if (! beatAudio (ac, BeatAudio::Beats { ac.getStartBeat().inBeats(), ac.getEndBeat().inBeats() }, player, nothingToPlay))
+                return false;
+
+            if (nothingToPlay)
+                return true;
+
+            const auto position = ac.getPosition();
+            const auto fadeIn = ac.getFadeIn(), fadeOut = ac.getFadeOut();
+
+            Clips::Audio c;
+            c.startSeconds = position.getStart().inSeconds();
+            c.endSeconds = position.getEnd().inSeconds();
+            c.headSeconds = ac.getHead().inSeconds();
+            c.tailSeconds = ac.getTail().inSeconds();
+
+            for (auto& channel : ac.getActiveChannelConfiguration())
+                c.channels.push_back (channel.indexInDevice);
+
+            // Its fades, where its beats fall in the song's seconds
+            if (fadeIn > te::TimeDuration() || fadeOut > te::TimeDuration())
+            {
+                const auto time = te::toTime (ac.getEditBeatRange(), edit.tempoSequence);
+                c.fadeInStart = time.getStart().inSeconds();
+                c.fadeInEnd = (time.getStart() + fadeIn).inSeconds();
+                c.fadeOutStart = (time.getEnd() - fadeOut).inSeconds();
+                c.fadeOutEnd = time.getEnd().inSeconds();
+                c.fadeInCurve = curveOf (ac.getFadeInType());
+                c.fadeOutCurve = curveOf (ac.getFadeOutType());
+            }
+
+            c.inBeats = std::move (player);
             clips.add (std::move (c));
             return true;
         }

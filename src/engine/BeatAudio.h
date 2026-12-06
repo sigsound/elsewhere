@@ -104,6 +104,7 @@ public:
         double startSeconds = 0.0, endSeconds = 0.0;
         bool contiguous = true;                 ///< carrying on from the part before
         bool firstOfLoop = false;               ///< starting to play: it doesn't fade in
+        bool rendering = false;                 ///< part of an export: it doesn't fade in at first
     };
 
     void process (const Section&);
@@ -114,7 +115,7 @@ private:
     std::shared_ptr<State> state;
     std::shared_ptr<std::vector<float>> lastSamples;
     std::shared_ptr<double> dynamicOffset;
-    bool isFirstBlock = false;
+    bool isFirstBlock = false, justPrepared = false;
 };
 
 } // namespace elsewhere::engine

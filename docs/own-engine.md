@@ -586,6 +586,24 @@ nothing that plays sound depends on Tracktion's objects.
     a stereo clip launched and stopped between beats, stretched from 100 to 120 BPM; a mono
     44.1 kHz clip launched again as it plays round part of itself, stretched from 132 to 96 BPM;
     and one launched over the Arrangement, quieter and panned.
+
+    11b-3 is done. Clips in the Arrangement whose stretched files are switched off (as a clip
+    moved there from a slot has) play in beats on the engine, live and in renders, rather than
+    falling back to Tracktion: an audio clip through `BeatAudio`, given where it sits in the
+    song's beats, stretched to the tempo as it plays, with its fades; a MIDI clip through
+    `Session::LoopingMidi`, its notes in beats round its loop, quantised. Both sit among a
+    track's other clips (`Clips::Audio::inBeats`, `Clips::Midi::inBeats`). A render doesn't fade
+    a clip in where it starts partway, as playing live does. The engine still refuses an audio
+    clip stretched as it plays that doesn't follow the tempo, which Tracktion then plays.
+
+    Test: `BeatAudio` among a track's clips, silent outside where it sits with its beats on the
+    song's inside it (`CoreTests.cpp`); rendered and played live, the same to the bit as
+    Tracktion: stretched
+    audio looped and faded, a mono clip beside a stereo one, and a looped, quantised MIDI clip,
+    with the tempo changing; and live, the same to the bit as Tracktion: an audio clip stretched,
+    offset, faded, quieter and panned; a mono clip round part of itself beside a stereo one, the
+    tempo changing; MIDI clips looped, offset and quantised, the tempo changing; and audio and
+    MIDI clips with the transport going round a loop.
 12. **Media.** Thumbnails, stretched proxy files, freeze, transient detection and the audio-file cache,
     all on the engine's own reading and rendering.
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from

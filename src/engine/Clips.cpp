@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Clips.h"
+#include "BeatAudio.h"
 #include "Lagrange.h"
+#include "Session.h"
 
 #include <algorithm>
 #include <array>
@@ -526,7 +528,7 @@ void Clips::add (Midi clip)
 
 void Clips::add (Audio clip)
 {
-    if (clip.reader == nullptr || clip.channels.empty())
+    if ((clip.reader == nullptr && clip.inBeats == nullptr) || clip.channels.empty())
         return;
 
     const auto from = tempo.toBeats (clip.startSeconds - clip.headSeconds);
@@ -558,6 +560,13 @@ void Clips::prepare (const ProcessSpec& spec)
             continue;
 
         auto& s = *p->sound;
+
+        if (s.clip.inBeats != nullptr)
+        {
+            s.clip.inBeats->prepare (sampleRate, blockSize);
+            continue;
+        }
+
         s.fileRate = s.clip.reader->getSampleRate();
         s.startSample = toSamples (s.clip.startSeconds, sampleRate);
         s.endSample = toSamples (s.clip.endSeconds, sampleRate);
@@ -606,6 +615,8 @@ void Clips::process (ProcessContext& ctx)
 
         if (p->sound != nullptr)
             playAudio (*p, ctx);
+        else if (p->midi->inBeats != nullptr && ctx.midi != nullptr)
+            playInBeats (*p, ctx, start, end);
         else if (ctx.playing && ctx.midi != nullptr)
             play (*p, ctx, start, end);
     }
@@ -628,8 +639,23 @@ void Clips::playAudio (Playing& p, ProcessContext& ctx)
         tempChannels[(size_t) c] = temp[(size_t) c].data();
     }
 
+    // Played in beats: what plays it does it all, up to its fades
+    if (s.clip.inBeats != nullptr)
+    {
+        BeatAudio::Section section;
+        section.channels = tempChannels.data();
+        section.numSamples = numFrames;
+        section.beats = { tempo.toBeats (t0), tempo.toBeats (t1) };
+        section.startSeconds = t0;
+        section.endSeconds = t1;
+        section.contiguous = ! (ctx.jumped || ctx.firstOfLoop);
+        section.firstOfLoop = ctx.firstOfLoop;
+        section.rendering = ctx.rendering;
+        s.clip.inBeats->process (section);
+    }
+
     // The file, resampled to the song's rate
-    [&]
+    else [&]
     {
         if (t1 <= s.clip.startSeconds || t0 >= s.clip.endSeconds || s.fileRate <= 0.0)
             return;
@@ -891,6 +917,19 @@ void Clips::play (Playing& p, ProcessContext& ctx, double start, double end)
             }
         }
     }
+}
+
+void Clips::playInBeats (Playing& p, ProcessContext& ctx, double start, double end)
+{
+    Session::LoopingMidi::Section section;
+    section.numSamples = ctx.numSamples;
+    section.beats = { tempo.toBeats (start), tempo.toBeats (end) };
+    section.startSeconds = start;
+    section.endSeconds = end;
+    section.playing = ctx.playing;
+    section.contiguous = ! (ctx.jumped || ctx.firstOfLoop);
+    section.lastOfLoop = ctx.lastOfLoop;
+    p.midi->inBeats->process (*ctx.midi, section);
 }
 
 void Clips::setTheScene (Playing& p, MidiBuffer& midi, double localTime)

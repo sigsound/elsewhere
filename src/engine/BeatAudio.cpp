@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
 
 namespace elsewhere::engine
 {
@@ -524,8 +525,10 @@ void BeatAudio::prepare (double sampleRate, int maxBlockSize)
     state->stretcher.prepare (sampleRate, std::max (1, maxBlockSize), clip.cheaper);
     kept->state = state;
 
-    // A new reader starts with a fade in, unless it starts where the clip does
+    // A new reader starts with a fade in, unless it starts where the clip does (or it's
+    // rendering)
     isFirstBlock = true;
+    justPrepared = true;
 }
 
 void BeatAudio::setDynamicOffset (double beats) noexcept
@@ -566,6 +569,9 @@ void BeatAudio::process (const Section& s)
     {
         resampler.gains[0] = resampler.gains[1] = level.gain;
     }
+
+    if (std::exchange (justPrepared, false) && s.rendering)
+        isFirstBlock = false;
 
     auto fadeLength = (isFirstBlock && ! sectionContainsStart) ? std::min (numFrames, 10) : 0;
     isFirstBlock = false;

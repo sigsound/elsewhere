@@ -3,6 +3,7 @@
 
 #include "CoreTests.h"
 #include "BeatAudio.h"
+#include "Clips.h"
 #include "Launcher.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -1355,6 +1356,49 @@ namespace
             c.check ("beat audio: at half its level panned hard left, the left as loud as at its full level in the middle, the right silent",
                      std::abs (ratio - 1.0f) < 0.01f && peak (out[1], 24000) == 0.0f,
                      std::to_string (ratio) + ", right " + std::to_string (peak (out[1], 24000)));
+        }
+
+        {
+            // In the Arrangement, among a track's clips: from beat 2 to beat 6 of a song at 120 BPM
+            // (1 to 3 seconds), rendered
+            const TempoMap song ({ TempoChange { 0.0, 120.0, 0.0f } }, { TimeSigChange {} });
+            auto clip = clipOf (1);
+            clip.range = { 2.0, 6.0 };
+
+            Clips::Audio inClips;
+            inClips.startSeconds = 1.0;
+            inClips.endSeconds = 3.0;
+            inClips.channels = { 0 };
+            inClips.inBeats = std::make_shared<BeatAudio> (std::move (clip), nullptr);
+
+            Clips clips (song);
+            clips.add (std::move (inClips));
+            clips.prepare ({ 48000.0, 512 });
+
+            const int total = 4 * 48000;
+            std::vector<float> out ((size_t) total);
+
+            for (int from = 0; from < total; from += 512)
+            {
+                float* channels[] = { out.data() + from };
+                ProcessContext ctx;
+                ctx.numSamples = std::min (512, total - from);
+                ctx.audio = { channels, 1, ctx.numSamples };
+                ctx.startSample = from;
+                ctx.startSeconds = from / 48000.0;
+                ctx.endSeconds = (from + ctx.numSamples) / 48000.0;
+                ctx.playing = true;
+                ctx.rendering = true;
+                ctx.jumped = from == 0;
+                clips.process (ctx);
+            }
+
+            const std::vector<float> inside (out.begin() + 48000, out.begin() + 3 * 48000);
+            const auto off = landsOn (inside, 24000, 4);
+            c.check ("beat audio: in the Arrangement, silent outside where it sits, and its beats land on the song's inside it",
+                     peak (out, 0, 48000) == 0.0f && peak (out, 3 * 48000) == 0.0f && off < 480 && peak (inside) > 0.5f,
+                     std::to_string (peak (out, 0, 48000)) + " before, " + std::to_string (peak (out, 3 * 48000)) + " after, "
+                       + std::to_string (off) + " samples out");
         }
     }
 }

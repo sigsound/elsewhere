@@ -2392,6 +2392,48 @@ namespace
             add (*sub, "elsewhereEQ");
         }, 4.5, 1.0, 1.1 });
 
+        // Clips played in beats (their stretched files switched off, as one moved from a slot):
+        // audio stretched to the tempo as it's rendered, and MIDI
+        auto inBeats = [] (te::WaveAudioClip& c, double fileBpm)
+        {
+            const auto position = c.getPosition();
+            c.setUsesProxy (false);
+            c.getLoopInfo().setBpm (fileBpm, te::AudioFile (c.edit.engine, c.getOriginalFile()).getInfo());
+            c.setAutoTempo (true);
+            c.setPosition (position);
+        };
+
+        cases.push_back ({ "in beats: audio stretched as it plays, looped, faded, mono beside stereo, MIDI looped and quantised, the tempo changing", [&] (te::Edit& e)
+        {
+            e.tempoSequence.getTempos()[0]->setBpm (110.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (5.0), 84.0, 0.0f);
+            auto t = tracks (e, 2);
+
+            if (auto c = wave (*t[0], stereo48, 0.2, 3.6, 0.15))
+            {
+                inBeats (*c, 96.0);
+                c->setLoopRangeBeats ({ te::BeatPosition::fromBeats (0.5), te::BeatPosition::fromBeats (2.5) });
+                c->setFadeIn (te::TimeDuration::fromSeconds (0.2));
+                c->setFadeOut (te::TimeDuration::fromSeconds (0.4));
+                c->setPan (-0.5f);
+            }
+
+            if (auto c = wave (*t[0], mono44, 1.1, 4.3))
+            {
+                inBeats (*c, 140.0);
+                c->setGainDB (-4.0f);
+            }
+
+            if (auto clip = notes (*t[1], 0.3, 4.4, 50, 9, true))
+            {
+                clip->setUsesProxy (false);
+                clip->setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (3.0) });
+                clip->getQuantisation().setType ("1/16 beat");
+            }
+
+            addAtStart (*t[1], "elsewherePoly");
+        }, 5.0 });
+
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);
@@ -3234,6 +3276,128 @@ namespace
                 c.setPan (-0.4f);
             }));
         });
+
+        // Clips in the Arrangement played in beats (their stretched files switched off, as a clip
+        // moved there from a slot has): audio stretched to the tempo as it plays, and MIDI
+        auto arrangementAudio = [] (te::AudioTrack& t, const juce::File& file, double fileBpm, double startBeat, double lengthBeats,
+                                    std::function<void (te::WaveAudioClip&)> also = {}) -> te::WaveAudioClip*
+        {
+            auto& e = t.edit;
+            const te::AudioFile af (e.engine, file);
+            const auto start = e.tempoSequence.toTime (te::BeatPosition::fromBeats (startBeat));
+            const auto end = e.tempoSequence.toTime (te::BeatPosition::fromBeats (startBeat + lengthBeats));
+
+            auto clip = t.insertWaveClip (file.getFileNameWithoutExtension(), file, { { start, end }, te::TimeDuration() }, false);
+
+            if (clip == nullptr)
+                return nullptr;
+
+            // Read through Tracktion's cache first, as for Session clips
+            if (auto r = e.engine.getAudioFileManager().cache.createReader (af))
+            {
+                const auto channels = clip->getActiveChannelConfiguration();
+                juce::AudioBuffer<float> buffer (channels.getNumChannels(), 4096);
+                r->setReadPosition (0);
+
+                for (int64_t at = 0; at < af.getLengthInSamples(); at += 4096)
+                    r->readSamples (4096, buffer, te::ChannelConfiguration::discreteChannels (channels.getNumChannels()),
+                                    0, channels, 5000);
+            }
+
+            clip->setUsesProxy (false);
+            clip->getLoopInfo().setBpm (fileBpm, af.getInfo());
+            clip->setAutoTempo (true);
+            clip->setPosition ({ { start, end }, te::TimeDuration() });
+
+            if (also)
+                also (*clip);
+
+            return clip.get();
+        };
+
+        cases.push_back ({ "an Arrangement audio clip stretched to the tempo as it plays, offset and faded", [&, loopStereo] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            arrangementAudio (*t, loopStereo, 100.0, 1.3, 9.0, [] (te::WaveAudioClip& c)
+            {
+                c.setOffset (te::TimeDuration::fromSeconds (0.4));
+                c.setFadeIn (te::TimeDuration::fromSeconds (0.3));
+                c.setFadeOut (te::TimeDuration::fromSeconds (0.5));
+                c.setGainDB (-3.0f);
+                c.setPan (0.3f);
+            });
+        }, {} });
+
+        cases.push_back ({ "a mono Arrangement audio clip round its loop, beside a stereo one, the tempo changing", [&, loopMono] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            e.tempoSequence.getTempo (0)->setBpm (96.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 128.0, 0.0f);
+            auto t = te::getAudioTracks (e)[0];
+            t->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (1.0) }, te::TimeDuration() }, false);
+            arrangementAudio (*t, loopMono, 132.0, 0.5, 12.0, [] (te::WaveAudioClip& c)
+            {
+                c.setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.0), te::BeatPosition::fromBeats (3.0) });
+            });
+        }, {} });
+
+        cases.push_back ({ "an Arrangement audio clip in beats, the transport going round a loop", [&, loopStereo] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            arrangementAudio (*t, loopStereo, 140.0, 0.0, 16.0, [] (te::WaveAudioClip& c)
+            {
+                c.setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
+            });
+        }, { {}, loopFrom (0.7, 2.35, false), {} }, false, true });
+
+        auto arrangementMidi = [] (te::AudioTrack& t, int root, double startBeat, double lengthBeats, std::function<void (te::MidiClip&)> also = {})
+        {
+            auto& e = t.edit;
+            const auto start = e.tempoSequence.toTime (te::BeatPosition::fromBeats (startBeat));
+            const auto end = e.tempoSequence.toTime (te::BeatPosition::fromBeats (startBeat + lengthBeats));
+
+            if (auto clip = t.insertMIDIClip ("in beats", { start, end }, nullptr))
+            {
+                clip->setUsesProxy (false);
+
+                for (int beat = 0; beat < 8; ++beat)
+                    clip->getSequence().addNote (root + (beat % 4) * 3, te::BeatPosition::fromBeats (beat * 0.5 + 0.1), te::BeatDuration::fromBeats (0.7),
+                                                 90 + beat, 0, nullptr);
+
+                clip->getSequence().addControllerEvent (te::BeatPosition::fromBeats (0.3), 1, 70, nullptr);
+
+                if (also)
+                    also (*clip);
+            }
+        };
+
+        cases.push_back ({ "an Arrangement MIDI clip played in beats, looped, offset and quantised", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (3.0), 90.0, 0.0f);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            arrangementMidi (*t, 52, 0.75, 10.0, [] (te::MidiClip& c)
+            {
+                c.setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (3.0) });
+                c.setOffset (te::TimeDuration::fromSeconds (0.2));
+                c.getQuantisation().setType ("1/8 beat");
+            });
+            arrangementMidi (*t, 64, 1.5, 2.0);
+        }, {} });
+
+        cases.push_back ({ "an Arrangement MIDI clip in beats, the transport going round a loop", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            arrangementMidi (*t, 48, 0.0, 12.0, [] (te::MidiClip& c)
+            {
+                c.setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
+            });
+        }, { {}, loopFrom (0.6, 2.2, false), {} }, false, true });
 
         // Notes played on a virtual MIDI input (as the phone's is) with nothing recording, then
         // captured. Only real and virtual inputs keep what was played; the pretend interface's
