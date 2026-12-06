@@ -641,6 +641,25 @@ nothing that plays sound depends on Tracktion's objects.
     in 16-bit, 24-bit and floating point, mono and stereo, one across where a chunk ends, and
     a tone, the same hits as Tracktion finds, to the sample: straight, in the background, and
     asked for by a clip (`EngineTests.cpp`).
+
+    12b is done. The views' waveforms (a clip in the Arrangement and its editor, the
+    audio editor, takes and mastering, and a group's combined waveform) are drawn
+    from the engine's summary of each file (`Summary.h`): each channel's range in every 256
+    samples, made in the background a block at a time and drawn while it's made, kept for
+    as long as something shows the file, and made again when the file changes. Zoomed in
+    closer than that, a column of pixels is read from the file itself. Views draw through
+    `engine::Waveform`, which uses Tracktion's thumbnail with the engine off, and still asks
+    Tracktion whether a clip's stretched file is being made (until 12d). Summaries are only
+    kept in memory, so a file is read again the first time it's shown each run; the
+    waveform drawn while a take records is still Tracktion's. Test: points, the part-point
+    at the end, ranges, columns both ways and making in the background (`CoreTests.cpp`);
+    and for five files (16-bit, 24-bit and floating point, mono and stereo, one not a whole
+    number of points long and one shorter than a point), drawn the same as Tracktion's
+    thumbnail to the pixel in eleven ways (zoomed out, in and between, past the end, louder,
+    one channel, one that isn't there, drawn into part of the image), the same levels
+    between times, nothing before the file's start (where Tracktion's shows whatever it
+    last drew in those columns), and a file that changes shown as it is now
+    (`EngineTests.cpp`).
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from
     step 1 turns round: the engine's tree is the song, and Tracktion's edit becomes a mirror kept up to
     date from it, for the code not moved yet and for `--tracktion-engine`. Collaboration moves onto the

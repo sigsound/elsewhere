@@ -7,6 +7,7 @@
 #include "EditViewState.h"
 #include "Theme.h"
 #include "Widgets.h"
+#include "engine/adapters/Waveform.h"
 
 namespace elsewhere
 {
@@ -611,7 +612,7 @@ private:
         DragMode dragMode = DragMode::none;
         int dragTarget = -1;
         double dragStartGap = 0.0, dragStartFadeIn = 0.0, dragStartFadeOut = 0.0;
-        std::map<juce::String, std::unique_ptr<te::SmartThumbnail>> thumbnails;
+        std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
 
         void updateScale()
         {
@@ -703,14 +704,14 @@ private:
             return DragMode::none;
         }
 
-        te::SmartThumbnail* thumbnailFor (te::WaveAudioClip& clip)
+        engine::Waveform* thumbnailFor (te::WaveAudioClip& clip)
         {
             auto file = clip.getSourceFileReference().getFile();
             auto key = file.getFullPathName();
             auto& t = thumbnails[key];
 
             if (t == nullptr && file.existsAsFile())
-                t = std::make_unique<te::SmartThumbnail> (clip.edit.engine, te::AudioFile (clip.edit.engine, file), *this, &clip.edit);
+                t = std::make_unique<engine::Waveform> (clip.edit.engine, te::AudioFile (clip.edit.engine, file), *this, &clip.edit);
 
             return t.get();
         }

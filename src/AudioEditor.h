@@ -7,6 +7,7 @@
 #include "EditModes.h"
 #include "Normalise.h"
 #include "Theme.h"
+#include "engine/adapters/Waveform.h"
 
 namespace elsewhere
 {
@@ -315,7 +316,7 @@ private:
     std::optional<te::TimeRange> selection;
     std::optional<te::TimePosition> anchor;
     juce::Rectangle<float> laneArea;
-    std::map<juce::String, std::unique_ptr<te::SmartThumbnail>> thumbnails;
+    std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
 
     te::ClipTrack* getTrack() const     { return dynamic_cast<te::ClipTrack*> (track.get()); }
 
@@ -439,7 +440,7 @@ private:
 
         auto& th = thumbnails[key];
         if (th == nullptr)
-            th = std::make_unique<te::SmartThumbnail> (ac.edit.engine, file, *this, &ac.edit);
+            th = std::make_unique<engine::Waveform> (ac.edit.engine, file, *this, &ac.edit);
 
         if (th->isGeneratingProxy() || th->getTotalLength() <= 0.0)
             return;

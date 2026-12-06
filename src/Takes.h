@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Theme.h"
+#include "engine/adapters/Waveform.h"
 
 namespace elsewhere
 {
@@ -463,7 +464,7 @@ namespace Takes
         struct Item
         {
             Take take;
-            std::unique_ptr<te::SmartThumbnail> thumbnail;
+            std::unique_ptr<engine::Waveform> thumbnail;
         };
 
         EditViewState& viewState;
@@ -555,7 +556,7 @@ namespace Takes
                         item.thumbnail = std::move (old.thumbnail);
 
                 if (item.thumbnail == nullptr && item.take.file.existsAsFile())
-                    item.thumbnail = std::make_unique<te::SmartThumbnail> (track->edit.engine, te::AudioFile (track->edit.engine, item.take.file),
+                    item.thumbnail = std::make_unique<engine::Waveform> (track->edit.engine, te::AudioFile (track->edit.engine, item.take.file),
                                                                            *this, &track->edit);
                 next.push_back (std::move (item));
             }

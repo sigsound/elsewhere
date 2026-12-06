@@ -10,6 +10,7 @@
 #include "Comments.h"
 #include "CollabPresence.h"
 #include "drums/DrumTrack.h"
+#include "engine/adapters/Waveform.h"
 
 namespace elsewhere
 {
@@ -115,7 +116,7 @@ public:
     {
         if (auto wc = dynamic_cast<te::WaveAudioClip*> (&c))
         {
-            thumbnail = std::make_unique<te::SmartThumbnail> (c.edit.engine, wc->getPlaybackFile(), *this, &c.edit);
+            thumbnail = std::make_unique<engine::Waveform> (c.edit.engine, wc->getPlaybackFile(), *this, &c.edit);
         }
 
         viewState.selectionManager.addChangeListener (this);
@@ -443,7 +444,7 @@ private:
 
     EditViewState& viewState;
     te::Clip::Ptr clip;
-    std::unique_ptr<te::SmartThumbnail> thumbnail;
+    std::unique_ptr<engine::Waveform> thumbnail;
 
     DragZone dragZone = DragZone::body;
     te::ClipPosition dragStartPos;
@@ -764,14 +765,14 @@ public:
 
 private:
     juce::Component& owner;
-    std::map<juce::String, std::unique_ptr<te::SmartThumbnail>> thumbnails;
+    std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
 
-    te::SmartThumbnail* thumbnailFor (te::WaveAudioClip& clip)
+    engine::Waveform* thumbnailFor (te::WaveAudioClip& clip)
     {
         auto& t = thumbnails[clip.itemID.toString()];
 
         if (t == nullptr)
-            t = std::make_unique<te::SmartThumbnail> (clip.edit.engine, clip.getPlaybackFile(), owner, &clip.edit);
+            t = std::make_unique<engine::Waveform> (clip.edit.engine, clip.getPlaybackFile(), owner, &clip.edit);
 
         return t.get();
     }

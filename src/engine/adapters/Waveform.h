@@ -1,0 +1,77 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include "../../Common.h"
+#include "../Summary.h"
+
+namespace elsewhere::engine
+{
+    /** The engine's maker of files' summaries, for the whole app. */
+    Summaries& fileSummaries();
+
+    /** A file's summary as it is now (made in the background the first time it's asked
+        about), or none if it can't be read. */
+    std::shared_ptr<const Summary> summaryOf (te::Engine&, const juce::File&);
+
+    //==============================================================================
+    /**
+        An audio file's waveform, for a view to draw: from the engine's summary of it while
+        the engine's on, from Tracktion's thumbnail otherwise. It's drawn as waveforms always
+        have been, a column of pixels at a time.
+
+        It keeps the component it's for repainted as it's made, while a clip's stretched file
+        is being made (see isGeneratingProxy), and when its file changes.
+
+        Threads: message thread.
+    */
+    class Waveform  : private juce::Timer
+    {
+    public:
+        Waveform (te::Engine&, const te::AudioFile&, juce::Component& toRepaint, te::Edit*);
+        ~Waveform() override;
+
+        /** Shows another file. */
+        void setNewFile (const te::AudioFile&);
+
+        /** Whether its file is a clip's stretched file that's being made, and how far it's got. */
+        bool isGeneratingProxy() const noexcept;
+        float getProxyProgress() const noexcept;
+
+        /** One channel, or all of them one above another, over a stretch of the file's time,
+            in the current colour. */
+        void drawChannel (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, int channel, float verticalZoom);
+        void drawChannels (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, float verticalZoom);
+
+        int getNumChannels() const noexcept;
+        double getTotalLength() const noexcept;
+        bool isFullyLoaded() const noexcept;
+        double getProportionComplete() const noexcept;
+
+        /** A channel's range between two times in seconds (-1 to 1, roughly). */
+        void getApproximateMinMax (double startSeconds, double endSeconds, int channel, float& lowest, float& highest) const noexcept;
+        float getApproximatePeak() const noexcept;
+
+    private:
+        te::Engine& engine;
+        juce::Component& component;
+        te::AudioFile file;
+
+        // With the engine off
+        std::unique_ptr<te::SmartThumbnail> tracktion;
+
+        // With it on
+        std::shared_ptr<const Summary> summary;
+        std::string key;
+        Summary::Columns columns;
+        std::shared_ptr<AudioReader> reader;
+        juce::uint32 readerLastUsed = 0;
+        bool generatingProxy = false;
+        double lastProgress = -1.0;
+
+        void refresh();
+        AudioReader* readerFor (int width, te::TimeRange);
+        void timerCallback() override;
+    };
+}

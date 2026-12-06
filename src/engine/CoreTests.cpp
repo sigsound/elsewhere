@@ -11,6 +11,7 @@
 #include "Session.h"
 #include "SessionRecording.h"
 #include "TakeLayout.h"
+#include "Summary.h"
 #include "Transients.h"
 #include "TempoMap.h"
 #include "Tree.h"
@@ -1540,6 +1541,118 @@ namespace
         const auto none = Transients::find (bursts, [&stopped] { return stopped = true; });
         c.check ("transients: told to stop, it stops", stopped && none.empty());
     }
+
+    void summaryChecks (Checks& c)
+    {
+        using Level = Summary::Level;
+
+        c.check ("summary: a level's range, as whole numbers that are never the same",
+                 Level::of (0.0f, 0.0f) == Level { 0, 1 } && Level::of (1.0f, 1.0f) == Level { 126, 127 }
+                   && Level::of (-1.0f, 1.0f) == Level { -127, 127 } && Level::of (-2.0f, 2.0f) == Level { -128, 127 }
+                   && Level::of (-0.5f, 0.25f) == Level { -64, 32 });
+
+        // Two channels of sawtooth, the second quieter and upside down, a block and a bit long,
+        // ending part way into a point
+        struct Saw final : AudioReader
+        {
+            static float at (int channel, int64_t i)
+            {
+                const auto v = (float) ((i % 300) - 150) / 150.0f * (0.3f + 0.6f * (float) ((i / 1000) % 3) / 2.0f);
+                return channel == 0 ? v : -0.25f * v;
+            }
+
+            int getNumChannels() const override         { return 2; }
+            double getSampleRate() const override       { return 48000.0; }
+            int64_t getLengthInSamples() const override { return 65536 + 1000 + 77; }
+
+            bool read (const int* channels, float* const* dest, int num, int64_t start, int numSamples) override
+            {
+                for (int d = 0; d < num; ++d)
+                    for (int i = 0; i < numSamples; ++i)
+                        dest[d][i] = start + i < getLengthInSamples() ? at (channels[d], start + i) : 0.0f;
+
+                return true;
+            }
+        };
+
+        Saw saw;
+        const auto length = saw.getLengthInSamples();
+        auto truly = [&] (int channel, int64_t from, int64_t num)
+        {
+            float lo = 0.0f, hi = 0.0f;
+
+            for (int64_t i = from; i < from + num; ++i)
+            {
+                const auto v = i < length ? Saw::at (channel, i) : 0.0f;
+                lo = i == from ? v : std::min (lo, v);
+                hi = i == from ? v : std::max (hi, v);
+            }
+
+            return Level::of (lo, hi);
+        };
+
+        Summary summary (2, 48000.0, length);
+        const auto firstBlock = summary.addFrom (saw);
+        const auto partly = summary.getNumDone() == 65536 && ! firstBlock
+                              && summary.range (0, 255, 255) == truly (0, 255 * 256, 256)
+                              && summary.range (0, 256, 256) == Level {};
+        c.check ("summary: made a block at a time, and what's not made yet is silent", partly);
+
+        summary.makeFrom (saw);
+        const auto lastPoint = (int) (length / 256);
+        bool same = summary.isDone() && summary.getNumDone() == length;
+
+        for (int ch = 0; ch < 2; ++ch)
+            for (int p = 0; same && p < lastPoint; ++p)
+                same = summary.range (ch, p, p) == truly (ch, (int64_t) p * 256, 256);
+
+        c.check ("summary: every 256 samples' range, on each channel, and the part-point at the end left silent",
+                 same && summary.range (0, lastPoint, lastPoint) == Level {} && summary.range (1, lastPoint + 5, lastPoint + 9) == Level { 1, 0 }
+                   && summary.range (0, -1, 3) == Level { 1, 0 } && summary.range (2, 0, 3) == Level { 1, 0 });
+
+        float lo = 0.0f, hi = 0.0f;
+        summary.approximateRange (1000.0 / 48000.0, 1500.0 / 48000.0, 0, lo, hi);
+        const auto approx = summary.range (0, 3, 6);
+        c.check ("summary: a range between two times, from the points they take in",
+                 lo == approx.low / 128.0f && hi == approx.high / 128.0f && std::abs (summary.getApproximatePeak() - 113.0f / 127.0f) < 0.02f,
+                 std::to_string (summary.getApproximatePeak()));
+
+        // A column of pixels per two points, from the points; and per 64 samples, from the file
+        Summary::Columns columns;
+        const auto coarse = columns.refill (summary, nullptr, 100, 0.0, 100 * 512 / 48000.0);
+        same = coarse && columns.getWidth() == 100 && columns.getNumChannels() == 2;
+
+        for (int i = 0; same && i < 100; ++i)
+            same = columns.get (1)[i] == summary.range (1, 2 * i, 2 * i + 2);
+
+        c.check ("summary: zoomed out, each column the range of the points it takes in", same);
+
+        const auto fine = columns.refill (summary, &saw, 400, 0.5, 0.5 + 400 * 64 / 48000.0);
+        same = fine;
+
+        for (int i = 0; same && i < 400; ++i)
+            same = columns.get (0)[i] == truly (0, 24000 + i * 64, 64);
+
+        c.check ("summary: zoomed in further than the points, each column read from the file", same);
+        c.check ("summary: nothing to show over no time, or no columns",
+                 ! columns.refill (summary, nullptr, 0, 0.0, 1.0) && ! columns.refill (summary, nullptr, 10, 1.0, 1.0));
+
+        // Made in the background, and kept while they're used
+        Summaries summaries;
+        int opened = 0;
+        auto open = [&]() -> std::shared_ptr<AudioReader> { ++opened; return std::make_shared<Saw>(); };
+        auto first = summaries.get ("saw", open);
+        summaries.waitUntilDone();
+        const auto again = summaries.get ("saw", open);
+        const auto none = summaries.get ("none", [] { return std::shared_ptr<AudioReader>(); });
+        c.check ("summary: made in the background, once, and kept",
+                 first != nullptr && first->isDone() && again == first && opened == 1 && none == nullptr
+                   && first->range (0, 10, 10) == summary.range (0, 10, 10));
+
+        first.reset();
+        summaries.forgetUnused();
+        c.check ("summary: one still used is kept, until it isn't", summaries.get ("saw", open) == again && opened == 1);
+    }
 }
 
 int run (std::ostream& log)
@@ -1559,6 +1672,7 @@ int run (std::ostream& log)
     sessionChecks (c);
     beatAudioChecks (c);
     transientChecks (c);
+    summaryChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

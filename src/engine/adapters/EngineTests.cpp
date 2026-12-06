@@ -27,6 +27,7 @@
 #include "Launching.h"
 #include "FileReader.h"
 #include "TransientsOf.h"
+#include "Waveform.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -3956,6 +3957,180 @@ namespace
         }
     }
 
+    void waveformsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("waveforms");
+        folder.createDirectory();
+
+        const juce::Array<juce::File> files {
+            writeHits (folder.getChildFile ("hits-stereo48.wav"), 48000.0, 2, 24, 6.0, 61),
+            writeHits (folder.getChildFile ("hits-mono44.wav"), 44100.0, 1, 16, 5.0, 62),       // not a whole number of points long
+            writeHits (folder.getChildFile ("hits-float96.wav"), 96000.0, 2, 32, 4.0, 63),
+            writeTone (folder.getChildFile ("tone48.wav"), 48000.0, 2, 24, 3.0, 64),
+            writeTone (folder.getChildFile ("short.wav"), 48000.0, 1, 16, 0.003, 65)        // less than a point
+        };
+
+        juce::Component repainted;
+
+        auto drawn = [] (int w, int h, std::function<void (juce::Graphics&)> draw)
+        {
+            juce::Image image (juce::Image::ARGB, w, h, true);
+            juce::Graphics g (image);
+            g.setColour (juce::Colours::black);
+            draw (g);
+            return image;
+        };
+
+        auto sameImage = [] (const juce::Image& a, const juce::Image& b, int& differing)
+        {
+            differing = 0;
+            const juce::Image::BitmapData da (a, juce::Image::BitmapData::readOnly), db (b, juce::Image::BitmapData::readOnly);
+
+            for (int y = 0; y < a.getHeight(); ++y)
+                for (int x = 0; x < a.getWidth(); ++x)
+                    if (da.getPixelColour (x, y) != db.getPixelColour (x, y))
+                        ++differing;
+
+            return differing == 0;
+        };
+
+        for (auto& file : files)
+        {
+            const auto name = file.getFileNameWithoutExtension();
+            const te::AudioFile af (engine, file);
+
+            te::SmartThumbnail theirs (engine, af, repainted, nullptr);
+            engine::Waveform ours (engine, af, repainted, nullptr);
+
+            for (int i = 0; i < 400 && ! (theirs.isFullyLoaded() && ours.isFullyLoaded()); ++i)
+            {
+                engine::fileSummaries().waitUntilDone();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (25);
+            }
+
+            const auto length = theirs.getTotalLength();
+            c.check ("waveforms: " + name + ": made, as long and as many channels as Tracktion's",
+                     theirs.isFullyLoaded() && ours.isFullyLoaded() && ours.getTotalLength() == length && ours.getNumChannels() == theirs.getNumChannels()
+                       && ours.getApproximatePeak() == theirs.getApproximatePeak(),
+                     juce::String (ours.getTotalLength(), 6) + " against " + juce::String (length, 6) + ", peak "
+                       + juce::String (ours.getApproximatePeak()) + " against " + juce::String (theirs.getApproximatePeak()));
+
+            // Zoomed out, in, between and past the end; a channel, all of them, one that isn't
+            // there; taller and shorter, and drawn into part of the image
+            struct Case
+            {
+                juce::String what;
+                int width, height;
+                double start, end;
+                int channel;            // -1 for all
+                float zoom;
+                juce::Rectangle<int> clip;
+            };
+
+            const std::vector<Case> cases {
+                { "the whole of it", 400, 120, 0.0, length, -1, 1.0f, {} },
+                { "the whole of it, wide", 3000, 80, 0.0, length, -1, 1.0f, {} },
+                { "a second of it", 997, 100, 1.0, 2.0, -1, 1.0f, {} },
+                { "zoomed right in", 640, 100, 0.5, 0.52, -1, 1.0f, {} },
+                { "between the two", 777, 90, 1.234, 4.321, 0, 0.7f, {} },
+                { "louder, so it's cut off", 500, 60, 0.0, length, -1, 2.5f, {} },
+                { "its second channel", 500, 60, 0.25, length * 0.8, 1, 1.0f, {} },
+                { "a channel that isn't there", 300, 60, 0.0, length, 5, 1.0f, {} },
+                { "on past its end", 600, 100, length * 0.5, length + 1.0, -1, 1.0f, {} },
+                { "zoomed in at its end", 600, 100, std::max (0.0, length - 0.01), length + 0.005, -1, 1.0f, {} },
+                { "drawn into part", 800, 120, 0.0, length, -1, 1.0f, { 113, 7, 301, 80 } }
+            };
+
+            int worst = 0;
+            juce::String firstApart;
+
+            for (auto& k : cases)
+            {
+                const te::TimeRange range { te::TimePosition::fromSeconds (k.start), te::TimePosition::fromSeconds (k.end) };
+                auto drawWith = [&] (auto& thumb)
+                {
+                    return drawn (k.width, k.height, [&] (juce::Graphics& g)
+                    {
+                        if (! k.clip.isEmpty())
+                            g.reduceClipRegion (k.clip);
+
+                        const auto area = juce::Rectangle<int> (k.width, k.height).reduced (3, 2);
+
+                        if (k.channel < 0)
+                            thumb.drawChannels (g, area, range, k.zoom);
+                        else
+                            thumb.drawChannel (g, area, range, k.channel, k.zoom);
+                    });
+                };
+
+                int differing = 0;
+
+                if (! sameImage (drawWith (ours), drawWith (theirs), differing) && firstApart.isEmpty())
+                    firstApart = k.what + " (" + juce::String (differing) + " pixels)";
+
+                worst = juce::jmax (worst, differing);
+            }
+
+            c.check ("waveforms: " + name + ": drawn the same as Tracktion's, to the pixel, in " + juce::String ((int) cases.size()) + " ways",
+                     worst == 0, firstApart);
+
+            // The ranges a view reads levels from
+            bool sameRanges = true;
+            juce::String rangeApart;
+
+            for (int ch = -1; ch <= theirs.getNumChannels(); ++ch)
+                for (double t = -0.05; t < length + 0.1 && sameRanges; t += 0.0371)
+                {
+                    float lo1 = 0, hi1 = 0, lo2 = 0, hi2 = 0;
+                    ours.getApproximateMinMax (t, t + 0.013, ch, lo1, hi1);
+                    theirs.getApproximateMinMax (t, t + 0.013, ch, lo2, hi2);
+
+                    if (lo1 != lo2 || hi1 != hi2)
+                    {
+                        sameRanges = false;
+                        rangeApart = "at " + juce::String (t, 3) + " on " + juce::String (ch);
+                    }
+                }
+
+            c.check ("waveforms: " + name + ": the same levels as Tracktion's between times", sameRanges, rangeApart);
+
+            // Zoomed in from before its start: nothing there (where Tracktion's shows whatever
+            // it last drew in those columns)
+            const auto before = drawn (200, 60, [&] (juce::Graphics& g)
+            {
+                ours.drawChannels (g, { 200, 60 }, { te::TimePosition::fromSeconds (-0.002), te::TimePosition::fromSeconds (0.002) }, 1.0f);
+            });
+
+            int blank = 0;
+
+            for (int x = 0; x < 100; ++x)
+                for (int y = 0; y < 60; ++y)
+                    blank += before.getPixelAt (x, y).getAlpha() == 0 ? 1 : 0;
+
+            c.check ("waveforms: " + name + ": nothing before its start", blank == 100 * 60, juce::String (blank) + " blank");
+        }
+
+        // A file that changes is shown again
+        {
+            const auto file = folder.getChildFile ("changes.wav");
+            writeTone (file, 48000.0, 1, 24, 1.0, 66);
+            engine::Waveform ours (engine, te::AudioFile (engine, file), repainted, nullptr);
+
+            for (int i = 0; i < 200 && ! ours.isFullyLoaded(); ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            const auto before = ours.getTotalLength();
+            writeTone (file, 48000.0, 1, 24, 2.0, 67);
+
+            for (int i = 0; i < 300 && ! (ours.getTotalLength() != before && ours.isFullyLoaded()); ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+
+            c.check ("waveforms: a file that changes is shown as it is now",
+                     before == 1.0 && ours.getTotalLength() == 2.0 && ours.isFullyLoaded(),
+                     juce::String (before) + " then " + juce::String (ours.getTotalLength()));
+        }
+    }
+
     void stretchedClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("stretched");
@@ -4187,6 +4362,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     HostedTransport::setChecking (false);
     stretchedClipsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
+    waveformsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

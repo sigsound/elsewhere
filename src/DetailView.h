@@ -13,6 +13,7 @@
 #include "Routing.h"
 #include "drums/DrumSectionEditor.h"
 #include "engine/adapters/TransientsOf.h"
+#include "engine/adapters/Waveform.h"
 
 namespace elsewhere
 {
@@ -1350,7 +1351,7 @@ public:
     SampleEditor (te::AudioClipBase& c) : clip (&c)
     {
         // Always show the original recording, not the engine's warped/rendered copy
-        thumbnail = std::make_unique<te::SmartThumbnail> (c.edit.engine, te::AudioFile (c.edit.engine, c.getOriginalFile()), *this, &c.edit);
+        thumbnail = std::make_unique<engine::Waveform> (c.edit.engine, te::AudioFile (c.edit.engine, c.getOriginalFile()), *this, &c.edit);
         startTimerHz (15);
     }
 
@@ -1498,7 +1499,7 @@ public:
 
 private:
     te::AudioClipBase::Ptr clip;
-    std::unique_ptr<te::SmartThumbnail> thumbnail;
+    std::unique_ptr<engine::Waveform> thumbnail;
     int dragIndex = -1;
 
     double getDisplayLength() const
