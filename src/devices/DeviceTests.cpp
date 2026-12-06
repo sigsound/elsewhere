@@ -4850,7 +4850,8 @@ int run (te::Engine& engine, const juce::File& outDir)
     r.log << "Normalize\n";
     {
         auto normEdit = te::createEmptyEdit (engine, outDir.getChildFile ("normalise-test.tracktionedit"));
-        normEdit->filePathResolver = [outDir] (const juce::String& path) { return outDir.getChildFile (path.fromLastOccurrenceOf ("/", false, false)); };
+        // (the edit keeps a path relative to itself, with Windows' separators on Windows)
+        normEdit->filePathResolver = [outDir] (const juce::String& path) { return outDir.getChildFile (path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false)); };
         normEdit->ensureNumberOfAudioTracks (3);
         auto t = te::getAudioTracks (*normEdit);
 
@@ -4887,6 +4888,10 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         Normalise::Settings peak;
         peak.peakTarget = 0.0f;
+
+        // Undo below must only take back the normalizing: if that changed nothing, an undo would
+        // otherwise take back the tracks and clips made above, and t[1] and t[2] would be deleted
+        normEdit->getUndoManager().clearUndoHistory();
 
         run (whole ({ quiet.get(), loud.get() }), peak);
         check (r, std::abs (quiet->getGainDB() - 12.04f) < 0.05f && std::abs (loud->getGainDB() - 6.02f) < 0.05f,
@@ -4931,7 +4936,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     r.log << "Editing a selection of audio\n";
     {
         auto selEdit = te::createEmptyEdit (engine, outDir.getChildFile ("selection-test.tracktionedit"));
-        selEdit->filePathResolver = [outDir] (const juce::String& path) { return outDir.getChildFile (path.fromLastOccurrenceOf ("/", false, false)); };
+        selEdit->filePathResolver = [outDir] (const juce::String& path) { return outDir.getChildFile (path.replaceCharacter ('\\', '/').fromLastOccurrenceOf ("/", false, false)); };
         selEdit->ensureNumberOfAudioTracks (1);
         auto track = te::getAudioTracks (*selEdit)[0];
         auto takeFile = outDir.getChildFile ("selection-take.wav");

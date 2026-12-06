@@ -26,6 +26,19 @@ namespace
         return *found[0];
     }
 
+    /** A plug-in in the VST3 folder: at the top, or in a vendor's folder inside it (as Surge XT's
+        Windows installer puts it, in "Surge Synth Team"). */
+    juce::String findPlugin (const juce::File& dir, const juce::String& fileName)
+    {
+        if (auto top = dir.getChildFile (fileName); top.exists())
+            return top.getFullPathName();
+
+        for (const auto& entry : juce::RangedDirectoryIterator (dir, true, fileName, juce::File::findFilesAndDirectories))
+            return entry.getFile().getFullPathName();
+
+        return dir.getChildFile (fileName).getFullPathName();
+    }
+
     te::Plugin::Ptr load (te::Edit& edit, const juce::PluginDescription& d)
     {
         return edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, d);
@@ -91,8 +104,8 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     //==============================================================================
     log.text << "Surge XT + Valhalla Supermassive\n";
-    auto surgeDesc = scan (engine, vstDir.getChildFile ("Surge XT.vst3").getFullPathName(), vst3);
-    auto superDesc = scan (engine, vstDir.getChildFile ("ValhallaSupermassive.vst3").getFullPathName(), vst3);
+    auto surgeDesc = scan (engine, findPlugin (vstDir, "Surge XT.vst3"), vst3);
+    auto superDesc = scan (engine, findPlugin (vstDir, "ValhallaSupermassive.vst3"), vst3);
     log.check (surgeDesc.has_value() && surgeDesc->isInstrument, "Surge XT scans as an instrument"
                    + (surgeDesc ? " (" + surgeDesc->manufacturerName + " " + surgeDesc->version + ")" : juce::String()));
     log.check (superDesc.has_value() && ! superDesc->isInstrument, "Valhalla Supermassive scans as an effect"
@@ -179,7 +192,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     //==============================================================================
     log.text << "Sitala on a drum track\n";
-    auto sitalaDesc = scan (engine, vstDir.getChildFile ("Sitala.vst3").getFullPathName(), vst3);
+    auto sitalaDesc = scan (engine, findPlugin (vstDir, "Sitala.vst3"), vst3);
     log.check (sitalaDesc.has_value(), "Sitala scans" + (sitalaDesc ? " (" + sitalaDesc->version + ")" : juce::String()));
     if (sitalaDesc)
         log.info ("Sitala: instrument=" + juce::String ((int) sitalaDesc->isInstrument) + " ins=" + juce::String (sitalaDesc->numInputChannels)

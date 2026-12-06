@@ -66,6 +66,12 @@ std::shared_ptr<Module> Module::open (const fs::path& requestedPath, std::string
     if (ec)
         p = requestedPath;
 
+   #if defined (_WIN32)
+    // A bundle and the library inside it are the same module (plug-ins are named by either)
+    if (auto library = host::windowsBundleLibrary (p); ! library.empty())
+        p = library;
+   #endif
+
     std::lock_guard<std::mutex> sl (registryLock);
 
     if (auto found = registry().find (p); found != registry().end())
