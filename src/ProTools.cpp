@@ -247,8 +247,8 @@ struct Importer::Impl
 
             preceding = at.get();
             ++summary.tracks;
-            at->setName (t.name);
-            at->setColour (EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
+            engine::edits::setName (*at, t.name);
+            engine::edits::setColour (*at, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
 
             if (t.pan)
                 if (auto* volume = at->getVolumePlugin())

@@ -155,8 +155,8 @@ namespace Showcase
         if (t == nullptr)
             return nullptr;
 
-        t->setName (name);
-        t->setColour (EngineHelpers::trackColourFor (colour));
+        engine::edits::setName (*t, name);
+        engine::edits::setColour (*t, EngineHelpers::trackColourFor (colour));
         EngineHelpers::clearInputsFromTrack (*t);
         return t.get();
     }
@@ -256,8 +256,8 @@ namespace Showcase
         if (tr.rhythm != nullptr && tr.lead != nullptr)
             if ((tr.guitars = Mixing::groupTracks (edit, { tr.rhythm, tr.lead })) != nullptr)
             {
-                tr.guitars->setName ("Guitars");
-                tr.guitars->setColour (EngineHelpers::trackColourFor (4));
+                engine::edits::setName (*tr.guitars, "Guitars");
+                engine::edits::setColour (*tr.guitars, EngineHelpers::trackColourFor (4));
             }
 
         tr.keys = newTrack (edit, tr.guitars != nullptr ? (te::Track*) tr.guitars : tr.lead, "Keys", 5);
@@ -288,7 +288,7 @@ namespace Showcase
 
         if ((tr.drums = mc.addDrumTrack()) != nullptr)
         {
-            tr.drums->setColour (EngineHelpers::trackColourFor (1));
+            engine::edits::setColour (*tr.drums, EngineHelpers::trackColourFor (1));
             EngineHelpers::clearInputsFromTrack (*tr.drums);
 
             for (auto c : tr.drums->getClips())

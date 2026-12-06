@@ -148,8 +148,8 @@ namespace Routing
         if (bus == nullptr)
             return nullptr;
 
-        bus->setName (name);
-        bus->setColour (juce::Colour (0xff9a9da3));
+        engine::edits::setName (*bus, name);
+        engine::edits::setColour (*bus, juce::Colour (0xff9a9da3));
         bus->state.setProperty (busProp, true, nullptr);
         Mixing::ensureSends (*bus);
         return bus.get();

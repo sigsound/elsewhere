@@ -399,6 +399,22 @@ namespace edits
         if (auto* n = w.nodeFor (*t))
             song::deleteTrack (w, *n);
     }
+
+    void setName (te::Track& track, const juce::String& name)
+    {
+        EditSongWriter w (track.edit);
+
+        if (auto* n = w.nodeFor (track))
+            song::setName (w, *n, name.toStdString());
+    }
+
+    void setColour (te::Track& track, juce::Colour colour)
+    {
+        EditSongWriter w (track.edit);
+
+        if (auto* n = w.nodeFor (track))
+            song::setColour (w, *n, colour.getARGB());
+    }
 }
 
 } // namespace elsewhere::engine

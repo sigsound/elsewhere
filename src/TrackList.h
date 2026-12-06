@@ -340,7 +340,7 @@ private:
         aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, ref = te::Track::Ptr (&t)] (int res)
         {
             if (res == 1)
-                ref->setName (aw->getTextEditorContents ("name"));
+                engine::edits::setName (*ref, aw->getTextEditorContents ("name"));
         }), true);
     }
 

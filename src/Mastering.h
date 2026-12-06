@@ -331,8 +331,8 @@ namespace Mastering
 
         auto ref = makeRef (song, folderOf (edit));
         auto& um = edit.getUndoManager();
-        track->setName (song.getFileNameWithoutExtension());
-        track->setColour (EngineHelpers::trackColourFor (songs.size()));
+        engine::edits::setName (*track, song.getFileNameWithoutExtension());
+        engine::edits::setColour (*track, EngineHelpers::trackColourFor (songs.size()));
         track->state.setProperty (songPathId, ref.relative, &um);
         track->state.setProperty (songFileId, ref.absolute, &um);
         track->state.setProperty (gapId, songs.isEmpty() ? 0.0 : defaultGap, &um);

@@ -899,6 +899,19 @@ nothing that plays sound depends on Tracktion's objects.
     with its history and with the engine off, leaving the edit as Tracktion's calls did at
     every step, then undone as far as Tracktion's undo goes and redone step by step the same
     (`EngineTests.cpp`).
+
+    13d-6 is done: tracks are renamed and coloured through the engine. A name keeps its first
+    64 characters (whole characters, not bytes); a colour is written as hex as it always has
+    been ("ff8b8e94"). Each is a step that undoes, and nothing is written when it's already
+    that name or colour (a colour written another way, in capitals say, counts as the same);
+    a track with no colour takes any, even none, as Tracktion's did. Renaming from the track
+    list, headers, mixer and Session view, the colour menu, and every place that makes a track
+    and names or colours it (new tracks, returns, groups, imports, mastering, bounces, what
+    Somewhere sends) goes this way; clips and markers are still renamed by Tracktion. Test:
+    names cut short, colours written and nothing written for the same, case by case
+    (`CoreTests.cpp`); and 300 random renames and colours through the engine with its history
+    and with the engine off, leaving the edit as Tracktion's calls did at every step, and
+    undone and redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
@@ -911,7 +924,8 @@ nothing that plays sound depends on Tracktion's objects.
     engine shows up.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
-    headers, guides and examples, and a promise about what stays stable between versions.
+    headers, guides and examples, and a promise about what stays stable between versions. The
+    documentation is published on the web, at elsewhere.audio/api.
 
 Steps 1 to 3 and 6 don't depend on each other's results and could go in any order; 7 needs 1 to 6; 9 needs
 7 and 8; 10 and 11 need 9; 13 needs everything that plays sound.

@@ -373,8 +373,8 @@ namespace SomewhereBeat
             if (track == nullptr)
                 return nullptr;
 
-            track->setName (name);
-            track->setColour (EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (track.get())));
+            engine::edits::setName (*track, name);
+            engine::edits::setColour (*track, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (track.get())));
             track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
             Mixing::ensureSends (*track);
             return track.get();

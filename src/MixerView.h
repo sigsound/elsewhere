@@ -684,7 +684,7 @@ private:
             if (s.trim().isNotEmpty() && s != t->getName())
             {
                 t->edit.getUndoManager().beginNewTransaction ("Rename Track");
-                t->setName (s.trim());
+                engine::edits::setName (*t, s.trim());
             }
 
             if (sp != nullptr)

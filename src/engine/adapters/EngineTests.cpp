@@ -6083,6 +6083,126 @@ namespace
         history.reset();
     }
 
+    void namesAndColoursAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("names-colours");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("names-colours.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, true);
+            e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+
+            // A colour written in capitals, as another program might have
+            first->state.setProperty (te::IDs::colour, "FF8B8E94", nullptr);
+            xml = e.state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto reference = te::loadEditFromState (engine, state.createCopy());
+        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
+        auto engineOff = te::loadEditFromState (engine, state.createCopy());
+        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
+        const std::array<te::Edit*, 3> edits { reference.get(), viaEngine.get(), engineOff.get() };
+
+        auto text = [] (te::Edit& e)
+        {
+            auto v = e.state.createCopy();
+            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
+            return v.toXmlString();
+        };
+
+        juce::String firstDifferent;
+
+        auto same = [&] (const juce::String& when)
+        {
+            const auto want = text (*reference);
+            const bool ok = text (*viaEngine) == want && text (*engineOff) == want;
+
+            if (! ok && firstDifferent.isEmpty())
+            {
+                firstDifferent = when;
+                folder.getChildFile ("tracktion.xml").replaceWithText (want);
+                folder.getChildFile ("engine.xml").replaceWithText (text (*viaEngine));
+                folder.getChildFile ("engine-off.xml").replaceWithText (text (*engineOff));
+            }
+
+            return ok;
+        };
+
+        const juce::String names[] = { "", "Bass", "Drums", juce::String::repeatedString ("long ", 20),
+                                       juce::String (juce::CharPointer_UTF8 ("Caf\xc3\xa9 ")) + juce::String::repeatedString ("\xe2\x80\x94", 70) };
+        const juce::Colour colours[] = { juce::Colour(), juce::Colour (0xff8b8e94), juce::Colour (0x0a0b0c0d), juce::Colour (0xff4a90d9) };
+
+        juce::Random random (6262);
+        constexpr int steps = 300;
+        int sameSteps = 0;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int numTracks = te::getAllTracks (*reference).size();
+            const int pick = random.nextInt (numTracks);
+            const bool rename = random.nextBool();
+            const int which = random.nextInt (rename ? 5 : 4);
+
+            for (auto* e : edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                auto* t = te::getAllTracks (*e)[pick];
+                const bool before = e == reference.get();
+
+                if (rename)
+                {
+                    if (before) t->setName (names[which]); else engine::edits::setName (*t, names[which]);
+                }
+                else
+                {
+                    if (before) t->setColour (colours[which]); else engine::edits::setColour (*t, colours[which]);
+                }
+            }
+
+            if (same ("step " + juce::String (step) + (rename ? " (a name)" : " (a colour)")))
+                ++sameSteps;
+        }
+
+        c.check ("names and colours: tracks renamed and coloured through the engine leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference->getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().undo();
+
+            undoneSame = same ("undoing step " + juce::String (steps - 1 - step)) && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : edits)
+                e->getUndoManager().redo();
+
+            redoneSame = same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("names and colours: and undone and redone step by step the same, " + juce::String (undone) + " steps back",
+                 undone > 100 && undoneSame && redoneSame, firstDifferent);
+
+        history.reset();
+    }
+
     void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("routing");
@@ -6669,6 +6789,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     sendsAgainstTracktion (c, engine, outDir);
     newTracksAgainstTracktion (c, engine, outDir);
     duplicateAndDeleteAgainstTracktion (c, engine, outDir);
+    namesAndColoursAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

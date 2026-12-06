@@ -1308,8 +1308,8 @@ struct Importer::Impl
             if (sameAsNeighbour && pan && std::abs (*pan) > 0.99)
                 name << (*pan < 0 ? " L" : " R");
 
-            at->setName (name);
-            at->setColour (EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
+            engine::edits::setName (*at, name);
+            engine::edits::setColour (*at, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
 
             if (auto* volume = at->getVolumePlugin())
             {

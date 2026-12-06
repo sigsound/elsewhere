@@ -2283,6 +2283,40 @@ namespace
         c.check ("new ids: each different, in the order they come", n->get ("id") == "40" && n->get ("groupID") == "41" && n->child (0).get ("id") == "42");
     }
 
+    void nameAndColourChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"/><TRACK id="2" name="Bass" colour="FF8B8E94"/></EDIT>)"));
+        // Counts what's asked of it, as setting what's already there would still be a step
+        struct Counting final : song::Writer
+        {
+            explicit Counting (Tree& t) : tree (t) {}
+            const Node& root() const override           { return tree.root(); }
+            void apply (const Op& op, Undo) override    { ++changes; tree.apply (op); }
+            Tree& tree;
+            int changes = 0;
+        };
+
+        Counting w (tree);
+        const int& changes = w.changes;
+        auto& a = tree.root().child (0);
+        auto& b = tree.root().child (1);
+
+        song::setName (w, a, "");
+        song::setName (w, b, "Bass");
+        song::setColour (w, b, 0xff8b8e94);
+        c.check ("names and colours: nothing written when it's already that (a track with no name has an empty one)", changes == 0);
+
+        song::setName (w, a, std::string (70, 'x'));
+        song::setName (w, b, "\xc3\xa9" + std::string (70, 'y'));
+        c.check ("names and colours: the first 64 characters, not bytes",
+                 a.get ("name") == std::string (64, 'x') && b.get ("name") == "\xc3\xa9" + std::string (63, 'y'));
+
+        song::setColour (w, a, 0);
+        song::setColour (w, b, 0x0a0b0c0d);
+        c.check ("names and colours: hex as it's always been written, and a track with none takes even none",
+                 a.get ("colour") == "0" && b.get ("colour") == "a0b0c0d" && song::colourOf (b) == 0x0a0b0c0d, std::string (a.get ("colour")) + " " + std::string (b.get ("colour")));
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2804,6 +2838,7 @@ int run (std::ostream& log)
     sendChecks (c);
     newTrackChecks (c);
     duplicateAndDeleteChecks (c);
+    nameAndColourChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

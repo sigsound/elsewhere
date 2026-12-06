@@ -697,12 +697,12 @@ struct Importer::Impl
                 continue;
 
             preceding = track;
-            track->setName (e->getStringAttribute ("name", isGroup ? "Group" : "Track"));
+            engine::edits::setName (*track, e->getStringAttribute ("name", isGroup ? "Group" : "Track"));
 
             if (auto c = parseColour (e->getStringAttribute ("color")))
-                track->setColour (*c);
+                engine::edits::setColour (*track, *c);
             else
-                track->setColour (EngineHelpers::trackColourFor (te::getAllTracks (*edit).indexOf (track)));
+                engine::edits::setColour (*track, EngineHelpers::trackColourFor (te::getAllTracks (*edit).indexOf (track)));
 
             if (channel != nullptr)
                 applyChannel (*channel, volume, track);

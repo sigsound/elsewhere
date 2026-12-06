@@ -878,8 +878,8 @@ struct Session::Impl : private juce::Timer
             if (track == nullptr)
                 continue;
 
-            track->setName (take.name + " (live)");
-            if (! take.colour.isTransparent()) track->setColour (take.colour);
+            engine::edits::setName (*track, take.name + " (live)");
+            if (! take.colour.isTransparent()) engine::edits::setColour (*track, take.colour);
             track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
 
             const auto start = te::TimePosition::fromSeconds (result.startSeconds);

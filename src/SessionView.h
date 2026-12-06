@@ -834,7 +834,7 @@ private:
         aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, t = track] (int res)
         {
             if (res == 1)
-                t->setName (aw->getTextEditorContents ("name"));
+                engine::edits::setName (*t, aw->getTextEditorContents ("name"));
         }), true);
     }
 

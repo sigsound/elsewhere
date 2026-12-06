@@ -99,6 +99,12 @@ namespace edits
         the engine takes it out of the song. Nothing for the master, markers, tempo or chords,
         or a track that isn't in its edit. */
     void deleteTrack (te::Track*);
+
+    /** Renames a track (its first 64 characters), as a step that undoes. */
+    void setName (te::Track&, const juce::String& name);
+
+    /** Colours a track, as a step that undoes. */
+    void setColour (te::Track&, juce::Colour);
 }
 
 } // namespace elsewhere::engine

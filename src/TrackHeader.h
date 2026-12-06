@@ -195,8 +195,8 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     if (newTrack == nullptr)
         return;
 
-    newTrack->setName (track.getName() + " (bounce)");
-    newTrack->setColour (track.getColour());
+    engine::edits::setName (*newTrack, track.getName() + " (bounce)");
+    engine::edits::setColour (*newTrack, track.getColour());
     newTrack->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
     te::AudioFile af (edit.engine, file);
 
@@ -246,7 +246,7 @@ inline void applyColourChoice (te::Track& track, int result)
 
     auto& owner = colourOwner (track);
     owner.edit.getUndoManager().beginNewTransaction (owner.isFolderTrack() ? "Group colour" : "Track colour");
-    owner.setColour (EngineHelpers::trackColourFor (result - 1));
+    engine::edits::setColour (owner, EngineHelpers::trackColourFor (result - 1));
 }
 
 /** The colour menu on its own, e.g. from the colour disc on a track's header. */
@@ -539,7 +539,7 @@ public:
         name.setMinimumHorizontalScale (1.0f);     // long names end in "..." rather than squeezing
         name.setInterceptsMouseClicks (false, false);
         name.setEditable (false, true, false);
-        name.onTextChange = [this] { track->setName (name.getText()); };
+        name.onTextChange = [this] { engine::edits::setName (*track, name.getText()); };
         addAndMakeVisible (name);
 
         // Screen readers see each header as a group named after its track, holding its controls

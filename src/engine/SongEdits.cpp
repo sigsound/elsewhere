@@ -779,4 +779,78 @@ void deleteTrack (Writer& w, const Node& track)
             w.apply (Op::erase (path, (size_t) p->indexOf (*t)));
 }
 
+//==============================================================================
+namespace
+{
+    /** The first `n` characters of UTF-8 text (whole characters, not bytes). */
+    std::string_view firstCharacters (std::string_view text, size_t n) noexcept
+    {
+        size_t i = 0;
+
+        for (size_t count = 0; i < text.size() && count < n; ++count)
+        {
+            ++i;
+
+            while (i < text.size() && (static_cast<unsigned char> (text[i]) & 0xc0) == 0x80)
+                ++i;
+        }
+
+        return text.substr (0, i);
+    }
+
+    uint32_t parseHex (std::string_view text) noexcept
+    {
+        // Any hex digits in it, as colours have always been read
+        uint32_t value = 0;
+
+        for (char ch : text)
+        {
+            int digit = -1;
+
+            if (ch >= '0' && ch <= '9')         digit = ch - '0';
+            else if (ch >= 'a' && ch <= 'f')    digit = ch - 'a' + 10;
+            else if (ch >= 'A' && ch <= 'F')    digit = ch - 'A' + 10;
+
+            if (digit >= 0)
+                value = (value << 4) | (uint32_t) digit;
+        }
+
+        return value;
+    }
+
+    std::string hexOf (uint32_t value)
+    {
+        static const char digits[] = "0123456789abcdef";
+        std::string text;
+
+        do
+        {
+            text.insert (text.begin(), digits[value & 15]);
+            value >>= 4;
+        }
+        while (value != 0);
+
+        return text;
+    }
+}
+
+void setName (Writer& w, const Node& track, std::string_view name)
+{
+    const auto kept = firstCharacters (name, 64);
+
+    if (track.get ("name") != kept)
+        w.apply (Op::set (track.path(), "name", std::string (kept)));
+}
+
+uint32_t colourOf (const Node& track) noexcept
+{
+    return parseHex (track.get ("colour"));
+}
+
+void setColour (Writer& w, const Node& track, uint32_t argb)
+{
+    if (! track.has ("colour") || colourOf (track) != argb)
+        w.apply (Op::set (track.path(), "colour", hexOf (argb)));
+}
+
 } // namespace elsewhere::engine::song

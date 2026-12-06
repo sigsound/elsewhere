@@ -92,8 +92,8 @@ namespace Mixing
         bool isReverb = bus % 2 == 0;
         auto name = busLetter (bus) + " " + (isReverb ? "Reverb" : "Delay");
         track->state.setProperty (returnBusProp, bus, nullptr);
-        track->setName (name);
-        track->setColour (juce::Colour (0xff8b8e94));
+        engine::edits::setName (*track, name);
+        engine::edits::setColour (*track, juce::Colour (0xff8b8e94));
         edit.setAuxBusName (bus, name);
 
         if (auto ret = edit.getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
@@ -151,8 +151,8 @@ namespace Mixing
         if (folder == nullptr)
             return nullptr;
 
-        folder->setName ("Group");
-        folder->setColour (first->getColour());
+        engine::edits::setName (*folder, "Group");
+        engine::edits::setColour (*folder, first->getColour());
 
         te::Track* last = nullptr;
 

@@ -200,6 +200,19 @@ namespace song
     /** Takes a track (and whatever's in it) out of the song; other tracks stop showing it as
         a ghost. What else holds on to it (inputs recording into it, say) lets go first. */
     void deleteTrack (Writer&, const Node& track);
+
+    //==============================================================================
+    /** A track's name: its first 64 characters, as names have always been kept. A step that
+        undoes, unless the name is already that. */
+    void setName (Writer&, const Node& track, std::string_view name);
+
+    /** A track's colour (0xAARRGGBB), written as hex as it always has been ("ff8b8e94"). A
+        step that undoes, unless it's already that colour (a track with none takes any, even
+        none). */
+    void setColour (Writer&, const Node& track, uint32_t argb);
+
+    /** A track's colour, or 0 (none) if it hasn't one. */
+    uint32_t colourOf (const Node& track) noexcept;
 }
 
 } // namespace elsewhere::engine

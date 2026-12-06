@@ -159,7 +159,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 
         if (track == nullptr)
             if ((track = addTrack (false)) != nullptr)
-                track->setName (name);
+                engine::edits::setName (*track, name);
 
         if (track == nullptr)
             return {};
@@ -431,7 +431,7 @@ te::AudioTrack* MainComponent::addDrumTrack()
     }
 
     track->state.setProperty (DrumTrack::trackProp, true, &edit.getUndoManager());
-    track->setName ("Drums");
+    engine::edits::setName (*track, "Drums");
     DrumTrack::createSection (*track, 0.0, 8.0 * juce::jmax (1, edit.tempoSequence.getTimeSig (0)->numerator.get()), "Verse");
     viewState->focusTrack (track);
     return track;
@@ -453,16 +453,16 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
         return nullptr;
 
     auto index = te::getAudioTracks (edit).indexOf (track.get());
-    track->setColour (EngineHelpers::trackColourFor (index));
+    engine::edits::setColour (*track, EngineHelpers::trackColourFor (index));
 
     if (withInstrument)
     {
-        track->setName ("MIDI " + juce::String (index + 1));
+        engine::edits::setName (*track, "MIDI " + juce::String (index + 1));
         EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
     }
     else
     {
-        track->setName ("Audio " + juce::String (index + 1));
+        engine::edits::setName (*track, "Audio " + juce::String (index + 1));
 
         // Give each new audio track the next free mono input
         for (auto instance : edit.getAllInputDevices())
@@ -724,8 +724,8 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
             continue;
 
         auto index = te::getAudioTracks (edit).indexOf (track.get());
-        track->setName (originals[i].getFileNameWithoutExtension());
-        track->setColour (EngineHelpers::trackColourFor (index));
+        engine::edits::setName (*track, originals[i].getFileNameWithoutExtension());
+        engine::edits::setColour (*track, EngineHelpers::trackColourFor (index));
         track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
         Mixing::ensureSends (*track);
         lastTrack = track.get();
