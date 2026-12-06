@@ -760,6 +760,23 @@ nothing that plays sound depends on Tracktion's objects.
     editing at once through a laggy synced folder, and over the live connection, end up with
     the same song, with the engine on and off (`scripts/tests/collab-sync.sh`,
     `scripts/tests/collab-network.sh`).
+
+    13c is in parts. 13c-1 is done: typed views over the engine's tree of the song (`Song.h`,
+    `engine::song`: tracks in the song's order, their clips, a MIDI clip's channel and notes),
+    and MIDI clips played from that tree rather than from Tracktion's clips. What a MIDI clip
+    plays is worked out as songs have always played one: looped round its loop, quantised
+    where it lies in the song, each note ending a tenth of a millisecond early and by the
+    clip's end, cut short by the next of the same pitch, and starting with the first of each
+    kind of controller before it, controllers and system exclusive in a looped clip coming
+    that much earlier than its notes, as they always have. A comped clip, or one played with
+    a groove (the grooves are the machine's, not the song's), is still read from Tracktion's
+    clip. The engine reads each value as the song keeps it, as text, as a saved song is
+    opened; a value set in memory more finely than its text (a beat a third of the way along)
+    can play up to a picosecond away from where Tracktion would put it until it's saved. Test:
+    tracks, clips, channels, notes and what a clip plays, looped and quantised, case by case
+    (`CoreTests.cpp`); and nine clips (looped, offset, quantised, across a tempo ramp and in
+    6/8, with controllers, program changes and system exclusive) playing the same as
+    Tracktion's, message for message and in the same order (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

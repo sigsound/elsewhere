@@ -3,10 +3,12 @@
 
 #include "SongFromEdit.h"
 #include "FileReader.h"
+#include "EditHistory.h"
 #include "Launching.h"
 #include "ValueTreeMirror.h"
 #include "../Clips.h"
 #include "../Session.h"
+#include "../Song.h"
 #include "../TempoMap.h"
 #include "../../HostedFormat.h"
 #include "../../devices/DeviceBase.h"
@@ -529,7 +531,7 @@ namespace
 
                 if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
                 {
-                    if (! midiClip (*mc, *clips))
+                    if (! midiClip (*mc, *clips, tempo))
                         return false;
                 }
                 else if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip); ac != nullptr && dynamic_cast<te::ContainerClip*> (clip) == nullptr)
@@ -809,7 +811,36 @@ namespace
             return true;
         }
 
-        bool midiClip (te::MidiClip& mc, Clips& clips)
+        /** What a MIDI clip plays, read by the engine from its own tree of the song when it
+            can (see song::MidiClip::playback), and from Tracktion's clip otherwise. */
+        void playbackOf (te::MidiClip& mc, const TempoMap& tempo, Clips::Midi& c)
+        {
+            if (auto* history = EditHistory::of (edit))
+            {
+                if (auto* node = history->getMirror().nodeFor (mc.state))
+                {
+                    std::vector<song::MidiEvent> events;
+                    std::string notHere;
+                    auto* track = mc.getAudioTrack();
+                    auto bankFor = [track] (int bank) { return track != nullptr ? track->getIdForBank (bank) : bank; };
+
+                    if (song::MidiClip { { *node } }.playback (tempo, bankFor, events, notHere))
+                    {
+                        for (auto& e : events)
+                            c.add (e.bytes.data(), e.bytes.size(), e.seconds);
+
+                        return;
+                    }
+                }
+            }
+
+            const auto sequence = mc.getSequenceLooped().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::seconds, false);
+
+            for (auto* e : sequence)
+                c.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
+        }
+
+        bool midiClip (te::MidiClip& mc, Clips& clips, const TempoMap& tempo)
         {
             if (mc.getMPEMode())
                 return fail ("an MPE clip");
@@ -847,11 +878,7 @@ namespace
             c.gain = level.getGain();
             c.mute = level.isMute();
 
-            const auto sequence = mc.getSequenceLooped().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::seconds, false);
-
-            for (auto* e : sequence)
-                c.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
-
+            playbackOf (mc, tempo, c);
             clips.add (std::move (c));
             return true;
         }

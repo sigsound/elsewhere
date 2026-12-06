@@ -32,6 +32,7 @@
 #include "EditHistory.h"
 #include "EditItemIds.h"
 #include "../Collaboration.h"
+#include "../Song.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -4581,6 +4582,203 @@ namespace
 
     /** What collaborators call each part of a song, and the ids they make new items with: the
         engine's the same as before. */
+    //==============================================================================
+    /** MIDI clips of every sort played from the engine's tree of the song, the same as
+        Tracktion's clips play them, message for message. */
+    void midiClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("midi-clips");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("midi.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->editFileRetriever = [editFile] { return editFile; };
+        edit->ensureNumberOfAudioTracks (4);
+        auto tracks = te::getAudioTracks (*edit);
+
+        // A song whose tempo moves: a ramp, then 6/8
+        auto& tempo = edit->tempoSequence;
+        tempo.getTempo (0)->setBpm (100.0);
+        tempo.insertTempo (te::BeatPosition::fromBeats (8.0), 140.0, 1.0f);
+        tempo.insertTempo (te::BeatPosition::fromBeats (16.0), 90.0, 0.3f);
+        tempo.insertTempo (te::BeatPosition::fromBeats (24.0), 90.0, 1.0f);
+
+        if (auto ts = tempo.insertTimeSig (te::BeatPosition::fromBeats (28.0)))
+        {
+            ts->numerator = 6;
+            ts->denominator = 8;
+        }
+
+        juce::Random random (1313);
+        std::vector<te::MidiClip*> clips;
+
+        auto addClip = [&] (int track, double startSeconds, double lengthSeconds) -> te::MidiClip*
+        {
+            auto clip = tracks[track]->insertMIDIClip ("m", { te::TimePosition::fromSeconds (startSeconds),
+                                                              te::TimePosition::fromSeconds (startSeconds + lengthSeconds) }, nullptr);
+
+            if (clip != nullptr)
+                clips.push_back (clip.get());
+
+            return clip.get();
+        };
+
+        auto fill = [&] (te::MidiClip& clip, int numNotes, double beats)
+        {
+            auto& seq = clip.getSequence();
+
+            for (int i = 0; i < numNotes; ++i)
+            {
+                // A few pitches only, and beats on a grid, so notes overlap and tie
+                const auto beat = random.nextInt (juce::roundToInt (beats * 8.0) + 8) / 8.0 - 0.5;
+                const auto length = random.nextInt (10) == 0 ? 0.0 : random.nextInt (24) / 8.0 + 0.01;
+                auto* n = seq.addNote (48 + random.nextInt (6), te::BeatPosition::fromBeats (std::max (0.0, beat)),
+                                       te::BeatDuration::fromBeats (length), 1 + random.nextInt (127), 0, nullptr);
+
+                if (n != nullptr && random.nextInt (12) == 0)
+                    n->setMute (true, nullptr);
+            }
+
+            for (int i = 0; i < numNotes / 4; ++i)
+            {
+                const auto beat = te::BeatPosition::fromBeats (random.nextInt (juce::roundToInt (beats * 4.0)) / 4.0);
+
+                switch (random.nextInt (5))
+                {
+                    case 0:  seq.addControllerEvent (beat, random.nextInt (3) + 1, random.nextInt (128) << 7, nullptr); break;
+                    case 1:  seq.addControllerEvent (beat, te::MidiControllerEvent::programChangeType, random.nextInt (128) << 7, random.nextInt (300), nullptr); break;
+                    case 2:  seq.addControllerEvent (beat, te::MidiControllerEvent::pitchWheelType, random.nextInt (16384), nullptr); break;
+                    case 3:  seq.addControllerEvent (beat, te::MidiControllerEvent::aftertouchType, random.nextInt (128) << 7, 48 + random.nextInt (6), nullptr); break;
+                    default: seq.addControllerEvent (beat, te::MidiControllerEvent::channelPressureType, random.nextInt (128) << 7, nullptr); break;
+                }
+            }
+
+            const juce::uint8 sysex[] = { 0xf0, 0x7e, 0x7f, 0x09, 0x01, 0xf7 };
+            seq.addSysExEvent (juce::MidiMessage (sysex, (int) sizeof (sysex)), te::BeatPosition::fromBeats (beats / 3.0), nullptr);
+        };
+
+        // Plain, offset, on another channel, looped from inside, quantised, across the ramp
+        // and in 6/8, and one that sends no bank changes
+        if (auto* m = addClip (0, 0.0, 4.0))                { fill (*m, 40, 8.0); }
+        if (auto* m = addClip (0, 5.0, 3.0))                { fill (*m, 40, 8.0); m->setOffset (te::TimeDuration::fromSeconds (0.73)); }
+        if (auto* m = addClip (1, 0.5, 6.0))                { fill (*m, 60, 12.0); m->getSequence().setMidiChannel (te::MidiChannel (10)); }
+        if (auto* m = addClip (1, 7.0, 9.0))                { fill (*m, 30, 6.0); m->setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.5), te::BeatPosition::fromBeats (4.25) }); }
+        if (auto* m = addClip (2, 3.0, 8.0))                { fill (*m, 30, 6.0); m->setLoopRangeBeats ({ te::BeatPosition::fromBeats (0.0), te::BeatPosition::fromBeats (3.0) });
+                                                              m->setOffset (te::TimeDuration::fromSeconds (1.1)); }
+        if (auto* m = addClip (2, 12.0, 5.0))               { fill (*m, 50, 10.0); m->getQuantisation().setType ("1/16 beat"); }
+        if (auto* m = addClip (3, 1.0, 6.0))                { fill (*m, 50, 10.0); m->getQuantisation().setType ("1/3 beat");
+                                                              m->getQuantisation().setProportion (0.6f); }
+        if (auto* m = addClip (3, 14.0, 12.0))              { fill (*m, 80, 24.0); m->getQuantisation().setType ("1/8 beat"); }
+        if (auto* m = addClip (0, 20.0, 6.0))               { fill (*m, 40, 10.0); m->state.setProperty (te::IDs::sendBankChange, false, nullptr);
+                                                              m->setLoopRangeBeats ({ te::BeatPosition::fromBeats (2.0), te::BeatPosition::fromBeats (5.0) }); }
+
+        // Each value as the song keeps it, as text (as a saved song is opened): the engine reads
+        // the text, where Tracktion would otherwise read a number kept in memory to the last
+        // bit, which can be a picosecond off once played
+        std::function<void (juce::ValueTree)> asText = [&] (juce::ValueTree v)
+        {
+            for (int i = 0; i < v.getNumProperties(); ++i)
+            {
+                const auto name = v.getPropertyName (i);
+
+                if (v[name].isDouble())
+                    v.setProperty (name, v[name].toString(), nullptr);
+            }
+
+            for (auto child : v)
+                asText (child);
+        };
+
+        asText (edit->state);
+
+        engine::ValueTreeMirror mirror (edit->state);
+        const auto tempoMap = engine::TempoMap::fromSong (mirror.tree().root());
+        int same = 0, sameButOrder = 0, events = 0;
+        juce::String firstDifferent;
+
+        for (size_t index = 0; index < clips.size(); ++index)
+        {
+            auto* clip = clips[index];
+            const auto sequence = clip->getSequenceLooped().exportToPlaybackMidiSequence (*clip, te::MidiList::TimeBase::seconds, false);
+            std::vector<engine::song::MidiEvent> theirs, ours;
+
+            for (auto* e : sequence)
+                theirs.push_back ({ e->message.getTimeStamp(), { e->message.getRawData(), e->message.getRawData() + e->message.getRawDataSize() } });
+
+            auto* node = mirror.nodeFor (clip->state);
+            auto* track = clip->getAudioTrack();
+            std::string whyNot;
+            const bool played = node != nullptr
+                                 && engine::song::MidiClip { { *node } }.playback (tempoMap, [track] (int b) { return track->getIdForBank (b); }, ours, whyNot);
+
+            events += (int) theirs.size();
+
+            if (played && ours == theirs)
+            {
+                ++same;
+                continue;
+            }
+
+            // The same messages at the same times, ties in another order
+            auto byTime = [] (const engine::song::MidiEvent& a, const engine::song::MidiEvent& b)
+            {
+                return a.seconds != b.seconds ? a.seconds < b.seconds : a.bytes < b.bytes;
+            };
+
+            auto sortedOurs = ours, sortedTheirs = theirs;
+            std::sort (sortedOurs.begin(), sortedOurs.end(), byTime);
+            std::sort (sortedTheirs.begin(), sortedTheirs.end(), byTime);
+
+            if (played && sortedOurs == sortedTheirs)
+            {
+                ++sameButOrder;
+                continue;
+            }
+
+            if (firstDifferent.isEmpty())
+            {
+                firstDifferent = "clip " + juce::String ((int) index) + ": " + juce::String ((int) ours.size())
+                                    + " messages, Tracktion " + juce::String ((int) theirs.size()) + (played ? juce::String() : ", " + juce::String (whyNot));
+
+                for (size_t i = 0; i < std::min (ours.size(), theirs.size()); ++i)
+                    if (! (ours[i] == theirs[i]))
+                    {
+                        auto describe = [] (const engine::song::MidiEvent& e)
+                        {
+                            juce::String s (e.seconds, 17);
+                            for (auto b : e.bytes) s << " " << juce::String::toHexString ((int) b);
+                            return s;
+                        };
+
+                        firstDifferent << "; first at " << (int) i << ": " << describe (ours[i]) << " vs " << describe (theirs[i]);
+                        break;
+                    }
+
+                for (size_t i = 0; i < std::min (ours.size(), theirs.size()); ++i)
+                    if (ours[i].bytes != theirs[i].bytes || std::abs (ours[i].seconds - theirs[i].seconds) > 1.0e-12)
+                    {
+                        firstDifferent << "; first by more than a picosecond or in what it is at " << (int) i << ": " << juce::String (ours[i].seconds - theirs[i].seconds);
+                        break;
+                    }
+            }
+        }
+
+        c.check ("MIDI clips: played from the engine's tree the same as Tracktion's clips play them, "
+                   + juce::String (events) + " messages in " + juce::String ((int) clips.size()) + " clips (looped, offset, quantised, "
+                   "across a tempo ramp and in 6/8, with controllers, program changes and system exclusive)",
+                 events > 500 && same == (int) clips.size(), juce::String (sameButOrder) + " the same but for ties; " + firstDifferent);
+
+        // What isn't played from the tree yet says why
+        if (auto* m = addClip (0, 30.0, 2.0))
+        {
+            m->state.getOrCreateChildWithName (te::IDs::GROOVE, nullptr).setProperty (te::IDs::current, "Swing 1/8 50%", nullptr);
+            std::vector<engine::song::MidiEvent> ours;
+            std::string whyNot;
+            auto* node = mirror.nodeFor (m->state);
+            c.check ("MIDI clips: one played with a groove is left to Tracktion, saying so",
+                     node != nullptr && ! engine::song::MidiClip { { *node } }.playback (tempoMap, {}, ours, whyNot) && whyNot.find ("groove") != std::string::npos);
+        }
+    }
+
     void collaborationAgainstBefore (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         namespace Ids = engine::Collaboration::ItemIds;
@@ -5038,6 +5236,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     stretchedFilesMadeAgain (c, engine, outDir);
     undoAgainstTracktion (c, engine, outDir);
     collaborationAgainstBefore (c, engine, outDir);
+    midiClipsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

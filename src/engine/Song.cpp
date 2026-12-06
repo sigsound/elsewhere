@@ -1,0 +1,565 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "Song.h"
+#include "Collaboration.h"
+#include "TempoMap.h"
+#include "Values.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace elsewhere::engine::song
+{
+namespace
+{
+    uint64_t idOf (const Node& n) noexcept
+    {
+        if (auto* id = n.find ("id"))
+            return Collaboration::ItemIds::parse (*id);
+
+        return 0;
+    }
+
+    void addTracks (const Node& parent, std::vector<Track>& tracks)
+    {
+        for (size_t i = 0; i < parent.numChildren(); ++i)
+        {
+            auto& c = parent.child (i);
+            Track::Kind kind;
+
+            if (! Track::kindOf (c, kind))
+                continue;
+
+            tracks.push_back ({ c });
+
+            if (kind == Track::Kind::folder)
+                addTracks (c, tracks);
+        }
+    }
+}
+
+//==============================================================================
+bool Track::kindOf (const Node& n, Kind& kind) noexcept
+{
+    const auto& t = n.type();
+
+    if (t == "TRACK")                    kind = Kind::audio;
+    else if (t == "FOLDERTRACK")         kind = Kind::folder;
+    else if (t == "AUTOMATIONTRACK")     kind = Kind::automation;
+    else if (t == "MARKERTRACK")         kind = Kind::marker;
+    else if (t == "TEMPOTRACK")          kind = Kind::tempo;
+    else if (t == "CHORDTRACK")          kind = Kind::chord;
+    else if (t == "ARRANGERTRACK")       kind = Kind::arranger;
+    else if (t == "MASTERTRACK")         kind = Kind::master;
+    else                                 return false;
+
+    return true;
+}
+
+bool Track::isTrack (const Node& n) noexcept
+{
+    Kind k;
+    return kindOf (n, k);
+}
+
+Track::Kind Track::kind() const noexcept
+{
+    Kind k = Kind::audio;
+    kindOf (node, k);
+    return k;
+}
+
+uint64_t Track::id() const noexcept                 { return idOf (node); }
+std::string_view Track::name() const noexcept       { return node.get ("name"); }
+bool Track::muted() const noexcept                  { return Values::getBool (node, "mute", false); }
+bool Track::soloed() const noexcept                 { return Values::getBool (node, "solo", false); }
+bool Track::soloIsolated() const noexcept           { return Values::getBool (node, "soloIsolate", false); }
+bool Track::processing() const noexcept             { return Values::getBool (node, "process", true); }
+
+const Node* Track::folder() const noexcept
+{
+    auto* p = node.parent();
+    return p != nullptr && p->hasType ("FOLDERTRACK") ? p : nullptr;
+}
+
+std::vector<const Node*> Track::clips() const
+{
+    std::vector<const Node*> clips;
+
+    for (size_t i = 0; i < node.numChildren(); ++i)
+        if (Clip::isClip (node.child (i)))
+            clips.push_back (&node.child (i));
+
+    return clips;
+}
+
+std::vector<Track> tracksOf (const Node& edit)
+{
+    std::vector<Track> tracks;
+    addTracks (edit, tracks);
+    return tracks;
+}
+
+//==============================================================================
+bool Clip::kindOf (const Node& n, Kind& kind) noexcept
+{
+    const auto& t = n.type();
+
+    if (t == "AUDIOCLIP")                kind = Kind::audio;
+    else if (t == "MIDICLIP")            kind = Kind::midi;
+    else if (t == "STEPCLIP")            kind = Kind::step;
+    else if (t == "MARKERCLIP")          kind = Kind::marker;
+    else if (t == "CHORDCLIP")           kind = Kind::chord;
+    else if (t == "ARRANGERCLIP")        kind = Kind::arranger;
+    else if (t == "EDITCLIP")            kind = Kind::edit;
+    else if (t == "CONTAINERCLIP")       kind = Kind::container;
+    else                                 return false;
+
+    return true;
+}
+
+bool Clip::isClip (const Node& n) noexcept
+{
+    Kind k;
+    return kindOf (n, k);
+}
+
+Clip::Kind Clip::kind() const noexcept
+{
+    Kind k = Kind::audio;
+    kindOf (node, k);
+    return k;
+}
+
+uint64_t Clip::id() const noexcept                  { return idOf (node); }
+double Clip::startSeconds() const noexcept          { return Values::getDouble (node, "start", 0.0); }
+double Clip::lengthSeconds() const noexcept
+{
+    // As it's always been read: nothing for a length that can't be one
+    const auto length = Values::getDouble (node, "length", 0.0);
+    return std::isnan (length) || length < 0.0 || length >= 1.0e10 ? 0.0 : length;
+}
+double Clip::offsetSeconds() const noexcept         { return Values::getDouble (node, "offset", 0.0); }
+double Clip::loopStartBeats() const noexcept        { return Values::getDouble (node, "loopStartBeats", 0.0); }
+double Clip::loopLengthBeats() const noexcept       { return Values::getDouble (node, "loopLengthBeats", 0.0); }
+double Clip::speed() const noexcept                 { return Values::getDouble (node, "speed", 1.0); }
+bool Clip::disabled() const noexcept                { return Values::getBool (node, "disabled", false); }
+bool Clip::muted() const noexcept                   { return Values::getBool (node, "mute", false); }
+double Clip::gainDb() const noexcept                { return Values::getDouble (node, "volDb", 0.0); }
+
+//==============================================================================
+int Note::pitch() const noexcept                { return std::clamp (Values::getInt (node, "p", 0), 0, 127); }
+double Note::startBeat() const noexcept         { return Values::getDouble (node, "b", 0.0); }
+double Note::lengthBeats() const noexcept       { return std::max (0.0, Values::getDouble (node, "l", 0.0)); }
+int Note::velocity() const noexcept             { return std::clamp (Values::getInt (node, "v", 0), 0, 127); }
+int Note::releaseVelocity() const noexcept      { return std::min (127, (int) (uint8_t) Values::getInt (node, "lift", 0)); }
+bool Note::muted() const noexcept               { return Values::getBool (node, "m", false); }
+
+//==============================================================================
+const Node* MidiClip::sequence() const noexcept
+{
+    if (auto* takes = node.firstChild ("TAKES"); takes != nullptr && takes->numChildren() > 0)
+    {
+        const auto take = Values::getInt (node, "currentTake", 0);
+        return take >= 0 && (size_t) take < takes->numChildren() ? &takes->child ((size_t) take) : nullptr;
+    }
+
+    return node.firstChild ("SEQUENCE");
+}
+
+int MidiClip::channel() const noexcept
+{
+    // Missing or 0 is the first; anything past 16 is the last
+    auto* seq = sequence();
+    const int n = seq != nullptr ? (int) (uint8_t) Values::getInt (*seq, "channelNumber", 0) : 0;
+    return std::clamp (n, 1, 16);
+}
+
+bool MidiClip::mpe() const noexcept                 { return Values::getBool (node, "mpeMode", false); }
+
+bool MidiClip::comped() const noexcept
+{
+    auto* seq = sequence();
+    return seq != nullptr && Values::getBool (*seq, "isComp", false);
+}
+
+std::string_view MidiClip::groove() const noexcept
+{
+    auto* g = node.firstChild ("GROOVE");
+    return g != nullptr ? g->get ("current") : std::string_view();
+}
+
+namespace
+{
+    struct NoteEvent
+    {
+        double beat = 0.0, length = 0.0;
+        int pitch = 0, velocity = 0, lift = 0;
+        bool muted = false;
+        double end() const noexcept     { return beat + length; }
+    };
+
+    struct ControlEvent
+    {
+        double beat = 0.0;
+        int type = 0, value = 0, metadata = 0;
+    };
+
+    struct SysexEvent
+    {
+        double beat = 0.0;
+        std::vector<uint8_t> bytes;
+    };
+
+    struct Sequence
+    {
+        std::vector<NoteEvent> notes;
+        std::vector<ControlEvent> controls;
+        std::vector<SysexEvent> sysex;
+
+        /** By beat, as a sequence has always been sorted (not keeping ties in order, so not
+            stable: the same sort on the same events gives the same order it always has). */
+        void sort()
+        {
+            std::sort (notes.begin(), notes.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+            std::sort (controls.begin(), controls.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+            std::sort (sysex.begin(), sysex.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+        }
+    };
+
+    /** Pairs of hex digits, as a message's bytes have always been read: anything else is
+        skipped (and letters past f count on from it). */
+    std::vector<uint8_t> fromHex (std::string_view hex)
+    {
+        std::vector<uint8_t> bytes;
+        size_t i = 0;
+
+        for (;;)
+        {
+            uint32_t byte = 0;
+
+            for (int digit = 0; digit < 2; ++digit)
+            {
+                byte <<= 4;
+
+                for (;;)
+                {
+                    if (i >= hex.size())
+                        return bytes;
+
+                    const auto c = (unsigned char) hex[i++];
+
+                    if (c >= '0' && c <= '9')     { byte |= (uint32_t) (c - '0'); break; }
+                    if (c >= 'a' && c <= 'z')     { byte |= (uint32_t) (c - ('a' - 10)); break; }
+                    if (c >= 'A' && c <= 'Z')     { byte |= (uint32_t) (c - ('A' - 10)); break; }
+                }
+            }
+
+            bytes.push_back ((uint8_t) byte);
+        }
+    }
+
+    Sequence read (const Node& seq)
+    {
+        Sequence s;
+
+        for (size_t i = 0; i < seq.numChildren(); ++i)
+        {
+            auto& c = seq.child (i);
+
+            if (c.hasType ("NOTE"))
+            {
+                const Note n { c };
+                s.notes.push_back ({ n.startBeat(), n.lengthBeats(), n.pitch(), n.velocity(), n.releaseVelocity(), n.muted() });
+            }
+            else if (c.hasType ("CONTROL"))
+            {
+                s.controls.push_back ({ Values::getDouble (c, "b", 0.0), Values::getInt (c, "type", 0),
+                                        Values::getInt (c, "val", 0), Values::getInt (c, "metadata", 0) });
+            }
+            else if (c.hasType ("SYSEX"))
+            {
+                auto bytes = fromHex (c.get ("data"));
+
+                if (bytes.empty())
+                    bytes = { 0xf0, 0xf7 };
+
+                s.sysex.push_back ({ Values::getDouble (c, "time", 0.0), std::move (bytes) });
+            }
+        }
+
+        s.sort();
+        return s;
+    }
+
+    int roundedUp (double x) noexcept
+    {
+        const auto c = std::ceil (x);
+        return std::isfinite (c) ? (int) c : 0;
+    }
+
+    /** Every repetition of the loop laid end to end, each cut to the loop. */
+    Sequence looped (const Sequence& source, double loopStart, double loopLength, double lengthInBeats, double offsetInBeats)
+    {
+        Sequence out;
+        const auto extraLoops = roundedUp (offsetInBeats / loopLength);
+        const auto loopTimes = roundedUp (lengthInBeats / loopLength) + extraLoops;
+
+        for (int i = 0; i < loopTimes; ++i)
+        {
+            const auto loopPos = loopLength * i;
+            const auto nextLoopPos = loopLength * (i + 1);
+
+            for (auto& n : source.notes)
+            {
+                auto start = (n.beat - loopStart) + loopPos;
+                auto length = n.length;
+
+                if (start < loopPos)
+                {
+                    const auto cut = loopPos - start;
+                    length = length - cut;
+                    start = start + cut;
+                }
+
+                if (start + length > nextLoopPos)
+                    length = length - ((start + length) - nextLoopPos);
+
+                if (start >= loopPos && start < nextLoopPos && length > 0.0)
+                {
+                    auto copy = n;
+                    copy.beat = start;
+                    copy.length = length;
+                    out.notes.push_back (copy);
+                }
+            }
+
+            for (auto& e : source.sysex)
+                if (const auto b = (e.beat - loopStart) + loopPos; b >= loopPos && b < nextLoopPos)
+                    out.sysex.push_back ({ b, e.bytes });
+
+            for (auto& e : source.controls)
+                if (const auto b = (e.beat - loopStart) + loopPos; b >= loopPos && b < nextLoopPos)
+                {
+                    auto copy = e;
+                    copy.beat = b;
+                    out.controls.push_back (copy);
+                }
+        }
+
+        out.sort();
+        return out;
+    }
+
+    /** The beat fraction a clip's quantising rounds to, or 0 for none, from its type's name
+        as it's always been matched ("1/16 beat", or just the fraction). */
+    double quantiseFraction (std::string_view name)
+    {
+        if (auto bracket = name.find (" ("); bracket != std::string_view::npos)
+            name = name.substr (0, bracket);
+
+        std::string fraction;
+
+        for (char c : name)
+            if ((c >= '0' && c <= '9') || c == '/')
+                fraction += c;
+
+        static constexpr std::pair<std::string_view, double> types[] {
+            { "", 0.0 }, { "1/64", 1.0 / 64.0 }, { "1/32", 1.0 / 32.0 }, { "1/24", 1.0 / 24.0 }, { "1/16", 1.0 / 16.0 },
+            { "1/12", 1.0 / 12.0 }, { "1/9", 1.0 / 9.0 }, { "1/8", 1.0 / 8.0 }, { "1/6", 1.0 / 6.0 }, { "1/4", 1.0 / 4.0 },
+            { "1/3", 1.0 / 3.0 }, { "1/2", 1.0 / 2.0 }, { "1", 1.0 }
+        };
+
+        for (auto i = std::size (types); i-- > 0;)
+            if (fraction == types[i].first)
+                return types[i].second;
+
+        return 0.0;
+    }
+}
+
+bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& bankFor,
+                         std::vector<MidiEvent>& events, std::string& whyNot) const
+{
+    events.clear();
+
+    if (comped())
+    {
+        whyNot = "a comped MIDI clip";
+        return false;
+    }
+
+    if (! groove().empty())
+    {
+        whyNot = "a MIDI clip played with a groove";
+        return false;
+    }
+
+    const auto* seq = sequence();
+    Sequence source = seq != nullptr ? read (*seq) : Sequence();
+
+    const auto start = startSeconds(), length = lengthSeconds();
+    const auto loopStart = loopStartBeats(), loopLength = loopLengthBeats();
+    const auto startBeat = tempo.toBeats (start);
+    const auto endBeat = tempo.toBeats (start + length);
+
+    if (loopLength > 0.0)
+        source = looped (source, loopStart, loopLength, endBeat - startBeat, offsetSeconds() * tempo.beatsPerSecondAt (start));
+
+    // Quantising, of beats in the song
+    std::string_view quantiseName;
+    float proportion = 1.0f;
+
+    if (auto* legacy = node.find ("quantisation"))
+        quantiseName = *legacy;
+
+    if (auto* q = node.firstChild ("QUANTISATION"))
+    {
+        if (node.find ("quantisation") == nullptr)
+            quantiseName = q->get ("type");
+
+        proportion = (float) Values::getDouble (*q, "amount", 1.0);
+    }
+
+    const auto fraction = quantiseFraction (quantiseName);
+
+    auto quantised = [fraction, proportion] (double beat)
+    {
+        if (fraction == 0.0)
+            return beat;
+
+        const auto rounded = fraction * std::floor (beat / fraction + 0.5);
+        return proportion == 1.0 ? rounded : beat + proportion * (rounded - beat);
+    };
+
+    const auto contentStart = tempo.toBeats (start - offsetSeconds());
+    const auto first = (startBeat - contentStart) - 0.5;
+    const auto last = (endBeat - contentStart) + 0.5;
+    const auto status = (uint8_t) (channel() - 1);
+
+    // Each in time order, those at the same time in the order they're added
+    std::vector<MidiEvent> timed;
+
+    auto add = [&timed] (double seconds, std::vector<uint8_t> bytes)
+    {
+        timed.push_back ({ seconds, std::move (bytes) });
+    };
+
+    // Controllers and system exclusive have the loop's start taken off again (as they always
+    // have), so a looped clip's come that much earlier than its notes
+    auto controlTime = [&] (double beat)
+    {
+        return std::max (0.0, tempo.toSeconds (quantised (beat - loopStart + contentStart)) - start);
+    };
+
+    auto addControl = [&] (const ControlEvent& e)
+    {
+        const auto t = controlTime (e.beat);
+        const auto v = e.value;
+
+        if (e.type >= 0 && e.type < 128)
+        {
+            add (t, { (uint8_t) (0xb0 | status), (uint8_t) (e.type & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1001)      // program change
+        {
+            if (Values::getBool (node, "sendBankChange", true))
+            {
+                const auto id = bankFor ? bankFor (e.metadata) : e.metadata;
+                add (t, { (uint8_t) (0xb0 | status), 0x00, (uint8_t) (((id & 0xff00) >> 8) & 127) });
+                add (t, { (uint8_t) (0xb0 | status), 0x20, (uint8_t) ((id & 0xff) & 127) });
+            }
+
+            add (t, { (uint8_t) (0xc0 | status), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1004)      // aftertouch
+        {
+            add (t, { (uint8_t) (0xa0 | status), (uint8_t) (e.metadata & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1005)      // pitch wheel
+        {
+            add (t, { (uint8_t) (0xe0 | status), (uint8_t) (v & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1007)      // channel pressure
+        {
+            add (t, { (uint8_t) (0xd0 | status), (uint8_t) ((v >> 7) & 127) });
+        }
+    };
+
+    // What it starts with: the first of each kind of controller before it
+    {
+        std::vector<int> seen;
+
+        for (auto& e : source.controls)
+        {
+            if (e.beat >= first)
+                continue;
+
+            if (std::find (seen.begin(), seen.end(), e.type) == seen.end())
+            {
+                seen.push_back (e.type);
+                addControl (e);
+            }
+        }
+    }
+
+    for (auto& e : source.controls)
+        if (e.beat >= first && e.beat < last)
+            addControl (e);
+
+    // Its notes
+    const auto end = start + length;
+
+    auto noteOn = [&] (const NoteEvent& n)    { return tempo.toSeconds (quantised (n.beat + contentStart)) - start; };
+    auto noteOff = [&] (const NoteEvent& n)   { return std::min (tempo.toSeconds (quantised (n.beat + contentStart) + n.length), end) - 0.0001 - start; };
+
+    for (size_t i = 0; i < source.notes.size(); ++i)
+    {
+        auto& n = source.notes[i];
+
+        if (n.beat >= last)
+            break;
+
+        const NoteEvent* next = nullptr;
+
+        for (size_t j = i + 1; j < source.notes.size(); ++j)
+        {
+            auto& o = source.notes[j];
+
+            if (! (o.beat < last && o.beat < n.end()))
+                break;
+
+            if (o.pitch == n.pitch)
+            {
+                next = &o;
+                break;
+            }
+        }
+
+        if (! (n.end() > first) || n.muted || n.length <= 0.00001)
+            continue;
+
+        const auto down = noteOn (n);
+        auto up = noteOff (n);
+
+        if (next != nullptr)
+            up = std::min (up, noteOn (*next));
+
+        if (up > down && up > 0.0)
+        {
+            add (std::max (0.0, down), { (uint8_t) (0x90 | status), (uint8_t) n.pitch, (uint8_t) n.velocity });
+            add (up, { (uint8_t) (0x80 | status), (uint8_t) n.pitch, (uint8_t) n.lift });
+        }
+    }
+
+    for (auto& e : source.sysex)
+        if (e.beat >= first && e.beat < last)
+            add (controlTime (e.beat), e.bytes);
+
+    std::stable_sort (timed.begin(), timed.end(), [] (auto& a, auto& b) { return a.seconds < b.seconds; });
+    events = std::move (timed);
+    return true;
+}
+
+} // namespace elsewhere::engine::song

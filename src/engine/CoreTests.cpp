@@ -12,6 +12,7 @@
 #include "Recorder.h"
 #include "Session.h"
 #include "SessionRecording.h"
+#include "Song.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
@@ -1945,6 +1946,158 @@ namespace
         c.check ("history: 300 songs of 12 transactions with others' changes between, undone and redone exactly", why.empty(), why);
     }
 
+    //==============================================================================
+    void songChecks (Checks& c)
+    {
+        auto parse = [] (const std::string& xml) { return Xml::read (xml); };
+
+        auto song = parse (R"(<EDIT>
+              <TEMPOSEQUENCE><TEMPO startBeat="0" bpm="120" curve="1"/><TIMESIG numerator="4" denominator="4" startBeat="0"/></TEMPOSEQUENCE>
+              <MARKERTRACK id="1"/>
+              <FOLDERTRACK id="10" mute="1">
+                <TRACK id="11" solo="yes" process="0"><CLIPSLOTS/><MIDICLIP id="20" start="1.0" length="-3"/><PLUGIN type="volume"/><AUDIOCLIP id="21" start="2" length="nan"/></TRACK>
+              </FOLDERTRACK>
+              <TRACK id="12"/>
+              <MASTERTRACK id="2"/>
+            </EDIT>)");
+
+        auto tracks = song::tracksOf (*song);
+        using K = song::Track::Kind;
+        c.check ("song: tracks in the song's order, each folder before what's in it",
+                 tracks.size() == 5 && tracks[0].kind() == K::marker && tracks[1].kind() == K::folder && tracks[2].id() == 11
+                   && tracks[3].kind() == K::audio && tracks[3].id() == 12 && tracks[4].kind() == K::master);
+        c.check ("song: a track's mute, solo, processing and folder read as they always have",
+                 tracks[1].muted() && ! tracks[2].muted() && tracks[2].soloed() && ! tracks[2].processing() && tracks[3].processing()
+                   && tracks[2].folder() == &tracks[1].node && tracks[3].folder() == nullptr);
+
+        auto clips = tracks[2].clips();
+        c.check ("song: a track's clips, and nothing else of it",
+                 clips.size() == 2 && song::Clip { *clips[0] }.kind() == song::Clip::Kind::midi && song::Clip { *clips[1] }.id() == 21);
+        c.check ("song: a length that can't be one is none",
+                 clips.size() == 2 && song::Clip { *clips[0] }.lengthSeconds() == 0.0 && song::Clip { *clips[1] }.lengthSeconds() == 0.0
+                   && song::Clip { *clips[1] }.startSeconds() == 2.0 && song::Clip { *clips[1] }.speed() == 1.0);
+
+        // Channels and notes as they've always been read
+        auto channelOf = [&] (const char* xml) { auto n = parse (xml); return song::MidiClip { { *n } }.channel(); };
+        c.check ("song: a MIDI clip's channel, missing or 0 the first and past 16 the last",
+                 channelOf ("<MIDICLIP><SEQUENCE/></MIDICLIP>") == 1 && channelOf ("<MIDICLIP><SEQUENCE channelNumber=\"0\"/></MIDICLIP>") == 1
+                   && channelOf ("<MIDICLIP><SEQUENCE channelNumber=\"10\"/></MIDICLIP>") == 10
+                   && channelOf ("<MIDICLIP><SEQUENCE channelNumber=\"20\"/></MIDICLIP>") == 16
+                   && channelOf ("<MIDICLIP currentTake=\"1\"><TAKES><SEQUENCE channelNumber=\"3\"/><SEQUENCE channelNumber=\"4\"/></TAKES></MIDICLIP>") == 4);
+
+        {
+            auto n = parse (R"(<NOTE p="200" b="1.5" l="-1" v="-4" lift="300" m="yes"/>)");
+            const song::Note note { *n };
+            c.check ("song: a note's pitch, length and velocities kept in range as they always have been",
+                     note.pitch() == 127 && note.lengthBeats() == 0.0 && note.velocity() == 0 && note.releaseVelocity() == 44
+                       && note.muted() && note.startBeat() == 1.5);
+        }
+
+        // What a MIDI clip plays (120 BPM: half a second a beat)
+        auto playback = [&] (const std::string& clipXml, std::vector<song::MidiEvent>& events, std::string& whyNot)
+        {
+            auto edit = parse (R"(<EDIT><TEMPOSEQUENCE><TEMPO startBeat="0" bpm="120" curve="1"/><TIMESIG numerator="4" denominator="4" startBeat="0"/></TEMPOSEQUENCE></EDIT>)");
+            auto clip = parse (clipXml);
+            const auto tempo = TempoMap::fromSong (*edit);
+            return song::MidiClip { { *clip } }.playback (tempo, [] (int bank) { return bank; }, events, whyNot);
+        };
+
+        auto matches = [] (const std::vector<song::MidiEvent>& events, const std::vector<song::MidiEvent>& expected, std::string& detail)
+        {
+            bool same = events.size() == expected.size();
+
+            for (size_t i = 0; same && i < events.size(); ++i)
+                same = std::abs (events[i].seconds - expected[i].seconds) < 1.0e-9 && events[i].bytes == expected[i].bytes;
+
+            if (! same)
+            {
+                std::ostringstream s;
+
+                for (auto& e : events)
+                {
+                    s << e.seconds << ":";
+                    for (auto b : e.bytes) s << " " << std::hex << (int) b << std::dec;
+                    s << "; ";
+                }
+
+                detail = s.str();
+            }
+
+            return same;
+        };
+
+        {
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            const bool played = playback (R"(<MIDICLIP start="1.0" length="2.0" offset="1.0">
+                  <SEQUENCE channelNumber="2">
+                    <NOTE p="60" b="2" l="1" v="100"/>
+                    <NOTE p="60" b="2.5" l="1" v="90"/>
+                    <NOTE p="64" b="1" l="2" v="80"/>
+                    <NOTE p="62" b="3" l="1" v="80" m="1"/>
+                    <NOTE p="65" b="5.8" l="1" v="70"/>
+                    <NOTE p="67" b="6.2" l="1" v="70"/>
+                    <CONTROL b="0" type="7" val="12800"/>
+                    <CONTROL b="1" type="7" val="6400"/>
+                    <CONTROL b="1" type="4101" val="8192"/>
+                    <CONTROL b="4" type="4097" val="640" metadata="300"/>
+                    <SYSEX time="3" data="f0 7e 7f f7"/>
+                  </SEQUENCE>
+                </MIDICLIP>)", events, whyNot);
+
+            c.check ("song: a MIDI clip plays its notes from where it starts, each cut short by the next of the same pitch, "
+                     "ending a tenth of a millisecond early and by the clip's end, with the controllers it starts with",
+                     played && matches (events, {
+                         { 0.0, { 0xb1, 7, 100 } }, { 0.0, { 0xe1, 0, 64 } }, { 0.0, { 0x91, 64, 80 } }, { 0.0, { 0x91, 60, 100 } },
+                         { 0.25, { 0x81, 60, 0 } }, { 0.25, { 0x91, 60, 90 } },
+                         { 0.4999, { 0x81, 64, 0 } },
+                         { 0.5, { 0xf0, 0x7e, 0x7f, 0xf7 } },
+                         { 0.7499, { 0x81, 60, 0 } },
+                         { 1.0, { 0xb1, 0, 1 } }, { 1.0, { 0xb1, 0x20, 44 } }, { 1.0, { 0xc1, 5 } },
+                         { 1.9, { 0x91, 65, 70 } }, { 1.9999, { 0x81, 65, 0 } } }, detail), detail);
+        }
+
+        {
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            const bool played = playback (R"(<MIDICLIP start="0" length="2.0" loopStartBeats="1" loopLengthBeats="2">
+                  <SEQUENCE><NOTE p="60" b="0.5" l="1" v="100"/><NOTE p="61" b="2.5" l="1" v="100"/></SEQUENCE>
+                </MIDICLIP>)", events, whyNot);
+
+            c.check ("song: a looped MIDI clip plays its loop over and over, notes cut to it",
+                     played && matches (events, {
+                         { 0.0, { 0x90, 60, 100 } }, { 0.2499, { 0x80, 60, 0 } }, { 0.75, { 0x90, 61, 100 } }, { 0.9999, { 0x80, 61, 0 } },
+                         { 1.0, { 0x90, 60, 100 } }, { 1.2499, { 0x80, 60, 0 } }, { 1.75, { 0x90, 61, 100 } }, { 1.9999, { 0x80, 61, 0 } } }, detail), detail);
+        }
+
+        {
+            auto firstOn = [&] (const std::string& clipXml)
+            {
+                std::vector<song::MidiEvent> events;
+                std::string whyNot;
+                return playback (clipXml, events, whyNot) && ! events.empty() ? events.front().seconds : -1.0;
+            };
+
+            const auto full = firstOn (R"(<MIDICLIP start="0" length="2"><QUANTISATION type="1/4 beat"/><SEQUENCE><NOTE p="60" b="0.13" l="1" v="1"/></SEQUENCE></MIDICLIP>)");
+            const auto part = firstOn (R"(<MIDICLIP start="0" length="2"><QUANTISATION type="1/4 beat" amount="0.5"/><SEQUENCE><NOTE p="60" b="0.13" l="1" v="1"/></SEQUENCE></MIDICLIP>)");
+            const auto legacy = firstOn (R"(<MIDICLIP start="0" length="2" quantisation="1/2 beat"><QUANTISATION type="1/4 beat"/><SEQUENCE><NOTE p="60" b="0.13" l="1" v="1"/></SEQUENCE></MIDICLIP>)");
+            const auto unknown = firstOn (R"(<MIDICLIP start="0" length="2"><QUANTISATION type="1/5 beat"/><SEQUENCE><NOTE p="60" b="0.13" l="1" v="1"/></SEQUENCE></MIDICLIP>)");
+
+            c.check ("song: a MIDI clip quantised all the way, part way, by its old setting, and not by a kind there isn't",
+                     std::abs (full - 0.125) < 1e-12 && std::abs (part - 0.095) < 1e-7 && legacy == 0.0 && std::abs (unknown - 0.065) < 1e-12,
+                     std::to_string (full) + " " + std::to_string (part) + " " + std::to_string (legacy) + " " + std::to_string (unknown));
+        }
+
+        {
+            std::vector<song::MidiEvent> events;
+            std::string comp, groove;
+            const bool compPlayed = playback (R"(<MIDICLIP start="0" length="2"><TAKES><SEQUENCE isComp="1"/></TAKES></MIDICLIP>)", events, comp);
+            const bool groovePlayed = playback (R"(<MIDICLIP start="0" length="2"><GROOVE current="Swing"/><SEQUENCE/></MIDICLIP>)", events, groove);
+            c.check ("song: a comped MIDI clip, or one with a groove, isn't played from the tree yet, saying why",
+                     ! compPlayed && ! groovePlayed && comp.find ("comp") != std::string::npos && groove.find ("groove") != std::string::npos);
+        }
+    }
+
     void collaborationChecks (Checks& c)
     {
         namespace C = Collaboration;
@@ -2213,6 +2366,7 @@ int run (std::ostream& log)
     stretchKeyChecks (c);
     historyChecks (c);
     collaborationChecks (c);
+    songChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
