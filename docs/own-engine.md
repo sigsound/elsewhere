@@ -811,6 +811,24 @@ nothing that plays sound depends on Tracktion's objects.
     played with a groove are still read from Tracktion's clips. Test: a clip played in beats
     case by case (`CoreTests.cpp`); and the same nine clips as 13c-1 played in beats exactly as
     Tracktion's are, with their loops, offsets and quantising (`EngineTests.cpp`).
+
+    13d is in parts, one area of the app at a time. 13d-1 is done: the app writes to the song
+    through the engine (`SongEdits.h`). What the song should be is worked out from the
+    engine's tree, and each change goes as an operation to whoever holds the song: while
+    that's still Tracktion's edit, an adapter (`EditSongWriter.h`) makes it to the edit's tree
+    through its UndoManager, so the engine's history keeps it and the engine's tree hears of
+    it as any other change, and Tracktion's objects follow. A change that has never been a
+    step that undoes is made without the UndoManager, so the history only moves what it keeps
+    along with it. With the engine off the adapter reads a mirror of its own. The first area
+    is muting, soloing and isolating tracks, and clicks on solo (which add up, or, with
+    Command, solo just one), from the track headers, the mixer, the Session view, the
+    keyboard, an import, a bounce and what Somewhere sends: each leaves the song
+    exactly as Tracktion's calls did, the same properties set to the same text in the same
+    order, and none of them undoes, as it never has. Test: mutes, solos and solo clicks case by
+    case (`CoreTests.cpp`); and 300 random mutes, solos, isolates and solo clicks, each beside a
+    rename that undoes, made through the engine with its history and with the engine off,
+    leaving the edit as Tracktion's own calls do at every step, and undone and redone step by
+    step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

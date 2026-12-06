@@ -662,7 +662,7 @@ public:
         for (auto* b : { &armButton, &soloButton, &muteButton })
             addAndMakeVisible (*b);
 
-        muteButton.onClick = [this] { track->setMute (! track->isMuted (false)); refresh(); };
+        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
         soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
         armButton.onClick = [this]
         {
@@ -861,7 +861,7 @@ public:
         for (auto* b : { &soloButton, &muteButton })
             addAndMakeVisible (*b);
 
-        muteButton.onClick = [this] { track->setMute (! track->isMuted (false)); refresh(); };
+        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
         soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
 
         if (auto vp = t.getVolumePlugin())

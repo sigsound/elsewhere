@@ -2117,7 +2117,7 @@ bool MainComponent::perform (const InvocationInfo& info)
 
             if (info.commandID == cmdMuteTrack)
             {
-                t->setMute (! t->isMuted (false));
+                engine::edits::setMuted (*t, ! t->isMuted (false));
                 A11y::announce (name + (t->isMuted (false) ? " muted" : " unmuted"));
             }
             else if (info.commandID == cmdSoloTrack)

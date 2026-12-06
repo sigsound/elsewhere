@@ -283,7 +283,7 @@ public:
 
         if (! isMaster)
         {
-            muteButton.onClick = [this] { track->setMute (! track->isMuted (false)); refresh(); };
+            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
             soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
             addAndMakeVisible (muteButton);
             addAndMakeVisible (soloButton);

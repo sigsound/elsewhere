@@ -30,6 +30,7 @@
 #include "Waveform.h"
 #include "RenderQueue.h"
 #include "EditHistory.h"
+#include "EditSongWriter.h"
 #include "EditItemIds.h"
 #include "../Collaboration.h"
 #include "../Song.h"
@@ -4969,6 +4970,167 @@ namespace
     /** Which tracks are heard and where each one's sound goes, worked out from the engine's
         tree the same as Tracktion works it out, through every sort of muting, soloing,
         isolating and switching off, in and out of folders and submixes. */
+    /** Mute, solo and isolate, and clicks on solo, made through the engine's song edits, leave an
+        edit just as Tracktion's own calls do, step by step, with the engine's history and with the
+        engine off; none of them is a step that undoes, so undoing what's between them (a rename)
+        and redoing it is the same too. */
+    void songEditsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("song-edits");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("song-edits.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            auto first = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            auto group = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, first.get()), nullptr, false);
+            auto a = e.insertNewAudioTrack (te::TrackInsertPoint (group.get(), nullptr), nullptr);
+            e.insertNewAudioTrack (te::TrackInsertPoint (group.get(), a.get()), nullptr);
+            e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, group.get()), nullptr, true);
+            e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+            first->setSolo (true);
+            xml = e.state.toXmlString();
+        }
+
+        // Tracktion's own calls, as the app made them before
+        auto tracktionClick = [] (te::Track& track, bool justThisOne)
+        {
+            if (! justThisOne)
+            {
+                track.setSolo (! track.isSolo (false));
+                return;
+            }
+
+            bool onlyThisOne = track.isSolo (false);
+
+            for (auto other : te::getAllTracks (track.edit))
+            {
+                if (other != &track && other->isSolo (false))
+                {
+                    onlyThisOne = false;
+                    other->setSolo (false);
+                }
+            }
+
+            track.setSolo (! onlyThisOne);
+        };
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto reference = te::loadEditFromState (engine, state.createCopy());
+        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
+        auto engineOff = te::loadEditFromState (engine, state.createCopy());
+        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
+
+        juce::Random random (1313);
+        constexpr int steps = 300;
+        int sameSteps = 0;
+        juce::String firstDifferent;
+
+        // As saved, but for when it was last changed (to the millisecond)
+        auto text = [] (te::Edit& e)
+        {
+            auto v = e.state.createCopy();
+            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
+            return v.toXmlString();
+        };
+
+        auto same = [&] (const juce::String& when)
+        {
+            const auto want = text (*reference);
+            const bool ok = text (*viaEngine) == want && text (*engineOff) == want;
+
+            if (! ok && firstDifferent.isEmpty())
+            {
+                // Kept for a look
+                firstDifferent = when;
+                folder.getChildFile ("tracktion.xml").replaceWithText (want);
+                folder.getChildFile ("engine.xml").replaceWithText (text (*viaEngine));
+                folder.getChildFile ("engine-off.xml").replaceWithText (text (*engineOff));
+            }
+
+            return ok;
+        };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto all = te::getAllTracks (*reference);
+            const int which = random.nextInt (all.size());
+            const int what = random.nextInt (6);
+            const bool on = random.nextBool();
+
+            for (auto* e : { reference.get(), viaEngine.get(), engineOff.get() })
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                auto& t = *te::getAllTracks (*e)[which];
+
+                // Something that undoes, between them
+                t.setName ("Track named at step " + juce::String (step));
+
+                if (e == reference.get())
+                {
+                    switch (what)
+                    {
+                        case 0:  t.setMute (on); break;
+                        case 1:  t.setSolo (on); break;
+                        case 2:  t.setSoloIsolate (on); break;
+                        case 3:  t.setMute (! t.isMuted (false)); break;
+                        default: tracktionClick (t, what == 5); break;
+                    }
+                }
+                else
+                {
+                    switch (what)
+                    {
+                        case 0:  engine::edits::setMuted (t, on); break;
+                        case 1:  engine::edits::setSoloed (t, on); break;
+                        case 2:  engine::edits::setSoloIsolated (t, on); break;
+                        case 3:  engine::edits::setMuted (t, ! t.isMuted (false)); break;
+                        default: engine::edits::clickSolo (t, what == 5); break;
+                    }
+                }
+            }
+
+            if (same ("step " + juce::String (step) + " (" + juce::String (what) + " on " + all[which]->getName() + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("song edits: mute, solo, isolate and clicks on solo made through the engine leave the edit as Tracktion's own calls do, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : { reference.get(), viaEngine.get(), engineOff.get() })
+                e->getUndoManager().undo();
+
+            undoneSame = same ("undoing step " + juce::String (steps - 1 - step)) && undoneSame;
+        }
+
+        // Every rename undone (the mutes and solos stay as they are)
+        for (auto t : te::getAllTracks (*viaEngine))
+            undoneSame = undoneSame && ! t->getName().startsWith ("Track named at step");
+
+        for (int step = 0; step < steps; ++step)
+        {
+            for (auto* e : { reference.get(), viaEngine.get(), engineOff.get() })
+                e->getUndoManager().redo();
+
+            redoneSame = same ("redoing step " + juce::String (step)) && redoneSame;
+        }
+
+        c.check ("song edits: and undone and redone step by step the same", undoneSame && redoneSame, firstDifferent);
+
+        history.reset();
+    }
+
     void routingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("routing");
@@ -5550,6 +5712,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiClipsAgainstTracktion (c, engine, outDir);
     audioClipsAgainstTracktion (c, engine, outDir);
     routingAgainstTracktion (c, engine, outDir);
+    songEditsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

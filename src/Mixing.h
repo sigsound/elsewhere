@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -326,24 +327,7 @@ namespace Mixing
         already the only one, un-solos it). */
     inline void clickSolo (te::Track& track)
     {
-        if (! juce::ModifierKeys::currentModifiers.isCommandDown())
-        {
-            track.setSolo (! track.isSolo (false));
-            return;
-        }
-
-        bool onlyThisOne = track.isSolo (false);
-
-        for (auto other : te::getAllTracks (track.edit))
-        {
-            if (other != &track && other->isSolo (false))
-            {
-                onlyThisOne = false;
-                other->setSolo (false);
-            }
-        }
-
-        track.setSolo (! onlyThisOne);
+        engine::edits::clickSolo (track, juce::ModifierKeys::currentModifiers.isCommandDown());
     }
 
     inline te::LevelMeterPlugin* findMeter (te::Track& t)

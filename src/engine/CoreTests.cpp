@@ -13,6 +13,7 @@
 #include "Session.h"
 #include "SessionRecording.h"
 #include "Song.h"
+#include "SongEdits.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
@@ -1947,6 +1948,68 @@ namespace
     }
 
     //==============================================================================
+    void songEditChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT>
+              <MARKERTRACK id="1"/>
+              <FOLDERTRACK id="10" solo="1">
+                <TRACK id="11" mute="0" name="Keys"/>
+              </FOLDERTRACK>
+              <TRACK id="12" solo="1"/>
+              <MASTERTRACK id="2"/>
+            </EDIT>)"));
+
+        // Every change made, heard as it's made
+        struct Heard : Tree::Listener
+        {
+            std::vector<std::string> ops;
+            void changed (const Tree&, const Op& op) override   { ops.push_back (op.describe()); }
+        } heard;
+
+        tree.addListener (&heard);
+        song::TreeWriter w (tree);
+        auto& root = tree.root();
+        auto& folder = root.child (1);
+        auto& keys = folder.child (0);
+        auto& other = root.child (2);
+
+        song::setMuted (w, keys, true);
+        c.check ("song edits: muting a track sets its switch in place", keys.properties()[1] == Property { "mute", "1" } && heard.ops.size() == 1);
+
+        song::setSoloIsolated (w, keys, false);
+        c.check ("song edits: a switch set off where it was missing is set, on the end, as it always has been",
+                 keys.properties().back() == Property { "soloIsolate", "0" } && heard.ops.size() == 2);
+
+        song::setMuted (w, keys, true);
+        c.check ("song edits: setting what it is already changes nothing", heard.ops.size() == 2);
+
+        song::setMuted (w, root.child (0), true);
+        song::setSoloed (w, root.child (3), true);
+        c.check ("song edits: markers and the master track can't be muted or soloed",
+                 ! root.child (0).has ("mute") && ! root.child (3).has ("solo") && ! song::canMute (root.child (3)) && song::canMute (folder));
+
+        song::clickSolo (w, keys, false);
+        c.check ("song edits: a click on solo adds to the others", song::Track { keys }.soloed() && song::Track { folder }.soloed() && song::Track { other }.soloed());
+
+        song::clickSolo (w, keys, false);
+        c.check ("song edits: and another takes it off", ! song::Track { keys }.soloed() && song::Track { other }.soloed());
+
+        song::clickSolo (w, keys, true);
+        c.check ("song edits: soloing just one takes the others off", song::Track { keys }.soloed() && ! song::Track { folder }.soloed() && ! song::Track { other }.soloed()
+                    && folder.get ("solo") == "0" && other.get ("solo") == "0");
+
+        const auto before = heard.ops.size();
+        song::clickSolo (w, keys, true);
+        c.check ("song edits: soloing just one that's the only one takes its solo off", ! song::Track { keys }.soloed() && heard.ops.size() == before + 1);
+
+        song::clickSolo (w, other, false);
+        song::clickSolo (w, root.child (3), true);
+        c.check ("song edits: soloing just the master track takes the others' solos off and does nothing more",
+                 ! song::Track { other }.soloed() && ! root.child (3).has ("solo") && heard.ops.size() == before + 3);
+
+        tree.removeListener (&heard);
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2463,6 +2526,7 @@ int run (std::ostream& log)
     historyChecks (c);
     collaborationChecks (c);
     songChecks (c);
+    songEditChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

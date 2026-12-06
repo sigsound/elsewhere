@@ -209,7 +209,7 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
 
     // The bounce includes the original track's devices and fader
     Mixing::ensureSends (*newTrack);
-    track.setMute (true);
+    engine::edits::setMuted (track, true);
     evs.focusTrack (newTrack.get());
 }
 
@@ -554,7 +554,7 @@ public:
             addAndMakeVisible (soloButton);
             addAndMakeVisible (muteButton);
 
-            muteButton.onClick = [this] { track->setMute (! track->isMuted (false)); refresh(); };
+            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
             soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
 
             if (auto vp = Mixing::findVolume (t))

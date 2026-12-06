@@ -1263,8 +1263,8 @@ private:
         c.lastFaderMove = juce::Time::getCurrentTime();
         t->edit.getUndoManager().beginNewTransaction ("Somewhere " + which);
 
-        if (which == "mute")        t->setMute (on);
-        else if (which == "solo")   t->setSolo (on);
+        if (which == "mute")        engine::edits::setMuted (*t, on);
+        else if (which == "solo")   engine::edits::setSoloed (*t, on);
         else if (auto* at = dynamic_cast<te::AudioTrack*> (t))
             EngineHelpers::armTrack (*at, on);
     }

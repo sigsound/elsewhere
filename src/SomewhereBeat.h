@@ -572,15 +572,15 @@ namespace SomewhereBeat
 
             // Whichever version plays, the other is there but muted
             bool midiPlays = s.pad < 0 ? (r.keys != nullptr && r.keysPlay) : (r.drums != nullptr && r.drumsPlay);
-            track->setMute (midiPlays);
+            engine::edits::setMuted (*track, midiPlays);
         }
 
-        if (r.drums != nullptr) r.drums->setMute (! r.drumsPlay && ! r.stems.isEmpty());
-        if (r.keys != nullptr)  r.keys->setMute (! r.keysPlay && ! r.stems.isEmpty());
+        if (r.drums != nullptr) engine::edits::setMuted (*r.drums, ! r.drumsPlay && ! r.stems.isEmpty());
+        if (r.keys != nullptr)  engine::edits::setMuted (*r.keys, ! r.keysPlay && ! r.stems.isEmpty());
 
         for (auto* t : r.keysBySound)
-            t->setMute (! r.keysPlay && ! r.stems.isEmpty());
-        for (auto* t : r.keysBySound)  t->setMute (! r.keysPlay && ! r.stems.isEmpty());
+            engine::edits::setMuted (*t, ! r.keysPlay && ! r.stems.isEmpty());
+        for (auto* t : r.keysBySound)  engine::edits::setMuted (*t, ! r.keysPlay && ! r.stems.isEmpty());
         return r;
     }
 }

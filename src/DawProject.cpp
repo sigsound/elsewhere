@@ -636,9 +636,9 @@ struct Importer::Impl
         if (track != nullptr)
         {
             if (auto* m = channel.getChildByName ("Mute"))
-                track->setMute (flag (*m, "value", false));
+                engine::edits::setMuted (*track, flag (*m, "value", false));
 
-            track->setSolo (flag (channel, "solo", false));
+            engine::edits::setSoloed (*track, flag (channel, "solo", false));
         }
     }
 

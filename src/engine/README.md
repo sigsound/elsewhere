@@ -63,6 +63,12 @@ So far:
   clip's channel and notes, and what a MIDI clip plays, worked out as songs have always played them; an
   audio clip's place, loop, speed and fades; and `Routing`, which tracks are heard and where each one's
   sound goes.
+- `SongEdits.h`: changes to the song, made the way the app makes them (`engine::song`): worked out from the
+  tree and made as operations through a `Writer`, whoever holds the song. So far: muting, soloing and
+  isolating tracks, and clicks on solo.
+- `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
+  the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
+  history keeps it and its tree hears of it; and `engine::edits`, those changes for a `te::Track`.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
