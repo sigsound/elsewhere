@@ -674,6 +674,45 @@ namespace
         return out;
     }
 
+    /** The messages a controller sends, as it always has: a program change with its bank
+        first (if the clip sends banks). */
+    std::vector<std::vector<uint8_t>> messagesFor (const ControlEvent& e, uint8_t status, bool sendBank,
+                                                   const std::function<int (int)>& bankFor)
+    {
+        std::vector<std::vector<uint8_t>> out;
+        const auto v = e.value;
+
+        if (e.type >= 0 && e.type < 128)
+        {
+            out.push_back ({ (uint8_t) (0xb0 | status), (uint8_t) (e.type & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1001)      // program change
+        {
+            if (sendBank)
+            {
+                const auto id = bankFor ? bankFor (e.metadata) : e.metadata;
+                out.push_back ({ (uint8_t) (0xb0 | status), 0x00, (uint8_t) (((id & 0xff00) >> 8) & 127) });
+                out.push_back ({ (uint8_t) (0xb0 | status), 0x20, (uint8_t) ((id & 0xff) & 127) });
+            }
+
+            out.push_back ({ (uint8_t) (0xc0 | status), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1004)      // aftertouch
+        {
+            out.push_back ({ (uint8_t) (0xa0 | status), (uint8_t) (e.metadata & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1005)      // pitch wheel
+        {
+            out.push_back ({ (uint8_t) (0xe0 | status), (uint8_t) (v & 127), (uint8_t) ((v >> 7) & 127) });
+        }
+        else if (e.type == 0x1007)      // channel pressure
+        {
+            out.push_back ({ (uint8_t) (0xd0 | status), (uint8_t) ((v >> 7) & 127) });
+        }
+
+        return out;
+    }
+
     /** The beat fraction a clip's quantising rounds to, or 0 for none, from its type's name
         as it's always been matched ("1/16 beat", or just the fraction). */
     double quantiseFraction (std::string_view name)
@@ -729,22 +768,10 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
     if (loopLength > 0.0)
         source = looped (source, loopStart, loopLength, endBeat - startBeat, offsetSeconds() * (tempo.bpmAt (start) / 60.0));
 
-    // Quantising, of beats in the song
-    std::string_view quantiseName;
-    float proportion = 1.0f;
-
-    if (auto* legacy = node.find ("quantisation"))
-        quantiseName = *legacy;
-
-    if (auto* q = node.firstChild ("QUANTISATION"))
-    {
-        if (node.find ("quantisation") == nullptr)
-            quantiseName = q->get ("type");
-
-        proportion = (float) Values::getDouble (*q, "amount", 1.0);
-    }
-
-    const auto fraction = quantiseFraction (quantiseName);
+    // Quantising, of beats in the song (by any amount, even none, as it always has been)
+    const auto q = quantise();
+    const auto fraction = q.fraction;
+    const auto proportion = q.proportion;
 
     auto quantised = [fraction, proportion] (double beat)
     {
@@ -775,38 +802,14 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
         return std::max (0.0, tempo.toSeconds (quantised (beat - loopStart + contentStart)) - start);
     };
 
+    const bool sendBank = Values::getBool (node, "sendBankChange", true);
+
     auto addControl = [&] (const ControlEvent& e)
     {
         const auto t = controlTime (e.beat);
-        const auto v = e.value;
 
-        if (e.type >= 0 && e.type < 128)
-        {
-            add (t, { (uint8_t) (0xb0 | status), (uint8_t) (e.type & 127), (uint8_t) ((v >> 7) & 127) });
-        }
-        else if (e.type == 0x1001)      // program change
-        {
-            if (Values::getBool (node, "sendBankChange", true))
-            {
-                const auto id = bankFor ? bankFor (e.metadata) : e.metadata;
-                add (t, { (uint8_t) (0xb0 | status), 0x00, (uint8_t) (((id & 0xff00) >> 8) & 127) });
-                add (t, { (uint8_t) (0xb0 | status), 0x20, (uint8_t) ((id & 0xff) & 127) });
-            }
-
-            add (t, { (uint8_t) (0xc0 | status), (uint8_t) ((v >> 7) & 127) });
-        }
-        else if (e.type == 0x1004)      // aftertouch
-        {
-            add (t, { (uint8_t) (0xa0 | status), (uint8_t) (e.metadata & 127), (uint8_t) ((v >> 7) & 127) });
-        }
-        else if (e.type == 0x1005)      // pitch wheel
-        {
-            add (t, { (uint8_t) (0xe0 | status), (uint8_t) (v & 127), (uint8_t) ((v >> 7) & 127) });
-        }
-        else if (e.type == 0x1007)      // channel pressure
-        {
-            add (t, { (uint8_t) (0xd0 | status), (uint8_t) ((v >> 7) & 127) });
-        }
+        for (auto& m : messagesFor (e, status, sendBank, bankFor))
+            add (t, std::move (m));
     };
 
     // What it starts with: the first of each kind of controller before it
@@ -878,6 +881,102 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
     for (auto& e : source.sysex)
         if (e.beat >= first && e.beat < last)
             add (controlTime (e.beat), e.bytes);
+
+    std::stable_sort (timed.begin(), timed.end(), [] (auto& a, auto& b) { return a.seconds < b.seconds; });
+    events = std::move (timed);
+    return true;
+}
+
+//==============================================================================
+MidiClip::Quantise MidiClip::quantise() const noexcept
+{
+    std::string_view name;
+    float proportion = 1.0f;
+
+    if (auto* legacy = node.find ("quantisation"))
+        name = *legacy;
+
+    if (auto* q = node.firstChild ("QUANTISATION"))
+    {
+        if (node.find ("quantisation") == nullptr)
+            name = q->get ("type");
+
+        proportion = (float) Values::getDouble (*q, "amount", 1.0);
+    }
+
+    const auto fraction = quantiseFraction (name);
+    return { fraction != 0.0 && proportion > 0.0f, fraction, proportion };
+}
+
+double MidiClip::offsetInBeats (const TempoMap& tempo) const noexcept
+{
+    return offsetSeconds() * (tempo.bpmAt (startSeconds()) / 60.0);
+}
+
+bool MidiClip::playbackInBeats (const std::function<int (int bank)>& bankFor, std::vector<MidiEvent>& events, std::string& whyNot) const
+{
+    events.clear();
+
+    if (comped())
+    {
+        whyNot = "a comped MIDI clip";
+        return false;
+    }
+
+    if (! groove().empty())
+    {
+        whyNot = "a MIDI clip played with a groove";
+        return false;
+    }
+
+    const auto* seq = sequence();
+    const Sequence source = seq != nullptr ? read (*seq) : Sequence();
+    const auto status = (uint8_t) (channel() - 1);
+    const bool sendBank = Values::getBool (node, "sendBankChange", true);
+    std::vector<MidiEvent> timed;
+
+    // Everything it has, each at its own beat: controllers first, then its notes (each cut
+    // short by the next of the same pitch), then system exclusive
+    for (auto& e : source.controls)
+        for (auto& m : messagesFor (e, status, sendBank, bankFor))
+            timed.push_back ({ e.beat, std::move (m) });
+
+    for (size_t i = 0; i < source.notes.size(); ++i)
+    {
+        auto& n = source.notes[i];
+        const NoteEvent* next = nullptr;
+
+        for (size_t j = i + 1; j < source.notes.size(); ++j)
+        {
+            auto& o = source.notes[j];
+
+            if (o.beat >= n.end())
+                break;
+
+            if (o.pitch == n.pitch)
+            {
+                next = &o;
+                break;
+            }
+        }
+
+        if (n.muted || n.length <= 0.00001)
+            continue;
+
+        auto up = n.end();
+
+        if (next != nullptr)
+            up = std::min (up, next->beat);
+
+        if (up > n.beat && up > 0.0)
+        {
+            timed.push_back ({ std::max (0.0, n.beat), { (uint8_t) (0x90 | status), (uint8_t) n.pitch, (uint8_t) n.velocity } });
+            timed.push_back ({ up, { (uint8_t) (0x80 | status), (uint8_t) n.pitch, (uint8_t) n.lift } });
+        }
+    }
+
+    for (auto& e : source.sysex)
+        timed.push_back ({ e.beat, e.bytes });
 
     std::stable_sort (timed.begin(), timed.end(), [] (auto& a, auto& b) { return a.seconds < b.seconds; });
     events = std::move (timed);

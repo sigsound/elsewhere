@@ -235,6 +235,27 @@ namespace song
         */
         bool playback (const TempoMap&, const std::function<int (int bank)>& bankFor,
                        std::vector<MidiEvent>& events, std::string& whyNot) const;
+
+        /** What it plays in beats from the start of what it plays, as a clip played in beats
+            (from a slot, say) plays it: everything it has, each at its own beat, a note cut
+            short by the next of the same pitch, not quantised (whoever plays it quantises
+            it). `seconds` holds the beat. False, with the reason, as for playback(). */
+        bool playbackInBeats (const std::function<int (int bank)>& bankFor,
+                              std::vector<MidiEvent>& events, std::string& whyNot) const;
+
+        /** How it's quantised: whether at all, to what fraction of a beat, and how far. */
+        struct Quantise
+        {
+            bool enabled = false;
+            double fraction = 0.0;
+            float proportion = 1.0f;
+        };
+
+        Quantise quantise() const noexcept;
+
+        /** How far into what it plays it starts, in beats at the tempo where it starts (a
+            beat a quarter note whatever the time signature, as it always has been). */
+        double offsetInBeats (const TempoMap&) const noexcept;
     };
 
     /** A note in a MIDI clip's sequence. */

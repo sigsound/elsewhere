@@ -2160,6 +2160,31 @@ namespace
         }
 
         {
+            auto clip = parse (R"(<MIDICLIP start="3" length="2" offset="0.5" loopStartBeats="1" loopLengthBeats="2">
+                  <QUANTISATION type="1/8 beat" amount="0.75"/>
+                  <SEQUENCE channelNumber="3">
+                    <NOTE p="60" b="0" l="1" v="100"/><NOTE p="60" b="0.5" l="1" v="90"/><NOTE p="61" b="0.25" l="1" v="1" m="1"/>
+                    <CONTROL b="2" type="7" val="1280"/><SYSEX time="1" data="f0f7"/>
+                  </SEQUENCE>
+                </MIDICLIP>)");
+
+            const song::MidiClip view { { *clip } };
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            auto edit = parse (R"(<EDIT><TEMPOSEQUENCE><TEMPO startBeat="0" bpm="90" curve="1"/><TIMESIG numerator="6" denominator="8" startBeat="0"/></TEMPOSEQUENCE></EDIT>)");
+            const auto tempo = TempoMap::fromSong (*edit);
+            const auto q = view.quantise();
+
+            c.check ("song: a MIDI clip played in beats plays everything it has at its own beat, notes cut short by the next of "
+                     "the same pitch, with its quantising and its offset in quarter notes",
+                     view.playbackInBeats ({}, events, whyNot)
+                       && matches (events, { { 0.0, { 0x92, 60, 100 } }, { 0.5, { 0x82, 60, 0 } }, { 0.5, { 0x92, 60, 90 } },
+                                             { 1.0, { 0xf0, 0xf7 } }, { 1.5, { 0x82, 60, 0 } }, { 2.0, { 0xb2, 7, 10 } } }, detail)
+                       && q.enabled && q.fraction == 0.125 && q.proportion == 0.75f && view.offsetInBeats (tempo) == 0.75,
+                     detail);
+        }
+
+        {
             std::vector<song::MidiEvent> events;
             std::string comp, groove;
             const bool compPlayed = playback (R"(<MIDICLIP start="0" length="2"><TAKES><SEQUENCE isComp="1"/></TAKES></MIDICLIP>)", events, comp);

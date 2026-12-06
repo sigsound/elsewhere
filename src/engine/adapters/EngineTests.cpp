@@ -4692,8 +4692,8 @@ namespace
 
         engine::ValueTreeMirror mirror (edit->state);
         const auto tempoMap = engine::TempoMap::fromSong (mirror.tree().root());
-        int same = 0, sameButOrder = 0, events = 0;
-        juce::String firstDifferent;
+        int same = 0, sameButOrder = 0, events = 0, rawSame = 0, rawEvents = 0;
+        juce::String firstDifferent, rawDifferent;
 
         for (size_t index = 0; index < clips.size(); ++index)
         {
@@ -4711,6 +4711,37 @@ namespace
                                  && engine::song::MidiClip { { *node } }.playback (tempoMap, [track] (int b) { return track->getIdForBank (b); }, ours, whyNot);
 
             events += (int) theirs.size();
+
+            // As it plays in beats (from a slot, say): what it plays, and how
+            if (node != nullptr)
+            {
+                const auto rawSequence = clip->getSequence().exportToPlaybackMidiSequence (*clip, te::MidiList::TimeBase::beatsRaw, false);
+                std::vector<engine::song::MidiEvent> rawTheirs, rawOurs;
+
+                for (auto* e : rawSequence)
+                    rawTheirs.push_back ({ e->message.getTimeStamp(), { e->message.getRawData(), e->message.getRawData() + e->message.getRawDataSize() } });
+
+                std::string notHere;
+                const engine::song::MidiClip view { { *node } };
+                const bool rawPlayed = view.playbackInBeats ([track] (int b) { return track->getIdForBank (b); }, rawOurs, notHere);
+                const auto& q = clip->getQuantisation();
+                const auto quantised = view.quantise();
+                const auto loop = clip->getLoopRangeBeats();
+
+                rawEvents += (int) rawTheirs.size();
+
+                if (rawPlayed && rawOurs == rawTheirs
+                     && quantised.enabled == q.isEnabled() && quantised.fraction == q.roundBeatToNearestNonZero (te::BeatPosition()).inBeats()
+                     && quantised.proportion == q.getProportion()
+                     && view.offsetInBeats (tempoMap) == clip->getOffsetInBeats().inBeats()
+                     && view.loopStartBeats() == loop.getStart().inBeats()
+                     && view.loopStartBeats() + view.loopLengthBeats() == loop.getEnd().inBeats())
+                    ++rawSame;
+                else if (rawDifferent.isEmpty())
+                    rawDifferent = "clip " + juce::String ((int) index) + ": " + juce::String ((int) rawOurs.size()) + " messages, Tracktion "
+                                     + juce::String ((int) rawTheirs.size()) + ", offset " + juce::String (view.offsetInBeats (tempoMap), 17)
+                                     + " vs " + juce::String (clip->getOffsetInBeats().inBeats(), 17);
+            }
 
             if (played && ours == theirs)
             {
@@ -4766,6 +4797,11 @@ namespace
                    + juce::String (events) + " messages in " + juce::String ((int) clips.size()) + " clips (looped, offset, quantised, "
                    "across a tempo ramp and in 6/8, with controllers, program changes and system exclusive)",
                  events > 500 && same == (int) clips.size(), juce::String (sameButOrder) + " the same but for ties; " + firstDifferent);
+
+        c.check ("MIDI clips: played in beats (from a slot, say) from the engine's tree the same as Tracktion's clips, "
+                   + juce::String (rawEvents) + " messages in " + juce::String ((int) clips.size()) + " clips, with their loops, offsets "
+                   "and quantising",
+                 rawEvents > 500 && rawSame == (int) clips.size(), rawDifferent);
 
         // What isn't played from the tree yet says why
         if (auto* m = addClip (0, 30.0, 2.0))

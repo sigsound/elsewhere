@@ -802,6 +802,15 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`); and 400 rounds of muting, soloing, isolating and switching off tracks
     and folders (a submix in a folder, a track sent out of it, tracks sent to a bus and
     through another) worked out exactly as Tracktion works them out (`EngineTests.cpp`).
+
+    13c-4 is done: MIDI clips played in beats (Session clips, and Arrangement clips that don't
+    play from a file made for them) are read from the engine's tree too: everything a clip
+    has, each at its own beat, a note cut short by the next of the same pitch, with its
+    channel, its loop, how far into it it starts (in quarter notes at the tempo where it
+    starts) and its quantising, which the player applies as it plays. Comped clips and clips
+    played with a groove are still read from Tracktion's clips. Test: a clip played in beats
+    case by case (`CoreTests.cpp`); and the same nine clips as 13c-1 played in beats exactly as
+    Tracktion's are, with their loops, offsets and quantising (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

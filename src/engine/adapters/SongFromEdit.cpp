@@ -567,6 +567,41 @@ namespace
 
         /** A MIDI clip played in beats: a Session clip (with no range, from where it's
             launched), or one in the Arrangement whose stretched file is switched off. */
+        /** A MIDI clip played in beats as the engine reads it from its own tree of the song
+            (what it plays, its channel, loop, offset and quantising), if it can. */
+        bool beatMidiFromTree (te::MidiClip& mc, Session::LoopingMidi::Clip& clip)
+        {
+            auto* history = EditHistory::of (edit);
+            auto* node = history != nullptr ? history->getMirror().nodeFor (mc.state) : nullptr;
+
+            if (node == nullptr)
+                return false;
+
+            const song::MidiClip view { { *node } };
+            std::vector<song::MidiEvent> events;
+            std::string notHere;
+            auto* track = mc.getAudioTrack();
+            auto bankFor = [track] (int bank) { return track != nullptr ? track->getIdForBank (bank) : bank; };
+
+            if (! view.playbackInBeats (bankFor, events, notHere))
+                return false;
+
+            for (auto& e : events)
+                clip.sequence.add (e.bytes.data(), e.bytes.size(), e.seconds);
+
+            const auto tempo = TempoMap::fromSong (history->getMirror().tree().root());
+            clip.firstChannel = view.channel();
+            clip.endChannel = view.channel() + 1;
+            clip.loop = { view.loopStartBeats(), view.loopStartBeats() + view.loopLengthBeats() };
+            clip.offset = view.offsetInBeats (tempo);
+
+            const auto q = view.quantise();
+            clip.quantise.enabled = q.enabled;
+            clip.quantise.fraction = q.fraction;
+            clip.quantise.proportion = q.proportion;
+            return true;
+        }
+
         bool beatMidi (te::MidiClip& mc, std::optional<Session::Beats> range, std::unique_ptr<Session::LoopingMidi>& player)
         {
             if (mc.getMPEMode())
@@ -577,26 +612,30 @@ namespace
                 return fail ("a MIDI clip with a groove");
 
             Session::LoopingMidi::Clip clip;
-            const auto sequence = mc.getSequence().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::beatsRaw, false);
-
-            for (auto* e : sequence)
-                clip.sequence.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
-
-            const auto channel = mc.getMidiChannel().getChannelNumber();
-            clip.firstChannel = channel;
-            clip.endChannel = channel + 1;
 
             if (range)
                 clip.range = *range;
 
-            const auto loop = mc.getLoopRangeBeats();
-            clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
-            clip.offset = mc.getOffsetInBeats().inBeats();
+            if (! beatMidiFromTree (mc, clip))
+            {
+                const auto sequence = mc.getSequence().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::beatsRaw, false);
 
-            const auto& q = mc.getQuantisation();
-            clip.quantise.enabled = q.isEnabled();
-            clip.quantise.fraction = q.roundBeatToNearestNonZero (te::BeatPosition()).inBeats();
-            clip.quantise.proportion = q.getProportion();
+                for (auto* e : sequence)
+                    clip.sequence.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
+
+                const auto channel = mc.getMidiChannel().getChannelNumber();
+                clip.firstChannel = channel;
+                clip.endChannel = channel + 1;
+
+                const auto loop = mc.getLoopRangeBeats();
+                clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
+                clip.offset = mc.getOffsetInBeats().inBeats();
+
+                const auto& q = mc.getQuantisation();
+                clip.quantise.enabled = q.isEnabled();
+                clip.quantise.fraction = q.roundBeatToNearestNonZero (te::BeatPosition()).inBeats();
+                clip.quantise.proportion = q.getProportion();
+            }
 
             clip.level = [level = mc.getLiveClipLevel()]
             {
