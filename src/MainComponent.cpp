@@ -447,7 +447,7 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
     if (preceding == nullptr || preceding->isMasterTrack() || Mixing::isReturnTrack (*preceding))
         preceding = getLastNonReturnTrack();
 
-    auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+    auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
     if (track == nullptr)
         return nullptr;
@@ -718,7 +718,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
 
         // Build the track without the default input so importing 20 stems doesn't grab 20 inputs
         auto preceding = lastTrack != nullptr ? lastTrack : getLastNonReturnTrack();
-        auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+        auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
         if (track == nullptr)
             continue;

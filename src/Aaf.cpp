@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Aaf.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere::Aaf
 {
@@ -1274,7 +1275,7 @@ struct Importer::Impl
         for (size_t i = 0; i < tracks.size(); ++i)
         {
             auto& t = tracks[i];
-            auto at = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+            auto at = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
             if (at == nullptr)
                 continue;

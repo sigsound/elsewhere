@@ -862,6 +862,25 @@ nothing that plays sound depends on Tracktion's objects.
     through the engine with its history and with the engine off, leaving the edit as
     Tracktion's calls did at every step, and undone and redone step by step the same
     (`EngineTests.cpp`).
+
+    13d-4 is done: tracks are made through the engine. A new track goes into its folder (or
+    the top of the song) just after the track it follows, or first when that isn't one of the
+    folder's own, made with a new item id and nothing else, as Tracktion made it, then given
+    the devices every track starts with: a fader and a meter, or a VCA for a folder that isn't
+    a submix, each marked to follow tempo changes when the app asks for that. The adapter keeps
+    the edit's limit on tracks and tells the app of each new track as Tracktion did. New
+    tracks, return tracks, groups (the folder, then the tracks moved into it), a song put in
+    order for mastering, imports and what Somewhere sends now all make tracks this way;
+    duplicating a track is still Tracktion's. Making it turned up a bug in the engine's
+    history from 13a: a track moved into a folder made in the same step was folded into the
+    folder going in, so undoing and redoing put back a copy of the track rather than the very
+    one; a move into something new is now a step of its own. Tracktion's own undo history ends
+    sooner than the engine's, as a device it makes records its first settings as steps. Test:
+    tracks made in and out of folders, with and without devices, case by case, and the history
+    case (`CoreTests.cpp`); and 120 random steps (tracks, folders, returns and groups made,
+    tracks moved) through the engine with its history and with the engine off, leaving the edit
+    as Tracktion's calls did at every step, then undone as far as Tracktion's undo goes and
+    redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

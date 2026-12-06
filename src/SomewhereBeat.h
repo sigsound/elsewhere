@@ -368,7 +368,7 @@ namespace SomewhereBeat
     {
         inline te::AudioTrack* newTrack (te::Edit& edit, te::Track* after, const juce::String& name)
         {
-            auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, after), nullptr);
+            auto track = engine::edits::insertNewAudioTrack (edit, nullptr, after);
 
             if (track == nullptr)
                 return nullptr;

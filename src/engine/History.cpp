@@ -329,8 +329,11 @@ void History::record (Op change, Op undo)
         // listeners fill in what's just been added, say) becomes part of what was added: taken
         // back and put back with it, as it was at the end. (Not in something put back that a
         // step took out, a track moved into a group, say: that step puts back the very one,
-        // which has to be as it was.)
+        // which has to be as it was. Nor something put in that a step took out, a track moved
+        // into a new group: taking it back out of the group is what frees it to go back where
+        // it was, as the very one.)
         auto o = change;
+        const bool movedIn = change.kind == Op::Kind::insert && takenOutBefore (change.source);
 
         for (size_t s = t->steps.size(); s-- > 0;)
         {
@@ -339,7 +342,7 @@ void History::record (Op change, Op undo)
             if (step.gone)
                 break;
 
-            if (step.change.kind == Op::Kind::insert && step.change.node != nullptr && ! takenOutBefore (step.change.source))
+            if (! movedIn && step.change.kind == Op::Kind::insert && step.change.node != nullptr && ! takenOutBefore (step.change.source))
             {
                 if (auto path = within (step.change, o))
                 {

@@ -190,7 +190,7 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     }
 
     edit.getUndoManager().beginNewTransaction ("Bounce track");
-    auto newTrack = edit.insertNewAudioTrack (te::TrackInsertPoint (track.getParentTrack(), &track), nullptr);
+    auto newTrack = engine::edits::insertNewAudioTrack (edit, track.getParentTrack(), &track);
 
     if (newTrack == nullptr)
         return;

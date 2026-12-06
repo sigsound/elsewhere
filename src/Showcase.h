@@ -151,7 +151,7 @@ namespace Showcase
 
     inline te::AudioTrack* newTrack (te::Edit& edit, te::Track* after, const juce::String& name, int colour)
     {
-        auto t = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, after), nullptr);
+        auto t = engine::edits::insertNewAudioTrack (edit, nullptr, after);
         if (t == nullptr)
             return nullptr;
 

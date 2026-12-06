@@ -84,7 +84,7 @@ namespace Mixing
             return nullptr;
 
         // Returns live at the end of the track list
-        auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr);
+        auto track = engine::edits::insertNewAudioTrack (edit, nullptr, te::getAllTracks (edit).getLast());
 
         if (track == nullptr)
             return nullptr;
@@ -146,7 +146,7 @@ namespace Mixing
                 break;
             }
 
-        auto folder = edit.insertNewFolderTrack (te::TrackInsertPoint (first->getParentTrack(), preceding), nullptr, true);
+        auto folder = engine::edits::insertNewFolderTrack (edit, first->getParentTrack(), preceding, true);
 
         if (folder == nullptr)
             return nullptr;

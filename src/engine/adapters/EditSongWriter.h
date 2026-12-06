@@ -38,8 +38,8 @@ public:
     /** The edit's next item id (the engine's, from the collaborator's range once claimed). */
     uint64_t newItemId() override;
 
-    /** Marks a new device to follow tempo changes, if the app has every device do so. */
-    void madeDevice (Node&) override;
+    /** Whether the app has every new device follow tempo changes. */
+    bool devicesFollowTempoChanges() const override;
 
     /** The engine's node for part of the edit (a track's state, say), or nullptr. */
     const Node* nodeFor (const juce::ValueTree&) const;
@@ -85,6 +85,12 @@ namespace edits
     void ensureSendsOnAllTracks (te::Edit&);
     void removeSends (te::Track&);
     void setPreFader (te::Track&, te::Plugin& send, bool pre);
+
+    /** A new track in a folder (or, with none, the top of the song) just after `preceding` (see
+        song::insertTrack), as the edit has always made them: none past the edit's limit, and
+        the app told of each. */
+    te::AudioTrack::Ptr insertNewAudioTrack (te::Edit&, te::Track* folder, te::Track* preceding, bool withDevices = true);
+    te::FolderTrack::Ptr insertNewFolderTrack (te::Edit&, te::Track* folder, te::Track* preceding, bool asSubmix);
 }
 
 } // namespace elsewhere::engine

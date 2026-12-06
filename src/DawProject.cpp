@@ -678,17 +678,15 @@ struct Importer::Impl
             bool isGroup = e->getStringAttribute ("contentType").contains ("tracks") || e->getChildByName ("Track") != nullptr;
             te::Track* track = nullptr;
             te::VolumeAndPanPlugin* volume = nullptr;
-            te::TrackInsertPoint where (folder, preceding);
-
             if (isGroup)
             {
-                if (auto ft = edit->insertNewFolderTrack (where, nullptr, true))
+                if (auto ft = engine::edits::insertNewFolderTrack (*edit, folder, preceding, true))
                 {
                     track = ft.get();
                     volume = ft->getVolumePlugin();
                 }
             }
-            else if (auto at = edit->insertNewAudioTrack (where, nullptr))
+            else if (auto at = engine::edits::insertNewAudioTrack (*edit, folder, preceding))
             {
                 track = at.get();
                 volume = at->getVolumePlugin();

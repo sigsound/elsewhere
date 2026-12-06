@@ -324,7 +324,7 @@ namespace Mastering
                 if (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr)
                     preceding = t;
 
-        auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+        auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
         if (track == nullptr)
             return nullptr;

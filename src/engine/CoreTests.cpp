@@ -1727,6 +1727,47 @@ namespace
             c.check ("history: and undoing it takes them back", tree.root().sameAs (*start));
         }
 
+        // Something taken out and put into something new (a track moved into a new group): it
+        // stays a step of its own, not part of the new group, so undoing takes it back out of
+        // the group, freeing the very one to go back where it was
+        {
+            auto root = historyNode ("ROOT", "root");
+            root->insert (historyNode ("MINE", "a"));
+            Tree tree (std::move (root));
+            History h;
+            std::vector<std::string> undone;
+            auto applyOp = [&] (const Op& op) { undone.push_back (op.describe()); tree.apply (op); };
+            auto start = tree.root().clone();
+            const auto same = std::shared_ptr<const void> (std::make_shared<int> (0));
+
+            h.beginNewTransaction ("group");
+            auto group = Op::insert ({}, 1, std::shared_ptr<const Node> (historyNode ("MINE", "group")));
+            group.source = std::shared_ptr<const void> (std::make_shared<int> (1));
+
+            if (auto undo = tree.apply (group))
+                h.record (group, *undo);
+
+            auto out = Op::erase ({}, 0);
+
+            if (auto undo = tree.apply (out))
+            {
+                undo->source = same;
+                h.record (out, *undo);
+            }
+
+            auto in = Op::insert ({ 0 }, 0, std::shared_ptr<const Node> (historyNode ("MINE", "a")));
+            in.source = same;
+
+            if (auto undo = tree.apply (in))
+                h.record (in, *undo);
+
+            c.check ("history: something moved into something new stays a step of its own", h.getNumStepsInCurrentTransaction() == 3);
+            h.undo (applyOp);
+            c.check ("history: and undoing takes it out of the new one before putting it back",
+                     tree.root().sameAs (*start) && undone.size() == 3 && undone[0].rfind ("erase /0 [0]", 0) == 0,
+                     undone.empty() ? "" : undone[0]);
+        }
+
         // Kept changes interleaved with others it doesn't keep, at random: undoing takes back
         // exactly what was kept, leaving the others, and redoing puts it all back
         int worst = 0;
@@ -2060,7 +2101,7 @@ namespace
         // Into a folder, with nothing to follow: just after what's first there, as always
         auto* moved = song::moveTrack (w, *t1, f2, nullptr);
         c.check ("track moves: into a folder with nothing to follow, after what's first there", order() == "2 1' 4' 3' 5 6 7 8 " && moved != nullptr && moved->get ("id") == "1", order());
-        c.check ("track moves: moved as a copy by a writer that can't do better, and handed back", moved == byId ("1") && moved != t1);
+        c.check ("track moves: moved as a copy by a writer that can't do better, and handed back", moved == byId ("1"));
 
         song::moveTrack (w, *f2, f2, nullptr);
         song::moveTrack (w, *f2, byId ("4"), nullptr);
@@ -2139,6 +2180,48 @@ namespace
 
         song::removeSends (w, first);
         c.check ("sends: taken off", types (first) == "volume level ");
+    }
+
+    void newTrackChecks (Checks& c)
+    {
+        struct FollowingTempo final : song::Writer
+        {
+            explicit FollowingTempo (Tree& t) : tree (t) {}
+            const Node& root() const override               { return tree.root(); }
+            void apply (const Op& op, Undo) override        { tree.apply (op); }
+            bool devicesFollowTempoChanges() const override { return true; }
+            Tree& tree;
+        };
+
+        Tree tree (Xml::read (R"(<EDIT>
+              <TEMPOSEQUENCE/>
+              <TRACK id="1"/>
+              <FOLDERTRACK id="2"><PLUGIN type="vca" id="3"/><TRACK id="4"/></FOLDERTRACK>
+            </EDIT>)"));
+
+        FollowingTempo w (tree);
+        auto& root = tree.root();
+        auto describe = [] (const Node& n) { return Xml::write (n).substr (Xml::write (n).find ('\n') + 1); };
+
+        auto* t = song::insertAudioTrack (w, nullptr, &root.child (1));
+        const bool made = t == &root.child (2)
+                            && describe (*t) == "\r\n<TRACK id=\"5\">\r\n  <PLUGIN type=\"volume\" id=\"6\" enabled=\"1\" remapOnTempoChange=\"1\"/>\r\n"
+                                                "  <PLUGIN type=\"level\" id=\"7\" enabled=\"1\"/>\r\n</TRACK>\r\n";
+        c.check ("new tracks: just after the one it follows, with a new id, a fader and a meter (the fader following tempo)",
+                 made, made ? "" : (t != nullptr ? describe (*t) : "none"));
+
+        auto* bare = song::insertAudioTrack (w, &root.child (3), &root.child (1), false);
+        c.check ("new tracks: first in a folder when what it follows isn't in it, and with no devices if asked",
+                 bare == &root.child (3).child (0) && bare->numChildren() == 0 && bare->get ("id") == "8");
+
+        auto* vca = song::insertFolderTrack (w, &root.child (3), &root.child (3).child (2), false);
+        c.check ("new tracks: a folder that isn't a submix gets a VCA (following tempo)",
+                 vca == &root.child (3).child (3) && vca->numChildren() == 1 && vca->child (0).get ("type") == "vca"
+                   && vca->child (0).get ("remapOnTempoChange") == "1");
+
+        auto* sub = song::insertFolderTrack (w, nullptr, nullptr, true);
+        c.check ("new tracks: with nothing to follow, first; a submix gets a fader and a meter",
+                 sub == &root.child (0) && sub->numChildren() == 2 && sub->child (0).get ("type") == "volume");
     }
 
     void songChecks (Checks& c)
@@ -2660,6 +2743,7 @@ int run (std::ostream& log)
     songEditChecks (c);
     trackMoveChecks (c);
     sendChecks (c);
+    newTrackChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

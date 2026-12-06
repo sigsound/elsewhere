@@ -80,10 +80,9 @@ uint64_t EditSongWriter::newItemId()
     return edit.createNewItemID().getRawID();
 }
 
-void EditSongWriter::madeDevice (Node& device)
+bool EditSongWriter::devicesFollowTempoChanges() const
 {
-    if (edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges())
-        device.set ("remapOnTempoChange", "1");
+    return edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges();
 }
 
 te::Track* EditSongWriter::trackFor (const Node& n) const
@@ -239,6 +238,56 @@ namespace edits
 
         if (n != nullptr && s != nullptr && s->parent() == n)
             song::setPreFader (w, *n, *s, pre);
+    }
+
+    namespace
+    {
+        template <typename TrackType>
+        juce::ReferenceCountedObjectPtr<TrackType> insertNew (te::Edit& edit, te::Track* folder, te::Track* preceding,
+                                                              const char* type, const std::function<void (EditSongWriter&, const Node&)>& devices)
+        {
+            if (te::getAllTracks (edit).size() >= edit.engine.getEngineBehaviour().getEditLimits().maxNumTracks)
+                return {};
+
+            EditSongWriter w (edit);
+            auto* f = folder != nullptr ? w.nodeFor (*folder) : nullptr;
+            auto* p = preceding != nullptr ? w.nodeFor (*preceding) : nullptr;
+
+            // A folder that isn't in the song is as good as none, as it always has been
+            auto* n = song::insertTrack (w, type, f, p);
+
+            if (n == nullptr)
+                return {};
+
+            juce::ReferenceCountedObjectPtr<TrackType> track (dynamic_cast<TrackType*> (w.trackFor (*n)));
+
+            if (track == nullptr)
+                return {};
+
+            edit.engine.getUIBehaviour().newTrackCreated (*track);
+
+            if (auto* now = w.nodeFor (*track))
+                devices (w, *now);
+
+            return track;
+        }
+    }
+
+    te::AudioTrack::Ptr insertNewAudioTrack (te::Edit& edit, te::Track* folder, te::Track* preceding, bool withDevices)
+    {
+        return insertNew<te::AudioTrack> (edit, folder, preceding, "TRACK", [withDevices] (EditSongWriter& w, const Node& n)
+        {
+            if (withDevices)
+                song::addDefaultDevices (w, n, false);
+        });
+    }
+
+    te::FolderTrack::Ptr insertNewFolderTrack (te::Edit& edit, te::Track* folder, te::Track* preceding, bool asSubmix)
+    {
+        return insertNew<te::FolderTrack> (edit, folder, preceding, "FOLDERTRACK", [asSubmix] (EditSongWriter& w, const Node& n)
+        {
+            song::addDefaultDevices (w, n, ! asSubmix);
+        });
     }
 }
 

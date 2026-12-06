@@ -143,7 +143,7 @@ namespace Routing
         for (int i = 2; names.contains (name); ++i)
             name = "Bus " + juce::String (i);
 
-        auto bus = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+        auto bus = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
         if (bus == nullptr)
             return nullptr;

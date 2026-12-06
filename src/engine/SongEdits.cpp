@@ -407,7 +407,10 @@ void ensureSends (Writer& w, const Node& track)
         send->set ("id", std::to_string (w.newItemId()));
         send->set ("enabled", "1");
         send->set ("quickParamName", "send level");
-        w.madeDevice (*send);
+
+        if (w.devicesFollowTempoChanges())
+            send->set ("remapOnTempoChange", "1");
+
         send->set ("busNum", std::to_string (bus));
         send->set ("auxSendSliderPos", "0.0");
 
@@ -486,6 +489,99 @@ void setPreFader (Writer& w, const Node& track, const Node& send, bool pre)
         --index;
 
     w.moveTo (send, track, index);
+}
+
+//==============================================================================
+const Node* insertTrack (Writer& w, std::string_view type, const Node* folder, const Node* preceding)
+{
+    const Node& parent = folder != nullptr ? *folder : w.root();
+
+    // Just after the one it follows, if that's one of the folder's own; otherwise first
+    const int at = preceding != nullptr ? parent.indexOf (*preceding) : -1;
+    const auto index = (size_t) (at + 1);
+    const auto id = std::to_string (w.newItemId());
+
+    auto track = std::make_shared<Node> (std::string (type));
+    track->set ("id", id);
+
+    const auto path = parent.path();
+    w.apply (Op::insert (path, index, std::move (track)));
+
+    if (auto* p = w.root().at (path))
+        return itemIn (*p, std::string (type), id, index);
+
+    return nullptr;
+}
+
+void addDefaultDevices (Writer& w, const Node& track, bool vca)
+{
+    const auto path = track.path();
+
+    auto add = [&] (const char* type)
+    {
+        auto* t = w.root().at (path);
+
+        if (t == nullptr)
+            return;
+
+        // A device as one has always been made: its type, an id, switched on
+        auto device = std::make_shared<Node> ("PLUGIN");
+        device->set ("type", type);
+        device->set ("id", std::to_string (w.newItemId()));
+        device->set ("enabled", "1");
+
+        // On the end of its devices
+        const auto devices = devicesOf (*t);
+        w.apply (Op::insert (path, treeIndexFor (*t, devices, devices.size()), std::move (device)));
+    };
+
+    if (vca)
+    {
+        add ("vca");
+    }
+    else
+    {
+        add ("volume");
+        add ("level");
+    }
+
+    // Marked to follow changes of tempo once they're all in, as they always have been
+    if (w.devicesFollowTempoChanges())
+        if (auto* t = w.root().at (path))
+            for (auto* d : devicesOf (*t))
+                if (d->get ("type") == (vca ? "vca" : "volume"))
+                {
+                    w.apply (Op::set (d->path(), "remapOnTempoChange", "1"));
+                    break;
+                }
+}
+
+const Node* insertAudioTrack (Writer& w, const Node* folder, const Node* preceding, bool withDevices)
+{
+    auto* track = insertTrack (w, "TRACK", folder, preceding);
+
+    if (track != nullptr && withDevices)
+    {
+        const auto path = track->path();
+        addDefaultDevices (w, *track, false);
+        track = w.root().at (path);
+    }
+
+    return track;
+}
+
+const Node* insertFolderTrack (Writer& w, const Node* folder, const Node* preceding, bool asSubmix)
+{
+    auto* track = insertTrack (w, "FOLDERTRACK", folder, preceding);
+
+    if (track != nullptr)
+    {
+        const auto path = track->path();
+        addDefaultDevices (w, *track, ! asSubmix);
+        track = w.root().at (path);
+    }
+
+    return track;
 }
 
 } // namespace elsewhere::engine::song

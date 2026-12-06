@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <string_view>
 #include <vector>
 
 namespace elsewhere::engine
@@ -52,9 +53,8 @@ namespace song
             them out some other way (from a collaborator's range, say). */
         virtual uint64_t newItemId();
 
-        /** Fills in what whoever holds the song puts on every new device as it's made (after
-            the device's own properties, before anything it's made for). */
-        virtual void madeDevice (Node&) {}
+        /** Whether every new device is marked to follow changes of tempo (an app setting). */
+        virtual bool devicesFollowTempoChanges() const      { return false; }
     };
 
     /** A Writer that changes a Tree directly. */
@@ -162,6 +162,27 @@ namespace song
     /** Moves a send to just before the fader, or back to just after it (before the meter, where
         new sends go). Nothing for a track without a fader. */
     void setPreFader (Writer&, const Node& track, const Node& send, bool pre);
+
+    //==============================================================================
+    /*
+        Making tracks. A new track goes into a folder (or the top of the song) just after the
+        track it follows there, or first if that isn't one of the folder's own; it's made with
+        an id of its own and nothing else, as tracks always have been (whoever holds the song
+        fills in what every track has), then given its devices.
+    */
+
+    /** Puts a new, empty track of a type ("TRACK", "FOLDERTRACK") in, and returns it. */
+    const Node* insertTrack (Writer&, std::string_view type, const Node* folder, const Node* preceding);
+
+    /** Gives a new track the devices every track starts with: a fader and a meter, or, for a
+        folder that isn't a submix, a VCA. */
+    void addDefaultDevices (Writer&, const Node& track, bool vca);
+
+    /** A new track that plays clips, with a fader and a meter unless asked not to. */
+    const Node* insertAudioTrack (Writer&, const Node* folder, const Node* preceding, bool withDevices = true);
+
+    /** A new folder: a submix (with a fader and a meter of its own) or a VCA folder. */
+    const Node* insertFolderTrack (Writer&, const Node* folder, const Node* preceding, bool asSubmix);
 }
 
 } // namespace elsewhere::engine

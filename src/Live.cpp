@@ -5,6 +5,7 @@
 #include "RealtimeAudio.h"
 #include "TalkMic.h"
 #include "Common.h"
+#include "engine/adapters/EditSongWriter.h"
 
 // libdatachannel's headers don't build cleanly with JUCE's strict warning set
 #pragma clang diagnostic push
@@ -873,7 +874,7 @@ struct Session::Impl : private juce::Timer
             }
 
             auto tracks = te::getAudioTracks (edit);
-            auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, tracks.getLast()), nullptr);
+            auto track = engine::edits::insertNewAudioTrack (edit, nullptr, tracks.getLast());
             if (track == nullptr)
                 continue;
 

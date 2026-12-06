@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ProTools.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere::ProTools
 {
@@ -239,7 +240,7 @@ struct Importer::Impl
 
         for (auto& t : tracks)
         {
-            auto at = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, preceding), nullptr);
+            auto at = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
             if (at == nullptr)
                 continue;
