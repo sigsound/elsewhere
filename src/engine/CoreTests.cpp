@@ -4,6 +4,7 @@
 #include "CoreTests.h"
 #include "BeatAudio.h"
 #include "Clips.h"
+#include "History.h"
 #include "Launcher.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -21,6 +22,9 @@
 #include "VolumeAndPan.h"
 
 #include <cmath>
+#include <functional>
+#include <map>
+#include <set>
 
 #include <iomanip>
 #include <random>
@@ -1543,6 +1547,403 @@ namespace
         c.check ("transients: told to stop, it stops", stopped && none.empty());
     }
 
+    //==============================================================================
+    std::unique_ptr<Node> historyNode (const std::string& type, const std::string& id)
+    {
+        auto n = std::make_unique<Node> (type);
+        n->set ("id", id);
+        return n;
+    }
+
+    /** Each node of a type, by id: its parent's id, its properties, and where it is among the
+        children of its parent of the same type. */
+    std::map<std::string, std::string> historyState (const Node& root, const std::string& type)
+    {
+        std::map<std::string, std::string> state;
+
+        root.visit ([&] (const Node& n)
+        {
+            if (! n.hasType (type))
+                return;
+
+            std::string s = "parent=" + std::string (n.parent() != nullptr ? n.parent()->get ("id") : "") + ";";
+            int place = 0;
+
+            if (auto* p = n.parent())
+                for (size_t i = 0; i < p->numChildren() && &p->child (i) != &n; ++i)
+                    place += p->child (i).hasType (type) ? 1 : 0;
+
+            s += "place=" + std::to_string (place) + ";";
+
+            for (auto& prop : n.properties())
+                s += prop.name + "=" + prop.value + ";";
+
+            state[std::string (n.get ("id"))] = s;
+        });
+
+        return state;
+    }
+
+    void historyChecks (Checks& c)
+    {
+        // Rebasing, case by case
+        {
+            auto op = Op::set ({ 0, 2, 1 }, "x", "1");
+            c.check ("rebase: a path past a child inserted before it moves on", rebase (op, Op::insert ({ 0 }, 1, nullptr)) && op.path == std::vector<size_t> { 0, 3, 1 });
+
+            op = Op::set ({ 0, 2, 1 }, "x", "1");
+            c.check ("rebase: a path before a child inserted after it stays", rebase (op, Op::insert ({ 0 }, 3, nullptr)) && op.path == std::vector<size_t> { 0, 2, 1 });
+
+            op = Op::set ({ 0, 2, 1 }, "x", "1");
+            c.check ("rebase: a path through a child removed has gone", ! rebase (op, Op::erase ({ 0 }, 2)));
+
+            op = Op::set ({ 0, 2, 1 }, "x", "1");
+            c.check ("rebase: a path past a child removed moves back", rebase (op, Op::erase ({ 0 }, 0)) && op.path == std::vector<size_t> { 0, 1, 1 });
+
+            op = Op::set ({ 0, 2 }, "x", "1");
+            c.check ("rebase: a path through a child moved follows it", rebase (op, Op::move ({ 0 }, 2, 5)) && op.path == std::vector<size_t> { 0, 5 });
+
+            op = Op::set ({ 0, 3 }, "x", "1");
+            c.check ("rebase: a path past a child moved from before it moves back", rebase (op, Op::move ({ 0 }, 1, 4)) && op.path == std::vector<size_t> { 0, 2 });
+
+            op = Op::erase ({ 0 }, 3);
+            c.check ("rebase: removing a child, past one inserted before it", rebase (op, Op::insert ({ 0 }, 3, nullptr)) && op.index == 4);
+
+            op = Op::erase ({ 0 }, 3);
+            c.check ("rebase: removing a child already removed has gone", ! rebase (op, Op::erase ({ 0 }, 3)));
+
+            op = Op::insert ({ 0 }, 3, nullptr);
+            c.check ("rebase: inserting where a child was removed stays", rebase (op, Op::erase ({ 0 }, 3)) && op.index == 3);
+
+            op = Op::move ({ 0 }, 1, 4);
+            c.check ("rebase: moving a child, the others removed before both", rebase (op, Op::erase ({ 0 }, 0)) && op.index == 0 && op.to == 3);
+
+            op = Op::set ({ 1 }, "x", "1");
+            c.check ("rebase: a property change elsewhere leaves it", rebase (op, Op::set ({ 0 }, "y", "2")) && op.path == std::vector<size_t> { 1 });
+        }
+
+        // Transactions, as the app's undo has them
+        {
+            auto root = historyNode ("ROOT", "root");
+            root->insert (historyNode ("MINE", "a"));
+            root->child (0).set ("x", "0");
+            Tree tree (std::move (root));
+            History h;
+            auto mine = [&] (const Op& op) { if (auto undo = tree.apply (op)) h.record (op, *undo); };
+            auto applyOp = [&] (const Op& op) { tree.apply (op); };
+            auto start = tree.root().clone();
+
+            h.beginNewTransaction ("first");
+            mine (Op::set ({ 0 }, "x", "1"));
+            mine (Op::set ({ 0 }, "x", "2"));
+            mine (Op::set ({ 0 }, "x", "3"));
+            c.check ("history: a property set again and again is one step", h.getNumStepsInCurrentTransaction() == 1);
+            auto afterFirst = tree.root().clone();
+
+            h.beginNewTransaction ("second");
+            c.check ("history: nothing's open until something's recorded", h.getNumStepsInCurrentTransaction() == 0 && h.getCurrentTransactionName() == "first");
+            mine (Op::insert ({}, 1, historyNode ("MINE", "b")));
+            mine (Op::set ({ 1 }, "y", "1"));
+            mine (Op::insert ({ 1 }, 0, historyNode ("MINE", "c")));
+            mine (Op::set ({ 1, 0 }, "z", "1"));
+            c.check ("history: changes made in something just added are part of adding it", h.getNumStepsInCurrentTransaction() == 1);
+            mine (Op::move ({}, 1, 0));
+            mine (Op::remove ({ 1 }, "x"));
+            auto afterSecond = tree.root().clone();
+
+            c.check ("history: named", h.getUndoDescription() == "second" && h.canUndo() && ! h.canRedo());
+            h.undo (applyOp);
+            c.check ("history: undone to the first", tree.root().sameAs (*afterFirst) && h.getRedoDescription() == "second");
+            h.undo (applyOp);
+            c.check ("history: undone to the start", tree.root().sameAs (*start) && ! h.canUndo());
+            h.redo (applyOp);
+            h.redo (applyOp);
+            c.check ("history: redone to the end", tree.root().sameAs (*afterSecond) && ! h.canRedo());
+
+            h.undo (applyOp);
+            h.beginNewTransaction ("third");
+            mine (Op::set ({ 0 }, "z", "1"));
+            c.check ("history: a change after undoing drops what could be redone", ! h.canRedo());
+            h.undoCurrentTransactionOnly (applyOp);
+            c.check ("history: taking back only that one brings it back", tree.root().sameAs (*afterFirst) && h.canRedo() && h.getRedoDescription() == "second");
+
+            History small (4, 2);
+            Tree t2 (historyNode ("ROOT", "root"));
+
+            for (int i = 0; i < 6; ++i)
+            {
+                small.beginNewTransaction (std::to_string (i));
+                auto op = Op::set ({}, "n", std::to_string (i));
+
+                if (auto undo = t2.apply (op))
+                    small.record (op, *undo);
+
+                auto op2 = Op::set ({}, "m", std::to_string (i));
+
+                if (auto undo = t2.apply (op2))
+                    small.record (op2, *undo);
+            }
+
+            c.check ("history: the oldest dropped past its size, keeping the fewest it must", small.getNumUndoable() == 2);
+        }
+
+        // Something taken out and put back elsewhere (a track moved into a group): changes made
+        // in it stay steps of their own, since undoing puts back the very one taken out
+        {
+            auto root = historyNode ("ROOT", "root");
+            root->insert (historyNode ("MINE", "a"));
+            root->insert (historyNode ("MINE", "b"));
+            Tree tree (std::move (root));
+            History h;
+            auto applyOp = [&] (const Op& op) { tree.apply (op); };
+            auto start = tree.root().clone();
+            const auto same = std::shared_ptr<const void> (std::make_shared<int> (0));
+
+            h.beginNewTransaction ("into b");
+            auto out = Op::erase ({}, 0);
+
+            if (auto undo = tree.apply (out))
+            {
+                undo->source = same;
+                h.record (out, *undo);
+            }
+
+            auto in = Op::insert ({ 0 }, 0, std::shared_ptr<const Node> (historyNode ("MINE", "a")));
+            in.source = same;
+
+            if (auto undo = tree.apply (in))
+                h.record (in, *undo);
+
+            auto set = Op::set ({ 0, 0 }, "x", "1");
+
+            if (auto undo = tree.apply (set))
+                h.record (set, *undo);
+
+            c.check ("history: changes made in something taken out and put back stay steps of their own", h.getNumStepsInCurrentTransaction() == 3);
+            h.undo (applyOp);
+            c.check ("history: and undoing it takes them back", tree.root().sameAs (*start));
+        }
+
+        // Kept changes interleaved with others it doesn't keep, at random: undoing takes back
+        // exactly what was kept, leaving the others, and redoing puts it all back
+        int worst = 0;
+        std::string why;
+
+        for (int seed = 1; seed <= 300 && why.empty(); ++seed)
+        {
+            std::mt19937 rng ((unsigned) seed);
+            auto pick = [&rng] (size_t n) { return (size_t) std::uniform_int_distribution<size_t> (0, n - 1) (rng); };
+            int ids = 0;
+
+            auto root = historyNode ("ROOT", "root");
+
+            for (int i = 0; i < 3; ++i)
+            {
+                root->insert (historyNode ("MINE", "m" + std::to_string (ids++)));
+                root->insert (historyNode ("THEIRS", "t" + std::to_string (ids++)));
+            }
+
+            Tree tree (std::move (root));
+            History h (1000000, 1000);
+            std::map<std::string, std::string> theirs;     // what the others last set, by id
+            std::set<std::string> touched;                 // nodes kept changes have been made in
+
+            auto nodes = [&] (const std::function<bool (const Node&)>& want)
+            {
+                std::vector<const Node*> found;
+                tree.root().visit ([&] (const Node& n) { if (want (n)) found.push_back (&n); });
+                return found;
+            };
+
+            auto onlyMine = [] (const Node& n)
+            {
+                bool only = true;
+                n.visit ([&] (const Node& d) { only = only && d.hasType ("MINE"); });
+                return only;
+            };
+
+            auto noneMine = [] (const Node& n)
+            {
+                bool none = true;
+                n.visit ([&] (const Node& d) { none = none && ! d.hasType ("MINE"); });
+                return none;
+            };
+
+            // A change of one side's, at random
+            auto change = [&] (bool isMine) -> std::optional<Op>
+            {
+                const std::string type = isMine ? "MINE" : "THEIRS";
+
+                switch (pick (4))
+                {
+                    case 0:
+                    {
+                        auto all = nodes ([&] (const Node& n) { return n.hasType (type); });
+
+                        if (all.empty())
+                            return {};
+
+                        auto* n = all[pick (all.size())];
+                        return Op::set (n->path(), "p" + std::to_string (pick (3)), std::to_string (pick (100)));
+                    }
+
+                    case 1:
+                    {
+                        // Mine go anywhere; theirs only where undoing won't take them away
+                        auto parents = nodes ([&] (const Node& n) { return isMine || ! n.hasType ("MINE"); });
+                        auto* p = parents[pick (parents.size())];
+
+                        if (! isMine && p->parent() != nullptr && ! noneMine (*p))
+                            return {};
+
+                        return Op::insert (p->path(), pick (p->numChildren() + 1),
+                                           historyNode (type, (isMine ? "m" : "t") + std::to_string (ids++)));
+                    }
+
+                    case 2:
+                    {
+                        // (The others never remove what a kept change was made in: undoing it
+                        // couldn't bring it back)
+                        auto all = nodes ([&] (const Node& n)
+                        {
+                            if (n.parent() == nullptr)
+                                return false;
+
+                            if (isMine)
+                                return onlyMine (n);
+
+                            bool untouched = noneMine (n);
+                            n.visit ([&] (const Node& d) { untouched = untouched && touched.count (std::string (d.get ("id"))) == 0; });
+                            return untouched;
+                        });
+
+                        if (all.empty())
+                            return {};
+
+                        auto* n = all[pick (all.size())];
+                        auto path = n->path();
+                        const auto index = path.back();
+                        path.pop_back();
+                        return Op::erase (path, index);
+                    }
+
+                    default:
+                    {
+                        auto all = nodes ([&] (const Node& n) { return n.parent() != nullptr && n.hasType (type) && n.parent()->numChildren() > 1; });
+
+                        if (all.empty())
+                            return {};
+
+                        auto* n = all[pick (all.size())];
+                        auto path = n->path();
+                        const auto from = path.back();
+                        path.pop_back();
+                        auto to = pick (n->parent()->numChildren());
+                        return to == from ? std::optional<Op>() : Op::move (path, from, to);
+                    }
+                }
+            };
+
+            auto doTheirs = [&]
+            {
+                if (auto op = change (false))
+                {
+                    if (op->kind == Op::Kind::set)
+                        theirs[std::string (tree.root().at (op->path)->get ("id")) + "." + op->name] = op->value;
+
+                    if (tree.apply (*op))
+                        h.rebase (*op);
+                }
+            };
+
+            std::vector<std::map<std::string, std::string>> states { historyState (tree.root(), "MINE") };
+            int numTransactions = 0;
+
+            for (int t = 0; t < 12; ++t)
+            {
+                h.beginNewTransaction (std::to_string (t));
+                const auto numMine = 1 + pick (4);
+
+                for (size_t i = 0; i < numMine; ++i)
+                {
+                    if (pick (2) == 0)
+                        doTheirs();
+
+                    if (auto op = change (true))
+                    {
+                        if (auto* n = tree.root().at (op->path))
+                            touched.insert (std::string (n->get ("id")));
+
+                        if (auto undo = tree.apply (*op))
+                            h.record (*op, *undo);
+                    }
+                }
+
+                doTheirs();
+
+                // (One that changed nothing isn't kept)
+                if (h.getNumUndoable() > (size_t) numTransactions)
+                {
+                    ++numTransactions;
+                    states.push_back (historyState (tree.root(), "MINE"));
+                }
+            }
+
+            auto theirsKept = [&]
+            {
+                for (auto& [key, value] : theirs)
+                {
+                    const auto id = key.substr (0, key.find ('.'));
+                    const auto name = key.substr (key.find ('.') + 1);
+                    auto found = nodes ([&] (const Node& n) { return n.get ("id") == id; });
+
+                    if (! found.empty() && found[0]->get (name) != value)
+                        return false;
+                }
+
+                return true;
+            };
+
+            // The others change something as they hear of a step undone or redone, sometimes
+            auto applyOp = [&] (const Op& op)
+            {
+                if (tree.apply (op) && pick (3) == 0)
+                    doTheirs();
+            };
+
+            for (int t = numTransactions; t > 0 && why.empty(); --t)
+            {
+                if (pick (2) == 0)
+                    doTheirs();
+
+                h.undo (applyOp);
+
+                if (historyState (tree.root(), "MINE") != states[(size_t) t - 1])
+                    why = "seed " + std::to_string (seed) + ": undoing transaction " + std::to_string (t - 1);
+                else if (! theirsKept())
+                    why = "seed " + std::to_string (seed) + ": the others' changes undone with transaction " + std::to_string (t - 1);
+
+                worst = std::max (worst, numTransactions - t + 1);
+            }
+
+            for (int t = 1; t <= numTransactions && why.empty(); ++t)
+            {
+                if (pick (2) == 0)
+                    doTheirs();
+
+                h.redo (applyOp);
+
+                if (historyState (tree.root(), "MINE") != states[(size_t) t])
+                    why = "seed " + std::to_string (seed) + ": redoing transaction " + std::to_string (t - 1);
+            }
+
+            if (why.empty() && (h.canRedo() || h.getNumUndoable() != (size_t) numTransactions))
+                why = "seed " + std::to_string (seed) + ": " + std::to_string (h.getNumUndoable()) + " to undo at the end";
+        }
+
+        c.check ("history: 300 songs of 12 transactions with others' changes between, undone and redone exactly", why.empty(), why);
+    }
+
     void stretchKeyChecks (Checks& c)
     {
         Stretch::Job job;
@@ -1730,6 +2131,7 @@ int run (std::ostream& log)
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);
+    historyChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

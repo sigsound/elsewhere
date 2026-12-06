@@ -138,6 +138,10 @@ struct Op
     size_t index = size_t (-1), to = 0;
     std::shared_ptr<const Node> node;
 
+    /** Whatever the change came from, for something mirroring the tree to put back as it was
+        (a node it removed, say, rather than a copy). The engine doesn't look at it. */
+    std::shared_ptr<const void> source;
+
     static Op set (std::vector<size_t> path, std::string name, std::string value, size_t position = size_t (-1));
     static Op remove (std::vector<size_t> path, std::string name);
     static Op insert (std::vector<size_t> path, size_t index, std::shared_ptr<const Node> node);

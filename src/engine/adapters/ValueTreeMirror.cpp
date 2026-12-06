@@ -47,12 +47,20 @@ std::unique_ptr<Node> toNode (const juce::ValueTree& v)
 ValueTreeMirror::ValueTreeMirror (juce::ValueTree s)
     : source (std::move (s)), mirror (toNode (source))
 {
-    source.addListener (this);
+    // Before the tree's own listeners, so changes they make as they hear of one come after it
+    juce::ValueTree::addObserver (this);
+    source.addListener (&redirects);
 }
 
 ValueTreeMirror::~ValueTreeMirror()
 {
-    source.removeListener (this);
+    source.removeListener (&redirects);
+    juce::ValueTree::removeObserver (this);
+}
+
+bool ValueTreeMirror::mirrors (const juce::ValueTree& v) const
+{
+    return v == source || v.isAChildOf (source);
 }
 
 std::vector<size_t> ValueTreeMirror::pathTo (const juce::ValueTree& v) const
@@ -74,14 +82,57 @@ std::vector<size_t> ValueTreeMirror::pathTo (const juce::ValueTree& v) const
     return path;
 }
 
-void ValueTreeMirror::apply (const Op& op)
+juce::ValueTree ValueTreeMirror::sourceAt (const std::vector<size_t>& path) const
+{
+    auto v = source;
+
+    for (auto i : path)
+        if (v.isValid())
+            v = v.getChild ((int) i);
+
+    return v;
+}
+
+std::shared_ptr<const juce::ValueTree> ValueTreeMirror::sourceFor (const juce::ValueTree& v, bool removed)
+{
+    takenOut.erase (std::remove_if (takenOut.begin(), takenOut.end(), [] (auto& w) { return w.expired(); }), takenOut.end());
+
+    for (auto& w : takenOut)
+        if (auto kept = w.lock(); kept != nullptr && *kept == v)
+            return kept;
+
+    auto made = std::make_shared<const juce::ValueTree> (v);
+
+    if (removed)
+        takenOut.push_back (made);
+
+    return made;
+}
+
+void ValueTreeMirror::apply (const Op& op, const juce::ValueTree& added, const juce::ValueTree& removed)
 {
     ++ops;
-    mirror.apply (op);
+    auto change = op;
+
+    if (added.isValid())
+        change.source = sourceFor (added, false);
+
+    auto undo = mirror.apply (change);
+
+    if (undo && onChange != nullptr)
+    {
+        if (removed.isValid())
+            undo->source = sourceFor (removed, true);
+
+        onChange (change, *undo);
+    }
 }
 
 void ValueTreeMirror::valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier&)
 {
+    if (! mirrors (v))
+        return;
+
     // Usually one property has changed, but some changes replace a node's whole set at once
     // (copying properties from another tree, say), in a new order. So the node's properties
     // are brought into line with the ValueTree's as a whole: each one that's missing, out of
@@ -120,16 +171,25 @@ void ValueTreeMirror::valueTreePropertyChanged (juce::ValueTree& v, const juce::
 
 void ValueTreeMirror::valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child)
 {
-    apply (Op::insert (pathTo (parent), (size_t) parent.indexOf (child), std::shared_ptr<const Node> (toNode (child))));
+    if (! mirrors (parent))
+        return;
+
+    apply (Op::insert (pathTo (parent), (size_t) parent.indexOf (child), std::shared_ptr<const Node> (toNode (child))), child);
 }
 
-void ValueTreeMirror::valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree&, int index)
+void ValueTreeMirror::valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int index)
 {
-    apply (Op::erase (pathTo (parent), (size_t) index));
+    if (! mirrors (parent))
+        return;
+
+    apply (Op::erase (pathTo (parent), (size_t) index), {}, child);
 }
 
 void ValueTreeMirror::valueTreeChildOrderChanged (juce::ValueTree& parent, int oldIndex, int newIndex)
 {
+    if (! mirrors (parent))
+        return;
+
     // A move to an index past the end (or a negative one) puts the child last, but it's
     // reported with the index it was asked for
     const auto last = parent.getNumChildren() - 1;
@@ -144,6 +204,9 @@ void ValueTreeMirror::valueTreeRedirected (juce::ValueTree&)
 {
     ++ops;
     mirror.reset (toNode (source));
+
+    if (onReset != nullptr)
+        onReset();
 }
 
 } // namespace elsewhere::engine

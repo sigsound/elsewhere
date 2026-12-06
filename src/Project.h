@@ -8,6 +8,8 @@
 #include "OldEffects.h"
 #include "History.h"
 #include "HiddenFiles.h"
+#include "engine/adapters/EditHistory.h"
+#include "engine/adapters/OwnEngine.h"
 #include "io/adapters/DeviceLayer.h"
 #include "HostedFormat.h"
 
@@ -117,6 +119,11 @@ public:
         edit->getAutomationRecordManager().setWritingAutomation (false);
 
         edit->getUndoManager().clearUndoHistory();
+
+        // Undo and redo kept by the engine while it's on
+        if (engine::isOwn())
+            history = std::make_unique<engine::EditHistory> (*edit);
+
         acquireLock();
 
         if (openedFromRecovery)
@@ -710,6 +717,7 @@ private:
     te::Engine& engine;
     juce::File editFile;
     std::unique_ptr<te::Edit> edit;
+    std::unique_ptr<engine::EditHistory> history;   // (goes before the edit)
     juce::Time lastSaveTime;
     bool recoveryPending = false, openedFromRecovery = false, unreadable = false;
     juce::StringArray quietTracks;

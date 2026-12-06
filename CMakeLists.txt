@@ -30,16 +30,20 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set_property(GLOBAL PROPERTY USE_FOLDERS YES)
 
 # Small local patches to submodules (see patches/: <submodule>-*.patch). Applied once; skipped if
-# already applied.
-foreach(lib tracktion_engine ptformat)
+# already applied. JUCE is Tracktion's own submodule.
+foreach(lib tracktion_engine ptformat juce)
+    set(ELSEWHERE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs/${lib})
+    if(lib STREQUAL "juce")
+        set(ELSEWHERE_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/libs/tracktion_engine/modules/juce)
+    endif()
     file(GLOB ELSEWHERE_LIB_PATCHES ${CMAKE_CURRENT_SOURCE_DIR}/patches/${lib}-*.patch)
     foreach(patch ${ELSEWHERE_LIB_PATCHES})
         execute_process(COMMAND git apply --reverse --check ${patch}
-                        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libs/${lib}
+                        WORKING_DIRECTORY ${ELSEWHERE_LIB_DIR}
                         RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
         if(NOT already_applied EQUAL 0)
             execute_process(COMMAND git apply ${patch}
-                            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/libs/${lib}
+                            WORKING_DIRECTORY ${ELSEWHERE_LIB_DIR}
                             RESULT_VARIABLE patch_result)
             if(NOT patch_result EQUAL 0)
                 message(FATAL_ERROR "Failed to apply ${patch}")

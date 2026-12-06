@@ -699,6 +699,45 @@ nothing that plays sound depends on Tracktion's objects.
     engine's operations; item-id ranges become the engine's. Then the app moves off `te::` types one area
     at a time (import and export, mixing and routing, takes, drums, devices' tempo positions, then the
     views), several PRs.
+
+    In parts: 13a undo and redo kept by the engine, as operations on its tree of the song; 13b
+    collaboration on the engine's operations, and its ranges of item ids; 13c `engine::Song`,
+    typed views over the tree, and the engine playing from its own tree rather than from
+    Tracktion's objects; 13d onwards, the turn round, one area at a time: each writes to the
+    engine's song, which Tracktion's edit then mirrors. The views move last, as they are (see
+    Decisions).
+
+    13a is done. Undo and redo are the engine's (`History.h`): each change the app makes through
+    the edit's UndoManager is kept as an operation on the engine's tree of the song, with the
+    one that undoes it, in transactions that open, merge, keep what can be redone and drop the
+    oldest just as the UndoManager's did. Changes it doesn't keep (Tracktion's own
+    bookkeeping, a collaborator's) move what it keeps along with them, carried back through
+    each transaction to the tree as it'll be when that one's undone, so undoing never lands
+    on the wrong node; a kept change whose node has since gone is skipped. That holds partway
+    through undoing or redoing too, as listeners react to each step put back. A change made in
+    something new added earlier in the same transaction (Tracktion filling in a clip it's just
+    heard of) becomes part of what was added, so it's taken back and put back whole, in the
+    order the UndoManager kept them; in something put back that a step took out (a track moved
+    into a group), it stays a step of its own, since undoing puts back the very one. Whoever asks (the
+    app, Tracktion, a control surface) undoes through the engine (`EditHistory.h`), which
+    makes the changes to the edit's tree as undoing always has: a clip or track put back is
+    the very one taken out, so what Tracktion holds for it is found again. A patch to JUCE
+    (`patches/juce-tree-changes.patch`) tells the engine which changes are the UndoManager's
+    (and not ones listeners make as they hear of them) and hands it the history; it also lets
+    the mirror of the song hear of every change before anything else does, so changes made as
+    others are heard of come in the order they're made, and has the UndoManager make a change
+    asked of it while it undoes, as the engine takes it for someone else's, where JUCE's own
+    would drop it. A child Tracktion makes on demand and holds on to (a track's clip slots, the
+    edit's scenes) isn't a change that's undone, so what holds it is never left holding a
+    child taken out of the song. With the engine off, the UndoManager
+    keeps the history as it always has. Test: rebasing case by case, transactions as the app's
+    undo has them, and 300 songs of 12 transactions each with others' changes made between
+    them, between undoing them and as each step is put back, undone and redone exactly (`CoreTests.cpp`); and an edit
+    (tracks, clips, notes, a move, a rename, an effect, audio, a clip and a track deleted, a
+    track moved) undone and redone step by step to the song as it was, the same song as
+    Tracktion's undo gives, named the same, with the clip and track put back the ones taken
+    out and the scenes Tracktion made still in the song (`EngineTests.cpp`); and tracks moved
+    into and out of groups undone with their sends (`RoutingTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
@@ -782,7 +821,8 @@ choice is to rewrite each view as it moves off Tracktion, which merges the end o
   in as their stem, as they already do when their sound can't be found (keys played by one of Somewhere's
   synths still get that Elsewhere device). A Sampler track in an old project keeps its notes but has no
   instrument, so it goes quiet; Elsewhere says so when the project opens.
-- **Step 13 and the views**: move them mechanically first, or rewrite them as they move (above).
+- **Step 13 and the views** (above). Decided: they move mechanically first, the views as they are
+  reading the engine's song, and are redesigned later, in step 4.
 - **Audio-file formats.** Reading and writing WAV, AIFF, FLAC, Ogg and MP3 stays with JUCE behind an
   adapter during this step. Replacing it means Elsewhere's own WAV and AIFF code plus libFLAC and
   libvorbis (both BSD). Is that part of this step, step 4, or later?

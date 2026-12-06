@@ -1,0 +1,426 @@
+diff --git a/modules/juce_data_structures/undomanager/juce_UndoManager.cpp b/modules/juce_data_structures/undomanager/juce_UndoManager.cpp
+index 702f91db14..50462c4ab4 100644
+--- a/modules/juce_data_structures/undomanager/juce_UndoManager.cpp
++++ b/modules/juce_data_structures/undomanager/juce_UndoManager.cpp
+@@ -84,8 +84,17 @@ UndoManager::~UndoManager()
+ }
+ 
+ //==============================================================================
++void UndoManager::setDelegate (Delegate* d)
++{
++    delegate = d;
++    clearUndoHistory();
++}
++
+ void UndoManager::clearUndoHistory()
+ {
++    if (delegate != nullptr)
++        delegate->cleared();
++
+     transactions.clear();
+     totalUnitsStored = 0;
+     nextIndex = 0;
+@@ -123,6 +132,17 @@ bool UndoManager::perform (UndoableAction* newAction)
+     {
+         std::unique_ptr<UndoableAction> action (newAction);
+ 
++        // The delegate hears of the change itself (see ValueTree::isNotifyingUndoableChange),
++        // even one made as its undo or redo is heard of, which it takes as made by something else
++        if (delegate != nullptr)
++        {
++            if (! action->perform())
++                return false;
++
++            sendChangeMessage();
++            return true;
++        }
++
+         if (isPerformingUndoRedo())
+         {
+             jassertfalse;  // Don't call perform() recursively from the UndoableAction::perform()
+@@ -222,12 +242,18 @@ void UndoManager::beginNewTransaction()
+ 
+ void UndoManager::beginNewTransaction (const String& actionName)
+ {
++    if (delegate != nullptr)
++        delegate->transactionBegun (actionName);
++
+     newTransaction = true;
+     newTransactionName = actionName;
+ }
+ 
+ void UndoManager::setCurrentTransactionName (const String& newName)
+ {
++    if (delegate != nullptr)
++        return delegate->transactionNamed (newName);
++
+     if (newTransaction)
+         newTransactionName = newName;
+     else if (auto* action = getCurrentSet())
+@@ -236,6 +262,9 @@ void UndoManager::setCurrentTransactionName (const String& newName)
+ 
+ String UndoManager::getCurrentTransactionName() const
+ {
++    if (delegate != nullptr)
++        return delegate->getCurrentTransactionName();
++
+     if (auto* action = getCurrentSet())
+         return action->name;
+ 
+@@ -246,13 +275,22 @@ String UndoManager::getCurrentTransactionName() const
+ UndoManager::ActionSet* UndoManager::getCurrentSet() const     { return transactions[nextIndex - 1]; }
+ UndoManager::ActionSet* UndoManager::getNextSet() const        { return transactions[nextIndex]; }
+ 
+-bool UndoManager::isPerformingUndoRedo() const  { return isInsideUndoRedoCall; }
++bool UndoManager::isPerformingUndoRedo() const  { return delegate != nullptr ? delegate->isPerformingUndoRedo() : isInsideUndoRedoCall; }
+ 
+-bool UndoManager::canUndo() const      { return getCurrentSet() != nullptr; }
+-bool UndoManager::canRedo() const      { return getNextSet()    != nullptr; }
++bool UndoManager::canUndo() const      { return delegate != nullptr ? delegate->canUndo() : getCurrentSet() != nullptr; }
++bool UndoManager::canRedo() const      { return delegate != nullptr ? delegate->canRedo() : getNextSet()    != nullptr; }
+ 
+ bool UndoManager::undo()
+ {
++    if (delegate != nullptr)
++    {
++        if (! delegate->undo())
++            return false;
++
++        sendChangeMessage();
++        return true;
++    }
++
+     if (auto* s = getCurrentSet())
+     {
+         const ScopedValueSetter<bool> setter (isInsideUndoRedoCall, true);
+@@ -272,6 +310,15 @@ bool UndoManager::undo()
+ 
+ bool UndoManager::redo()
+ {
++    if (delegate != nullptr)
++    {
++        if (! delegate->redo())
++            return false;
++
++        sendChangeMessage();
++        return true;
++    }
++
+     if (auto* s = getNextSet())
+     {
+         const ScopedValueSetter<bool> setter (isInsideUndoRedoCall, true);
+@@ -291,6 +338,9 @@ bool UndoManager::redo()
+ 
+ String UndoManager::getUndoDescription() const
+ {
++    if (delegate != nullptr)
++        return delegate->getUndoDescription();
++
+     if (auto* s = getCurrentSet())
+         return s->name;
+ 
+@@ -299,6 +349,9 @@ String UndoManager::getUndoDescription() const
+ 
+ String UndoManager::getRedoDescription() const
+ {
++    if (delegate != nullptr)
++        return delegate->getRedoDescription();
++
+     if (auto* s = getNextSet())
+         return s->name;
+ 
+@@ -349,6 +402,15 @@ Time UndoManager::getTimeOfRedoTransaction() const
+ 
+ bool UndoManager::undoCurrentTransactionOnly()
+ {
++    if (delegate != nullptr)
++    {
++        if (! delegate->undoCurrentTransactionOnly())
++            return false;
++
++        sendChangeMessage();
++        return true;
++    }
++
+     if ((! newTransaction) && undo())
+     {
+         restoreStashedFutureTransactions();
+@@ -368,6 +430,9 @@ void UndoManager::getActionsInCurrentTransaction (Array<const UndoableAction*>&
+ 
+ int UndoManager::getNumActionsInCurrentTransaction() const
+ {
++    if (delegate != nullptr)
++        return delegate->getNumActionsInCurrentTransaction();
++
+     if (! newTransaction)
+         if (auto* s = getCurrentSet())
+             return s->actions.size();
+diff --git a/modules/juce_data_structures/undomanager/juce_UndoManager.h b/modules/juce_data_structures/undomanager/juce_UndoManager.h
+index 97cd78a64f..3db1c43310 100644
+--- a/modules/juce_data_structures/undomanager/juce_UndoManager.h
++++ b/modules/juce_data_structures/undomanager/juce_UndoManager.h
+@@ -254,7 +254,38 @@ public:
+     /** Returns true if the caller code is in the middle of an undo or redo action. */
+     bool isPerformingUndoRedo() const;
+ 
++    //==============================================================================
++    /** Something that keeps the history in place of this UndoManager. While one is set,
++        actions are still performed but aren't kept, and undoing, redoing, the transactions
++        and what's said about them all go to it.
++    */
++    struct Delegate
++    {
++        virtual ~Delegate() = default;
++
++        virtual void transactionBegun (const String& name) = 0;
++        virtual void transactionNamed (const String& name) = 0;
++        virtual String getCurrentTransactionName() const = 0;
++        virtual int getNumActionsInCurrentTransaction() const = 0;
++        virtual bool canUndo() const = 0;
++        virtual bool canRedo() const = 0;
++        virtual bool undo() = 0;
++        virtual bool redo() = 0;
++        virtual bool undoCurrentTransactionOnly() = 0;
++        virtual String getUndoDescription() const = 0;
++        virtual String getRedoDescription() const = 0;
++        virtual bool isPerformingUndoRedo() const = 0;
++        virtual void cleared() = 0;
++    };
++
++    /** Hands the history to a delegate (or back, with nullptr), clearing what's kept here. */
++    void setDelegate (Delegate*);
++
++    Delegate* getDelegate() const noexcept      { return delegate; }
++
+ private:
++    Delegate* delegate = nullptr;
++
+     //==============================================================================
+     struct ActionSet;
+     OwnedArray<ActionSet> transactions, stashedFutureTransactions;
+diff --git a/modules/juce_data_structures/values/juce_ValueTree.cpp b/modules/juce_data_structures/values/juce_ValueTree.cpp
+index 22631f16b6..9b04fb7a06 100644
+--- a/modules/juce_data_structures/values/juce_ValueTree.cpp
++++ b/modules/juce_data_structures/values/juce_ValueTree.cpp
+@@ -35,6 +35,33 @@
+ namespace juce
+ {
+ 
++namespace ValueTreeUndoableChange
++{
++    // Set while an UndoManager performs a change, until the change is made; then, while the
++    // listeners hear of it, whether the change they're hearing of is that one
++    static thread_local bool pending = false, notifying = false;
++
++    struct Pending
++    {
++        Pending() noexcept          { pending = true; }
++        ~Pending() noexcept         { pending = false; }
++    };
++
++    struct Notifying
++    {
++        Notifying() noexcept : previous (notifying)    { notifying = std::exchange (pending, false); }
++        ~Notifying() noexcept                          { notifying = previous; }
++
++        bool previous;
++    };
++
++    static Array<ValueTree::Listener*>& observers()
++    {
++        static Array<ValueTree::Listener*> all;
++        return all;
++    }
++}
++
+ class ValueTree::SharedObject final : public ReferenceCountedObject
+ {
+ public:
+@@ -97,6 +124,13 @@ public:
+     template <typename Function>
+     void callListenersForAllParents (ValueTree::Listener* listenerToExclude, Function fn) const
+     {
++        // Observers hear first, so they hear of every change in the order it's made (only
++        // those made on the message thread, where they're added and removed)
++        if (! ValueTreeUndoableChange::observers().isEmpty() && MessageManager::existsAndIsCurrentThread())
++            for (auto* o : ValueTreeUndoableChange::observers())
++                if (o != listenerToExclude)
++                    fn (*o);
++
+         for (auto* t = this; t != nullptr; t = t->parent)
+             t->callListeners (listenerToExclude, fn);
+     }
+@@ -141,11 +175,15 @@ public:
+     {
+         if (undoManager == nullptr)
+         {
++            const ValueTreeUndoableChange::Notifying n;
++
+             if (properties.set (name, newValue))
+                 sendPropertyChangeMessage (name, listenerToExclude);
+         }
+         else
+         {
++            const ValueTreeUndoableChange::Pending p;
++
+             if (auto* existingValue = properties.getVarPointer (name))
+             {
+                 if (*existingValue != newValue)
+@@ -169,11 +207,15 @@ public:
+     {
+         if (undoManager == nullptr)
+         {
++            const ValueTreeUndoableChange::Notifying n;
++
+             if (properties.remove (name))
+                 sendPropertyChangeMessage (name);
+         }
+         else
+         {
++            const ValueTreeUndoableChange::Pending p;
++
+             if (properties.contains (name))
+                 undoManager->perform (new SetPropertyAction (*this, name, {}, properties[name], false, true));
+         }
+@@ -185,6 +227,7 @@ public:
+         {
+             while (properties.size() > 0)
+             {
++                const ValueTreeUndoableChange::Notifying n;
+                 auto name = properties.getName (properties.size() - 1);
+                 properties.remove (name);
+                 sendPropertyChangeMessage (name);
+@@ -193,8 +236,11 @@ public:
+         else
+         {
+             for (auto i = properties.size(); --i >= 0;)
++            {
++                const ValueTreeUndoableChange::Pending p;
+                 undoManager->perform (new SetPropertyAction (*this, properties.getName (i), {},
+                                                              properties.getValueAt (i), false, true));
++            }
+         }
+     }
+ 
+@@ -223,9 +269,14 @@ public:
+             if (s->type == typeToMatch)
+                 return ValueTree (*s);
+ 
+-        auto newObject = new SharedObject (typeToMatch);
+-        addChild (newObject, -1, undoManager);
+-        return ValueTree (*newObject);
++        // Held by the ValueTree before it's added: an UndoManager can refuse the change (while
++        // it undoes), and the action it drops would otherwise take the child with it
++        ValueTree newChild (*new SharedObject (typeToMatch));
++
++        // With a delegate keeping the history, a child made on demand (for something that
++        // keeps hold of it) isn't a change that's taken back
++        addChild (newChild.object.get(), -1, undoManager != nullptr && undoManager->getDelegate() != nullptr ? nullptr : undoManager);
++        return newChild;
+     }
+ 
+     ValueTree getChildWithProperty (const Identifier& propertyName, const var& propertyValue) const
+@@ -270,6 +321,7 @@ public:
+ 
+                 if (undoManager == nullptr)
+                 {
++                    const ValueTreeUndoableChange::Notifying n;
+                     children.insert (index, child);
+                     child->parent = this;
+                     sendChildAddedMessage (ValueTree (*child));
+@@ -280,6 +332,7 @@ public:
+                     if (! isPositiveAndBelow (index, children.size()))
+                         index = children.size();
+ 
++                    const ValueTreeUndoableChange::Pending p;
+                     undoManager->perform (new AddOrRemoveChildAction (*this, index, child));
+                 }
+             }
+@@ -298,6 +351,7 @@ public:
+         {
+             if (undoManager == nullptr)
+             {
++                const ValueTreeUndoableChange::Notifying n;
+                 children.remove (childIndex);
+                 child->parent = nullptr;
+                 sendChildRemovedMessage (ValueTree (child), childIndex);
+@@ -305,6 +359,7 @@ public:
+             }
+             else
+             {
++                const ValueTreeUndoableChange::Pending p;
+                 undoManager->perform (new AddOrRemoveChildAction (*this, childIndex, {}));
+             }
+         }
+@@ -326,6 +381,7 @@ public:
+         {
+             if (undoManager == nullptr)
+             {
++                const ValueTreeUndoableChange::Notifying n;
+                 children.move (currentIndex, newIndex);
+                 sendChildOrderChangedMessage (currentIndex, newIndex);
+             }
+@@ -334,6 +390,7 @@ public:
+                 if (! isPositiveAndBelow (newIndex, children.size()))
+                     newIndex = children.size() - 1;
+ 
++                const ValueTreeUndoableChange::Pending p;
+                 undoManager->perform (new MoveChildAction (*this, currentIndex, newIndex));
+             }
+         }
+@@ -992,8 +1049,26 @@ void ValueTree::removeListener (Listener* listener)
+         object->valueTreesWithListeners.removeValue (this);
+ }
+ 
++bool ValueTree::isNotifyingUndoableChange() noexcept
++{
++    return ValueTreeUndoableChange::notifying;
++}
++
++void ValueTree::addObserver (Listener* l)
++{
++    JUCE_ASSERT_MESSAGE_MANAGER_IS_LOCKED
++    ValueTreeUndoableChange::observers().addIfNotAlreadyThere (l);
++}
++
++void ValueTree::removeObserver (Listener* l)
++{
++    JUCE_ASSERT_MESSAGE_MANAGER_IS_LOCKED
++    ValueTreeUndoableChange::observers().removeFirstMatchingValue (l);
++}
++
+ void ValueTree::sendPropertyChangeMessage (const Identifier& property)
+ {
++    const ValueTreeUndoableChange::Notifying n;
+     if (object != nullptr)
+         object->sendPropertyChangeMessage (property);
+ }
+diff --git a/modules/juce_data_structures/values/juce_ValueTree.h b/modules/juce_data_structures/values/juce_ValueTree.h
+index 07a7894f02..5dac527c81 100644
+--- a/modules/juce_data_structures/values/juce_ValueTree.h
++++ b/modules/juce_data_structures/values/juce_ValueTree.h
+@@ -445,6 +445,10 @@ public:
+         This isn't designed to cope with random XML data - it should only be fed XML that was created
+         by the createXml() method.
+     */
++    /** True while listeners are hearing of a change an UndoManager is performing (rather than
++        one made without one, or one made by a listener as it hears of another). */
++    static bool isNotifyingUndoableChange() noexcept;
++
+     static ValueTree fromXml (const XmlElement& xml);
+ 
+     /** Tries to recreate a tree from its XML representation.
+@@ -562,6 +566,13 @@ public:
+     */
+     void addListener (Listener* listener);
+ 
++    /** Adds a listener that hears of a change to any ValueTree (properties, and children added,
++        removed or moved), before the tree's own listeners do: so it hears of every change in
++        the order they're made, even those listeners make as they hear of another. Only changes made
++        on the message thread are heard; add and remove observers there. */
++    static void addObserver (Listener*);
++    static void removeObserver (Listener*);
++
+     /** Removes a listener that was previously added with addListener(). */
+     void removeListener (Listener* listener);
+ 

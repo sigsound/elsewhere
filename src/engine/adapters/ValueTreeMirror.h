@@ -38,13 +38,41 @@ public:
     /** How many operations have come through since it started. */
     size_t numOps() const noexcept          { return ops; }
 
+    /** Hears of each change as it's mirrored, with the change that undoes it. A child added
+        carries the juce::ValueTree added as its source, and the undo of a child removed the
+        one removed (see Op::source). */
+    std::function<void (const Op& change, const Op& undo)> onChange;
+
+    /** Hears when the whole tree is replaced. */
+    std::function<void()> onReset;
+
+    /** The juce::ValueTree a path leads to in the source, or an invalid one. */
+    juce::ValueTree sourceAt (const std::vector<size_t>& path) const;
+
 private:
     juce::ValueTree source;
     Tree mirror;
     size_t ops = 0;
 
+    /** The trees taken out that are still kept (by a history, say), so that one put back is
+        handed on as the same source as when it was taken out. */
+    std::vector<std::weak_ptr<const juce::ValueTree>> takenOut;
+
+    std::shared_ptr<const juce::ValueTree> sourceFor (const juce::ValueTree&, bool removed);
+
     std::vector<size_t> pathTo (const juce::ValueTree&) const;
-    void apply (const Op&);
+    bool mirrors (const juce::ValueTree&) const;
+
+    /** Hears only when the source is redirected (changes are heard as an observer). */
+    struct Redirects final : juce::ValueTree::Listener
+    {
+        explicit Redirects (ValueTreeMirror& m) : owner (m)         {}
+        void valueTreeRedirected (juce::ValueTree& v) override      { owner.valueTreeRedirected (v); }
+        ValueTreeMirror& owner;
+    };
+
+    Redirects redirects { *this };
+    void apply (const Op&, const juce::ValueTree& added = {}, const juce::ValueTree& removed = {});
 
     void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override;
     void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child) override;

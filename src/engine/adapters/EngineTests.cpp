@@ -29,6 +29,7 @@
 #include "TransientsOf.h"
 #include "Waveform.h"
 #include "RenderQueue.h"
+#include "EditHistory.h"
 #include "../Launcher.h"
 #include "../Render.h"
 
@@ -4292,6 +4293,192 @@ namespace
                  juce::String (measuredByEngine[0]) + " and " + juce::String (measuredByEngine[1]));
     }
 
+    /** An edit's undo and redo kept by the engine, against the UndoManager keeping them: each
+        undo back to the song as it was, the same song as Tracktion's undo gives, and what
+        Tracktion holds for a clip or track put back found again. */
+    void undoAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("undo");
+        folder.createDirectory();
+        const auto tone = writeTone (folder.getChildFile ("tone.wav"), 44100.0, 2, 24, 3.0, 51);
+        const bool wasOwn = engine::isOwn();
+
+        struct Run
+        {
+            std::vector<std::unique_ptr<engine::Node>> done, undone, redone;
+            juce::StringArray names;
+            bool clipBack = false, trackBack = false, onEngine = false, removedWhileUndone = false, scenesKept = false;
+        };
+
+        Run runs[2];
+
+        auto pump = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); };
+
+        for (int own = 0; own < 2; ++own)
+        {
+            engine::setOwn (own == 1);
+            auto& run = runs[own];
+            const auto editFile = folder.getChildFile (own ? "engine.tracktionedit" : "tracktion.tracktionedit");
+            auto edit = te::createEmptyEdit (engine, editFile);
+            edit->editFileRetriever = [editFile] { return editFile; };
+            edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+            pump();
+
+            std::unique_ptr<engine::EditHistory> history;
+
+            if (own == 1)
+                history = std::make_unique<engine::EditHistory> (*edit);
+
+            auto& um = edit->getUndoManager();
+            um.clearUndoHistory();
+            te::EditItemID clipID, trackID;
+            juce::ValueTree clipState, trackState;
+
+            std::vector<std::pair<juce::String, std::function<void()>>> steps {
+                { "Add tracks", [&] { edit->ensureNumberOfAudioTracks (3); } },
+                { "Add a clip", [&]
+                    {
+                        auto t = te::getAudioTracks (*edit);
+                        auto clip = t[0]->insertMIDIClip ("notes", { 0_tp, te::TimePosition::fromSeconds (2.0) }, nullptr);
+                        clipID = clip->itemID;
+                        clipState = clip->state;
+                    } },
+                { "Add notes", [&]
+                    {
+                        if (auto clip = dynamic_cast<te::MidiClip*> (te::findClipForID (*edit, clipID)))
+                            for (int n = 0; n < 4; ++n)
+                                clip->getSequence().addNote (60 + n, te::BeatPosition::fromBeats (n), te::BeatDuration::fromBeats (0.5), 100, 0, &um);
+                    } },
+                { "Move the clip", [&]
+                    {
+                        if (auto clip = te::findClipForID (*edit, clipID))
+                            clip->setStart (te::TimePosition::fromSeconds (1.0), false, true);
+                    } },
+                { "Rename a track", [&] { te::getAudioTracks (*edit)[1]->setName ("Bass"); } },
+                { "Add an effect", [&]
+                    {
+                        auto t = te::getAudioTracks (*edit);
+                        t[1]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+                    } },
+                { "Add audio", [&]
+                    {
+                        te::getAudioTracks (*edit)[1]->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (2.5) }, {} }, false);
+                    } },
+                { "Delete the clip", [&]
+                    {
+                        if (auto clip = te::findClipForID (*edit, clipID))
+                            clip->removeFromParent();
+                    } },
+                { "Delete a track", [&]
+                    {
+                        auto t = te::getAudioTracks (*edit)[2];
+                        trackID = t->itemID;
+                        trackState = t->state;
+                        edit->deleteTrack (t);
+                    } },
+                { "Move a track", [&]
+                    {
+                        auto t = te::getAudioTracks (*edit);
+                        edit->moveTrack (t[0], { nullptr, t[1] });
+                    } },
+            };
+
+            // (Less what Tracktion stamps on an edit: when and where it was made, when last
+            // changed; and the list of scenes it makes, empty, when it's first asked for, which
+            // stays, as Tracktion holds on to it: see below)
+            auto snapshot = [&]
+            {
+                auto n = engine::toNode (edit->state);
+
+                for (auto* stamp : { "lastSignificantChange", "creationTime", "projectID" })
+                    n->remove (stamp);
+
+                if (auto* scenes = n->firstChild ("SCENES"); scenes != nullptr && scenes->numChildren() == 0 && scenes->properties().empty())
+                    n->take ((size_t) n->indexOf (*scenes));
+
+                return n;
+            };
+
+            run.done.push_back (snapshot());
+
+            for (auto& [name, fn] : steps)
+            {
+                um.beginNewTransaction (name);
+                fn();
+                pump();
+                run.done.push_back (snapshot());
+            }
+
+            for (size_t i = 0; i < steps.size(); ++i)
+            {
+                run.names.add (um.getUndoDescription());
+                um.undo();
+                pump();
+                run.undone.push_back (snapshot());
+
+                // Put back: the clip and the track, and what Tracktion holds for them
+                if (run.undone.size() == 2)
+                    run.trackBack = te::findTrackForID (*edit, trackID) != nullptr && te::findTrackForID (*edit, trackID)->state == trackState;
+
+                if (run.undone.size() == 3)
+                    run.clipBack = te::findClipForID (*edit, clipID) != nullptr && te::findClipForID (*edit, clipID)->state == clipState;
+            }
+
+            run.removedWhileUndone = ! um.canUndo() && um.canRedo();
+
+            // What Tracktion made as it was asked for (its scenes, as tracks were added) and holds
+            // on to is still part of the song
+            run.scenesKept = edit->getSceneList().state.getParent() == edit->state;
+
+            for (size_t i = 0; i < steps.size(); ++i)
+            {
+                um.redo();
+                pump();
+                run.redone.push_back (snapshot());
+            }
+
+            run.onEngine = history != nullptr && history->history().getNumUndoable() == steps.size();
+            history.reset();
+        }
+
+        engine::setOwn (wasOwn);
+
+        auto& own = runs[1];
+        const auto n = own.done.size() - 1;
+        juce::String undoWhy, redoWhy, sameWhy;
+
+        for (size_t i = 0; i < n; ++i)
+        {
+            if (undoWhy.isEmpty() && ! own.undone[i]->sameAs (*own.done[n - 1 - i]))
+            {
+                undoWhy = "undoing " + own.names[(int) i];
+                c.keep ("undo-undone", engine::Xml::write (*own.done[n - 1 - i]), engine::Xml::write (*own.undone[i]));
+            }
+
+            if (sameWhy.isEmpty() && ! own.undone[i]->sameAs (*runs[0].undone[i]))
+            {
+                sameWhy = "undoing " + own.names[(int) i];
+                c.keep ("undo-tracktion", engine::Xml::write (*runs[0].undone[i]), engine::Xml::write (*own.undone[i]));
+            }
+
+            if (redoWhy.isEmpty() && ! own.redone[i]->sameAs (*own.done[i + 1]))
+            {
+                redoWhy = "redoing step " + juce::String ((int) i + 1);
+                c.keep ("undo-redone", engine::Xml::write (*own.done[i + 1]), engine::Xml::write (*own.redone[i]));
+            }
+        }
+
+        c.check ("undo: kept by the engine when it's on", own.onEngine);
+        c.check ("undo: each back to the song as it was", undoWhy.isEmpty(), undoWhy);
+        c.check ("undo: redone to the song as it was", redoWhy.isEmpty(), redoWhy);
+        c.check ("undo: the same song as Tracktion's undo gives", sameWhy.isEmpty(), sameWhy);
+        c.check ("undo: named as Tracktion names them", own.names == runs[0].names, own.names.joinIntoString (", "));
+        c.check ("undo: a track put back is the one taken out", own.trackBack && runs[0].trackBack);
+        c.check ("undo: a clip put back is the one taken out", own.clipBack && runs[0].clipBack);
+        c.check ("undo: nothing left to undo at the start, all of it to redo", own.removedWhileUndone && runs[0].removedWhileUndone);
+        c.check ("undo: what Tracktion made on demand and holds stays in the song", own.scenesKept && runs[0].scenesKept);
+    }
+
     /** A stretched clip's file made again when what it's made from changes, however little,
         and not when it doesn't. */
     void stretchedFilesMadeAgain (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -4590,6 +4777,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     HostedTransport::setChecking (false);
     stretchedClipsAgainstTracktion (c, engine, outDir);
     stretchedFilesMadeAgain (c, engine, outDir);
+    undoAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
