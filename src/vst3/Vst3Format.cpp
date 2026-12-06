@@ -66,11 +66,20 @@ namespace
             if (module == nullptr)
                 return results;
 
+            // On Windows, JUCE's host names a bundled plug-in by the library inside the bundle
+            // (Foo.vst3\Contents\x86_64-win\Foo.vst3): do the same, so plug-in lists and projects
+            // saved with it find the same plug-ins here
+            auto id = identifier;
+           #if defined (_WIN32)
+            if (auto library = host::windowsBundleLibrary (host::pathFromUtf8 (identifier)); ! library.empty())
+                id = host::utf8 (library);
+           #endif
+
             for (auto& info : module->getPlugins())
             {
                 host::Description d;
                 d.format = getName();
-                d.identifier = identifier;
+                d.identifier = id;
                 d.name = d.descriptiveName = info.name;
                 d.vendor = module->getVendor().empty() ? info.vendor : module->getVendor();
                 d.version = info.version;

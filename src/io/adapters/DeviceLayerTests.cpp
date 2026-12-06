@@ -130,7 +130,19 @@ namespace
 
         c.check ("callbacks through the device manager", counter.started && counter.count > 10, juce::String (counter.count.load()) + " callbacks");
         c.check ("and at the device's rate", ratio > 0.85 && ratio < 1.1, juce::String (ratio, 3));
-        c.check ("with the host time", counter.withTime.load());
+        // Elsewhere's layer stamps each callback with the host time and can change the buffer size of a
+        // shared-mode device. JUCE's shared-mode WASAPI does neither (no host time, and the buffer is
+        // the device's period), so there with --juce-devices these are noted, not checked.
+       #if JUCE_WINDOWS
+        const bool own = DeviceLayer::isOwn();
+       #else
+        const bool own = true;
+       #endif
+
+        if (own)
+            c.check ("with the host time", counter.withTime.load());
+        else
+            c.note (juce::String ("host time (JUCE's layer): ") + (counter.withTime.load() ? "yes" : "no"));
         c.check ("the engine follows the device", std::abs (engine.getDeviceManager().getSampleRate() - device->getCurrentSampleRate()) < 0.5
                                                   && engine.getDeviceManager().getBlockSize() == device->getCurrentBufferSizeSamples());
 
@@ -140,8 +152,15 @@ namespace
         setup.bufferSize = oldSize == 256 ? 512 : 256;
         const auto err = adm.setAudioDeviceSetup (setup, true);
         waitFor ([] { return false; }, 300);
-        c.check ("changes buffer size", err.isEmpty() && adm.getCurrentAudioDevice() != nullptr
-                                         && adm.getCurrentAudioDevice()->getCurrentBufferSizeSamples() == setup.bufferSize, err);
+        const bool changed = err.isEmpty() && adm.getCurrentAudioDevice() != nullptr
+                               && adm.getCurrentAudioDevice()->getCurrentBufferSizeSamples() == setup.bufferSize;
+
+        if (own)
+            c.check ("changes buffer size", changed, err);
+        else
+            c.note ("buffer size change (JUCE's layer): asked " + juce::String (setup.bufferSize) + ", got "
+                    + (adm.getCurrentAudioDevice() != nullptr ? juce::String (adm.getCurrentAudioDevice()->getCurrentBufferSizeSamples()) : juce::String ("no device"))
+                    + (err.isNotEmpty() ? " (" + err + ")" : juce::String()));
         setup.bufferSize = oldSize;
         adm.setAudioDeviceSetup (setup, true);
         waitFor ([] { return false; }, 300);

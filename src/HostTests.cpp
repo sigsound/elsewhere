@@ -174,7 +174,9 @@ namespace
                    "the same description as JUCE's host (" + jd->manufacturerName + " / " + ownDesc.manufacturerName + ", "
                        + jd->version + " / " + ownDesc.version + ", " + jd->category + " / " + ownDesc.category + ", "
                        + juce::String (jd->numInputChannels) + "-" + juce::String (jd->numOutputChannels) + " / "
-                       + juce::String (ownDesc.numInputChannels) + "-" + juce::String (ownDesc.numOutputChannels) + ")");
+                       + juce::String (ownDesc.numInputChannels) + "-" + juce::String (ownDesc.numOutputChannels) + ", instrument "
+                       + juce::String ((int) jd->isInstrument) + " / " + juce::String ((int) ownDesc.isInstrument) + ", "
+                       + jd->fileOrIdentifier + " / " + ownDesc.fileOrIdentifier + ")");
 
         juce::String error;
         auto theirs = juceFormat->createInstanceFromDescription (*jd, sr, 512, error);
@@ -322,7 +324,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
         ids.addIfNotAlreadyThere (juce::String (d->uniqueId));
     log.check (ids.size() == fxTypes.size(), "each effect in the bundle has its own id");
 
+    // Only what was just scanned: the test settings keep the list between runs, and an earlier
+    // build may have named the same plug-ins differently
     auto& known = engine.getPluginManager().knownPluginList;
+    for (auto& t : known.getTypes())
+        if (t.pluginFormatName == formatName && t.name.startsWith ("Surge XT"))
+            known.removeType (t);
+
     for (auto* d : surgeTypes)  known.addType (*d);
     for (auto* d : fxTypes)     known.addType (*d);
 
@@ -367,6 +375,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
             if (it.getItem().text.startsWith ("Surge XT") && it.getItem().text.endsWith ("(" + formatName + ")"))
                 ++items;
         log.check (items == surgeTypes.size() + fxTypes.size(), "the plug-in menu lists them (" + juce::String (items) + " " + formatName + " items)");
+
+        if (items != surgeTypes.size() + fxTypes.size())
+            for (auto& t : known.getTypes())
+                if (t.name.startsWith ("Surge XT"))
+                    log.info ("known: " + t.name + " (" + t.pluginFormatName + ") " + juce::String (t.uniqueId) + " " + t.fileOrIdentifier);
     }
 
     auto track = te::getAudioTracks (*edit)[0];
