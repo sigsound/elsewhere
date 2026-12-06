@@ -10,6 +10,7 @@
 #include "Recorder.h"
 #include "Session.h"
 #include "SessionRecording.h"
+#include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
 #include "Transients.h"
@@ -1542,6 +1543,61 @@ namespace
         c.check ("transients: told to stop, it stops", stopped && none.empty());
     }
 
+    void stretchKeyChecks (Checks& c)
+    {
+        Stretch::Job job;
+        job.crossfadeSeconds = 0.01;
+        job.lengthSeconds = 4.0;
+
+        for (int i = 0; i < 3; ++i)
+        {
+            Stretch::Segment s;
+            s.startSeconds = i * 1.5;
+            s.lengthSeconds = 1.5;
+            s.startSample = i * 60000;
+            s.lengthSamples = 60000;
+            s.ratio = 1.2f;
+            s.fadeIn = i > 0;
+            s.fadeOut = i < 2;
+            job.segments.push_back (s);
+        }
+
+        const auto key = Stretch::keyOf (job);
+        c.check ("stretch key: the same job, the same key", Stretch::keyOf (Stretch::Job (job)) == key);
+
+        // Each thing that goes into the sound, changed as little as it can be
+        std::vector<std::pair<std::string, std::function<void (Stretch::Job&)>>> changes {
+            { "the crossfade",                [] (Stretch::Job& j) { j.crossfadeSeconds = std::nextafter (j.crossfadeSeconds, 1.0); } },
+            { "the clip's length",            [] (Stretch::Job& j) { j.lengthSeconds = std::nextafter (j.lengthSeconds, 5.0); } },
+            { "the lighter setting",          [] (Stretch::Job& j) { j.cheaper = true; } },
+            { "a segment's start",            [] (Stretch::Job& j) { j.segments[1].startSeconds = std::nextafter (j.segments[1].startSeconds, 2.0); } },
+            { "a segment's length",           [] (Stretch::Job& j) { j.segments[1].lengthSeconds = std::nextafter (j.segments[1].lengthSeconds, 2.0); } },
+            { "where in the file",            [] (Stretch::Job& j) { j.segments[1].startSample += 1; } },
+            { "how much of the file",         [] (Stretch::Job& j) { j.segments[1].lengthSamples += 1; } },
+            { "a ratio, slightly",            [] (Stretch::Job& j) { j.segments[1].ratio = std::nextafter (j.segments[1].ratio, 2.0f); } },
+            { "a transposition, slightly",    [] (Stretch::Job& j) { j.segments[1].semitones = 0.001f; } },
+            { "a crossfade in",               [] (Stretch::Job& j) { j.segments[0].fadeIn = true; } },
+            { "a crossfade out",              [] (Stretch::Job& j) { j.segments[2].fadeOut = true; } },
+            { "playing on into the file",     [] (Stretch::Job& j) { j.segments[2].followedBySilence = true; } },
+            { "a segment more",               [] (Stretch::Job& j) { j.segments.push_back (j.segments.back()); } },
+            { "two segments swapped",         [] (Stretch::Job& j) { std::swap (j.segments[0], j.segments[1]); } },
+        };
+
+        std::vector<uint64_t> keys { key };
+
+        for (auto& [name, change] : changes)
+        {
+            auto changed = job;
+            change (changed);
+            const auto k = Stretch::keyOf (changed);
+            c.check ("stretch key: changes with " + name, k != key);
+            keys.push_back (k);
+        }
+
+        std::sort (keys.begin(), keys.end());
+        c.check ("stretch key: every change a different key", std::adjacent_find (keys.begin(), keys.end()) == keys.end());
+    }
+
     void summaryChecks (Checks& c)
     {
         using Level = Summary::Level;
@@ -1673,6 +1729,7 @@ int run (std::ostream& log)
     beatAudioChecks (c);
     transientChecks (c);
     summaryChecks (c);
+    stretchKeyChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

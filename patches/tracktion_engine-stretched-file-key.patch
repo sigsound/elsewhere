@@ -1,0 +1,34 @@
+diff --git a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
+@@ -557,6 +557,10 @@
+ 
+     /** Returns a hash identifying the proxy settings. */
+     HashCode getProxyHash();
++
++    /** If set, names a time-stretched proxy in place of the hash above: whatever it returns
++        (nothing to leave it to the hash). A different value means the file is made again. */
++    static std::function<std::optional<HashCode> (AudioClipBase&)> proxyHasher;
+ 
+     /** Triggers creation of a new proxy file if one is required. */
+     void beginRenderingNewProxyIfNeeded();
+diff --git a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+@@ -2410,10 +2410,16 @@
+ 
+     return getAudioFile().getInfo();
+ }
++
++std::function<std::optional<HashCode> (AudioClipBase&)> AudioClipBase::proxyHasher;
+ 
+ HashCode AudioClipBase::getProxyHash()
+ {
+     jassert (usesTimeStretchedProxy());
++
++    if (proxyHasher)
++        if (auto hash = proxyHasher (*this))
++            return *hash;
+ 
+     auto clipPos = getPosition();
+ 

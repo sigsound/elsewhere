@@ -649,7 +649,8 @@ nothing that plays sound depends on Tracktion's objects.
     as long as something shows the file, and made again when the file changes. Zoomed in
     closer than that, a column of pixels is read from the file itself. Views draw through
     `engine::Waveform`, which uses Tracktion's thumbnail with the engine off, and still asks
-    Tracktion whether a clip's stretched file is being made (until 12d). Summaries are only
+    Tracktion whether a clip's stretched file is being made (Tracktion runs those jobs until
+    the song model moves, in step 13). Summaries are only
     kept in memory, so a file is read again the first time it's shown each run; the
     waveform drawn while a take records is still Tracktion's. Test: points, the part-point
     at the end, ranges, columns both ways and making in the background (`CoreTests.cpp`);
@@ -675,6 +676,23 @@ nothing that plays sound depends on Tracktion's objects.
     frozen tracks (an instrument with a track routed into it, its fader and an effect after
     the freeze point, and a mono clip) rendered and played live the same to the bit as
     Tracktion, each freezing on whichever plays it (`EngineTests.cpp`).
+
+    12d is done. Checking a mix's level (as importing a session does, to give it headroom) is
+    played by the engine (`RenderQueue::measure`): the loudest sample, the average level and
+    how long it sounds, measured as Tracktion measured them; Tracktion measures when the
+    engine's off or can't play the mix. A stretched clip's file is named by the engine
+    (`Stretch::keyOf`, through a hook a patch adds to Tracktion's clips) from everything that
+    goes into it, to the bit, and the file it's made from as it is now. So it's made again
+    whenever any of that changes, and not otherwise. Tracktion's name left some of it out
+    (where each segment plays in the clip, and its crossfades) and rounded some (ratios and
+    transpositions), so a change to just those could leave a clip playing a file stretched
+    for how it was. Working out the
+    segments, and running the jobs that make the files, are still Tracktion's until the song
+    model moves. Test: a key the same for the same job and different for each thing in it
+    changed as little as it can be (`CoreTests.cpp`); a mix's level the same as Tracktion
+    measures it, by the engine only when it's on; and a clip's file made again by the engine
+    when the tempo moves by a twentieth of a beat a minute, not when the clip only moves, and
+    the first file again when the tempo goes back (`EngineTests.cpp`).
 13. **The song model.** `engine::Song` and `engine::History` become the source of truth. The adapter from
     step 1 turns round: the engine's tree is the song, and Tracktion's edit becomes a mirror kept up to
     date from it, for the code not moved yet and for `--tracktion-engine`. Collaboration moves onto the

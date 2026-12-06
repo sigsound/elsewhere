@@ -61,8 +61,31 @@ bool StretchedClips::render (te::Engine& engine, const te::AudioClipBase::ProxyR
                             &progress);
 }
 
+std::optional<te::HashCode> StretchedClips::keyFor (te::AudioClipBase& clip)
+{
+    if (! isOwn())
+        return {};
+
+    Stretch::Job job;
+
+    if (auto info = clip.createProxyRenderingInfo(); info == nullptr || ! jobFor (*info, job))
+        return {};
+
+    // And the file it's made from, as it is now: one recorded over is a new file
+    const auto source = clip.getAudioFile().getFile();
+    auto key = Stretch::keyOf (job);
+
+    for (auto part : { (uint64_t) source.getFullPathName().hashCode64(), (uint64_t) source.getLastModificationTime().toMilliseconds(),
+                       (uint64_t) source.getSize() })
+        key = (key ^ part) * 1099511628211ull;
+
+    return (te::HashCode) key;
+}
+
 void StretchedClips::install (te::Engine& engine)
 {
+    te::AudioClipBase::proxyHasher = [] (te::AudioClipBase& clip) { return keyFor (clip); };
+
     te::AudioClipBase::ProxyRenderingInfo::renderer = [e = &engine] (const te::AudioClipBase::ProxyRenderingInfo& info,
                                                                      const te::AudioFile& source, te::AudioFileWriter& writer,
                                                                      juce::ThreadPoolJob* const& job, std::atomic<float>& progress)

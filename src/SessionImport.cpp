@@ -8,6 +8,7 @@
 #include "Ableton.h"
 #include "Cubase.h"
 #include "Mixing.h"
+#include "engine/adapters/RenderQueue.h"
 
 namespace elsewhere::SessionImport
 {
@@ -200,8 +201,8 @@ double addHeadroom (te::Edit& edit)
     for (int i = 0; i < all.size(); ++i)
         tracks.setBit (i);
 
-    auto stats = te::Renderer::measureStatistics ("Checking the mix's level", edit, { te::TimePosition(), te::toPosition (length) },
-                                                  tracks, 512, 44100.0);
+    auto stats = elsewhere::engine::RenderQueue::measure ("Checking the mix's level", edit, { te::TimePosition(), te::toPosition (length) },
+                                                          tracks, 512, 44100.0);
 
     if (stats.peak <= 1.0f)
         return 0.0;

@@ -4234,7 +4234,8 @@ namespace
 
         const bool wasOwn = engine::isOwn();
         juce::AudioBuffer<float> bounced[2], frozen[2];
-        int byEngine[2] = {};
+        te::Renderer::Statistics measured[2];
+        int byEngine[2] = {}, measuredByEngine[2] = {};
 
         for (int own = 0; own < 2; ++own)
         {
@@ -4254,6 +4255,13 @@ namespace
             te::Renderer::renderToFile ("Bouncing", file, *edit, { 0_tp, edit->getLength() }, which, true, true, {}, true);
             bounced[own] = read (file);
 
+            // The whole mix's level, as importing a session checks it
+            juce::BigInteger all;
+            all.setRange (0, te::getAllTracks (*edit).size(), true);
+            const auto measuresBefore = engine::RenderQueue::getNumMeasuredByEngine();
+            measured[own] = engine::RenderQueue::measure ("Checking the mix's level", *edit, { 0_tp, edit->getLength() }, all, 512, 44100.0);
+            measuredByEngine[own] = engine::RenderQueue::getNumMeasuredByEngine() - measuresBefore;
+
             // Frozen
             t[0]->setFrozen (true, te::Track::individualFreeze);
             frozen[own] = read (te::TemporaryFileManager::getFreezeFileForTrack (*t[0]));
@@ -4268,6 +4276,87 @@ namespace
         c.check ("freeze: the same to the bit as Tracktion's", same (frozen[1], frozen[0], why), why);
         c.check ("bounce and freeze: rendered by the engine when it's on, by Tracktion when it's off",
                  byEngine[0] == 0 && byEngine[1] == 2, juce::String (byEngine[0]) + " and " + juce::String (byEngine[1]));
+
+        auto describe = [] (const te::Renderer::Statistics& s)
+        {
+            return juce::String (s.peak, 9) + " peak, " + juce::String (s.average, 9) + " average, "
+                     + juce::String (s.audioDuration, 6) + " s";
+        };
+
+        c.check ("a mix's level: the same peak, average and length as Tracktion measures",
+                 measured[1].peak == measured[0].peak && measured[1].average == measured[0].average
+                   && measured[1].audioDuration == measured[0].audioDuration && measured[0].peak > 0.01f,
+                 describe (measured[1]) + " against " + describe (measured[0]));
+        c.check ("a mix's level: measured by the engine when it's on, by Tracktion when it's off",
+                 measuredByEngine[0] == 0 && measuredByEngine[1] == 1,
+                 juce::String (measuredByEngine[0]) + " and " + juce::String (measuredByEngine[1]));
+    }
+
+    /** A stretched clip's file made again when what it's made from changes, however little,
+        and not when it doesn't. */
+    void stretchedFilesMadeAgain (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("stretched-again");
+        folder.createDirectory();
+        const auto tone = writeTone (folder.getChildFile ("tone.wav"), 44100.0, 2, 24, 6.0, 41);
+        const bool wasOwn = engine::isOwn();
+
+        for (int own = 0; own < 2; ++own)
+        {
+            engine::setOwn (own == 1);
+            const juce::String who (own ? "engine" : "Tracktion");
+            const auto editFile = folder.getChildFile (who + ".tracktionedit");
+            auto edit = te::createEmptyEdit (engine, editFile);
+            edit->editFileRetriever = [editFile] { return editFile; };
+            edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+            edit->tempoSequence.getTempo (0)->setBpm (120.0);
+            edit->ensureNumberOfAudioTracks (1);
+            auto clip = te::getAudioTracks (*edit).getFirst()->insertWaveClip ("clip", tone, { { te::TimePosition::fromSeconds (0.5), te::TimeDuration::fromSeconds (4.0) } }, false);
+
+            if (! c.check ("stretched file (" + who + "): a clip made", clip != nullptr))
+                continue;
+
+            clip->getLoopInfo().setBpm (100.0, te::AudioFile (engine, tone).getInfo());
+            clip->setAutoTempo (true);
+
+            auto made = [&]
+            {
+                for (int i = 0; i < 300 && ! clip->getPlaybackFile().isValid(); ++i)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+                return clip->getPlaybackFile().isValid();
+            };
+
+            const auto first = clip->getPlaybackFile().getFile();
+            const bool firstMade = made();
+
+            // The tempo nudged: the clip stretches a fraction differently
+            edit->tempoSequence.getTempo (0)->setBpm (120.05);
+            const auto nudged = clip->getPlaybackFile().getFile();
+            const bool nudgedMade = made();
+
+            // Moved along, at the same tempo: the same sound
+            clip->setStart (te::TimePosition::fromSeconds (1.5), false, true);
+            const auto moved = clip->getPlaybackFile().getFile();
+
+            // And back: the file it had
+            edit->tempoSequence.getTempo (0)->setBpm (120.0);
+            const auto back = clip->getPlaybackFile().getFile();
+
+            juce::Logger::writeToLog ("Stretched file (" + who + "): " + first.getFileName() + ", nudged " + nudged.getFileName()
+                                        + ", moved " + moved.getFileName() + ", back " + back.getFileName());
+
+            if (own == 1)
+            {
+                c.check ("stretched file: made by the engine", firstMade && nudgedMade);
+                c.check ("stretched file: made again when the tempo moves by a twentieth of a beat a minute", nudged != first,
+                         first.getFileName() + " then " + nudged.getFileName());
+                c.check ("stretched file: not made again when the clip only moves", moved == nudged);
+                c.check ("stretched file: the first one again when the tempo goes back", back == first);
+            }
+        }
+
+        engine::setOwn (wasOwn);
     }
 
     void stretchedClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -4500,6 +4589,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
     HostedTransport::setChecking (false);
     stretchedClipsAgainstTracktion (c, engine, outDir);
+    stretchedFilesMadeAgain (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

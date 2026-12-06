@@ -305,6 +305,42 @@ namespace
 }
 
 //==============================================================================
+uint64_t Stretch::keyOf (const Job& job)
+{
+    // FNV-1a over everything the sound comes from, to the bit
+    uint64_t key = 14695981039346656037ull;
+
+    auto add = [&key] (const auto& value)
+    {
+        unsigned char bytes[sizeof (value)];
+        std::memcpy (bytes, &value, sizeof (value));
+
+        for (auto b : bytes)
+            key = (key ^ b) * 1099511628211ull;
+    };
+
+    add (uint32_t (1));     // how jobs are rendered: up this when that changes
+    add (job.crossfadeSeconds);
+    add (job.lengthSeconds);
+    add (job.cheaper);
+    add ((uint64_t) job.segments.size());
+
+    for (auto& s : job.segments)
+    {
+        add (s.startSeconds);
+        add (s.lengthSeconds);
+        add (s.startSample);
+        add (s.lengthSamples);
+        add (s.ratio);
+        add (s.semitones);
+        add (s.fadeIn);
+        add (s.fadeOut);
+        add (s.followedBySilence);
+    }
+
+    return key;
+}
+
 bool Stretch::render (AudioReader& source, const Job& job, const Writer& write,
                       const std::function<bool()>& shouldStop, std::atomic<float>* progress)
 {

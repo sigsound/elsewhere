@@ -121,6 +121,15 @@ public:
     /** How many of those the engine has done (for tests). */
     static int getNumFileRendersByEngine();
 
+    /** Measures some tracks' mix over a time (its loudest sample, its average level and how
+        long it sounds), played by the engine when it can, else by Tracktion. Blocks, behind a
+        progress bar. */
+    static te::Renderer::Statistics measure (const juce::String& description, te::Edit&, te::TimeRange,
+                                             const juce::BigInteger& tracks, int blockSize, double sampleRate);
+
+    /** How many measures the engine has done (for tests). */
+    static int getNumMeasuredByEngine();
+
 private:
     std::vector<JobPtr> jobs;
     bool started = false;

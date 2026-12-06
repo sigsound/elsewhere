@@ -144,6 +144,17 @@ struct EngineRender
     void cancel()                   { cancelled = true; }
     float getProgress() const       { return progress; }
 
+    /** What was played, measured as Tracktion measures it: the loudest sample, the average of
+        each channel's RMS level in each block, and how long it lasted. Once it's done. */
+    te::Renderer::Statistics getStatistics() const
+    {
+        te::Renderer::Statistics s;
+        s.peak = peak;
+        s.average = rmsNum > 0 ? (float) (rmsTotal / (double) rmsNum) : 0.0f;
+        s.audioDuration = (float) ((double) written / r.sampleRateForAudio);
+        return s;
+    }
+
 private:
     te::Renderer::Parameters target, r;
     std::unique_ptr<te::Edit::ScopedRenderStatus> renderStatus;
@@ -157,7 +168,9 @@ private:
     std::atomic<bool> cancelled { false };
     std::atomic<float> progress { 0.0f };
     float peak = 0.0001f;
-    juce::int64 rangeSamples = 0;
+    double rmsTotal = 0.0;
+    int rmsNum = 0;
+    juce::int64 written = 0, rangeSamples = 0;
 
     explicit EngineRender (const te::Renderer::Parameters& p) : target (p), r (p) {}
 
@@ -186,6 +199,10 @@ private:
         hosted->flush (o.sampleRate, o.blockSize);
 
         rangeSamples = te::toSamples (r.time.getLength(), r.sampleRateForAudio) + session.getLatencySamples();
+
+        // Only measuring: nothing's written
+        if (r.destFile == juce::File())
+            return true;
 
         // Normalising renders to a float file first, then writes the file asked for from it
         if (r.shouldNormalise || r.shouldNormaliseByLUFS)
@@ -222,7 +239,6 @@ private:
 
         Ditherers ditherers (2, r.bitDepth);
         const bool dither = r.ditheringEnabled && r.bitDepth < 32;
-        juce::int64 written = 0;
         bool writeFailed = false;
         std::string error;
 
@@ -238,7 +254,13 @@ private:
 
             peak = std::max (peak, buffer.getMagnitude (0, num));
 
-            if (num > 0 && ! writer->appendBuffer (buffer, num))
+            for (int c = numChannels; --c >= 0;)
+            {
+                rmsTotal += buffer.getRMSLevel (c, 0, num);
+                ++rmsNum;
+            }
+
+            if (num > 0 && writer != nullptr && ! writer->appendBuffer (buffer, num))
             {
                 writeFailed = true;
                 return false;
@@ -250,12 +272,16 @@ private:
             return true;
         }, error);
 
-        writer->closeForWriting();
+        if (writer != nullptr)
+            writer->closeForWriting();
+
         hosted->finish();       // hosted plug-ins back to playing in real time, as soon as it's over
 
         if (cancelled)
         {
-            r.destFile.deleteFile();
+            if (writer != nullptr)
+                r.destFile.deleteFile();
+
             return done (false, "Cancelled");
         }
 
@@ -595,7 +621,7 @@ namespace
         float getCurrentTaskProgress() override     { return render != nullptr ? render->getProgress() : 0.0f; }
         bool canCancel() const override             { return true; }
 
-        static inline std::atomic<int> numByEngine { 0 };
+        static inline std::atomic<int> numByEngine { 0 }, numMeasuredByEngine { 0 };
 
         std::unique_ptr<EngineRender> render;
         std::atomic<bool> finished { false };
@@ -611,39 +637,95 @@ void RenderQueue::installForFiles()
     };
 }
 
+namespace
+{
+    /** Plays a blocking render on the engine, as Tracktion would run it: false if the engine
+        can't play it, or true once it's done. */
+    bool playOnEngine (const te::Renderer::Parameters& p, const juce::String& name, bool showProgress,
+                       juce::String& error, te::Renderer::Statistics* statistics = nullptr)
+    {
+        FileRenderTask task (name);
+        juce::String whyNot;
+
+        task.render = EngineRender::start (p, [&task] (bool ok, juce::String problem)
+        {
+            if (! ok)
+                task.error = problem;
+
+            task.finished = true;
+        }, whyNot);
+
+        if (task.render == nullptr)
+        {
+            juce::Logger::writeToLog ("Render: " + name + " on Tracktion (" + whyNot + ")");
+            return false;
+        }
+
+        juce::Logger::writeToLog ("Render: " + name + " on the engine");
+
+        if (showProgress && p.engine != nullptr)
+            p.engine->getUIBehaviour().runTaskWithProgressBar (task);
+
+        // Straight through, or what's left if the progress bar was closed
+        while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+        {}
+
+        if (statistics != nullptr)
+            *statistics = task.render->getStatistics();
+
+        task.render.reset();
+        error = task.error;
+        return true;
+    }
+}
+
 bool RenderQueue::renderToFile (const te::Renderer::Parameters& p, const juce::String& description, bool showProgress, juce::String& error)
 {
-    const auto name = description.isNotEmpty() ? description : p.destFile.getFileName();
-    FileRenderTask task (name);
-    juce::String whyNot;
-
-    task.render = EngineRender::start (p, [&task] (bool ok, juce::String problem)
-    {
-        if (! ok)
-            task.error = problem;
-
-        task.finished = true;
-    }, whyNot);
-
-    if (task.render == nullptr)
-    {
-        juce::Logger::writeToLog ("Render: " + name + " on Tracktion (" + whyNot + ")");
+    if (! playOnEngine (p, description.isNotEmpty() ? description : p.destFile.getFileName(), showProgress, error))
         return false;
+
+    ++FileRenderTask::numByEngine;
+    return true;
+}
+
+te::Renderer::Statistics RenderQueue::measure (const juce::String& description, te::Edit& edit, te::TimeRange range,
+                                               const juce::BigInteger& tracks, int blockSize, double sampleRate)
+{
+    if (! isOwn() || tracks.countNumberOfSetBits() == 0)
+        return te::Renderer::measureStatistics (description, edit, range, tracks, blockSize, sampleRate);
+
+    te::Renderer::Statistics result;
+
+    {
+        // As Tracktion measures: the transport stopped and devices reset either side
+        const te::Edit::ScopedRenderStatus srs (edit, true);
+        te::TransportControl::stopAllTransports (edit.engine, false, true);
+        te::Renderer::turnOffAllPlugins (edit);
+
+        te::Renderer::Parameters r (edit);
+        r.audioFormat = edit.engine.getAudioFileFormatManager().getDefaultFormat();
+        r.blockSizeForAudio = blockSize;
+        r.sampleRateForAudio = sampleRate;
+        r.time = range;
+        r.tracksToDo = tracks;
+
+        juce::String error;
+        const bool played = playOnEngine (r, description, true, error, &result);
+        te::Renderer::turnOffAllPlugins (edit);
+
+        if (played)
+        {
+            ++FileRenderTask::numMeasuredByEngine;
+            return error.isEmpty() ? result : te::Renderer::Statistics();
+        }
     }
 
-    juce::Logger::writeToLog ("Render: " + name + " on the engine");
-    ++FileRenderTask::numByEngine;
+    return te::Renderer::measureStatistics (description, edit, range, tracks, blockSize, sampleRate);
+}
 
-    if (showProgress && p.engine != nullptr)
-        p.engine->getUIBehaviour().runTaskWithProgressBar (task);
-
-    // Straight through, or what's left if the progress bar was closed
-    while (task.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
-    {}
-
-    task.render.reset();
-    error = task.error;
-    return true;
+int RenderQueue::getNumMeasuredByEngine()
+{
+    return FileRenderTask::numMeasuredByEngine;
 }
 
 int RenderQueue::getNumFileRendersByEngine()

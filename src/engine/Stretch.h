@@ -47,6 +47,11 @@ namespace Stretch
         bool cheaper = false;           ///< the lighter of Signalsmith's two settings
     };
 
+    /** Names what a job makes: the same for jobs that make the same sound, and different
+        whenever anything that goes into it changes (however slightly), so a clip's file is
+        made again exactly when it needs to be. */
+    uint64_t keyOf (const Job&);
+
     /** Takes each block of the result (1024 samples, as many channels as the file has);
         returns false to stop. */
     using Writer = std::function<bool (const float* const* channels, int numChannels, int numSamples)>;
