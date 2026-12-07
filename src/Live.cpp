@@ -883,7 +883,7 @@ struct Session::Impl : private juce::Timer
             track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
 
             const auto start = te::TimePosition::fromSeconds (result.startSeconds);
-            track->insertWaveClip (take.name + " live", take.file, { { start, start + te::TimeDuration::fromSeconds (seconds) }, {} }, false);
+            engine::edits::insertWaveClip (*track, take.name + " live", take.file, { { start, start + te::TimeDuration::fromSeconds (seconds) }, {} });
             std::cout << "LIVE-REC " << take.name << " " << juce::String (seconds, 1) << "s at " << juce::String (result.startSeconds, 2) << "s" << std::endl;
         }
 

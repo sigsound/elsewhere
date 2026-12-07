@@ -186,8 +186,8 @@ namespace DrumTrack
                                         const juce::String& label = "Verse", drums::Style style = drums::Style::rock)
     {
         auto& ts = track.edit.tempoSequence;
-        auto clip = track.insertMIDIClip (label, { ts.toTime (te::BeatPosition::fromBeats (startBeat)),
-                                                   ts.toTime (te::BeatPosition::fromBeats (endBeat)) }, nullptr);
+        auto clip = engine::edits::insertMIDIClip (track, label, { ts.toTime (te::BeatPosition::fromBeats (startBeat)),
+                                                           ts.toTime (te::BeatPosition::fromBeats (endBeat)) });
         if (clip == nullptr)
             return nullptr;
 

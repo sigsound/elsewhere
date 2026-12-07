@@ -3,6 +3,7 @@
 
 #include "EditSongWriter.h"
 #include "EditHistory.h"
+#include "../Values.h"
 
 namespace elsewhere::engine
 {
@@ -88,6 +89,22 @@ bool EditSongWriter::devicesFollowTempoChanges() const
 te::Track* EditSongWriter::trackFor (const Node& n) const
 {
     return te::findTrackForState (edit, mirror->sourceFor (n));
+}
+
+juce::ValueTree EditSongWriter::stateFor (const Node& n) const
+{
+    return mirror->sourceFor (n);
+}
+
+song::ClipDefaults EditSongWriter::clipDefaults() const
+{
+    auto& behaviour = edit.engine.getEngineBehaviour();
+    song::ClipDefaults d;
+    d.midiFollowsTempo = behaviour.areMidiClipsRemappedWhenTempoChanges();
+    d.audioFollowsTempo = behaviour.areAudioClipsRemappedWhenTempoChanges();
+    d.stretchedFollowsTempo = behaviour.areAutoTempoClipsRemappedWhenTempoChanges();
+    d.crossfade = static_cast<bool> (edit.engine.getPropertyStorage().getProperty (te::SettingID::xFade, 0));
+    return d;
 }
 
 //==============================================================================
@@ -460,6 +477,245 @@ namespace edits
                 curve->remove();
 
         onClip (clip, [] (EditSongWriter& w, const Node& n) { song::removeClip (w, n); });
+    }
+
+    //==============================================================================
+    namespace
+    {
+        // What an audio clip's file says, given to the clip before it goes in (as Tracktion
+        // has): its loop info, whether it's tuned and stretched to the song, and for a loop,
+        // its length in the song's beats
+        void fillInFromFile (te::Edit& edit, Node& clip)
+        {
+            if (! (clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP")) || clip.firstChild ("LOOPINFO") != nullptr)
+                return;
+
+            const auto source = clip.get ("source");
+            auto file = te::SourceFileReference::findFileFromString (edit, juce::String::fromUTF8 (source.data(), (int) source.size()));
+
+            if (! file.exists())
+                return;
+
+            auto loopInfo = te::AudioFile (edit.engine, file).getInfo().loopInfo;
+
+            if (loopInfo.getRootNote() != -1)
+                clip.set ("autoPitch", toText (true));
+
+            if (loopInfo.isLoopable())
+            {
+                clip.set ("autoTempo", toText (true));
+                clip.set ("elastiqueMode", toText ((int) te::TimeStretcher::elastiquePro));
+
+                auto& ts = edit.tempoSequence;
+                auto startBeat = ts.toBeats (te::TimePosition::fromSeconds (Values::getDouble (clip, "start", 0.0)));
+                auto endBeat = startBeat + te::BeatDuration::fromBeats (loopInfo.getNumBeats());
+                clip.set ("length", toText ((ts.toTime (endBeat) - ts.toTime (startBeat)).inSeconds()));
+            }
+            else if (clip.hasType ("EDITCLIP"))
+            {
+                clip.set ("autoTempo", toText (true));
+            }
+
+            auto loopState = loopInfo.state;
+
+            if (loopState.getNumProperties() > 0 || loopState.getNumChildren() > 0)
+                clip.insert (toNode (loopState.createCopy()));
+        }
+
+        // A clip still the default colour takes its track's hue
+        void colourAfterTrack (te::ClipOwner& owner, te::Clip& clip)
+        {
+            te::Track* track = dynamic_cast<te::AudioTrack*> (owner.getClipOwnerSelectable());
+
+            if (track == nullptr)
+                if (auto* slot = dynamic_cast<te::ClipSlot*> (owner.getClipOwnerSelectable()))
+                    track = &slot->track;
+
+            if (track == nullptr || clip.getColour() != clip.getDefaultColour())
+                return;
+
+            auto colour = track->getColour();
+            float hue = colour.isTransparent() ? ((track->getIndexInEditTrackList() % 18) * 1.0f / 18.0f) : colour.getHue();
+            clip.setColour (clip.getDefaultColour().withHue (hue));
+        }
+
+        // What a new audio clip starts with that goes through the clip itself: edge fades, its
+        // proxy and resampling (on a track), and an ARA plug-in its file names
+        void startAsNewClipsDo (te::ClipOwner& owner, te::Clip& clip, const juce::ValueTree& made)
+        {
+            auto& edit = owner.getClipOwnerEdit();
+            auto& behaviour = edit.engine.getEngineBehaviour();
+            auto* acb = dynamic_cast<te::AudioClipBase*> (&clip);
+
+            if (acb == nullptr)
+                return;
+
+            if (dynamic_cast<te::AudioTrack*> (owner.getClipOwnerSelectable()) != nullptr)
+            {
+                if (behaviour.autoAddClipEdgeFades())
+                    if (! (made.hasProperty (te::IDs::fadeIn) && made.hasProperty (te::IDs::fadeOut)))
+                        acb->applyEdgeFades();
+
+                const auto defaults = behaviour.getClipDefaults();
+
+                if (! made.hasProperty (te::IDs::proxyAllowed))
+                    acb->setUsesProxy (defaults.useProxyFile);
+
+                if (! made.hasProperty (te::IDs::resamplingQuality))
+                    acb->setResamplingQuality (defaults.resamplingQuality);
+            }
+
+            if (acb->araPluginDescription.get().name.isEmpty())
+            {
+                auto ara = te::detectARAFromIXMLChunks (edit.engine, acb->getAudioFile().getFile());
+
+                if (ara.isValid())
+                {
+                    acb->setTimeStretchMode (te::TimeStretcher::ara);
+                    acb->araPluginDescription.setValue (ara.pluginDescription, nullptr);
+
+                    if (ara.archiveData.getSize() > 0)
+                    {
+                        acb->setupARA (true);
+
+                        if (auto proxy = acb->getARAProxy(); proxy != nullptr && proxy->isValid())
+                            proxy->restoreARAArchiveForPaste (ara.archiveData, ara.persistentID, {}, ara.documentArchiveID);
+                    }
+                }
+            }
+        }
+
+        bool isSlot (te::ClipOwner& owner)
+        {
+            return dynamic_cast<te::ClipSlot*> (owner.getClipOwnerSelectable()) != nullptr;
+        }
+
+        // Puts a clip's state in (as song::insertClip does), then what Tracktion holds for the
+        // new clip follows
+        te::Clip* insertState (te::ClipOwner& owner, std::unique_ptr<Node> state)
+        {
+            auto& edit = owner.getClipOwnerEdit();
+
+            if (state == nullptr)
+                return nullptr;
+
+            fillInFromFile (edit, *state);
+
+            if (owner.getClips().size() >= edit.engine.getEngineBehaviour().getEditLimits().maxClipsInTrack)
+            {
+                edit.engine.getUIBehaviour().showWarningMessage (TRANS("Can't add any more clips to this track!"));
+                return nullptr;
+            }
+
+            // A clip slot's clip goes as clips always do, so the new one can take its place
+            if (auto* slot = dynamic_cast<te::ClipSlot*> (owner.getClipOwnerSelectable()))
+                if (auto* existing = slot->getClip())
+                    removeClip (*existing);
+
+            EditSongWriter w (edit);
+            auto* ownerNode = w.nodeFor (owner.getClipOwnerState());
+
+            if (ownerNode == nullptr)
+                return nullptr;
+
+            auto* n = song::insertClip (w, *ownerNode, std::move (state));
+
+            if (n == nullptr)
+                return nullptr;
+
+            auto made = w.stateFor (*n);
+            auto* clip = te::findClipForState (owner, made);
+
+            if (clip == nullptr)
+                return nullptr;
+
+            te::Clip::Ptr hold (clip);
+            colourAfterTrack (owner, *clip);
+            startAsNewClipsDo (owner, *clip, made);
+
+            if (! edit.getUndoManager().isPerformingUndoRedo())
+            {
+                auto& behaviour = edit.engine.getEngineBehaviour();
+                const auto fromRecording = edit.getTransport().isRecordingStopping();
+
+                behaviour.newClipCreated (*clip, fromRecording);
+
+                JUCE_BEGIN_IGNORE_DEPRECATION_WARNINGS
+                behaviour.newClipAdded (*clip, fromRecording);
+                JUCE_END_IGNORE_DEPRECATION_WARNINGS
+            }
+
+            if (isSlot (owner))
+                te::prepareClipForLauncher (*clip);
+
+            return clip;
+        }
+
+        // A new clip, or one from a state, given its name, place and an id of its own as it goes in
+        te::Clip* insertNamed (te::ClipOwner& owner, std::unique_ptr<Node> state, std::string_view type,
+                               const juce::String& name, te::ClipPosition position)
+        {
+            auto& edit = owner.getClipOwnerEdit();
+            song::ClipPlace place { position.getStart().inSeconds(), position.getEnd().inSeconds(), position.getOffset().inSeconds() };
+
+            if (place.start >= song::longestSong)
+                return nullptr;
+
+            place.end = std::min (place.end, song::longestSong);
+
+            if (auto* track = dynamic_cast<te::Track*> (&owner))
+                track->setFrozen (false, te::Track::groupFreeze);
+
+            EditSongWriter w (edit);
+            const auto id = w.newItemId();
+            const auto text = name.toStdString();
+
+            if (state == nullptr)
+                state = song::newClip (type, text, id, place);
+            else
+                song::setClipState (*state, text, id, place);
+
+            return insertState (owner, std::move (state));
+        }
+    }
+
+    te::Clip* insertClipWithState (te::ClipOwner& owner, const juce::ValueTree& state, const juce::String& name,
+                                   te::ClipPosition position)
+    {
+        if (! state.isValid())
+            return nullptr;
+
+        return insertNamed (owner, toNode (state), state.getType().toString().toStdString(), name, position);
+    }
+
+    te::Clip* insertClipWithState (te::ClipOwner& owner, const juce::ValueTree& state)
+    {
+        return state.isValid() ? insertState (owner, toNode (state)) : nullptr;
+    }
+
+    te::WaveAudioClip::Ptr insertWaveClip (te::ClipOwner& owner, const juce::String& name, const juce::File& file,
+                                           te::ClipPosition position)
+    {
+        auto& edit = owner.getClipOwnerEdit();
+
+        // Made as Tracktion has made them: with an id that's then passed over for another, and
+        // the file's path written as it would choose (relative to the edit where it can be)
+        EditSongWriter w (edit);
+        const song::ClipPlace place { position.getStart().inSeconds(), position.getEnd().inSeconds(), position.getOffset().inSeconds() };
+        auto state = std::make_unique<Node> ("AUDIOCLIP");
+        song::setClipState (*state, name.toStdString(), w.newItemId(), place);
+        state->set ("source", te::SourceFileReference::findPathFromFile (edit, file, true).toStdString());
+
+        return dynamic_cast<te::WaveAudioClip*> (insertNamed (owner, std::move (state), "AUDIOCLIP", name, position));
+    }
+
+    te::MidiClip::Ptr insertMIDIClip (te::ClipOwner& owner, const juce::String& name, te::TimeRange range)
+    {
+        if (auto* t = dynamic_cast<te::AudioTrack*> (&owner))
+            if (! t->containsAnyMIDIClips())
+                t->setVerticalScaleToDefault();
+
+        return dynamic_cast<te::MidiClip*> (insertNamed (owner, nullptr, "MIDICLIP", name, { range, {} }));
     }
 }
 

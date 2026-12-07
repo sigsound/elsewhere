@@ -531,7 +531,7 @@ public:
             auto bar = ts.getTimeSig (0)->numerator.get() * 4.0 / ts.getTimeSig (0)->denominator.get();
             track->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
 
-            if (auto mc = te::insertMIDIClip (*slot, "MIDI Clip", ts.toTime ({ 0_bp, te::BeatDuration::fromBeats (bar) })))
+            if (auto mc = engine::edits::insertMIDIClip (*slot, "MIDI Clip", ts.toTime ({ 0_bp, te::BeatDuration::fromBeats (bar) })))
             {
                 mc->setLoopRangeBeats ({ 0_bp, te::BeatDuration::fromBeats (bar) });
                 viewState.selectionManager.selectOnly (mc.get());
@@ -616,7 +616,7 @@ private:
                     te::EditItemID::remapIDs (state, nullptr, edit);
                     auto pos = Playback (edit).getPosition();
 
-                    if (auto newClip = at->insertClipWithState (state))
+                    if (auto newClip = engine::edits::insertClipWithState (*at, state))
                     {
                         engine::edits::setClipStart (*newClip, pos, false, true);
 

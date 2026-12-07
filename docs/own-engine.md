@@ -943,6 +943,38 @@ nothing that plays sound depends on Tracktion's objects.
     the engine with its history and with the engine off, leaving the edit as Tracktion's
     calls did at every step (places to their 15th digit), then undone and redone step by
     step the same (`EngineTests.cpp`).
+
+    13d-8 is done: clips are made through the engine. The engine makes a new clip's state
+    with its name, place and an id of its own (`song::newClip`, or `song::setClipState` for a
+    copy, which keeps where each property was), ending no later than the longest a song can
+    be and none starting there; fills in what the clip doesn't say of the app's settings for
+    new clips (whether it keeps to bars and beats as the tempo changes, with a stretched loop
+    going by its own setting, and whether audio crossfades: `ClipDefaults`, which the writer
+    supplies); and puts it on the end of its track's clips, or into a clip slot in place of
+    the clip there, as one step that undoes (`song::insertClip`). The adapter
+    (`edits::insertMIDIClip`, `insertWaveClip`, `insertClipWithState`) does what Tracktion
+    still holds, as it always has: no more clips than a track's limit, a track frozen with
+    its group unfrozen, an audio clip's file read for its loop (its beats and key, whether
+    it's stretched to the tempo, its length in the song's beats) and its path written as
+    Tracktion would choose; and once the clip is in, its colour from its track, its edge
+    fades, proxy and resampling, an ARA plug-in its file names, the app told of it, and a
+    clip slot's clip made ready to launch. An audio clip is made, as Tracktion made it, with
+    an id that's then passed over for another. Every place the app makes a MIDI or audio
+    clip goes this way (new MIDI clips in the arrangement, Session view and drums, dropped
+    and imported audio, takes, bounces, mastering, what Somewhere sends, the showcase, and a
+    Session clip copied to the arrangement), except the two that clear the region under the
+    clip first (Session recording into the arrangement, and audio dropped on a clip slot),
+    which wait for clearing regions in 13d-9. Test: new clips' properties and their order,
+    the end of the longest song, the settings filled in and what a clip says kept, a clip
+    slot's clip replaced and a copy renamed and placed, case by case (`CoreTests.cpp`); and
+    300 random steps (MIDI and audio clips, from a plain take, a loop that says its beats
+    and key, and no file, on tracks and in clip slots, new and copied, beside moves and
+    clips taken out, now and then at the end of the longest song) through the engine with
+    its history and with the engine off, leaving the edit as Tracktion's calls did at every
+    step, then undone and redone step by step the same (`EngineTests.cpp`). As with places,
+    what a clip works out from its place (a launcher clip's loop, its length before it was
+    stretched) may differ from Tracktion's past its 15th digit, as Tracktion worked it out
+    from the place it held in memory and the engine from the place written.
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

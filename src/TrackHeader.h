@@ -200,7 +200,7 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     newTrack->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
     te::AudioFile af (edit.engine, file);
 
-    if (auto clip = newTrack->insertWaveClip (newTrack->getName(), file, { { 0s, te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false))
+    if (auto clip = engine::edits::insertWaveClip (*newTrack, newTrack->getName(), file, { { 0s, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
     {
         clip->setAutoTempo (false);
         clip->setFadeIn ({});

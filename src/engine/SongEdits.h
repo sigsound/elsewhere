@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -28,6 +29,15 @@ namespace elsewhere::engine
 */
 namespace song
 {
+    /** What a new clip is made to do when it doesn't say (app settings). */
+    struct ClipDefaults
+    {
+        bool midiFollowsTempo = true;           ///< MIDI clips keep to bars and beats as the tempo changes
+        bool audioFollowsTempo = true;          ///< so do audio clips
+        bool stretchedFollowsTempo = true;      ///< and audio clips stretched to the song's tempo
+        bool crossfade = false;                 ///< audio clips crossfade where they overlap
+    };
+
     /** Whoever holds the song: its tree as it is now, and a way to change it. */
     class Writer
     {
@@ -55,6 +65,9 @@ namespace song
 
         /** Whether every new device is marked to follow changes of tempo (an app setting). */
         virtual bool devicesFollowTempoChanges() const      { return false; }
+
+        /** What new clips do when they don't say (app settings). */
+        virtual ClipDefaults clipDefaults() const           { return {}; }
     };
 
     /** A Writer that changes a Tree directly. */
@@ -255,6 +268,32 @@ namespace song
 
     /** Takes a clip out of its track (or clip slot), whatever's in it with it. */
     void removeClip (Writer&, const Node& clip);
+
+    //==============================================================================
+    /*
+        Making clips. A new clip is made with a name, a place and an id of its own, and nothing
+        else; whatever the clip doesn't say of what new clips do (ClipDefaults) is filled in;
+        and it goes in on the end of its track's clips, or into a clip slot in place of what
+        was there, as one step that undoes.
+    */
+
+    /** Gives a clip a name, a place and an id, each where it is in the clip if it has it and
+        on the end if not, in that order (name, start, length, offset, id). */
+    void setClipState (Node& clip, std::string_view name, uint64_t id, ClipPlace);
+
+    /** A new clip of a type ("MIDICLIP", "AUDIOCLIP"), not yet in the song: a name, a place
+        and an id, nothing more. It ends no later than the longest a song can be; one that
+        would start there or later is none (nullptr). */
+    std::unique_ptr<Node> newClip (std::string_view type, std::string_view name, uint64_t id, ClipPlace);
+
+    /** Fills in what a clip doesn't say: whether it keeps to bars and beats as the tempo
+        changes ("sync", "0", or "1" to stay put in time), and, for audio, whether it
+        crossfades. An audio clip stretched to the tempo ("autoTempo") goes by its own default. */
+    void fillInClipDefaults (Node& clip, const ClipDefaults&);
+
+    /** Puts a new clip on the end of a track's clips (or into a clip slot, taking out the clip
+        that was there), with what the writer's defaults fill in, and returns it. */
+    const Node* insertClip (Writer&, const Node& owner, std::unique_ptr<Node> clip);
 }
 
 } // namespace elsewhere::engine

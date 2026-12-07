@@ -2354,6 +2354,79 @@ namespace
                  a.get ("colour") == "0" && b.get ("colour") == "a0b0c0d" && song::colourOf (b) == 0x0a0b0c0d, std::string (a.get ("colour")) + " " + std::string (b.get ("colour")));
     }
 
+    void clipMakingChecks (Checks& c)
+    {
+        // A writer with the app's settings for new clips
+        struct Writer final : song::Writer
+        {
+            Writer (Tree& t, song::ClipDefaults d) : tree (t), defaults (d) {}
+            const Node& root() const override               { return tree.root(); }
+            void apply (const Op& op, Undo) override        { tree.apply (op); }
+            song::ClipDefaults clipDefaults() const override { return defaults; }
+
+            Tree& tree;
+            song::ClipDefaults defaults;
+        };
+
+        auto namesOf = [] (const Node& n)
+        {
+            std::string names;
+
+            for (auto& p : n.properties())
+                names += (names.empty() ? "" : " ") + p.name;
+
+            return names;
+        };
+
+        auto made = song::newClip ("MIDICLIP", "Keys", 7, { 1.5, 4.0, 0.25 });
+        c.check ("clips made: a name, a place and an id, in that order, and nothing more",
+                 made != nullptr && namesOf (*made) == "name start length offset id" && made->get ("length") == "2.5"
+                   && made->get ("id") == "7" && made->numChildren() == 0,
+                 made != nullptr ? namesOf (*made) : std::string ("none"));
+
+        auto late = song::newClip ("MIDICLIP", "Late", 8, { song::longestSong, song::longestSong + 4.0, 0.0 });
+        auto long_ = song::newClip ("MIDICLIP", "Long", 9, { song::longestSong - 2.0, song::longestSong + 4.0, 0.0 });
+        c.check ("clips made: none starting at the end of the longest song; one running past it ends there",
+                 late == nullptr && long_ != nullptr && song::placeOf (*long_).end == song::longestSong);
+
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK>
+              <TRACK id="3"><CLIPSLOTS><CLIPSLOT id="4"><MIDICLIP id="5" name="Old"/></CLIPSLOT></CLIPSLOTS></TRACK></EDIT>)"));
+        const auto& track = tree.root().child (0);
+        const auto& slot = tree.root().child (1).child (0).child (0);
+
+        Writer w (tree, {});
+        auto* midi = song::insertClip (w, track, song::newClip ("MIDICLIP", "Keys", 10, { 0.0, 2.0, 0.0 }));
+        c.check ("clips made: on the end of the track, keeping to bars and beats unless the app says not to",
+                 midi != nullptr && track.indexOf (*midi) == 1 && midi->get ("sync") == "0" && namesOf (*midi) == "name start length offset id sync");
+
+        Writer timed (tree, { false, false, true, true });
+        auto* timedMidi = song::insertClip (timed, track, song::newClip ("MIDICLIP", "Pad", 11, { 0.0, 2.0, 0.0 }));
+        auto audio = song::newClip ("AUDIOCLIP", "Take", 12, { 0.0, 2.0, 0.0 });
+        auto* plainAudio = song::insertClip (timed, track, std::move (audio));
+        auto stretched = song::newClip ("AUDIOCLIP", "Loop", 13, { 0.0, 2.0, 0.0 });
+        stretched->set ("autoTempo", "1");
+        auto* loop = song::insertClip (timed, track, std::move (stretched));
+        c.check ("clips made: staying put in time as the app says; a stretched loop by its own setting; audio crossfading if the app says",
+                 timedMidi != nullptr && timedMidi->get ("sync") == "1" && plainAudio != nullptr && plainAudio->get ("sync") == "1"
+                   && plainAudio->get ("autoCrossfade") == "1" && loop != nullptr && loop->get ("sync") == "0");
+
+        auto said = song::newClip ("MIDICLIP", "Said", 14, { 0.0, 1.0, 0.0 });
+        said->set ("sync", "1");
+        auto* kept = song::insertClip (w, track, std::move (said));
+        c.check ("clips made: what a clip says already is kept", kept != nullptr && kept->get ("sync") == "1");
+
+        auto* inSlot = song::insertClip (w, slot, song::newClip ("MIDICLIP", "New", 15, { 0.0, 1.0, 0.0 }));
+        c.check ("clips made: in a clip slot, in place of the clip that was there",
+                 inSlot != nullptr && slot.numChildren() == 1 && slot.child (0).get ("name") == "New");
+
+        auto copy = track.child (1).clone();
+        copy->set ("extra", "x", 0);
+        song::setClipState (*copy, "Copy", 16, { 3.0, 4.0, 0.5 });
+        c.check ("clips made: a copy given a name, place and id keeps where each was among its properties",
+                 namesOf (*copy) == "extra name start length offset id sync" && copy->get ("start") == "3.0" && copy->get ("id") == "16",
+                 namesOf (*copy));
+    }
+
     void clipPlaceChecks (Checks& c)
     {
         c.check ("numbers written: whole, fractions, tiny and huge, as projects always have",
@@ -2924,6 +2997,7 @@ int run (std::ostream& log)
     duplicateAndDeleteChecks (c);
     nameAndColourChecks (c);
     clipPlaceChecks (c);
+    clipMakingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

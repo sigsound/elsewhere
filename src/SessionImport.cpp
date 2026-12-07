@@ -97,7 +97,7 @@ te::WaveAudioClip::Ptr addAudioClip (te::AudioTrack& track, const juce::String& 
 
     te::ClipPosition position { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
                                 te::TimeDuration::fromSeconds (sourceStart / speed) };
-    auto clip = track.insertWaveClip (name, file, position, false);
+    auto clip = engine::edits::insertWaveClip (track, name, file, position);
 
     if (clip == nullptr)
         return {};

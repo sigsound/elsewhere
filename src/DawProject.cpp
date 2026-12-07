@@ -1011,7 +1011,7 @@ struct Importer::Impl
             return;
 
         auto range = te::TimeRange (te::TimePosition::fromSeconds (toSeconds (c0)), te::TimePosition::fromSeconds (toSeconds (c1)));
-        auto clip = ctx.track->insertMIDIClip (ctx.name.isNotEmpty() ? ctx.name : ctx.track->getName(), range, nullptr);
+        auto clip = engine::edits::insertMIDIClip (*ctx.track, ctx.name.isNotEmpty() ? ctx.name : ctx.track->getName(), range);
 
         if (clip == nullptr)
             return;

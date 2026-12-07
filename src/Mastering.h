@@ -872,7 +872,7 @@ namespace Mastering
                 engine::edits::setClipOffset (*clip, {});
                 engine::edits::setClipLength (*clip, length, true);
             }
-            else if (auto c = t.insertWaveClip (songNameOf (t), render, { { te::TimePosition(), length }, {} }, false))
+            else if (auto c = engine::edits::insertWaveClip (t, songNameOf (t), render, { { te::TimePosition(), length }, {} }))
             {
                 c->setAutoTempo (false);    // a song's mix plays as it was rendered
                 c->setFadeIn (te::TimeDuration());

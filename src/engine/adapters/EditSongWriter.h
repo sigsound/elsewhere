@@ -48,6 +48,12 @@ public:
     /** The edit's track for one of the engine's nodes, or nullptr. */
     te::Track* trackFor (const Node&) const;
 
+    /** The edit's tree for one of the engine's nodes (invalid if there's none). */
+    juce::ValueTree stateFor (const Node&) const;
+
+    /** What the app has new clips do. */
+    song::ClipDefaults clipDefaults() const override;
+
 private:
     te::Edit& edit;
     std::unique_ptr<ValueTreeMirror> own;
@@ -116,6 +122,20 @@ namespace edits
     /** Takes a clip out: its automation lets go first, as it always has, then the engine takes
         it out of the song. */
     void removeClip (te::Clip&);
+
+    /** New clips in a track or clip slot, made by the engine as Tracktion has made them: none
+        past the track's limit of clips or starting past the longest a song can be; a track
+        frozen with its group is unfrozen; an audio clip is given what its file says (its loop
+        info, whether it's stretched to the tempo); and once it's in, it's coloured after its
+        track, given its edge fades and the rest of what new clips start with, the app is told
+        of it, and in a clip slot it's made ready to launch. Nothing is cleared from under it. */
+    te::Clip* insertClipWithState (te::ClipOwner&, const juce::ValueTree& state, const juce::String& name,
+                                   te::ClipPosition);
+    te::WaveAudioClip::Ptr insertWaveClip (te::ClipOwner&, const juce::String& name, const juce::File&, te::ClipPosition);
+    te::MidiClip::Ptr insertMIDIClip (te::ClipOwner&, const juce::String& name, te::TimeRange);
+
+    /** A clip from a state that already has its name, place and id (a copy given ids of its own). */
+    te::Clip* insertClipWithState (te::ClipOwner&, const juce::ValueTree& state);
 }
 
 } // namespace elsewhere::engine

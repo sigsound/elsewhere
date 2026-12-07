@@ -939,4 +939,85 @@ void removeClip (Writer& w, const Node& clip)
         w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (clip)));
 }
 
+//==============================================================================
+void setClipState (Node& clip, std::string_view name, uint64_t id, ClipPlace p)
+{
+    clip.set ("name", std::string (name));
+    clip.set ("start", Values::fromDouble (p.start));
+    clip.set ("length", Values::fromDouble (p.end - p.start));
+    clip.set ("offset", Values::fromDouble (p.offset));
+    clip.set ("id", std::to_string (id));
+}
+
+std::unique_ptr<Node> newClip (std::string_view type, std::string_view name, uint64_t id, ClipPlace p)
+{
+    if (p.start >= longestSong)
+        return {};
+
+    p.end = std::min (p.end, longestSong);
+
+    auto clip = std::make_unique<Node> (std::string (type));
+    setClipState (*clip, name, id, p);
+    return clip;
+}
+
+void fillInClipDefaults (Node& clip, const ClipDefaults& d)
+{
+    // "sync" is 0 to keep to bars and beats, 1 to stay put in time
+    auto syncFor = [] (bool followsTempo) { return std::string (followsTempo ? "0" : "1"); };
+
+    if (clip.hasType ("MIDICLIP"))
+    {
+        if (! clip.has ("sync"))
+            clip.set ("sync", syncFor (d.midiFollowsTempo));
+    }
+    else if (clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP"))
+    {
+        if (! clip.has ("sync"))
+            clip.set ("sync", syncFor (Values::getBool (clip, "autoTempo", false) ? d.stretchedFollowsTempo
+                                                                                     : d.audioFollowsTempo));
+
+        if (! clip.has ("autoCrossfade") && d.crossfade)
+            clip.set ("autoCrossfade", "1");
+    }
+}
+
+const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip)
+{
+    if (clip == nullptr)
+        return nullptr;
+
+    fillInClipDefaults (*clip, w.clipDefaults());
+
+    const auto path = owner.path();
+
+    // A clip slot holds one clip: a new one takes the place of what was there
+    if (owner.hasType ("CLIPSLOT"))
+    {
+        for (auto* o = now (w, path); o != nullptr; o = now (w, path))
+        {
+            size_t i = 0;
+
+            while (i < o->numChildren() && ! Clip::isClip (o->child (i)))
+                ++i;
+
+            if (i == o->numChildren())
+                break;
+
+            w.apply (Op::erase (path, i));
+        }
+    }
+
+    auto* o = now (w, path);
+
+    if (o == nullptr)
+        return nullptr;
+
+    const auto index = o->numChildren();
+    w.apply (Op::insert (path, index, std::shared_ptr<const Node> (std::move (clip))));
+
+    o = now (w, path);
+    return o != nullptr && index < o->numChildren() ? &o->child (index) : nullptr;
+}
+
 } // namespace elsewhere::engine::song

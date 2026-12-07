@@ -168,8 +168,8 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         te::AudioFile af (engine, f);
         auto start = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beat));
 
-        if (auto clip = track->insertWaveClip (f.getFileNameWithoutExtension(), f,
-                                               { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false))
+        if (auto clip = engine::edits::insertWaveClip (*track, f.getFileNameWithoutExtension(), f,
+                                                       { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
             clip->setAutoTempo (false);   // it was played at this tempo: no warping
 
         return name;
@@ -512,7 +512,7 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
 
         auto len = te::TimeDuration::fromSeconds (af.getLength());
 
-        if (auto clip = at->insertWaveClip (f.getFileNameWithoutExtension(), local, { { time, len }, {} }, false))
+        if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { { time, len }, {} }))
             selectionManager.selectOnly (clip.get());
     }
     else if (f.hasFileExtension (te::midiFileExtensions))
@@ -755,8 +755,8 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         else if (! juce::approximatelyEqual (rate, firstRate)) mixedRates = true;
 
         // Stems play exactly as exported: no warping, no fades
-        if (auto clip = track->insertWaveClip (originals[i].getFileNameWithoutExtension(), f,
-                                               { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false))
+        if (auto clip = engine::edits::insertWaveClip (*track, originals[i].getFileNameWithoutExtension(), f,
+                                                       { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
         {
             clip->setAutoTempo (false);
             clip->setFadeIn ({});

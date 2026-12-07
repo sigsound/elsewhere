@@ -185,8 +185,8 @@ namespace Takes
 
         track.deleteRegion (range, sm);
 
-        auto clip = track.insertWaveClip ("Take " + juce::String (take.number), take.file,
-                                          { range, take.offset + (range.getStart() - take.range.getStart()) }, false);
+        auto clip = engine::edits::insertWaveClip (track, "Take " + juce::String (take.number), take.file,
+                                                  { range, take.offset + (range.getStart() - take.range.getStart()) });
         return clip.get();
     }
 

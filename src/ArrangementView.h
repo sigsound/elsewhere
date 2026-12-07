@@ -1064,7 +1064,7 @@ public:
 
             track->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
 
-            if (auto mc = at->insertMIDIClip ("MIDI Clip", range, nullptr))
+            if (auto mc = engine::edits::insertMIDIClip (*at, "MIDI Clip", range))
             {
                 viewState.selectionManager.selectOnly (mc.get());
                 viewState.detailMode = EditViewState::DetailMode::clip;

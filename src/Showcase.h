@@ -241,7 +241,7 @@ namespace Showcase
         auto wave = [&] (te::AudioTrack* t, const juce::String& name, const juce::File& f, double firstBar, int numBars)
         {
             if (t != nullptr)
-                t->insertWaveClip (name, f, { bars (edit, firstBar, firstBar + numBars - 1), {} }, false);
+                engine::edits::insertWaveClip (*t, name, f, { bars (edit, firstBar, firstBar + numBars - 1), {} });
         };
 
         tr.vocal = newTrack (edit, nullptr, "Vocal", 7);
@@ -268,7 +268,7 @@ namespace Showcase
                 poly->loadPatch (0);   // Prism Pad
             addDevice (*tr.keys, "elsewhereEQ");
             addDevice (*tr.keys, "elsewhereReverb");
-            if ((tr.keysClip = tr.keys->insertMIDIClip ("Keys", bars (edit, 1, 20), nullptr).get()) != nullptr)
+            if ((tr.keysClip = engine::edits::insertMIDIClip (*tr.keys, "Keys", bars (edit, 1, 20)).get()) != nullptr)
                 addChords (*tr.keysClip, 20);
         }
 
@@ -278,7 +278,7 @@ namespace Showcase
             addDevice (*tr.bass, "elsewhereMono");
             if (auto mono = dynamic_cast<MonoDevice*> (tr.bass->pluginList[0]))
                 mono->loadPatch (0);
-            if (auto c = tr.bass->insertMIDIClip ("Bass", bars (edit, 5, 20), nullptr))
+            if (auto c = engine::edits::insertMIDIClip (*tr.bass, "Bass", bars (edit, 5, 20)))
                 addBassline (*c, 16);
         }
 
@@ -335,26 +335,26 @@ namespace Showcase
         for (int i = 0; i < 4; ++i)
         {
             if (auto s = slot (tr.keys, i))
-                if (auto c = te::insertMIDIClip (*s, juce::String ("Keys ") + sceneNames[i], loop (4)))
+                if (auto c = engine::edits::insertMIDIClip (*s, juce::String ("Keys ") + sceneNames[i], loop (4)))
                     addChords (*c, 4);
 
             if (i > 0)
                 if (auto s = slot (tr.bass, i))
-                    if (auto c = te::insertMIDIClip (*s, juce::String ("Bass ") + sceneNames[i], loop (4)))
+                    if (auto c = engine::edits::insertMIDIClip (*s, juce::String ("Bass ") + sceneNames[i], loop (4)))
                         addBassline (*c, 4);
 
             if (auto s = slot (tr.rhythm, i))
-                te::insertWaveClip (*s, "Rhythm " + juce::String (sceneNames[i]), rhythmTake,
-                                    { loop (4), {} }, te::DeleteExistingClips::no);
+                engine::edits::insertWaveClip (*s, "Rhythm " + juce::String (sceneNames[i]), rhythmTake,
+                                                { loop (4), {} });
         }
 
         for (int i : { 1, 2 })
             if (auto s = slot (tr.vocal, i))
-                te::insertWaveClip (*s, juce::String ("Vocal ") + sceneNames[i], i == 1 ? vocalVerse : vocalChorus,
-                                    { loop (4), {} }, te::DeleteExistingClips::no);
+                engine::edits::insertWaveClip (*s, juce::String ("Vocal ") + sceneNames[i], i == 1 ? vocalVerse : vocalChorus,
+                                                { loop (4), {} });
 
         if (auto s = slot (tr.lead, 2))
-            te::insertWaveClip (*s, "Lead Chorus", leadTake, { loop (4), {} }, te::DeleteExistingClips::no);
+            engine::edits::insertWaveClip (*s, "Lead Chorus", leadTake, { loop (4), {} });
 
         // Two collaborators: comments from both, and one of them in the project right now
         Collab::Identity ada { "ada00000showcase", "Ada", Collab::Identity::colourFor ("ada00000showcase") };

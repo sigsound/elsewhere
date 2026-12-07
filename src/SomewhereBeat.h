@@ -562,8 +562,8 @@ namespace SomewhereBeat
             after = track;
             r.stems.add (track);
 
-            if (auto clip = track->insertWaveClip (s.file.getFileNameWithoutExtension(), stemFiles[(int) i],
-                                                   { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }, false))
+            if (auto clip = engine::edits::insertWaveClip (*track, s.file.getFileNameWithoutExtension(), stemFiles[(int) i],
+                                                           { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
             {
                 clip->setAutoTempo (false);
                 clip->setFadeIn ({});

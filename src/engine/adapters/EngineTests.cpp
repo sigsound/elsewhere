@@ -6084,53 +6084,53 @@ namespace
         history.reset();
     }
 
-    void clipPlacesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    // Three edits changed alike: by Tracktion's own calls, through the engine with its history,
+    // and through the engine with it off; compared as text.
+    //
+    // Tracktion kept a clip's place in memory to more digits than it wrote; the engine works
+    // from what's written, as a reopened project does. So a place, and what's worked out from
+    // it, may differ past its 15th significant digit, and nothing else may differ at all.
+    //
+    // Undoing and redoing (once anyOrder is set), where an audio clip's source is among its
+    // properties may differ too: making one, Tracktion set its source as a step that undoes and
+    // then others that don't, so its own undo took the source off and its redo put it back
+    // after them; the engine puts the clip back as it was made.
+    struct ClipEdits
     {
-        auto folder = outDir.getChildFile ("clip-places");
-        folder.createDirectory();
-        const auto editFile = folder.getChildFile ("clip-places.tracktionedit");
-        juce::String xml;
-
+        ClipEdits (te::Engine& engine, const juce::String& xml, const juce::File& outFolder) : folder (outFolder)
         {
-            auto edit = te::createEmptyEdit (engine, editFile);
-            auto& e = *edit;
-
-            for (auto t : te::getAudioTracks (e))
-                e.deleteTrack (t);
-
-            for (int i = 0; i < 3; ++i)
-                e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
-
-            xml = e.state.toXmlString();
+            const auto state = juce::ValueTree::fromXml (xml);
+            reference = te::loadEditFromState (engine, state.createCopy());
+            viaEngine = te::loadEditFromState (engine, state.createCopy());
+            engineOff = te::loadEditFromState (engine, state.createCopy());
+            history = std::make_unique<engine::EditHistory> (*viaEngine);
+            edits = { reference.get(), viaEngine.get(), engineOff.get() };
         }
 
-        const auto state = juce::ValueTree::fromXml (xml);
-        auto reference = te::loadEditFromState (engine, state.createCopy());
-        auto viaEngine = te::loadEditFromState (engine, state.createCopy());
-        auto engineOff = te::loadEditFromState (engine, state.createCopy());
-        auto history = std::make_unique<engine::EditHistory> (*viaEngine);
-        const std::array<te::Edit*, 3> edits { reference.get(), viaEngine.get(), engineOff.get() };
-
-        auto text = [] (te::Edit& e)
+        static juce::String text (te::Edit& e)
         {
             auto v = e.state.createCopy();
             v.removeProperty (te::IDs::lastSignificantChange, nullptr);
             return v.toXmlString();
-        };
+        }
 
-        juce::String firstDifferent;
-        int onlyLastDigit = 0, onlyOrder = 0;
-        bool anyOrder = false;
+        static juce::ValueTree stripped (te::Edit& e)
+        {
+            return juce::ValueTree::fromXml (text (e));
+        }
 
-        // Tracktion kept a clip's place in memory to more digits than it wrote; the engine
-        // works from what's written, as a reopened project does. So a place may differ past
-        // its 15th significant digit, and nothing else may differ at all.
-        //
-        // Undoing and redoing, where an audio clip's source is among its properties may differ
-        // too: making one, Tracktion set its source as a step that undoes and then others that
-        // don't, so its own undo took the source off and its redo put it back after them; the
-        // engine puts the clip back as it was made.
-        std::function<bool (const juce::ValueTree&, const juce::ValueTree&, bool)> close = [&close] (const juce::ValueTree& x, const juce::ValueTree& y, bool inAnyOrder)
+        // A clip's place, and what a clip works out from it (a launcher clip's loop, its length
+        // before it was stretched)
+        static bool placeOrFromIt (const juce::Identifier& name)
+        {
+            for (auto* n : { "start", "length", "offset", "originalLength", "loopStart", "loopLength", "loopStartBeats", "loopLengthBeats" })
+                if (name.toString() == n)
+                    return true;
+
+            return false;
+        }
+
+        static bool close (const juce::ValueTree& x, const juce::ValueTree& y, bool inAnyOrder)
         {
             if (x.getType() != y.getType() || x.getNumProperties() != y.getNumProperties() || x.getNumChildren() != y.getNumChildren())
                 return false;
@@ -6162,7 +6162,7 @@ namespace
                 if (u == v)
                     continue;
 
-                if (! (name == te::IDs::start || name == te::IDs::length || name == te::IDs::offset))
+                if (! placeOrFromIt (name))
                     return false;
 
                 const auto p = u.getDoubleValue(), q = v.getDoubleValue();
@@ -6176,16 +6176,9 @@ namespace
                     return false;
 
             return true;
-        };
+        }
 
-        auto stripped = [] (te::Edit& e)
-        {
-            auto v = e.state.createCopy();
-            v.removeProperty (te::IDs::lastSignificantChange, nullptr);
-            return juce::ValueTree::fromXml (v.toXmlString());
-        };
-
-        auto same = [&] (const juce::String& when)
+        bool same (const juce::String& when)
         {
             const auto want = text (*reference);
             const bool exactly = text (*viaEngine) == want && text (*engineOff) == want;
@@ -6205,7 +6198,46 @@ namespace
             }
 
             return ok;
-        };
+        }
+
+        juce::File folder;
+        std::unique_ptr<te::Edit> reference, viaEngine, engineOff;
+        std::unique_ptr<engine::EditHistory> history;
+        std::array<te::Edit*, 3> edits {};
+        juce::String firstDifferent;
+        int onlyLastDigit = 0, onlyOrder = 0;
+        bool anyOrder = false;
+    };
+
+    void clipPlacesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("clip-places");
+        folder.createDirectory();
+        const auto editFile = folder.getChildFile ("clip-places.tracktionedit");
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, editFile);
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            xml = e.state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = x.reference;
+        auto& history = x.history;
+        const auto& edits = x.edits;
+        auto& firstDifferent = x.firstDifferent;
+        auto& onlyLastDigit = x.onlyLastDigit;
+        auto& onlyOrder = x.onlyOrder;
+        auto& anyOrder = x.anyOrder;
+        auto same = [&x] (const juce::String& when) { return x.same (when); };
 
         auto clipsOf = [] (te::Edit& e)
         {
@@ -6327,6 +6359,207 @@ namespace
                  undone > 100 && undoneSame && redoneSame, firstDifferent);
 
         history.reset();
+    }
+
+    void clipsMadeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("clips-made");
+        folder.createDirectory();
+
+        // Audio as the app is given it: a plain take, and a loop that says its beats and key
+        auto writeWav = [&folder] (const juce::String& name, double seconds, std::unordered_map<juce::String, juce::String> metadata)
+        {
+            auto file = folder.getChildFile (name);
+            file.deleteFile();
+            juce::AudioBuffer<float> b (1, (int) (seconds * 44100.0));
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample (0, i, 0.25f * std::sin ((float) i * 0.05f));
+
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            juce::WavAudioFormat wav;
+
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (1)
+                                                                                           .withBitsPerSample (16).withMetadataValues (metadata)))
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+
+            return file;
+        };
+
+        const auto plain = writeWav ("take.wav", 1.5, {});
+        const auto loop = writeWav ("loop.wav", 2.0, { { juce::WavAudioFormat::acidBeats, "4" }, { juce::WavAudioFormat::acidNumerator, "4" },
+                                                       { juce::WavAudioFormat::acidDenominator, "4" }, { juce::WavAudioFormat::acidRootSet, "1" },
+                                                       { juce::WavAudioFormat::acidRootNote, "60" }, { juce::WavAudioFormat::acidTempo, "120" } });
+        const std::array<juce::File, 3> files { plain, loop, juce::File() };
+
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("clips-made.tracktionedit"));
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            e.getSceneList().ensureNumberOfScenes (3);
+
+            for (auto t : te::getAudioTracks (e))
+                t->getClipSlotList().ensureNumberOfSlots (3);
+
+            te::getAudioTracks (e)[0]->setColour (juce::Colour (0xff3a7bd5));
+            e.tempoSequence.getTempos()[0]->setBpm (97.0);
+            xml = e.state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+
+        auto clipsOf = [] (te::Edit& e)
+        {
+            juce::Array<te::Clip*> clips;
+
+            for (auto t : te::getAudioTracks (e))
+                for (auto clip : t->getClips())
+                    clips.add (clip);
+
+            return clips;
+        };
+
+        juce::Random random (9595);
+        constexpr int steps = 300;
+        int sameSteps = 0, inSlots = 0, past = 0;
+        const char* kinds[] = { "a MIDI clip", "an audio clip", "a MIDI clip in a slot", "an audio clip in a slot",
+                                "a copy as it is", "a copy named and placed", "a move", "a clip taken out" };
+        const char* names[] = { "MIDI Clip", "Keys", "Take 3", "a name that goes on for rather longer than most names do, and then some more" };
+        std::vector<int> stepKinds;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto refClips = clipsOf (reference);
+            int what = random.nextInt (8);
+
+            if (refClips.isEmpty() && what >= 4)
+                what = random.nextInt (4);
+
+            stepKinds.push_back (what);
+            const int pick = refClips.isEmpty() ? 0 : random.nextInt (refClips.size());
+            const int trackPick = random.nextInt (3), slotPick = random.nextInt (3);
+            const auto name = juce::String (names[random.nextInt (4)]);
+            const auto& file = files[(size_t) random.nextInt (3)];
+
+            // Mostly where the app puts clips; now and then at or past the end of the longest song
+            double start = random.nextInt (4) == 0 ? std::round (random.nextDouble() * 64.0) / 4.0 : random.nextDouble() * 30.0;
+            double length = 0.25 + random.nextDouble() * 6.0;
+
+            if (random.nextInt (25) == 0)
+            {
+                start = engine::song::longestSong - (random.nextBool() ? 2.0 : -1.0);
+                ++past;
+            }
+
+            const te::TimeRange range (te::TimePosition::fromSeconds (start), te::TimeDuration::fromSeconds (length));
+            const te::ClipPosition position { range, te::TimeDuration::fromSeconds (random.nextBool() ? 0.0 : random.nextDouble()) };
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* track = te::getAudioTracks (*e)[trackPick];
+                auto* slot = track->getClipSlotList().getClipSlots()[slotPick];
+                auto* clip = clipsOf (*e)[pick];
+
+                switch (what)
+                {
+                    case 0:
+                        if (before) track->insertMIDIClip (name, range, nullptr); else engine::edits::insertMIDIClip (*track, name, range);
+                        break;
+
+                    case 1:
+                        if (before) track->insertWaveClip (name, file, position, false); else engine::edits::insertWaveClip (*track, name, file, position);
+                        break;
+
+                    case 2:
+                        if (before) te::insertMIDIClip (*slot, name, range); else engine::edits::insertMIDIClip (*slot, name, range);
+                        inSlots += before ? 1 : 0;
+                        break;
+
+                    case 3:
+                        if (before) te::insertWaveClip (*slot, name, file, position, te::DeleteExistingClips::no);
+                        else engine::edits::insertWaveClip (*slot, name, file, position);
+                        inSlots += before ? 1 : 0;
+                        break;
+
+                    case 4:
+                    {
+                        auto copy = clip->state.createCopy();
+                        te::EditItemID::remapIDs (copy, nullptr, *e);
+                        if (before) track->insertClipWithState (copy); else engine::edits::insertClipWithState (*track, copy);
+                        break;
+                    }
+
+                    case 5:
+                    {
+                        auto copy = clip->state.createCopy();
+                        if (before) track->insertClipWithState (copy, name, clip->type, position, false, false);
+                        else engine::edits::insertClipWithState (*track, copy, name, position);
+                        break;
+                    }
+
+                    case 6:
+                        if (before) clip->setStart (range.getStart(), false, true);
+                        else engine::edits::setClipStart (*clip, range.getStart(), false, true);
+                        break;
+
+                    default:
+                        if (before) clip->removeFromParent(); else engine::edits::removeClip (*clip);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        // (Clips that took a loop's beats and key from its file)
+        int looped = 0;
+
+        for (auto clip : clipsOf (reference))
+            looped += clip->state.getChildWithName (te::IDs::LOOPINFO).isValid() && clip->state[te::IDs::autoTempo] ? 1 : 0;
+
+        c.check ("clips made: MIDI and audio clips made through the engine, on tracks and in clip slots, new and copied, leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (clipsOf (reference).size()) + " clips on tracks, " + juce::String (looped)
+                 + " of them loops stretched to the tempo; " + juce::String (inSlots) + " made in slots, " + juce::String (past) + " at the end of the longest song; " + juce::String (x.onlyLastDigit)
+                 + " compared with a place differing only past its 15th digit), with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+        x.anyOrder = true;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step) + " (" + kinds[stepKinds[(size_t) (steps - undone + step)]] + ")") && redoneSame;
+        }
+
+        c.check ("clips made: and undone and redone step by step the same, " + juce::String (undone) + " steps back ("
+                   + juce::String (x.onlyOrder) + " compared with an audio clip's source elsewhere among its properties)",
+                 undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        x.history.reset();
     }
 
     void numbersWrittenAsJuceDoes (Checks& c)
@@ -7073,6 +7306,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     namesAndColoursAgainstTracktion (c, engine, outDir);
     numbersWrittenAsJuceDoes (c);
     clipPlacesAgainstTracktion (c, engine, outDir);
+    clipsMadeAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
