@@ -24,6 +24,8 @@
 #include "SongFromEdit.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
+#include "LiveMidiInputNode.h"
+#include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
 #include "Recording.h"
 #include "Launching.h"
 #include "FileReader.h"
@@ -9069,6 +9071,221 @@ namespace
                  firstDifferent < 0 ? juce::String() : "step " + juce::String (firstDifferent) + " (" + firstWhat + "): " + firstKey + ", " + juce::String (differentSteps) + " differ");
     }
 
+    //==============================================================================
+    /** A MIDI input played live through the engine's node and Tracktion's, side by side: the
+        same messages handed to both, block by block, with the song jumping and looping, the
+        input's channel and program changing, a pause long enough that what's waiting is
+        dropped, and the graph rebuilt (a new node carrying on from the last). */
+    void liveMidiInputAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto& dm = engine.getDeviceManager();
+        const juce::String name ("Elsewhere Live MIDI Test");
+        [[maybe_unused]] auto made = dm.createVirtualMidiDevice (name);
+        dm.rescanMidiDeviceList();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+        te::MidiInputDevice* device = nullptr;
+
+        for (auto& d : dm.getMidiInDevices())
+            if (d->getName() == name)
+                device = d.get();
+
+        if (device == nullptr)
+        {
+            c.check ("live MIDI input: a virtual input to play", false);
+            return;
+        }
+
+        device->setEnabled (true);
+        dm.dispatchPendingUpdates();
+
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("live-midi-input.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+        edit->getTransport().ensureContextAllocated();
+        te::InputDeviceInstance* instance = nullptr;
+
+        if (auto context = edit->getCurrentPlaybackContext())
+            for (auto in : context->getAllInputs())
+                if (&in->getInputDevice() == device)
+                    instance = in;
+
+        if (instance == nullptr)
+        {
+            c.check ("live MIDI input: the input in the song's playback", false);
+            return;
+        }
+
+        const double rate = 48000.0;
+        const int blockSize = 480;
+
+        struct Side
+        {
+            tracktion::graph::PlayHead playHead;
+            tracktion::graph::PlayHeadState playHeadState { playHead };
+            tracktion::graph::NodePlayer player { {}, &playHeadState };
+            te::InputDeviceInstance::Consumer* consumer = nullptr;
+        };
+
+        auto sides = std::make_unique<Side[]> (2);
+
+        auto makeNode = [&] (int side) -> std::unique_ptr<tracktion::graph::Node>
+        {
+            auto& s = sides[side];
+
+            if (side == 0)
+                return std::make_unique<te::MidiInputDeviceNode> (*instance, *device, device->getMPESourceID(), s.playHeadState, track->itemID);
+
+            return engine::makeLiveMidiInputNode (*instance, *device, s.playHeadState, track->itemID);
+        };
+
+        auto build = [&]
+        {
+            for (int side = 0; side < 2; ++side)
+            {
+                auto node = makeNode (side);
+                sides[side].consumer = dynamic_cast<te::InputDeviceInstance::Consumer*> (node.get());
+                sides[side].player.setNode (std::move (node), rate, blockSize);
+            }
+        };
+
+        const auto savedChannel = device->getChannelToUse().getChannelNumber();
+        const auto savedProgram = device->getProgramToUse();
+        device->setChannelToUse (0);
+        device->setProgramToUse (0);
+        build();
+
+        for (int side = 0; side < 2; ++side)
+            sides[side].playHead.play ({ 0, std::numeric_limits<int64_t>::max() / 2 }, false);
+
+        juce::Random random (4141);
+        int64_t reference = 0;
+        double clock = 100.0;
+        int compared = 0, messages = 0, differences = 0, programs = 0, rebuilds = 0, pauses = 0;
+        juce::String firstDifference;
+
+        auto describe = [] (const tracktion::graph::Node::AudioAndMidiBuffer& out)
+        {
+            juce::String text;
+
+            for (auto& m : out.midi)
+                text << juce::String::toHexString (m.getRawData(), m.getRawDataSize()) << "@" << juce::String (m.getTimeStamp(), 6)
+                     << "/" << (int) m.mpeSourceID << " ";
+
+            return text;
+        };
+
+        for (int block = 0; block < 600; ++block)
+        {
+            const auto roll = random.nextInt (100);
+
+            if (roll < 4)
+            {
+                // The song jumps
+                const auto to = (int64_t) random.nextInt (200) * blockSize;
+
+                for (int side = 0; side < 2; ++side)
+                    sides[side].playHead.setPosition (to);
+            }
+            else if (roll < 7)
+            {
+                // Round a loop
+                const auto start = (int64_t) random.nextInt (50) * 100;
+                const juce::Range<int64_t> loop (start, start + 2000 + random.nextInt (8000));
+
+                for (int side = 0; side < 2; ++side)
+                    sides[side].playHead.setLoopRange (true, loop);
+            }
+            else if (roll < 9)
+            {
+                for (int side = 0; side < 2; ++side)
+                    sides[side].playHead.setLoopRange (false, {});
+            }
+            else if (roll < 12)
+            {
+                device->setChannelToUse (random.nextInt (3) == 0 ? 0 : 1 + random.nextInt (16));
+                device->setProgramToUse (random.nextInt (3) == 0 ? 0 : 1 + random.nextInt (128));
+            }
+            else if (roll < 14)
+            {
+                build();
+                ++rebuilds;
+            }
+
+            // Messages as they came in since the last block
+            const int num = random.nextInt (5);
+
+            for (int i = 0; i < num; ++i)
+            {
+                clock += random.nextDouble() * 0.006;
+                const int channel = 1 + random.nextInt (16);
+                juce::MidiMessage m;
+
+                switch (random.nextInt (5))
+                {
+                    case 0:  m = juce::MidiMessage::noteOn (channel, random.nextInt (128), (juce::uint8) (1 + random.nextInt (127))); break;
+                    case 1:  m = juce::MidiMessage::noteOff (channel, random.nextInt (128)); break;
+                    case 2:  m = juce::MidiMessage::controllerEvent (channel, random.nextInt (120), random.nextInt (128)); break;
+                    case 3:  m = juce::MidiMessage::pitchWheel (channel, random.nextInt (16384)); break;
+                    default: { const juce::uint8 data[] = { 0x7d, (juce::uint8) random.nextInt (128) }; m = juce::MidiMessage::createSysExMessage (data, 2); break; }
+                }
+
+                m.setTimeStamp (clock);
+                const auto source = (te::MPESourceID) (1 + random.nextInt (3));
+
+                for (int side = 0; side < 2; ++side)
+                    sides[side].consumer->handleIncomingMidiMessage (m, source);
+
+                ++messages;
+            }
+
+            // Now and then a pause long enough that what's waiting is dropped
+            if (random.nextInt (100) == 0)
+            {
+                juce::Thread::sleep (200);
+                ++pauses;
+            }
+
+            const juce::Range<int64_t> range (reference, reference + blockSize);
+            reference += blockSize;
+            juce::String said[2];
+
+            for (int side = 0; side < 2; ++side)
+            {
+                auto& s = sides[side];
+                choc::buffer::ChannelArrayBuffer<float> audio (0, (choc::buffer::FrameCount) blockSize);
+                te::MidiMessageArray midi;
+                s.player.process ({ (choc::buffer::FrameCount) blockSize, range, { audio.getView(), midi } });
+                said[side] = describe (s.player.getNode()->getProcessedOutput());
+            }
+
+            programs += said[0].startsWith ("c") ? 1 : 0;
+            ++compared;
+
+            if (said[0] != said[1])
+            {
+                if (differences++ == 0)
+                    firstDifference = "block " + juce::String (block) + ": Tracktion " + said[0] + "| engine " + said[1];
+            }
+        }
+
+        c.check ("live MIDI input: the engine's node plays the same as Tracktion's, block by block ("
+                   + juce::String (compared) + " blocks, " + juce::String (messages) + " messages, " + juce::String (rebuilds) + " rebuilds, "
+                   + juce::String (pauses) + " pauses, " + juce::String (programs) + " programs sent)",
+                 differences == 0 && messages > 500 && rebuilds > 3 && programs > 0,
+                 juce::String (differences) + " differ" + (firstDifference.isEmpty() ? juce::String() : "; " + firstDifference));
+
+        // Both let go of before the song
+        sides.reset();
+
+        device->setChannelToUse (savedChannel);
+        device->setProgramToUse (savedProgram);
+        edit->getTransport().freePlaybackContext();
+        edit.reset();
+        dm.deleteVirtualMidiDevice (*dynamic_cast<te::VirtualMidiInputDevice*> (device));
+        dm.rescanMidiDeviceList();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -9828,6 +10045,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiLearnAgainstTracktion (c, engine, outDir);
     mackieAgainstTracktion (c, engine, outDir);
     deskAgainstTracktion (c, engine, outDir);
+    liveMidiInputAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

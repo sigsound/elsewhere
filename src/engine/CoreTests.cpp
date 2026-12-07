@@ -7,6 +7,7 @@
 #include "Collaboration.h"
 #include "History.h"
 #include "Launcher.h"
+#include "LiveMidiInput.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
@@ -2806,6 +2807,156 @@ namespace
                  sentMessage ({ 0x90, 0x18, 0x00 }) && sentMessage ({ 0x90, 0x00, 0x00 }));
     }
 
+    //==============================================================================
+    void liveMidiInputChecks (Checks& c)
+    {
+        using Bytes = std::vector<std::uint8_t>;
+        struct Got { Bytes bytes; double time; std::uint32_t source; };
+
+        auto list = [] (const MidiBuffer& b)
+        {
+            std::vector<Got> got;
+
+            for (auto m : b)
+                got.push_back ({ Bytes (m.data, m.data + m.size), m.time, m.source });
+
+            return got;
+        };
+
+        const int a = 0, b = 0;     // two nodes, told apart by where they are
+        const void* first = &a;
+        const void* second = &b;
+
+        LiveMidiInput in (1000);
+        in.prepare (48000.0, 480);      // 10 ms blocks: anything waiting over 120 ms is dropped
+        const std::uint8_t on[] = { 0x90, 60, 100 }, off[] = { 0x80, 60, 0 }, sysex[] = { 0xf0, 1, 2, 3, 0xf7 };
+
+        // Nothing taken before a node has played it
+        in.receive (first, on, 3, 5.0, 7);
+        MidiBuffer out;
+        LiveMidiInput::Block block { 0.0, 0.01, true, false, true, 1005 };
+        in.process (first, out, block);
+        c.check ("live MIDI input: nothing taken before a node plays it", out.empty() && in.activeNode() == first);
+
+        // Played from the block's start, as far apart as they came in, within the block
+        in.receive (first, on, 3, 5.0, 7);
+        in.receive (first, off, 3, 5.004, 7);
+        in.receive (first, sysex, 5, 5.5, 8);
+        out.clear();
+        in.process (first, out, block);
+        auto got = list (out);
+        c.check ("live MIDI input: played from the block's start, as far apart as they came in, within it",
+                 got.size() == 3 && got[0].time == 0.0 && std::abs (got[1].time - 0.004) < 1e-12 && got[2].time == 0.01
+                   && got[2].bytes == Bytes (sysex, sysex + 5) && got[0].source == 7 && got[2].source == 8);
+
+        // A node that's been left behind is ignored, once a new one plays it
+        out.clear();
+        in.process (second, out, block);
+        in.receive (first, on, 3, 6.0, 7);
+        out.clear();
+        in.process (second, out, block);
+        c.check ("live MIDI input: a node left behind takes nothing", out.empty());
+
+        // Dropped after too long without a block
+        in.receive (second, on, 3, 6.0, 7);
+        out.clear();
+        block.nowMs = 1005 + 121;
+        in.process (second, out, block);
+        c.check ("live MIDI input: what waited too long for a block is dropped", out.empty());
+
+        in.receive (second, on, 3, 6.0, 7);
+        out.clear();
+        block.nowMs += 120;
+        in.process (second, out, block);
+        c.check ("live MIDI input: not when a block comes in time", out.size() == 1);
+
+        // At most so many waiting
+        for (int i = 0; i < 300; ++i)
+            in.receive (second, on, 3, 7.0, 7);
+
+        out.clear();
+        in.process (second, out, block);
+        c.check ("live MIDI input: at most 256 messages wait", out.size() == LiveMidiInput::maxWaiting);
+
+        // Moved to one channel; programs sent there each time the song jumps
+        in.setChannel (3);
+        in.setProgram (5);
+        in.setSource (9);
+        in.receive (second, on, 3, 8.0, 7);
+        in.receive (second, sysex, 5, 8.0, 7);
+        out.clear();
+        block.contiguous = false;
+        in.process (second, out, block);
+        got = list (out);
+        c.check ("live MIDI input: a program on its channel when the song jumps, and messages moved to that channel",
+                 got.size() == 3 && got[0].bytes == Bytes { 0xc2, 4 } && got[0].source == 9
+                   && got[1].bytes == Bytes { 0x92, 60, 100 } && got[2].bytes == Bytes (sysex, sysex + 5));
+        out.clear();
+        block.contiguous = true;
+        in.process (second, out, block);
+        c.check ("live MIDI input: no program while it carries straight on", out.empty());
+        in.setChannel (0);
+        out.clear();
+        block.contiguous = false;
+        in.process (second, out, block);
+        c.check ("live MIDI input: no program without a channel to send it on", out.empty());
+        in.setProgram (0);
+
+        // Overdubbed round a loop: played back from the next pass, in the loop
+        LiveMidiInput loop (0);
+        loop.prepare (48000.0, 480);
+        LiveMidiInput::Block pass { 1.0, 1.01, true, true, true, 0 };
+        out.clear();
+        loop.process (first, out, pass);
+        LiveMidiInput::Overdub inLoop { 1.5, true, 1.0, 2.0 }, pastIt { 2.3, true, 1.0, 2.0 };
+        loop.receive (first, on, 3, 0.0, 7, &inLoop);
+        loop.receive (first, off, 3, 0.0, 7, &pastIt);
+
+        pass = { 1.5, 1.51, true, true, true, 1 };
+        out.clear();
+        loop.process (first, out, pass);
+        c.check ("live MIDI input: what's overdubbed plays as it comes in, and not again on the same pass", out.size() == 2);
+
+        pass = { 1.0, 1.01, false, true, true, 2 };
+        out.clear();
+        loop.process (first, out, pass);
+        got = list (out);
+        c.check ("live MIDI input: played back from the next pass, what was played past the loop at its start",
+                 got.size() == 1 && got[0].bytes == Bytes (off, off + 3) && got[0].time == 0.0);
+
+        pass = { 1.495, 1.505, true, true, true, 3 };
+        out.clear();
+        loop.process (first, out, pass);
+        got = list (out);
+        c.check ("live MIDI input: and what was played in the loop where it was played",
+                 got.size() == 1 && got[0].bytes == Bytes (on, on + 3) && std::abs (got[0].time - 0.005) < 1e-12);
+
+        pass = { 1.0, 1.01, false, true, false, 4 };
+        out.clear();
+        loop.process (first, out, pass);
+        c.check ("live MIDI input: not when the recording keeps takes or replaces", out.empty());
+
+        pass = { 1.0, 1.01, false, false, true, 5 };
+        out.clear();
+        loop.process (first, out, pass);
+        c.check ("live MIDI input: not when stopped", out.empty());
+
+        loop.discardRecordings();
+        pass = { 1.0, 1.01, false, true, true, 6 };
+        out.clear();
+        loop.process (first, out, pass);
+        c.check ("live MIDI input: nor once the recording's thrown away", out.empty());
+
+        loop.receive (first, on, 3, 0.0, 7, &inLoop);
+        loop.prepare (48000.0, 480);
+        pass = { 1.0, 1.01, false, true, true, 7 };
+        loop.process (first, out, pass);
+        pass = { 1.495, 1.505, true, true, true, 8 };
+        out.clear();
+        loop.process (first, out, pass);
+        c.check ("live MIDI input: and forgotten when a graph's made ready to play it", out.empty());
+    }
+
     void mackieChecks (Checks& c)
     {
         struct FakeHost final : mackie::Host
@@ -3600,6 +3751,7 @@ int run (std::ostream& log)
     midiControlChecks (c);
     mackieChecks (c);
     mackieDeskChecks (c);
+    liveMidiInputChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

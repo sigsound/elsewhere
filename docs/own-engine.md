@@ -1239,6 +1239,27 @@ nothing that plays sound depends on Tracktion's objects.
     leaving out the timecode and the lights that flash (`EngineTests.cpp`); the banking,
     names and following in `CoreTests.cpp`; and the control surface suite on both engines,
     the engine's surface on a test port taken off the tracks' inputs while it has it.
+    14c brings the MIDI inputs to the engine in three parts. 14c-1 plays what a MIDI input
+    brings in live through the engine; 14c-2 makes the inputs themselves the engine's, on the
+    device layer: messages stamped as they come in, filtered and handed to the tracks they
+    feed, arming and recording, with the phone's virtual input among them; 14c-3 does the
+    same for MIDI going out (the app never sends clock, timecode or the click to a MIDI
+    output, and a track sent to one is played by Tracktion until step 15).
+    14c-1 is done: a MIDI input (one on the computer, or a virtual one like the phone's)
+    plays live into a track through the engine. `LiveMidiInput` (`engine/LiveMidiInput.h`)
+    keeps what comes in for the next block and plays it from the block's start as far apart
+    as it came, drops what waited through a pause, moves it to the input's channel and sends
+    its program each time the song jumps, and recording round a loop plays what was played
+    back on the passes after, unless the recording keeps takes or replaces. A new graph's
+    node carries on with the last one's, and only the node playing it takes messages. The
+    adapter (`adapters/LiveMidiInputNode.h`) is the node in the engine's live graph in place
+    of Tracktion's, taking messages from Tracktion's input as Tracktion's node did; a track
+    playing another track and the pretend interface's input still play through Tracktion's.
+    Test: 600 blocks of random messages handed to the engine's node and Tracktion's side by
+    side, with the song jumping and looping, the input's channel and program changing,
+    pauses and the graph rebuilt, what each plays the same block by block
+    (`EngineTests.cpp`); the queue, channels, programs and looping in `CoreTests.cpp`; and
+    the live input cases (the phone's virtual input among them) on both engines.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

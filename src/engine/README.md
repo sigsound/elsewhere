@@ -84,10 +84,15 @@ So far:
 - `MackieDesk.h`: a Mackie Control surface following a song: its faders on a bank of the song's channels,
   the transport, markers and a device's parameters read from a `Mixer` (the app's side) and only what
   changed sent; banking, and what the surface asks for put in the song's terms.
+- `LiveMidiInput.h`: what a MIDI input plays live into a track, block by block: what came in since the last
+  block, on the input's channel, with its program when the song jumps, and what was played recording round a
+  loop played back on the passes after.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and
   `engine::edits`, those changes for a `te::Track`.
+- `adapters/LiveMidiInputNode.h`: a MIDI input played live through `LiveMidiInput`, as a node in the live
+  graph in place of Tracktion's.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,

@@ -5,6 +5,7 @@
 #include "OwnEngine.h"
 #include "Recording.h"
 #include "Launching.h"
+#include "LiveMidiInputNode.h"
 #include "SongFromEdit.h"
 #include "../Click.h"
 #include "../Graph.h"
@@ -718,7 +719,25 @@ namespace
         {
             for (auto t : te::getAudioTracks (edit))
             {
-                for (auto& n : te::createLiveInputNodesForTrack (*t, params.processState.playHeadState, params))
+                // The inputs those nodes are for, in the same order
+                juce::Array<te::InputDeviceInstance*> ins;
+
+                if (! params.forRendering)
+                    if (auto context = edit.getCurrentPlaybackContext())
+                        for (auto in : context->getAllInputs())
+                            if ((in->isLivePlayEnabled (*t) || in->getInputDevice().isTrackDevice()) && in->getTargets().contains (t->itemID))
+                                ins.add (in);
+
+                auto nodes = te::createLiveInputNodesForTrack (*t, params.processState.playHeadState, params);
+
+                // MIDI inputs played through the engine in place of Tracktion's node for them
+                if ((int) nodes.size() == ins.size())
+                    for (size_t i = 0; i < nodes.size(); ++i)
+                        if (isTracktionLiveMidiInputNode (*nodes[i]))
+                            if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&ins[(int) i]->getInputDevice()))
+                                nodes[i] = makeLiveMidiInputNode (*ins[(int) i], *midiIn, params.processState.playHeadState, t->itemID);
+
+                for (auto& n : nodes)
                 {
                     auto& list = channels[t->itemID];
                     made.emplace_back (t->itemID, list.size(), std::move (n));
