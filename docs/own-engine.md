@@ -75,7 +75,7 @@ detection.
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
 Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records`, `host-launches` and `host-takes-midi-in`
 (the engine plays songs live, keeps their time, records their inputs, keeps clips' launch handles
-and takes in what MIDI inputs bring in),
+and takes in what MIDI inputs bring in and puts what they record in the song),
 `session-clips-timing` (three timing bugs in how Tracktion plays Session clips, fixed the same way
 in the engine, so the two can be compared). Each one goes away with the piece of Tracktion it
 patches.
@@ -1261,9 +1261,10 @@ nothing that plays sound depends on Tracktion's objects.
     pauses and the graph rebuilt, what each plays the same block by block
     (`EngineTests.cpp`); the queue, channels, programs and looping in `CoreTests.cpp`; and
     the live input cases (the phone's virtual input among them) on both engines.
-    14c-2 comes in two parts: 14c-2a takes in what each input brings in, and 14c-2b sends
-    it on to the tracks the input feeds and records it (targets, arming, takes starting and
-    stopping).
+    14c-2 comes in parts: 14c-2a takes in what each input brings in, 14c-2b puts what a
+    recording made into the song, and what's left (sending what's taken in to the tracks
+    an input feeds, and the recordings' starting and stopping) goes with step 15, where
+    Tracktion's transport goes.
     14c-2a is done: the engine takes in what MIDI inputs bring in. `MidiIntake`
     (`engine/MidiIntake.h`) tidies an input on the computer's notes (a note played again
     while held is let go of first, one let go of that wasn't held is ignored, and one let go
@@ -1277,6 +1278,27 @@ nothing that plays sound depends on Tracktion's objects.
     messages with pauses between and their settings changed alike now and then; what each
     hands to the song is the same, in time to within a few milliseconds (`EngineTests.cpp`);
     the tidying, holding on, filtering and stamping in `CoreTests.cpp`.
+    14c-2b is done: the engine puts what a MIDI recording made into the song.
+    `engine/RecordedMidi.h` merges a recording into the MIDI clip it overlaps (bringing the
+    clip's start back and its end on a tenth of a second past it, what's there staying
+    where it was), adds it to a clip as a new take that becomes the current one, and puts
+    its notes (as long as they were held), controllers, aftertouch, pitch bend, programs,
+    channel pressure and system exclusive messages into a clip at beats from the song's
+    tempo, on the clip's channel (a clip on no channel taking in channel 1, as its stored
+    channel reads back); then the clip's channel and program as the input says.
+    The adapter (`adapters/RecordedMidiPlacement.h`) does what Tracktion's input device did
+    with each clip the engine lays out (`TakeLayout`), through a second hook in
+    `tracktion_engine-host-takes-midi-in.patch`: merged, a new clip named as recordings
+    always have been (replacing what was there if the input says to), or another take.
+    Recordings into a Session clip slot, to note expression or quantised are still
+    Tracktion's. Test: 150 random recordings (notes, some never let go of, controllers,
+    pitch bend, aftertouch, programs, channel pressure, system exclusive) put in twin songs
+    with a tempo ramp, by Tracktion and by the engine with its history and with it off,
+    merged or not, replacing or not, and as takes, with the input's channel and program;
+    the songs are the same after each (beats worked out from the ramp apart at most in their
+    last digit), and undone and redone the same as far back as every song's history goes
+    (`EngineTests.cpp`); merging, takes,
+    channels and programs in `CoreTests.cpp`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

@@ -9,6 +9,7 @@
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
+#include "RecordedMidi.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
@@ -2912,6 +2913,66 @@ namespace
     }
 
     //==============================================================================
+    void recordedMidiChecks (Checks& c)
+    {
+        // 120 BPM: two beats a second
+        Tree tree (Xml::read (R"(<EDIT>
+              <TRACK id="1">
+                <AUDIOCLIP id="2" start="0.5" length="1" offset="0"/>
+                <MIDICLIP id="3" start="2" length="2" offset="0">
+                  <SEQUENCE ver="1" channelNumber="2"><NOTE p="60" b="0" l="1" v="90" c="0"/></SEQUENCE>
+                </MIDICLIP>
+              </TRACK>
+            </EDIT>)"));
+        song::TreeWriter w (tree);
+        TempoMap tempo;
+        auto& track = tree.root().child (0);
+
+        auto ev = [] (double t, std::vector<uint8_t> b, double release = 0.0) { song::RecordedEvent e; e.time = t; e.bytes = std::move (b); e.releaseTime = release; return e; };
+
+        c.check ("recorded MIDI: the MIDI clip a recording overlaps, past an audio clip in the way",
+                 song::midiClipOverlapping (track, 0.6, 2.5) == &track.child (1) && song::midiClipOverlapping (track, 0.0, 0.4) == nullptr);
+
+        // Merged a second before the clip starts: brought back to 0.9 s, what's there staying put
+        song::mergeRecorded (w, tempo, track.child (1), { ev (0.0, { 0x90, 64, 100 }, 0.5), ev (0.25, { 0xb3, 7, 50 }), ev (3.5, { 0xf0, 1, 0xf7 }) }, 1.0, 0);
+        auto& clip = tree.root().child (0).child (1);
+        auto& seq = clip.child (0);
+        const auto place = song::placeOf (clip);
+        c.check ("recorded MIDI: merging brings a clip's start back, and its end on, a tenth of a second past what's merged",
+                 std::abs (place.start - 0.9) < 1e-12 && std::abs (place.end - 4.6) < 1e-12 && place.offset == 0.0);
+        c.check ("recorded MIDI: what's there stays where it was in the song",
+                 std::abs (Values::getDouble (seq.child (0), "b", 0.0) - 2.2) < 1e-12);
+        c.check ("recorded MIDI: a note as long as it was held, a controller on the clip's channel, and system exclusive",
+                 seq.numChildren() == 4 && seq.child (1).hasType ("NOTE") && std::abs (Values::getDouble (seq.child (1), "b", 0.0) - 0.2) < 1e-12
+                   && std::abs (Values::getDouble (seq.child (1), "l", 0.0) - 1.0) < 1e-12 && Values::getInt (seq.child (1), "v", 0) == 100
+                   && seq.child (2).hasType ("CONTROL") && Values::getInt (seq.child (2), "type", 0) == 7 && Values::getInt (seq.child (2), "val", 0) == 50 << 7
+                   && seq.child (3).hasType ("SYSEX") && *seq.child (3).find ("data") == "f001f7");
+
+        // Another take: the sequence moved into takes, the new one current, on the old one's channel
+        song::addRecordedTake (w, tempo, clip, { ev (1.0, { 0x95, 70, 80 }, 1.5), ev (1.2, { 0xe5, 0, 64 }) }, 3);
+        auto& takes = *tree.root().child (0).child (1).firstChild ("TAKES");
+        c.check ("recorded MIDI: another take, current, on the channel the last had, its messages moved to it",
+                 takes.numChildren() == 2 && Values::getInt (tree.root().child (0).child (1), "currentTake", 0) == 1
+                   && Values::getInt (takes.child (1), "channelNumber", 0) == 2 && takes.child (1).numChildren() == 2
+                   && Values::getInt (takes.child (1).child (0), "c", 0) == 3
+                   && Values::getInt (takes.child (1).child (1), "type", 0) == 0x1005 && Values::getInt (takes.child (1).child (1), "val", 0) == 64 << 7);
+
+        song::setClipChannel (w, tree.root().child (0).child (1), 5);
+        song::addClipProgram (w, tree.root().child (0).child (1), 10);
+        c.check ("recorded MIDI: the clip's channel and program set on its current take",
+                 Values::getInt (takes.child (1), "channelNumber", 0) == 5 && Values::getInt (takes.child (1).child (2), "type", 0) == 0x1001
+                   && Values::getInt (takes.child (1).child (2), "val", 0) == 9 << 7 && Values::getInt (takes.child (0), "channelNumber", 0) == 2);
+
+        // A take on no channel takes in channel 1, and the next take goes on channel 1 too
+        song::setClipChannel (w, tree.root().child (0).child (1), 0);
+        song::addRecordedTake (w, tempo, tree.root().child (0).child (1), { ev (0.5, { 0xb7, 73, 54 }) }, 3);
+        auto& takes2 = *tree.root().child (0).child (1).firstChild ("TAKES");
+        c.check ("recorded MIDI: a take after one on no channel goes on channel 1 and takes in what was recorded",
+                 takes2.numChildren() == 3 && Values::getInt (takes2.child (2), "channelNumber", 0) == 1 && takes2.child (2).numChildren() == 1
+                   && Values::getInt (takes2.child (2).child (0), "type", 0) == 73);
+    }
+
+    //==============================================================================
     void liveMidiInputChecks (Checks& c)
     {
         using Bytes = std::vector<std::uint8_t>;
@@ -3857,6 +3918,7 @@ int run (std::ostream& log)
     mackieDeskChecks (c);
     liveMidiInputChecks (c);
     midiIntakeChecks (c);
+    recordedMidiChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

@@ -26,6 +26,7 @@
 #include "LivePlayback.h"
 #include "LiveMidiInputNode.h"
 #include "MidiIntakeHost.h"
+#include "RecordedMidiPlacement.h"
 #include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
 #include "Recording.h"
 #include "Launching.h"
@@ -6138,7 +6139,7 @@ namespace
             return false;
         }
 
-        static bool close (const juce::ValueTree& x, const juce::ValueTree& y, bool inAnyOrder)
+        static bool close (const juce::ValueTree& x, const juce::ValueTree& y, bool inAnyOrder, bool beatsToo = false)
         {
             if (x.getType() != y.getType() || x.getNumProperties() != y.getNumProperties() || x.getNumChildren() != y.getNumChildren())
                 return false;
@@ -6170,7 +6171,10 @@ namespace
                 if (u == v)
                     continue;
 
-                if (! placeOrFromIt (name))
+                // (and, where they're worked out from the tempo, MIDI's beats)
+                const bool beat = beatsToo && (name.toString() == "b" || name.toString() == "l" || name.toString() == "time");
+
+                if (! placeOrFromIt (name) && ! beat)
                     return false;
 
                 const auto p = u.getDoubleValue(), q = v.getDoubleValue();
@@ -6180,7 +6184,7 @@ namespace
             }
 
             for (int i = 0; i < x.getNumChildren(); ++i)
-                if (! close (x.getChild (i), y.getChild (i), inAnyOrder))
+                if (! close (x.getChild (i), y.getChild (i), inAnyOrder, beatsToo))
                     return false;
 
             return true;
@@ -6191,8 +6195,8 @@ namespace
             const auto want = text (*reference);
             const bool exactly = text (*viaEngine) == want && text (*engineOff) == want;
             const auto r = stripped (*reference);
-            const bool inOrder = exactly || (close (r, stripped (*viaEngine), false) && close (r, stripped (*engineOff), false));
-            const bool ok = inOrder || (anyOrder && close (r, stripped (*viaEngine), true) && close (r, stripped (*engineOff), true));
+            const bool inOrder = exactly || (close (r, stripped (*viaEngine), false, beatsWorkedOut) && close (r, stripped (*engineOff), false, beatsWorkedOut));
+            const bool ok = inOrder || (anyOrder && close (r, stripped (*viaEngine), true, beatsWorkedOut) && close (r, stripped (*engineOff), true, beatsWorkedOut));
 
             if (ok && ! exactly)
                 ++(inOrder ? onlyLastDigit : onlyOrder);
@@ -6215,6 +6219,7 @@ namespace
         juce::String firstDifferent;
         int onlyLastDigit = 0, onlyOrder = 0;
         bool anyOrder = false;
+        bool beatsWorkedOut = false;    ///< MIDI's beats may be apart in their last digit too
     };
 
     void clipPlacesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -9497,6 +9502,192 @@ namespace
         cleanUp();
     }
 
+    //==============================================================================
+    /** What MIDI recordings leave in the song, put in by the engine and by Tracktion's input
+        device in twin songs: random recordings (notes, some never let go of, controllers,
+        pitch bend, aftertouch, programs, channel pressure, system exclusive) merged into clips
+        they overlap or not, new clips replacing what's there or not, and takes of clips,
+        with the input's channel and program; with the engine's history and with the engine
+        off, and undone and redone. */
+    void recordedMidiAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! engine::isOwn())
+        {
+            c.check ("recorded MIDI: Tracktion puts recordings in the song here (with its engine)", true);
+            return;
+        }
+
+        auto folder = outDir.getChildFile ("recorded-midi");
+        folder.createDirectory();
+        auto& dm = engine.getDeviceManager();
+        const juce::String name ("Elsewhere Placement Test");
+        [[maybe_unused]] auto made = dm.createVirtualMidiDevice (name);
+        dm.rescanMidiDeviceList();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+        te::MidiInputDevice* mi = nullptr;
+
+        for (auto& d : dm.getMidiInDevices())
+            if (d->getName() == name)
+                mi = d.get();
+
+        if (mi == nullptr)
+        {
+            c.check ("recorded MIDI: a virtual input to record from", false);
+            return;
+        }
+
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("recorded-midi.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 2; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            edit->tempoSequence.getTempo (0)->setBpm (100.0);
+            edit->tempoSequence.insertTempo (te::BeatPosition::fromBeats (16.0), 140.0, 0.0f);
+
+            auto t = te::getAudioTracks (*edit)[0];
+
+            for (double start : { 4.0, 14.0 })
+                if (auto clip = t->insertMIDIClip ("Earlier", { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + 3.0) }, nullptr))
+                    for (int n = 0; n < 4; ++n)
+                        clip->getSequence().addNote (60 + n, te::BeatPosition::fromBeats (n), te::BeatDuration::fromBeats (0.5), 90, 0, nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        x.beatsWorkedOut = true;    // from seconds through the tempo (which ramps here), each rounding its own way
+        engine::RecordedMidiPlacement::leaveToTracktion (*x.reference, true);
+
+        const auto savedMerge = mi->mergeRecordings, savedReplace = mi->replaceExistingClips;
+        const auto savedProgram = mi->getProgramToUse();
+        const auto placedBefore = engine::RecordedMidiPlacement::getNumPlaced();
+
+        juce::Random random (5151);
+        constexpr int steps = 150;
+        int sameSteps = 0, takes = 0, merges = 0, replaced = 0;
+
+        auto recording = [&random] (double length)
+        {
+            juce::MidiMessageSequence ms;
+            const int channel = 1 + random.nextInt (3);
+
+            for (int i = random.nextInt (12) + 1; --i >= 0;)
+            {
+                const double t = random.nextDouble() * length;
+
+                switch (random.nextInt (9))
+                {
+                    case 0: case 1: case 2: case 3:
+                    {
+                        const int note = 40 + random.nextInt (40);
+                        ms.addEvent (juce::MidiMessage::noteOn (channel, note, (juce::uint8) (1 + random.nextInt (127))), t);
+
+                        if (random.nextInt (6) > 0)
+                            ms.addEvent (juce::MidiMessage::noteOff (channel, note), std::min (length, t + 0.05 + random.nextDouble())); 
+                        break;
+                    }
+                    case 4: ms.addEvent (juce::MidiMessage::controllerEvent (channel, random.nextInt (100), random.nextInt (128)), t); break;
+                    case 5: ms.addEvent (juce::MidiMessage::pitchWheel (channel, random.nextInt (16384)), t); break;
+                    case 6: ms.addEvent (random.nextBool() ? juce::MidiMessage::aftertouchChange (channel, 60, random.nextInt (128))
+                                                           : juce::MidiMessage::channelPressureChange (channel, random.nextInt (128)), t); break;
+                    case 7: ms.addEvent (juce::MidiMessage::programChange (channel, random.nextInt (128)), t); break;
+                    default: { const juce::uint8 data[] = { 0x7d, (juce::uint8) random.nextInt (128) }; ms.addEvent (juce::MidiMessage::createSysExMessage (data, 2), t); break; }
+                }
+            }
+
+            ms.sort();
+            ms.updateMatchedPairs();
+            return ms;
+        };
+
+        const te::MidiInputDevice::MergeMode modes[] = { te::MidiInputDevice::MergeMode::always, te::MidiInputDevice::MergeMode::never,
+                                                         te::MidiInputDevice::MergeMode::optional };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const double length = 0.5 + random.nextDouble() * 6.0;
+            const auto sequence = recording (length);
+            const te::TimeRange position (te::TimePosition::fromSeconds (random.nextDouble() * 30.0), te::TimeDuration::fromSeconds (length));
+            const auto merge = modes[random.nextInt (3)];
+            const auto channel = te::MidiChannel::fromChannelOrZero (random.nextInt (3) == 0 ? 0 : 1 + random.nextInt (16));
+            mi->mergeRecordings = random.nextBool();
+            mi->replaceExistingClips = random.nextInt (3) == 0;
+            mi->setProgramToUse (random.nextInt (3) == 0 ? 1 + random.nextInt (128) : 0);
+            const int trackPick = random.nextInt (4) == 0 ? 1 : 0;
+
+            // Now and then another take of one of the track's MIDI clips
+            int takePick = -1;
+            {
+                auto clips = te::getAudioTracks (*x.reference)[trackPick]->getClips();
+
+                if (! clips.isEmpty() && random.nextInt (4) == 0)
+                    takePick = random.nextInt (clips.size());
+            }
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                auto* track = te::getAudioTracks (*e)[trackPick];
+                te::Clip* take = takePick >= 0 ? track->getClips()[takePick] : nullptr;
+                auto ms = sequence;
+                mi->addMidiAsTransaction (*e, track->itemID, take, ms, position, merge, channel);
+            }
+
+            takes += takePick >= 0 ? 1 : 0;
+            merges += takePick < 0 && merge != te::MidiInputDevice::MergeMode::never ? 1 : 0;
+            replaced += mi->replaceExistingClips ? 1 : 0;
+
+            if (x.same ("step " + juce::String (step)))
+                ++sameSteps;
+        }
+
+        const auto placed = engine::RecordedMidiPlacement::getNumPlaced() - placedBefore;
+        c.check ("recorded MIDI: put in the song through the engine as Tracktion's input device does, " + juce::String (steps) + " recordings ("
+                   + juce::String (takes) + " as takes, " + juce::String (merges) + " that could merge, " + juce::String (replaced) + " replacing), "
+                   + "with the engine's history and with the engine off",
+                 sameSteps == steps && placed == 2 * steps, x.firstDifferent + " (" + juce::String (placed) + " placed by the engine; "
+                   + juce::String (x.onlyLastDigit) + " steps apart only in a last digit)");
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        // (as far back as every song's history goes, each keeping as much as its size allows)
+        auto canUndo = [&] { return std::all_of (x.edits.begin(), x.edits.end(), [] (auto* e) { return e->getUndoManager().canUndo(); }); };
+
+        for (int step = 0; step < steps && canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step)) && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("recorded MIDI: and undone and redone step by step the same, " + juce::String (undone) + " steps back",
+                 undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        engine::RecordedMidiPlacement::leaveToTracktion (*x.reference, false);
+        x.history.reset();
+        mi->mergeRecordings = savedMerge;
+        mi->replaceExistingClips = savedReplace;
+        mi->setProgramToUse (savedProgram);
+        dm.deleteVirtualMidiDevice (*dynamic_cast<te::VirtualMidiInputDevice*> (mi));
+        dm.rescanMidiDeviceList();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -10258,6 +10449,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deskAgainstTracktion (c, engine, outDir);
     liveMidiInputAgainstTracktion (c, engine, outDir);
     midiIntakeAgainstTracktion (c, engine, outDir);
+    recordedMidiAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

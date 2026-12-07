@@ -89,6 +89,8 @@ So far:
   loop played back on the passes after.
 - `MidiIntake.h`: how a MIDI input takes in what's played on it: notes tidied and held to its shortest length,
   then filtered by channel and note, stamped, and given full velocity, as the input is set to.
+- `RecordedMidi.h`: what a MIDI recording leaves in the song: merged into a clip it overlaps, or a new take of
+  a clip, its messages put in at beats from the song's tempo on the clip's channel.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and
@@ -96,6 +98,8 @@ So far:
 - `adapters/LiveMidiInputNode.h`: a MIDI input played live through `LiveMidiInput`, as a node in the live
   graph in place of Tracktion's.
 - `adapters/MidiIntakeHost.h`: each MIDI input's intake through `MidiIntake`, in place of Tracktion's.
+- `adapters/RecordedMidiPlacement.h`: what MIDI recordings made put in the song through `RecordedMidi`, in
+  place of Tracktion's input device.
 - `adapters/VolumeAndPanPlugin.h`: plays `VolumeAndPan` as Tracktion's volume and pan, which Tracktion makes
   in its place, so the app still finds a `te::VolumeAndPanPlugin` with the same settings and automation.
 - `adapters/OwnEngine.h`: `engine::isOwn()`, whether the finished pieces play (`--tracktion-engine`,
