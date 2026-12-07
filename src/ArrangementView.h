@@ -644,8 +644,8 @@ private:
         if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
         {
             auto acRef = te::AudioClipBase::Ptr (ac);
-            m.addItem ("Warp (follow tempo)", true, ac->getAutoTempo(), [acRef] { acRef->setAutoTempo (! acRef->getAutoTempo()); });
-            m.addItem ("Reverse", true, ac->getIsReversed(), [acRef] { acRef->setIsReversed (! acRef->getIsReversed()); });
+            m.addItem ("Warp (follow tempo)", true, ac->getAutoTempo(), [acRef] { engine::edits::setAutoTempo (*acRef, ! acRef->getAutoTempo()); });
+            m.addItem ("Reverse", true, ac->getIsReversed(), [acRef] { engine::edits::setReversed (*acRef, ! acRef->getIsReversed()); });
 
             // This clip, plus the others selected with it
             juce::Array<te::AudioClipBase::Ptr> toNormalise { acRef };
@@ -1132,7 +1132,7 @@ public:
                 engine::edits::setClipStart (*dup, t, false, true);
 
                 if (auto target = dynamic_cast<te::ClipTrack*> (track.get()); target != nullptr && target != source->getTrack())
-                    dup->moveTo (*target);
+                    engine::edits::moveClip (*dup, *target);
             }
 
             repaint();
@@ -1798,7 +1798,7 @@ private:
                     if (auto ct = dynamic_cast<te::ClipTrack*> (r.lane->getTrack()); ct != nullptr && ! ct->isMasterTrack())
                     {
                         auto clipRef = te::Clip::Ptr (&clip);
-                        juce::MessageManager::callAsync ([clipRef, ct] { clipRef->moveTo (*ct); });
+                        juce::MessageManager::callAsync ([clipRef, ct] { engine::edits::moveClip (*clipRef, *ct); });
                     }
                     return;
                 }

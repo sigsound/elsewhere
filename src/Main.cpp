@@ -1662,7 +1662,7 @@ private:
         auto near = [] (te::TimePosition a, double b) { return std::abs (a.inSeconds() - b) < 1.0e-3; };
 
         auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr);
-        track->setName ("Shuffle test");
+        engine::edits::setName (*track, "Shuffle test");
         juce::Array<te::Clip*> clips;
 
         for (int i = 0; i < 3; ++i)
@@ -2527,7 +2527,7 @@ private:
                     for (int i = 0; i < 3; ++i)
                         if (auto t = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, previous), nullptr))
                         {
-                            t->setName (names[i]);
+                            engine::edits::setName (*t, names[i]);
                             if (auto clip = t->insertMIDIClip (names[i], { ts.toTime (te::BeatPosition::fromBeats (4.0 * i)), ts.toTime (te::BeatPosition::fromBeats (32.0 + 8.0 * i)) }, nullptr))
                                 for (int b = 0; b < 32; ++b)
                                     clip->getSequence().addNote (36 + i * 12 + (b * 5) % 12, te::BeatPosition::fromBeats (b * (i == 0 ? 1.0 : 0.75)),
@@ -2538,7 +2538,7 @@ private:
 
                     if (auto group = Mixing::groupTracks (edit, members))
                     {
-                        group->setName ("Band");
+                        engine::edits::setName (*group, "Band");
                         group->setColour (EngineHelpers::trackColourFor (4));
 
                         if (groupTest == "closed")
@@ -2567,7 +2567,7 @@ private:
 
                     if (tracks.size() > 1)
                     {
-                        tracks[1]->setName ("Kick");
+                        engine::edits::setName (*tracks[1], "Kick");
                         if (auto p = DeviceRegistry::create (edit, CompressorDevice::xmlTypeName))
                         {
                             engine::edits::insertDevice (at->pluginList, p, 0, nullptr);
@@ -2576,7 +2576,7 @@ private:
 
                         if (auto bus = Routing::createBus (edit))
                         {
-                            bus->setName ("Drum Bus");
+                            engine::edits::setName (*bus, "Drum Bus");
                             Routing::setOutput (*tracks[1], bus);
                         }
                     }
@@ -2883,7 +2883,7 @@ private:
             {
                 if (role != "A") return;
                 auto t = mainComponent->addTrack (false);
-                t->setName ("net " + juce::String ((juce::int64) juce::Time::currentTimeMillis()));
+                engine::edits::setName (*t, "net " + juce::String ((juce::int64) juce::Time::currentTimeMillis()));
             });
 
             if (role == "B")
@@ -2992,7 +2992,7 @@ private:
                     else
                     {
                         t->setMute (true);
-                        mainComponent->addTrack (false)->setName ("B track");
+                        engine::edits::setName (*mainComponent->addTrack (false), "B track");
                     }
                 }
             });
@@ -3249,9 +3249,9 @@ private:
             if (role == "A")
             {
                 auto t = mainComponent->addTrack (true);
-                t->setName ("A track");
+                engine::edits::setName (*t, "A track");
                 t->getVolumePlugin()->setVolumeDb (-6.0f);
-                if (auto b = findTrack ("Bass")) b->setName ("Bass renamed by A");
+                if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by A");
                 if (auto d = findTrack ("drums"))
                     Comments::add (edit, mainComponent->getCollab()->getIdentity(), d->itemID, te::TimeRange (4s, te::TimePosition (8s)), "Kick is too loud in the intro");
 
@@ -3262,9 +3262,9 @@ private:
             else
             {
                 auto t = mainComponent->addTrack (false);
-                t->setName ("B track");
+                engine::edits::setName (*t, "B track");
                 edit.tempoSequence.getTempo (0)->setBpm (128.0);
-                if (auto b = findTrack ("Bass")) b->setName ("Bass renamed by B");
+                if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by B");
                 if (auto g = findTrack ("Guitar")) g->setMute (true);
             }
         });
@@ -3282,7 +3282,7 @@ private:
                 // A drum track with a chorus section (its notes aren't synced: Bob generates his own)
                 if (auto dt = mainComponent->addDrumTrack())
                 {
-                    dt->setName ("Drums by A");
+                    engine::edits::setName (*dt, "Drums by A");
                     DrumTrack::createSection (*dt, 32.0, 48.0, "Chorus", drums::Style::rock);
                 }
 

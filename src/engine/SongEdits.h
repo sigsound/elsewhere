@@ -419,6 +419,9 @@ namespace song
 
     /** (removeDevice, above, takes one out.) Turns a device on or off ("enabled"; set if it isn't that already, or isn't set). */
     void setDeviceEnabled (Writer&, const Node& device, bool on);
+    /** Moves a clip onto the end of another track (as the very one), as clips have always
+        moved between tracks. Returns it. */
+    const Node* moveClip (Writer&, const Node& clip, const Node& track);
 }
 
 } // namespace elsewhere::engine

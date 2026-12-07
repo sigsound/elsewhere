@@ -1360,4 +1360,17 @@ void setDeviceEnabled (Writer& w, const Node& device, bool on)
     setProperty (w, device, "enabled", on ? "1" : "0");
 }
 
+//==============================================================================
+const Node* moveClip (Writer& w, const Node& clip, const Node& track)
+{
+    if (! Clip::isClip (clip) || clip.parent() == nullptr || clip.parent() == &track)
+        return nullptr;
+
+    const auto path = track.path();
+    w.moveTo (clip, track, track.numChildren());
+
+    auto* t = now (w, path);
+    return t != nullptr && t->numChildren() > 0 ? &t->child (t->numChildren() - 1) : nullptr;
+}
+
 } // namespace elsewhere::engine::song

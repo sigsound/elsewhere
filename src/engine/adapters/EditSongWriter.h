@@ -208,6 +208,23 @@ namespace edits
 
     /** Turns a device on or off (one that can't be turned off stays on), see song::setDeviceEnabled. */
     void setDeviceEnabled (te::Plugin&, bool on);
+    /** A clip's name (renaming its files too, if the app's set to, as Tracktion does). */
+    void setClipName (te::Clip&, const juce::String&);
+
+    /** An audio clip following the tempo, playing backwards, pitched (-48 to 48 semitones)
+        and stretched how, each as Tracktion sets it. */
+    void setAutoTempo (te::AudioClipBase&, bool);
+    void setReversed (te::AudioClipBase&, bool);
+    void setPitchChange (te::AudioClipBase&, float semitones);
+    void setTimeStretchMode (te::AudioClipBase&, te::TimeStretcher::Mode);
+
+    /** An audio clip's speed (0.01 to 20), its loop kept in step, for one not following the
+        tempo (which keeps its speed). */
+    void setSpeedRatio (te::AudioClipBase&, double);
+
+    /** Moves a clip onto the end of another track (see song::moveClip), refusing what
+        Tracktion refuses. Whether it moved. */
+    bool moveClip (te::Clip&, te::ClipTrack&);
 }
 
 } // namespace elsewhere::engine

@@ -170,7 +170,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 
         if (auto clip = engine::edits::insertWaveClip (*track, f.getFileNameWithoutExtension(), f,
                                                        { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
-            clip->setAutoTempo (false);   // it was played at this tempo: no warping
+            engine::edits::setAutoTempo (*clip, false);   // it was played at this tempo: no warping
 
         return name;
     };
@@ -758,7 +758,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         if (auto clip = engine::edits::insertWaveClip (*track, originals[i].getFileNameWithoutExtension(), f,
                                                        { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
         {
-            clip->setAutoTempo (false);
+            engine::edits::setAutoTempo (*clip, false);
             engine::edits::setFadeIn (*clip, {});
             engine::edits::setFadeOut (*clip, {});
         }
@@ -822,7 +822,7 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
                                                       { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) } }, true))
         {
             // Loops follow the song tempo in Session view
-            wc->setAutoTempo (true);
+            engine::edits::setAutoTempo (*wc, true);
             engine::edits::setLoopRangeBeats (*wc, { 0_bp, wc->getLengthInBeats() });
         }
     }

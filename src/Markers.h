@@ -34,7 +34,7 @@ namespace Markers
         auto m = mm.createMarker (number, at, te::TimeDuration::fromSeconds (0.0), nullptr);
 
         if (m != nullptr)
-            m->setName (name.isNotEmpty() ? name : "Marker " + juce::String (number));
+            engine::edits::setClipName (*m, name.isNotEmpty() ? name : "Marker " + juce::String (number));
 
         return dynamic_cast<te::MarkerClip*> (m.get());
     }
@@ -79,7 +79,7 @@ namespace Markers
             if (res == 1)
             {
                 ref->edit.getUndoManager().beginNewTransaction ("Rename marker");
-                ref->setName (aw->getTextEditorContents ("name"));
+                engine::edits::setClipName (*ref, aw->getTextEditorContents ("name"));
             }
         }), true);
     }

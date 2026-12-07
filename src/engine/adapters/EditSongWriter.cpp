@@ -1169,6 +1169,76 @@ namespace edits
         // as it always has when it's turned off
         device.setEnabled (now);
     }
+    //==============================================================================
+    void setClipName (te::Clip& clip, const juce::String& name)
+    {
+        // Renaming the clip's files as well is Tracktion's project manager's to do
+        if (clip.edit.engine.getPropertyStorage().getProperty (te::SettingID::renameClipRenamesSource))
+            return clip.setName (name);
+
+        setProperty (clip.edit, clip.state, te::IDs::name, name, true);
+    }
+
+    void setAutoTempo (te::AudioClipBase& clip, bool on)       { setProperty (clip.edit, clip.state, te::IDs::autoTempo, on, true); }
+    void setReversed (te::AudioClipBase& clip, bool on)        { setProperty (clip.edit, clip.state, te::IDs::isReversed, on, true); }
+
+    void setPitchChange (te::AudioClipBase& clip, float semitones)
+    {
+        setProperty (clip.edit, clip.state, te::IDs::pitchChange, juce::jlimit (-48.0f, 48.0f, semitones), true);
+    }
+
+    void setTimeStretchMode (te::AudioClipBase& clip, te::TimeStretcher::Mode mode)
+    {
+        setProperty (clip.edit, clip.state, te::IDs::elastiqueMode, (int) te::TimeStretcher::checkModeIsAvailable (mode), true);
+
+        if (clip.isLooping() && ! clip.canLoop())
+            disableLooping (clip);
+    }
+
+    void setSpeedRatio (te::AudioClipBase& clip, double ratio)
+    {
+        if (clip.getAutoTempo())
+            return;
+
+        // The loop scaled with the speed, then set as Tracktion sets a loop in time
+        const auto factor = clip.getSpeedRatio() / ratio;
+        const auto loopStart = clip.getLoopStart() * factor;
+        const auto loopLength = clip.getLoopLength() * factor;
+
+        ratio = juce::jlimit (te::ClipConstants::speedRatioMin, te::ClipConstants::speedRatioMax, ratio);
+        setProperty (clip.edit, clip.state, te::IDs::speed, ratio, true);
+
+        if (auto sourceLength = clip.getSourceLength(); sourceLength > 0s)
+        {
+            const auto start = juce::jlimit (0_tp, te::toPosition (sourceLength) / clip.getSpeedRatio(), loopStart);
+            const auto length = juce::jlimit (0_td, sourceLength * 50.0 / clip.getSpeedRatio(), loopLength);
+            onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setAudioLoopTime (w, n, start.inSeconds(), length.inSeconds()); });
+        }
+    }
+
+    bool moveClip (te::Clip& clip, te::ClipTrack& to)
+    {
+        if (clip.getClipTrack() == &to || ! clip.canBeAddedTo (to) || to.isFrozen (te::Track::anyFreeze))
+            return false;
+
+        if (to.getClips().size() >= clip.edit.engine.getEngineBehaviour().getEditLimits().maxClipsInTrack)
+        {
+            clip.edit.engine.getUIBehaviour().showWarningMessage (TRANS("Can't add any more clips to this track!"));
+            return false;
+        }
+
+        te::Clip::Ptr holder (&clip);
+        EditSongWriter w (clip.edit);
+        auto* n = w.nodeFor (clip.state);
+        auto* t = w.nodeFor (to.state);
+
+        if (n == nullptr || t == nullptr)
+            return clip.moveTo (to);
+
+        song::moveClip (w, *n, *t);
+        to.changed();
+        return clip.state.getParent() == to.state;
+    }
 }
 
 } // namespace elsewhere::engine

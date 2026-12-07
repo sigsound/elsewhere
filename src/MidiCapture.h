@@ -78,7 +78,7 @@ namespace MidiCapture
 
             engine::edits::setClipStart (*midi, start, true, false);
             engine::edits::setClipEnd (*midi, end, true);
-            midi->setName ("Captured");
+            engine::edits::setClipName (*midi, "Captured");
         }
 
         return clips;

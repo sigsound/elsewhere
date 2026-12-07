@@ -1098,6 +1098,21 @@ nothing that plays sound depends on Tracktion's objects.
     set through bound values) through the devices, with the engine's history and with the
     engine off, leaving the edit as JUCE's own calls did at every step, then undone and
     redone step by step the same (`EngineTests.cpp`).
+
+    13d-16 is done: clips' names, following the tempo, reversing, pitch, stretching, speed
+    and moves to another track go through the engine. `song::moveClip` moves a clip onto
+    the end of another track as the very one; the adapter's `setClipName`, `setAutoTempo`,
+    `setReversed`, `setPitchChange` (-48 to 48), `setTimeStretchMode` (a loop that can't
+    loop that way turned off) and `setSpeedRatio` (0.01 to 20, the loop scaled with it, for
+    a clip not following the tempo) set each as Tracktion did, and `moveClip` refuses what
+    it refused (a frozen track, a full one, a clip that can't go there). Renaming a clip's
+    files with it, when the app's set to, is still Tracktion's project manager's. The
+    detail view, the clip menus, dragging a clip to another track, markers, the clip list,
+    MIDI capture, importing and mastering use them, and the test harness names tracks
+    through `edits::setName`. Test: 200 random steps on nine clips over three tracks
+    through the engine with its history and with the engine off, leaving the edit as
+    Tracktion's calls did at every step, then undone and redone step by step the same
+    (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

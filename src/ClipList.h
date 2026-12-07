@@ -302,7 +302,7 @@ private:
             if (res == 1)
             {
                 ref->edit.getUndoManager().beginNewTransaction ("Rename clip");
-                ref->setName (aw->getTextEditorContents ("name"));
+                engine::edits::setClipName (*ref, aw->getTextEditorContents ("name"));
             }
         }), true);
     }

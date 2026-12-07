@@ -1120,7 +1120,7 @@ struct Importer::Impl
                 engine::edits::setClipGain (*clip, juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
 
             if (p.transpose != 0.0)
-                clip->setPitchChange ((float) p.transpose);
+                engine::edits::setPitchChange (*clip, (float) p.transpose);
 
             ++summary.audioClips;
         }

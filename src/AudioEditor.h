@@ -61,7 +61,7 @@ namespace AudioEdits
     inline void reverse (te::ClipTrack& track, te::TimeRange range)
     {
         for (auto c : isolate (track, range))
-            c->setIsReversed (! c->getIsReversed());
+            engine::edits::setReversed (*c, ! c->getIsReversed());
     }
 
     /** Removes the audio in the range, leaving a gap (or, in Shuffle mode, closing it up). */

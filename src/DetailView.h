@@ -1591,7 +1591,7 @@ public:
         gain.onValueChange = [this] { engine::edits::setClipGain (*clip, (float) gain.getValue()); };
 
         setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0, clip->getPitchChange());
-        pitch.onValueChange = [this] { clip->setPitchChange ((float) pitch.getValue()); };
+        pitch.onValueChange = [this] { engine::edits::setPitchChange (*clip, (float) pitch.getValue()); };
 
         auto toggle = [this] (juce::ToggleButton& b, const juce::String& text, bool state, std::function<void()> fn)
         {
@@ -1601,13 +1601,13 @@ public:
             addAndMakeVisible (b);
         };
 
-        toggle (warp, "Follow tempo", clip->getAutoTempo(), [this] { clip->setAutoTempo (warp.getToggleState()); editor.repaint(); });
+        toggle (warp, "Follow tempo", clip->getAutoTempo(), [this] { engine::edits::setAutoTempo (*clip, warp.getToggleState()); editor.repaint(); });
         toggle (warpMarkers, "Warp markers", clip->getWarpTime(), [this]
         {
             clip->setWarpTime (warpMarkers.getToggleState());
             showEditor();
         });
-        toggle (reverse, "Reverse", clip->getIsReversed(), [this] { clip->setIsReversed (reverse.getToggleState()); });
+        toggle (reverse, "Reverse", clip->getIsReversed(), [this] { engine::edits::setReversed (*clip, reverse.getToggleState()); });
         toggle (loop, "Loop", clip->isLooping(), [this]
         {
             if (loop.getToggleState())
