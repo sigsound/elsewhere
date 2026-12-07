@@ -25,6 +25,13 @@ inline juce::String fileManagerName()
    #endif
 }
 
+// Song edits made through the engine (engine/adapters/EditSongWriter.h, which needs this file)
+namespace engine::edits
+{
+    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, te::SelectionManager*);
+    void removeDevice (te::Plugin&);
+}
+
 namespace EngineHelpers
 {
     inline bool trackHasInput (te::AudioTrack& t)
@@ -156,7 +163,7 @@ namespace EngineHelpers
     {
         for (auto p : track.pluginList.getPlugins())
             if (p != track.getVolumePlugin() && p != track.getLevelMeterPlugin())
-                p->removeFromParent();
+                engine::edits::removeDevice (*p);
     }
 
     /** The instrument a new MIDI track (or an imported MIDI file) starts with: Elsewhere Poly. */
@@ -176,7 +183,7 @@ namespace EngineHelpers
 
         if (p != nullptr)
         {
-            track.pluginList.insertPlugin (p, index, nullptr);
+            engine::edits::insertDevice (track.pluginList, p, index, nullptr);
             return p;
         }
 

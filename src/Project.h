@@ -114,7 +114,7 @@ public:
 
         if (! hasMasterMeter)
             if (auto meter = edit->getPluginCache().createNewPlugin (te::LevelMeterPlugin::xmlTypeName, {}))
-                edit->getMasterPluginList().insertPlugin (meter, -1, nullptr);
+                engine::edits::insertDevice (edit->getMasterPluginList(), meter, -1, nullptr);
 
         // Automation arm starts off: nothing records until you ask it to
         edit->getAutomationRecordManager().setWritingAutomation (false);

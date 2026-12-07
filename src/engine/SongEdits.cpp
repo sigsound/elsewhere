@@ -1300,4 +1300,64 @@ void replaceNotes (Writer& w, const Node& sequence, const std::vector<NewNote>& 
             addNote (w, *s, note, undo);
 }
 
+//==============================================================================
+size_t deviceSlot (const Node& list, int index) noexcept
+{
+    const Node* last = nullptr;
+    int n = 0;
+
+    for (size_t i = 0; i < list.numChildren(); ++i)
+    {
+        if (! list.child (i).hasType ("PLUGIN"))
+            continue;
+
+        if (n++ == index)
+            return i;
+
+        last = &list.child (i);
+    }
+
+    return last != nullptr ? (size_t) list.indexOf (*last) + 1 : list.numChildren();
+}
+
+const Node* insertDevice (Writer& w, const Node& list, std::shared_ptr<const Node> device, int index,
+                          std::shared_ptr<const void> source)
+{
+    if (device == nullptr || ! device->hasType ("PLUGIN"))
+        return nullptr;
+
+    const auto path = list.path();
+    const auto slot = deviceSlot (list, index);
+    auto op = Op::insert (path, slot, std::move (device));
+    op.source = std::move (source);
+    w.apply (op);
+
+    auto* l = now (w, path);
+    return l != nullptr && slot < l->numChildren() ? &l->child (slot) : nullptr;
+}
+
+const Node* moveDevice (Writer& w, const Node& device, const Node& list, int index)
+{
+    if (! device.hasType ("PLUGIN") || device.parent() == nullptr)
+        return nullptr;
+
+    const auto listPath = list.path();
+    auto slot = deviceSlot (list, index);
+    w.moveTo (device, list, slot);
+
+    // Put in where it was worked out, unless taking it out left that past the end
+    auto* l = now (w, listPath);
+
+    if (l == nullptr)
+        return nullptr;
+
+    slot = std::min (slot, l->numChildren() - 1);
+    return slot < l->numChildren() && l->child (slot).hasType ("PLUGIN") ? &l->child (slot) : nullptr;
+}
+
+void setDeviceEnabled (Writer& w, const Node& device, bool on)
+{
+    setProperty (w, device, "enabled", on ? "1" : "0");
+}
+
 } // namespace elsewhere::engine::song

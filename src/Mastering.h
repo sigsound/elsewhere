@@ -339,7 +339,7 @@ namespace Mastering
 
         if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
         {
-            track->pluginList.insertPlugin (chain, 0, nullptr);
+            engine::edits::insertDevice (track->pluginList, chain, 0, nullptr);
 
             if (auto m = dynamic_cast<MasterDevice*> (chain.get()))
                 m->target.param().setParameter ((float) juce::jlimit (-20.0, -6.0, targetOf (edit)), juce::sendNotification);
@@ -693,7 +693,7 @@ namespace Mastering
             engine::edits::deleteTrack (t);
 
         if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
-            edit.getMasterPluginList().insertPlugin (chain, 0, nullptr);
+            engine::edits::insertDevice (edit.getMasterPluginList(), chain, 0, nullptr);
 
         edit.getUndoManager().clearUndoHistory();
         p.save (false);

@@ -148,7 +148,7 @@ namespace PluginMenu
         if (insertIndex == 0 && list.size() > 0 && dynamic_cast<te::AuxReturnPlugin*> (list[0]) != nullptr)
             insertIndex = 1;
 
-        list.insertPlugin (p, insertIndex, nullptr);
+        engine::edits::insertDevice (list, p, insertIndex, nullptr);
     }
 
     /** Shows the menu and inserts the chosen plugin into the track's chain at the given index (-1 = end, before the mixer). */

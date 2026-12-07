@@ -1120,7 +1120,7 @@ private:
         if (auto* p = findDevice (msg["device"]))
         {
             p->edit.getUndoManager().beginNewTransaction (juce::String ((bool) msg["on"] ? "Turn on " : "Turn off ") + p->getName());
-            p->setEnabled ((bool) msg["on"]);
+            engine::edits::setDeviceEnabled (*p, (bool) msg["on"]);
         }
     }
 

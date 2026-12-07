@@ -547,7 +547,7 @@ void removeTapPlugins (te::Edit& edit)
 {
     for (auto p : edit.getMasterPluginList().getPlugins())
         if (p->getPluginType() == tapPluginType)
-            p->deleteFromParent();
+            engine::edits::deleteDevice (*p);
 }
 
 //==============================================================================
@@ -1203,7 +1203,7 @@ struct Session::Impl : private juce::Timer
                 if (dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr)
                     index = i;
 
-            list.insertPlugin (p, index, nullptr);
+            engine::edits::insertDevice (list, p, index, nullptr);
             tapRef = p;
             tap = dynamic_cast<LiveTapPlugin*> (p.get());
         }
@@ -1239,7 +1239,7 @@ struct Session::Impl : private juce::Timer
         pool.removeAllJobs (true, 2000);
 
         if (tapRef != nullptr)
-            tapRef->deleteFromParent();
+            engine::edits::deleteDevice (*tapRef);
 
         tap = nullptr;
         tapRef = nullptr;

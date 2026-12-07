@@ -2560,6 +2560,38 @@ namespace
                  Xml::write (seq));
     }
 
+    void deviceListChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><MIDICLIP id="2"/><PLUGIN type="a" id="3"/><PLUGIN type="b" id="4"/><OUTPUTDEVICES/></TRACK>
+            <TRACK id="5"><MIDICLIP id="6"/></TRACK></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& track = tree.root().child (0);
+        const auto& empty = tree.root().child (1);
+
+        c.check ("devices: the nth goes before the nth there now; past the last (or below 0), just after the last; with none, on the end",
+                 song::deviceSlot (track, 0) == 1 && song::deviceSlot (track, 1) == 2 && song::deviceSlot (track, 2) == 3
+                   && song::deviceSlot (track, -1) == 3 && song::deviceSlot (track, 9) == 3 && song::deviceSlot (empty, 0) == 1);
+
+        auto device = std::make_shared<Node> ("PLUGIN");
+        device->set ("type", "c");
+        device->set ("id", "7");
+        auto* in = song::insertDevice (w, track, device, 1);
+        c.check ("devices: one put on where it goes", in != nullptr && in->get ("id") == "7" && track.indexOf (*in) == 2);
+
+        // Worked out before it's taken out: second of three to the third's place lands after it
+        auto* moved = song::moveDevice (w, track.child (2), track, 2);
+        c.check ("devices: moved to where it went before it was taken out",
+                 moved != nullptr && moved->get ("id") == "7" && track.child (2).get ("id") == "4" && track.child (3).get ("id") == "7");
+
+        song::moveDevice (w, track.child (3), empty, 0);
+        c.check ("devices: moved onto another list", empty.numChildren() == 2 && empty.child (1).get ("id") == "7" && track.numChildren() == 4);
+
+        song::setDeviceEnabled (w, empty.child (1), true);
+        const bool setWhenUnset = empty.child (1).get ("enabled") == "1";
+        song::setDeviceEnabled (w, empty.child (1), false);
+        c.check ("devices: turned on (set even when it was never set) and off", setWhenUnset && empty.child (1).get ("enabled") == "0");
+    }
+
     void takeChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
@@ -3161,6 +3193,7 @@ int run (std::ostream& log)
     clipLevelChecks (c);
     takeChecks (c);
     settingAndNoteChecks (c);
+    deviceListChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

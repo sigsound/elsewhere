@@ -1997,7 +1997,7 @@ private:
         auto& vocal = *tracks->vocal;
         if (auto sc = DeviceRegistry::create (vocal.edit, SomewhereControlDevice::xmlTypeName))
         {
-            vocal.pluginList.insertPlugin (sc, 0, nullptr);
+            engine::edits::insertDevice (vocal.pluginList, sc, 0, nullptr);
             if (auto* d = dynamic_cast<SomewhereControlDevice*> (sc.get()))
             {
                 d->effect.param().setParameter (1.0f, juce::sendNotification);
@@ -2145,13 +2145,13 @@ private:
 
                 if (auto p = DeviceRegistry::create (track.edit, d.type))
                 {
-                    track.pluginList.insertPlugin (p, 0, nullptr);
+                    engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
                     {
                         DevicePanel panel (*p);
                         panel.setSize (panel.getIdealWidth(), height);
                         save (panel, "device_" + d.type + suffix);
                     }
-                    p->deleteFromParent();
+                    engine::edits::deleteDevice (*p);
                 }
             }
 
@@ -2570,7 +2570,7 @@ private:
                         tracks[1]->setName ("Kick");
                         if (auto p = DeviceRegistry::create (edit, CompressorDevice::xmlTypeName))
                         {
-                            at->pluginList.insertPlugin (p, 0, nullptr);
+                            engine::edits::insertDevice (at->pluginList, p, 0, nullptr);
                             Routing::setSidechain (*p, tracks[1]);
                         }
 
@@ -2593,7 +2593,7 @@ private:
                     int index = 0;
                     for (auto& d : DeviceRegistry::getAll())
                         if (auto p = DeviceRegistry::create (edit, d.type))
-                            at->pluginList.insertPlugin (p, index++, nullptr);
+                            engine::edits::insertDevice (at->pluginList, p, index++, nullptr);
 
                     // ...and an LFO moving the first device's first knob
                     if (auto lfo = Modulators::addLFO (*at))

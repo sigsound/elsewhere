@@ -35,7 +35,7 @@ public:
         power.setClickingTogglesState (true);
         power.setToggleState (p.isEnabled(), juce::dontSendNotification);
         power.setColour (juce::TextButton::buttonOnColourId, Colours::accent);
-        power.onClick = [this] { plugin->setEnabled (power.getToggleState()); repaint(); };
+        power.onClick = [this] { engine::edits::setDeviceEnabled (*plugin, power.getToggleState()); repaint(); };
         power.setTitle ("Device On");
         addAndMakeVisible (power);
 
@@ -334,20 +334,20 @@ private:
             auto index = list->indexOf (p.get());
             m.addItem ("Move Left", index > 0, false, [p, list, index, this]
             {
-                p->removeFromParent();
-                list->insertPlugin (p, index - 1, nullptr);
+                engine::edits::removeDevice (*p);
+                engine::edits::insertDevice (*list, p, index - 1, nullptr);
                 if (onChanged) onChanged();
             });
             m.addItem ("Move Right", true, false, [p, list, index, this]
             {
-                p->removeFromParent();
-                list->insertPlugin (p, index + 1, nullptr);
+                engine::edits::removeDevice (*p);
+                engine::edits::insertDevice (*list, p, index + 1, nullptr);
                 if (onChanged) onChanged();
             });
         }
 
         m.addSeparator();
-        m.addItem ("Delete", [p] { p->deleteFromParent(); });
+        m.addItem ("Delete", [p] { engine::edits::deleteDevice (*p); });
         m.showMenuAsync ({});
     }
 };
@@ -548,8 +548,8 @@ private:
             --index;    // taking it out first moves everything after it down one
 
         p->edit.getUndoManager().beginNewTransaction ("Move Device");
-        p->removeFromParent();
-        list->insertPlugin (p, index, nullptr);
+        engine::edits::removeDevice (*p);
+        engine::edits::insertDevice (*list, p, index, nullptr);
         triggerAsyncUpdate();
     }
 

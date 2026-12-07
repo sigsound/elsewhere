@@ -1050,6 +1050,23 @@ nothing that plays sound depends on Tracktion's objects.
     through the engine with its history and with the engine off, leaving the edit as the
     app's own writes did at every step, then undone and redone step by step the same
     (`EngineTests.cpp`).
+
+    13d-13 is done: devices are put on, moved, deleted and turned on and off through the
+    engine. `song::insertDevice` puts a new device on a list (a track's, a clip's or the
+    master's) as its nth, where `song::deviceSlot` says it goes among whatever else the list
+    holds: before the nth device there now, or just after the last. `song::moveDevice` moves
+    one already in the song, working out where before it's taken out, as devices have always
+    moved, and `song::setDeviceEnabled` turns one on or off. The writer puts a new device's
+    very tree in (an operation can carry what it came from), so Tracktion keeps the device it
+    made for it and whoever made it goes on using it. The adapter still refuses what Tracktion
+    refuses, and deleting a device still hides its parameters and window first. Every menu,
+    drag, mixer and detail-view action, the Somewhere link, mastering and the templates now
+    go through it. Test: where devices go, moved onto the same list and another, and turned
+    on and off, case by case (`CoreTests.cpp`); and 200 random steps on three tracks and the
+    master (devices put on at any index, taken out and put back, moved, deleted, turned on
+    and off) through the engine with its history and with the engine off, leaving the edit
+    as Tracktion's calls did at every step, each device put on the very one made for it, then
+    undone and redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

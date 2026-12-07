@@ -101,13 +101,13 @@ namespace Mixing
             if (auto r = dynamic_cast<te::AuxReturnPlugin*> (ret.get()))
                 r->busNumber = bus;
 
-            track->pluginList.insertPlugin (ret, 0, nullptr);
+            engine::edits::insertDevice (track->pluginList, ret, 0, nullptr);
         }
 
         // Elsewhere's Reverb or Tape Echo, fully wet as a return should be
         if (auto fx = edit.getPluginCache().createNewPlugin (isReverb ? "elsewhereReverb" : "elsewhereEcho", {}))
         {
-            track->pluginList.insertPlugin (fx, 1, nullptr);
+            engine::edits::insertDevice (track->pluginList, fx, 1, nullptr);
 
             for (auto param : fx->getAutomatableParameters())
             {

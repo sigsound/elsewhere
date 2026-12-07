@@ -110,7 +110,7 @@ public:
         if (p == nullptr)
             return nullptr;
 
-        list.insertPlugin (p, index, nullptr);
+        engine::edits::insertDevice (list, p, index, nullptr);
         return dynamic_cast<SomewhereControlDevice*> (p.get());
     }
 

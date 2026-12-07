@@ -396,6 +396,29 @@ namespace song
 
     /** Clears a SEQUENCE and fills it with notes, in their order. */
     void replaceNotes (Writer&, const Node& sequence, const std::vector<NewNote>&, Writer::Undo = Writer::Undo::yes);
+    //==============================================================================
+    /** Devices on a list (a track's, a clip's or the song's master devices): each a PLUGIN
+        child of the list's node, among whatever else it holds.
+
+        Where a device goes as the `index`th of the list's devices goes in the tree: just
+        before the device that's there now, or, for an index past the last (or below 0), just
+        after the last device (on the end, if there are none).
+    */
+    size_t deviceSlot (const Node& list, int index) noexcept;
+
+    /** Puts a new device on a list as its `index`th (see deviceSlot). `source` is what the
+        device came from, for a writer to put in as the very one (the engine doesn't look at
+        it). Returns the device. */
+    const Node* insertDevice (Writer&, const Node& list, std::shared_ptr<const Node> device, int index,
+                              std::shared_ptr<const void> source = {});
+
+    /** Moves a device already in the song to be the `index`th on a list (its own or another):
+        where it goes is worked out before it's taken out, as devices have always moved.
+        Returns the device. */
+    const Node* moveDevice (Writer&, const Node& device, const Node& list, int index);
+
+    /** (removeDevice, above, takes one out.) Turns a device on or off ("enabled"; set if it isn't that already, or isn't set). */
+    void setDeviceEnabled (Writer&, const Node& device, bool on);
 }
 
 } // namespace elsewhere::engine

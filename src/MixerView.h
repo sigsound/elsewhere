@@ -641,7 +641,7 @@ private:
         auto ref = te::Plugin::Ptr (&p);
         juce::PopupMenu m;
         m.addItem ("Open", [this, ref] { if (dynamic_cast<EqDevice*> (ref.get()) != nullptr) ref->showWindowExplicitly(); else openPlugin (*ref); });
-        m.addItem (p.isEnabled() ? "Bypass" : "Turn On", [ref] { ref->setEnabled (! ref->isEnabled()); });
+        m.addItem (p.isEnabled() ? "Bypass" : "Turn On", [ref] { engine::edits::setDeviceEnabled (*ref, ! ref->isEnabled()); });
 
         if (! p.isSynth())
             m.addItem ("Match Level", true, p.isGainMatched(), [ref]
@@ -653,7 +653,7 @@ private:
         m.addItem ("Remove", [ref, &edit = track->edit]
         {
             edit.getUndoManager().beginNewTransaction ("Remove " + ref->getName());
-            ref->deleteFromParent();
+            engine::edits::deleteDevice (*ref);
         });
         m.showMenuAsync ({});
     }

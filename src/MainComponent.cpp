@@ -419,11 +419,11 @@ te::AudioTrack* MainComponent::addDrumTrack()
     // Swap the default synth for Elsewhere Drums, and mark the track as a drum track
     for (auto p : juce::Array<te::Plugin*> (track->pluginList.getPlugins().begin(), track->pluginList.getPlugins().size()))
         if (p->isSynth())
-            p->deleteFromParent();
+            engine::edits::deleteDevice (*p);
 
     if (auto drums = DeviceRegistry::create (edit, "elsewhereDrums"))
     {
-        track->pluginList.insertPlugin (drums, 0, nullptr);
+        engine::edits::insertDevice (track->pluginList, drums, 0, nullptr);
 
         // Kick + crash together can reach full scale: start with some headroom
         if (auto vol = drums->getAutomatableParameterByID ("volume"))
@@ -1292,7 +1292,7 @@ void MainComponent::chooseReference()
                 }
 
             auto p = DeviceRegistry::create (edit, ReferenceDevice::xmlTypeName);
-            list.insertPlugin (p, index, nullptr);
+            engine::edits::insertDevice (list, p, index, nullptr);
             ref = dynamic_cast<ReferenceDevice*> (p.get());
         }
 

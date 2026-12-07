@@ -187,6 +187,21 @@ namespace edits
 
     /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
     void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
+    /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if
+        it's already in the edit (song::moveDevice), refusing what Tracktion refuses (and
+        saying so, as it does), and selects it if given a SelectionManager. Whether it's
+        there now. */
+    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, te::SelectionManager* = nullptr);
+
+    /** Takes a device out of its list, as Tracktion's removeFromParent does: kept as it is, to
+        go back in (see song::removeDevice). */
+    void removeDevice (te::Plugin&);
+
+    /** Takes a device out of its edit, as Tracktion's deleteFromParent does (see song::removeDevice). */
+    void deleteDevice (te::Plugin&);
+
+    /** Turns a device on or off (one that can't be turned off stays on), see song::setDeviceEnabled. */
+    void setDeviceEnabled (te::Plugin&, bool on);
 }
 
 } // namespace elsewhere::engine

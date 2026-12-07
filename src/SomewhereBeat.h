@@ -140,7 +140,7 @@ namespace SomewhereBeat
                 using Device = std::remove_pointer_t<decltype (type)>;
                 if (auto p = DeviceRegistry::create (edit, Device::xmlTypeName))
                 {
-                    track.pluginList.insertPlugin (p, 0, nullptr);
+                    engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
                     if (auto* d = dynamic_cast<Device*> (p.get()))
                     {
                         d->loadPatch (synth.patch, false);      // part of the import
@@ -449,7 +449,7 @@ namespace SomewhereBeat
 
                 if (auto p = DeviceRegistry::create (edit, DrumsDevice::xmlTypeName))
                 {
-                    r.drums->pluginList.insertPlugin (p, 0, nullptr);
+                    engine::edits::insertDevice (r.drums->pluginList, p, 0, nullptr);
                     bool all = true;
 
 

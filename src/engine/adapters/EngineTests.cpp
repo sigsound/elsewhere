@@ -7268,6 +7268,148 @@ namespace
         x.history.reset();
     }
 
+    void devicesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("devices");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("devices.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (8383);
+        const char* types[] = { te::ReverbPlugin::xmlTypeName, te::DelayPlugin::xmlTypeName, te::ChorusPlugin::xmlTypeName,
+                                te::PhaserPlugin::xmlTypeName, te::CompressorPlugin::xmlTypeName, te::LowPassPlugin::xmlTypeName };
+
+        auto listOf = [] (te::Edit& e, int pick) -> te::PluginList&
+        {
+            return pick < 3 ? te::getAudioTracks (e)[pick]->pluginList : e.getMasterPluginList();
+        };
+
+        // The devices the test made, in the edit's order
+        auto madeIn = [&] (te::Edit& e)
+        {
+            juce::Array<te::Plugin*> made;
+
+            for (int l = 0; l < 4; ++l)
+                for (auto* p : listOf (e, l))
+                    for (auto* t : types)
+                        if (p->getPluginType() == t)
+                            made.add (p);
+
+            return made;
+        };
+
+        constexpr int steps = 200;
+        int sameSteps = 0, keptTheSame = 0, inserts = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a device put on", "a device taken out and put back", "a device moved", "a device deleted", "a device turned on or off" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto made = madeIn (reference);
+            const int what = made.size() < 3 ? 0 : random.nextInt (5);
+            stepKinds.push_back (what);
+            const int listPick = random.nextInt (4), pick = made.isEmpty() ? 0 : random.nextInt (made.size());
+            const int index = random.nextInt (listOf (reference, listPick).size() + 3) - 1;
+            const auto type = juce::String (types[random.nextInt (6)]);
+            const bool on = random.nextBool();
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto& list = listOf (*e, listPick);
+
+                if (what == 0)
+                {
+                    auto p = e->getPluginCache().createNewPlugin (type, {});
+
+                    if (before)
+                    {
+                        list.insertPlugin (p, index, nullptr);
+                    }
+                    else
+                    {
+                        engine::edits::insertDevice (list, p, index);
+                        keptTheSame += p->state.getParent() == list.state && list.indexOf (p.get()) >= 0 ? 1 : 0;
+                        ++inserts;
+                    }
+
+                    continue;
+                }
+
+                te::Plugin::Ptr p = madeIn (*e)[pick];
+
+                switch (what)
+                {
+                    case 1:
+                        if (before) { p->removeFromParent(); list.insertPlugin (p, index, nullptr); }
+                        else        { engine::edits::removeDevice (*p); engine::edits::insertDevice (list, p, index); }
+                        break;
+
+                    case 2:
+                        if (before) list.insertPlugin (p, index, nullptr);
+                        else        engine::edits::insertDevice (list, p, index);
+                        break;
+
+                    case 3:
+                        if (before) p->deleteFromParent();
+                        else        engine::edits::deleteDevice (*p);
+                        break;
+
+                    default:
+                        if (before) p->setEnabled (on);
+                        else        engine::edits::setDeviceEnabled (*p, on);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("devices: put on, taken out and put back, moved, deleted and turned on and off through the engine leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        c.check ("devices: each one put on through the engine is the very device made for it",
+                 inserts > 0 && keptTheSame == inserts, juce::String (keptTheSame) + " of " + juce::String (inserts));
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("devices: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8017,6 +8159,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipLevelsAgainstTracktion (c, engine, outDir);
     takesAgainstTheOldWay (c, engine, outDir);
     drumsAgainstTheOldWay (c, engine, outDir);
+    devicesAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

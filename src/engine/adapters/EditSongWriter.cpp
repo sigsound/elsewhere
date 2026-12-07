@@ -49,9 +49,21 @@ void EditSongWriter::apply (const Op& op, Undo undo)
             break;
 
         case Op::Kind::insert:
-            if (op.node != nullptr)
-                v.addChild (toValueTree (*op.node), (int) op.index, um);
+        {
+            // The very tree a change came from (a device's, so Tracktion keeps the device made
+            // for it), if it's free; otherwise one made from the node
+            juce::ValueTree child;
+
+            if (auto* from = static_cast<const juce::ValueTree*> (op.source.get()); from != nullptr && ! from->getParent().isValid())
+                child = *from;
+            else if (op.node != nullptr)
+                child = toValueTree (*op.node);
+
+            if (child.isValid())
+                v.addChild (child, (int) op.index, um);
+
             break;
+        }
 
         case Op::Kind::erase:
             v.removeChild ((int) op.index, um);
@@ -1034,6 +1046,91 @@ namespace edits
 
         if (auto* n = w.nodeFor (clip.getSequence().state))
             song::replaceNotes (w, *n, notes, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+    }
+    //==============================================================================
+    bool insertDevice (te::PluginList& list, const te::Plugin::Ptr& device, int index, te::SelectionManager* sm)
+    {
+        if (device == nullptr || ! device->state.isValid())
+            return false;
+
+        auto& edit = device->edit;
+        auto* owner = list.getOwnerTrack();
+
+        // What Tracktion refuses, it still refuses (and says so)
+        if (auto ft = dynamic_cast<te::FolderTrack*> (owner); ft != nullptr && ! ft->willAcceptPlugin (*device))
+        {
+            edit.engine.getUIBehaviour().showWarningMessage (TRANS("Can't add this kind of plugin to a folder track"));
+            return false;
+        }
+
+        if ((owner == nullptr && ! device->canBeAddedToMaster()) || (owner != nullptr && ! owner->canContainPlugin (device.get())))
+        {
+            edit.engine.getUIBehaviour().showWarningMessage (TRANS("Can't add this kind of plugin to the master list"));
+            return false;
+        }
+
+        if (! list.canInsertPlugin())
+            return false;
+
+        EditSongWriter w (edit);
+        auto* listNode = w.nodeFor (list.state);
+        auto parent = device->state.getParent();
+
+        // One in a rack, or one from somewhere the engine doesn't see, goes as Tracktion puts it
+        if (listNode == nullptr || parent.hasType (te::IDs::PLUGININSTANCE) || (parent.isValid() && w.nodeFor (device->state) == nullptr))
+        {
+            list.insertPlugin (device, index, sm);
+            return device->state.getParent() == list.state;
+        }
+
+        if (parent.isValid())
+            song::moveDevice (w, *w.nodeFor (device->state), *listNode, index);
+        else
+            song::insertDevice (w, *listNode, toNode (device->state), index, std::make_shared<juce::ValueTree> (device->state));
+
+        const bool in = device->state.getParent() == list.state;
+
+        if (in && sm != nullptr)
+            sm->selectOnly (*device);
+
+        return in;
+    }
+
+    void removeDevice (te::Plugin& device)
+    {
+        EditSongWriter w (device.edit);
+
+        if (auto* n = w.nodeFor (device.state); n != nullptr && ! device.state.getParent().hasType (te::IDs::PLUGININSTANCE))
+            song::removeDevice (w, *n);
+        else
+            device.removeFromParent();
+    }
+
+    void deleteDevice (te::Plugin& device)
+    {
+        // What Tracktion does for a device going, then the device taken out
+        if (auto mpl = device.getMacroParameterList())
+            mpl->hideMacroParametersFromTracks();
+
+        for (auto t : te::getAllTracks (device.edit))
+            t->hideAutomatableParametersForSource (device.itemID);
+
+        device.hideWindowForShutdown();
+        device.deselect();
+        removeDevice (device);
+    }
+
+    void setDeviceEnabled (te::Plugin& device, bool on)
+    {
+        const bool now = on || ! device.canBeDisabled();
+        EditSongWriter w (device.edit);
+
+        if (auto* n = w.nodeFor (device.state))
+            song::setDeviceEnabled (w, *n, now);
+
+        // Tracktion's own call, now with nothing to write, so the device's CPU reading goes
+        // as it always has when it's turned off
+        device.setEnabled (now);
     }
 }
 
