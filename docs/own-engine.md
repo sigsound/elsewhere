@@ -34,7 +34,7 @@ exporter read and write full tempo and time-signature maps. Beats and seconds co
 `te::TempoSequence`. Loop, punch, count-in and click are the engine's; pre-roll is Elsewhere's own.
 
 **Transport.** `te::TransportControl`, reached only through `Playback` (`Playback.h`) from the transport
-bar, the arrangement ruler, presence sync, the phone link and the rest; the engine's Mackie Control support
+bar, the arrangement ruler, presence sync, the phone link and the rest; the engine's Mackie Control surface
 drives it directly. The views poll
 `getPosition()` on a timer.
 
@@ -1213,8 +1213,32 @@ nothing that plays sound depends on Tracktion's objects.
     engine's surface and Tracktion's side by side, each sending to an output of its own (a
     test output of the device layer), what they send the same byte for byte
     (`EngineTests.cpp`); the protocol's details in `CoreTests.cpp`; and the control surface
-    suite on both engines. 14b-2 replaces the surface manager: the ports, following the
-    song, banking and what's shown.
+    suite on both engines.
+    14b-2 is done: the surface manager is the engine's. `mackie::Desk`
+    (`engine/MackieDesk.h`) puts the surface's eight faders on a bank of the song's channels
+    (the tracks the mixer shows, in order), and shows the master fader, the transport's
+    lights, the timecode, the markers and the parameters of the device picked last: it reads
+    them from the app (a `mackie::Mixer`) every 40 ms and sends only what changed, shows the
+    levels 50 times a second and flashes the flashing lights. The banks of channels,
+    parameters, markers and sends are its own, and what the surface asks for reaches the app
+    with a channel as the song's, a parameter as the device's and a marker as the song's.
+    The adapter (`adapters/MackieSurface.h`, `mackie::EngineSurface`) opens the surface's
+    ports itself through the device layer, which keeps a port the app has opened out of the
+    tracks' inputs and outputs while it's open (`DeviceLayer::openOwnMidiInput`); the ports
+    chosen are kept under the same settings as before. It reads the song from the edit and
+    does what's asked as the app does: volume, pan, mute and solo through `engine::edits`,
+    the transport and the app's commands as before. Tracktion's surface manager is used only
+    with its engine or JUCE's devices. Following every 40 ms also fixes four things
+    Tracktion's didn't do: the timecode follows the play position, a track's record light
+    follows its arming, a surface switched on shows the song at once, and so does one
+    pointed at a song after it was switched on. Test: random steps, each the same change to
+    twin songs or the same message from both surfaces, with Tracktion's surface manager
+    following one song and the engine's the other, each on test ports of its own (a test
+    input and output of the device layer); after each, what each surface shows (its lights,
+    faders, V-Pot rings, displays and settings, read from what it was sent) is the same,
+    leaving out the timecode and the lights that flash (`EngineTests.cpp`); the banking,
+    names and following in `CoreTests.cpp`; and the control surface suite on both engines,
+    the engine's surface on a test port taken off the tracks' inputs while it has it.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

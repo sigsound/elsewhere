@@ -95,6 +95,9 @@ enum class Timer { assignment, cpu, aux };
 struct Lights
 {
     bool soloLit = false, soloFlashing = false, muteLit = false, muteFlashing = false;
+
+    bool flashes() const noexcept                   { return soloFlashing || muteFlashing; }
+    bool operator== (const Lights&) const = default;
 };
 
 class Host

@@ -33,6 +33,43 @@ namespace elsewhere::DeviceLayer
         messages go to a function (on the thread that sends them). Taken out with an empty one. */
     void setTestOutput (const juce::String& name, std::function<void (const std::uint8_t*, std::size_t)>);
 
+    /** For tests: a MIDI input that's no port, listed among the device layer's, whose
+        messages are those sent to it with sendToTestInput (on the thread that sends them). */
+    void setTestInput (const juce::String& name, bool exists);
+    void sendToTestInput (const juce::String& name, const std::uint8_t* data, std::size_t size);
+
+    //==============================================================================
+    /** A MIDI port the app has opened for itself (a control surface's, say). While it's open
+        it's kept out of the engine's lists of ports, so what comes in on it plays no tracks,
+        and nothing the tracks send goes out on it. It closes when deleted. */
+    class OwnMidiInput
+    {
+    public:
+        virtual ~OwnMidiInput() = default;
+    };
+
+    class OwnMidiOutput
+    {
+    public:
+        virtual ~OwnMidiOutput() = default;
+
+        /** Sends one or more complete messages now, from any thread. */
+        virtual void send (const std::uint8_t* data, std::size_t size) = 0;
+    };
+
+    /** The MIDI ports there are, by name, those the app has opened for itself among them. */
+    juce::StringArray getMidiInputNames();
+    juce::StringArray getMidiOutputNames();
+
+    /** Opens a port by name for the app itself: what comes in goes to the function, on the
+        system's MIDI thread, one whole message at a time. Null if there's no such port. */
+    std::unique_ptr<OwnMidiInput> openOwnMidiInput (const juce::String& name, std::function<void (const std::uint8_t*, std::size_t)>);
+    std::unique_ptr<OwnMidiOutput> openOwnMidiOutput (const juce::String& name);
+
+    /** Calls a function on the message thread whenever ports come or go. */
+    int addPortsListener (std::function<void()>);
+    void removePortsListener (int);
+
     /** Converts a device-layer time (HostTime, ns) to a juce::MidiMessage timestamp (seconds on
         juce::Time::getMillisecondCounterHiRes). */
     double toJuceSeconds (std::uint64_t hostTimeNs);

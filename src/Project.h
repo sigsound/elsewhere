@@ -10,6 +10,7 @@
 #include "HiddenFiles.h"
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
+#include "engine/adapters/MackieSurface.h"
 #include "engine/adapters/OwnEngine.h"
 #include "io/adapters/DeviceLayer.h"
 #include "HostedFormat.h"
@@ -835,11 +836,12 @@ public:
     bool autoAddClipEdgeFades() override    { return true; }
 
     /** Mackie Control, the protocol most fader surfaces speak (set up in Sync & Control Surfaces):
-        the engine's own surface (engine/adapters/MackieSurface.h), or Tracktion's with its engine. */
+        the engine's own surface (engine/adapters/MackieSurface.h), or Tracktion's with its engine
+        or JUCE's devices. */
     ControlSurfaces getDesiredControlSurfaces() override
     {
         ControlSurfaces c;
-        c.mackieMCU = ! engine::isOwn();
+        c.mackieMCU = ! engine::mackie::isOwn();
         c.mackieC4 = c.iconProG2 = c.tranzport = c.alphaTrack = c.remoteSL = c.remoteSLCompact = c.automap = false;
         return c;
     }

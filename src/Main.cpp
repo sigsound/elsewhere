@@ -984,6 +984,7 @@ public:
         {
             engine->getDeviceManager().deviceManager.removeChangeListener (this);
             engine::midiLearn::stop (*engine);
+            engine::mackie::removeSurface();
         }
 
        #if JUCE_MAC

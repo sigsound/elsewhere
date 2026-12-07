@@ -8652,6 +8652,423 @@ namespace
         dm.rescanMidiDeviceList();
     }
 
+    /** What a Mackie Control surface shows, from what it's been sent: its lights, faders,
+        V-Pot rings and two-digit display, its LCD, and its other settings. */
+    struct SurfaceModel
+    {
+        std::map<std::string, std::string> state;
+
+        static std::string hex (int v)    { return juce::String::toHexString (v).paddedLeft ('0', 2).toStdString(); }
+
+        void apply (const std::vector<std::uint8_t>& m)
+        {
+            if (m.empty())
+                return;
+
+            const auto s = m[0];
+
+            if (s == 0xf0)
+            {
+                if (m.size() > 7 && m[1] == 0 && m[2] == 0 && m[3] == 0x66 && m[5] == 0x12)
+                {
+                    for (size_t i = 7; i + 1 < m.size(); ++i)
+                        state["lcd " + juce::String ((int) m[6] + (int) i - 7).paddedLeft ('0', 3).toStdString()] = std::string (1, (char) m[i]);
+                }
+                else if (m.size() > 6)
+                {
+                    state["sysex " + hex (m[5]) + " " + hex (m[6])] = juce::String::toHexString (m.data(), (int) m.size()).toStdString();
+                }
+            }
+            else if (m.size() == 3 && (s & 0xf0) == 0x90)
+            {
+                state["led " + hex (m[1])] = hex (m[2]);
+            }
+            else if (m.size() == 3 && (s & 0xf0) == 0xe0)
+            {
+                state["fader " + std::to_string (s & 0x0f)] = std::to_string (m[1] | (m[2] << 7));
+            }
+            else if (m.size() == 3 && s == 0xb0)
+            {
+                state["cc " + hex (m[1])] = hex (m[2]);
+            }
+        }
+    };
+
+    void deskAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! engine::mackie::isOwn())
+        {
+            c.check ("Mackie desk: Tracktion's surface is used here (with its engine, or JUCE's devices)", true);
+            return;
+        }
+
+        auto folder = outDir.getChildFile ("mackie-desk");
+        folder.createDirectory();
+
+        struct Capture
+        {
+            std::mutex lock;
+            std::vector<std::vector<std::uint8_t>> messages;
+
+            std::vector<std::vector<std::uint8_t>> take()
+            {
+                std::lock_guard<std::mutex> sl (lock);
+                auto list = std::move (messages);
+                messages.clear();
+                return list;
+            }
+        };
+
+        Capture theirs, ours;
+        const juce::String ins[] = { "Elsewhere Desk Test Tracktion In", "Elsewhere Desk Test Engine In" };
+        const juce::String outs[] = { "Elsewhere Desk Test Tracktion Out", "Elsewhere Desk Test Engine Out" };
+        Capture* captures[] = { &theirs, &ours };
+
+        for (int i = 0; i < 2; ++i)
+        {
+            DeviceLayer::setTestInput (ins[i], true);
+            DeviceLayer::setTestOutput (outs[i], [cap = captures[i]] (const std::uint8_t* d, std::size_t n)
+            {
+                std::lock_guard<std::mutex> sl (cap->lock);
+                cap->messages.emplace_back (d, d + n);
+            });
+        }
+
+        auto& dm = engine.getDeviceManager();
+        dm.rescanMidiDeviceList();
+        auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+        auto inputNamed = [&] (const juce::String& name) -> te::MidiInputDevice*
+        {
+            for (auto& d : dm.getMidiInDevices())
+                if (d->getName() == name)
+                    return d.get();
+
+            return {};
+        };
+
+        auto outputNamed = [&] (const juce::String& name) -> te::MidiOutputDevice*
+        {
+            for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+                if (auto d = dm.getMidiOutDevice (i); d != nullptr && d->getName() == name)
+                    return d;
+
+            return {};
+        };
+
+        auto cleanUp = [&]
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                DeviceLayer::setTestInput (ins[i], false);
+                DeviceLayer::setTestOutput (outs[i], {});
+            }
+
+            dm.rescanMidiDeviceList();
+            pump (50);
+        };
+
+        for (int i = 0; i < 100 && (inputNamed (ins[0]) == nullptr || outputNamed (outs[0]) == nullptr); ++i)
+            pump (20);
+
+        if (inputNamed (ins[0]) == nullptr || outputNamed (outs[0]) == nullptr)
+        {
+            cleanUp();
+            c.check ("Mackie desk: the test ports are listed", false);
+            return;
+        }
+
+        inputNamed (ins[0])->setEnabled (true);
+        outputNamed (outs[0])->setEnabled (true);
+
+        // A song with a dozen channels (one a folder of two), devices on some, and markers
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("desk.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            const char* names[] = { "Drums", "Bass", "Track 3", "A long track name", "Keys", "Vox", "Gr\xc3\xbcn", "Pad", "Track 12", "FX" };
+
+            for (auto* n : names)
+            {
+                auto t = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (*edit).getLast()), nullptr);
+                t->setName (juce::String::fromUTF8 (n));
+            }
+
+            auto tracks = te::getAudioTracks (*edit);
+
+            for (int i : { 0, 3, 5 })
+                tracks[i]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+
+            auto group = edit->insertNewFolderTrack (te::TrackInsertPoint (nullptr, tracks.getLast()), nullptr, false);
+            group->setName ("Group");
+
+            for (auto* n : { "In Group", "Also in" })
+            {
+                auto t = edit->insertNewAudioTrack (te::TrackInsertPoint (group.get(), nullptr), nullptr);
+                t->setName (n);
+            }
+
+            for (int i = 0; i < 3; ++i)
+                edit->getMarkerManager().createMarker (-1, te::TimePosition::fromSeconds (2.0 * i + 1.0), te::TimeDuration::fromSeconds (1.0), nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        te::SelectionManager smA (engine), smB (engine);
+        auto* wasFocused = ElsewhereUIBehaviour::currentEdit();
+
+        auto isChannel = [] (const te::Track& t)
+        {
+            return (t.isAudioTrack() || t.isFolderTrack()) && ! t.isMasterTrack() && ! EditViewState::isTrackHidden (t);
+        };
+
+        auto& ecm = engine.getExternalControllerManager();
+        auto* tracktionSurface = new te::MackieMCU (ecm);
+        tracktionSurface->deviceDescription = "Mackie Desk Test Tracktion";
+        auto* theirController = ecm.addController (tracktionSurface);
+        theirController->setMidiInputDevice (0, ins[0]);
+        theirController->setBackChannelDevice (0, outs[0]);
+        ecm.isVisibleOnControlSurface = isChannel;
+        ecm.setCurrentEdit (editA.get(), &smA);
+
+        juce::String firstWhat, firstKey;
+        int sameSteps = 0, firstDifferent = -1, differentSteps = 0;
+        constexpr int steps = 300;
+        size_t compared = 0;
+
+        {
+            engine::mackie::EngineSurface engineSurface (engine, "Mackie Desk Test Engine");
+            engineSurface.setInputPort (ins[1]);
+            engineSurface.setOutputPort (outs[1]);
+            engineSurface.attach (*editB, &smB, isChannel);
+
+            SurfaceModel modelA, modelB;
+            te::Edit* edits[] = { editA.get(), editB.get() };
+            te::SelectionManager* sms[] = { &smA, &smB };
+
+            auto settle = [&]
+            {
+                for (int i = 0; i < 300; ++i)
+                {
+                    pump (10);
+
+                    if (i > 8 && ! engineSurface.isWaiting())
+                        break;
+                }
+
+                // Tracktion's surface shows everything as it is (it only shows some changes as
+                // they happen); the engine's has followed them as they did
+                ecm.updateDeviceState();
+                ecm.updateParameters();
+                ecm.updateMarkers();
+                engineSurface.follow();
+
+                for (int i = 0; i < 100; ++i)
+                {
+                    pump (10);
+
+                    if (i > 5 && ! engineSurface.isWaiting())
+                        break;
+                }
+
+                for (auto& m : theirs.take())  modelA.apply (m);
+                for (auto& m : ours.take())    modelB.apply (m);
+            };
+
+            for (int i = 0; i < 50 && ! (theirController->isEnabled() && engineSurface.isOn()); ++i)
+                pump (20);
+
+            pump (300);
+            settle();
+
+            juce::Random random (9393);
+            const int buttons[] = { 0x00, 0x02, 0x08, 0x09, 0x0b, 0x0f, 0x10, 0x11, 0x14, 0x17, 0x18, 0x19, 0x1b, 0x1e, 0x20, 0x21, 0x23,
+                                    0x28, 0x29, 0x2a, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x31, 0x32, 0x35, 0x47,
+                                    0x50, 0x51, 0x54, 0x55, 0x56, 0x57, 0x58 };
+
+            for (int step = 0; step < steps; ++step)
+            {
+                juce::String said;
+                const int what = random.nextInt (16);
+                const float v = random.nextFloat();
+                const int pick = random.nextInt (100), flag = random.nextInt (2);
+
+                if (what < 7)
+                {
+                    // The same message from both surfaces
+                    std::vector<std::uint8_t> bytes, release;
+
+                    switch (random.nextInt (5))
+                    {
+                        case 0:
+                        {
+                            const auto b = (std::uint8_t) buttons[random.nextInt ((int) std::size (buttons))];
+                            bytes = { 0x90, b, 0x7f };
+                            release = { 0x90, b, 0x00 };
+                            said = "button " + juce::String::toHexString ((int) b);
+                            break;
+                        }
+                        case 1:  bytes = { 0xb0, (std::uint8_t) (0x10 + random.nextInt (8)), (std::uint8_t) (1 + random.nextInt (5) + (flag ? 0x40 : 0)) }; said = "a V-Pot"; break;
+                        case 2:  bytes = { (std::uint8_t) (0xe0 + random.nextInt (9)), (std::uint8_t) random.nextInt (128), (std::uint8_t) random.nextInt (128) }; said = "a fader"; break;
+                        case 3:  bytes = { 0xb0, 0x3c, (std::uint8_t) (flag ? 0x41 : 0x01) }; said = "the jog wheel"; break;
+                        default: bytes = { 0x90, (std::uint8_t) (0x18 + random.nextInt (8)), 0x7f }; release = { bytes[0], bytes[1], 0x00 }; said = "a select button"; break;
+                    }
+
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        ElsewhereUIBehaviour::currentEdit() = edits[i];
+                        DeviceLayer::sendToTestInput (ins[i], bytes.data(), bytes.size());
+
+                        if (! release.empty())
+                            DeviceLayer::sendToTestInput (ins[i], release.data(), release.size());
+
+                        for (int k = 0; k < 10; ++k)
+                            pump (5);
+                    }
+                }
+                else
+                {
+                    // The same change to both songs
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        auto& e = *edits[i];
+                        auto all = te::getAllTracks (e);
+                        juce::Array<te::Track*> channels;
+
+                        for (auto* t : all)
+                            if ((t->isAudioTrack() || t->isFolderTrack()) && ! t->isMasterTrack())
+                                channels.add (t);
+
+                        auto* t = channels[pick % channels.size()];
+                        auto* at = dynamic_cast<te::AudioTrack*> (t);
+
+                        switch (what)
+                        {
+                            case 7:  if (at != nullptr) at->getVolumePlugin()->setSliderPos (v); said = "a track's volume"; break;
+                            case 8:  if (at != nullptr) at->getVolumePlugin()->setPan (v * 2.0f - 1.0f); said = "a track's pan"; break;
+                            case 9:  t->setMute (! t->isMuted (false)); said = "a track muted"; break;
+                            case 10: if (flag) t->setSolo (! t->isSolo (false)); else t->setSoloIsolate (! t->isSoloIsolate (false)); said = "a track soloed"; break;
+                            case 11: t->setName (flag ? juce::String ("Track ") + juce::String (pick) : juce::String ("Renamed ") + juce::String (pick)); said = "a track renamed"; break;
+                            case 12:
+                                if (flag && at != nullptr && at->pluginList.size() > 0)
+                                    sms[i]->selectOnly (at->pluginList[0]);
+                                else
+                                    sms[i]->selectOnly (t);
+                                said = "a track or device picked";
+                                break;
+                            case 13: EditViewState::setTrackHidden (*t, ! EditViewState::isTrackHidden (*t)); said = "a track hidden or shown"; break;
+                            case 14:
+                                if (flag)
+                                    e.getMarkerManager().createMarker (-1, te::TimePosition::fromSeconds (pick * 0.1), te::TimeDuration::fromSeconds (0.5), nullptr);
+                                else if (auto m = e.getMarkerManager().getMarkers()[pick % std::max (1, e.getMarkerManager().getMarkers().size())])
+                                    m->setName ("Marker " + juce::String (pick));
+                                said = "a marker";
+                                break;
+                            default:
+                                if (auto mv = e.getMasterVolumePlugin())
+                                    mv->setSliderPos (v);
+                                for (auto p : te::getAllPlugins (e, false))
+                                    if (auto* d = dynamic_cast<ElsewhereDevice*> (p))
+                                        if (auto params = d->getAutomatableParameters(); ! params.isEmpty())
+                                            params[pick % params.size()]->setParameter (v, juce::sendNotification);
+                                said = "the master volume and devices' parameters";
+                                break;
+                        }
+                    }
+                }
+
+                settle();
+
+                // The lights that flash, the timecode and its lights aren't compared
+                std::set<std::string> skip { "led 71", "led 72" };
+
+                for (int cc = 0x40; cc <= 0x49; ++cc)
+                    skip.insert ("cc " + SurfaceModel::hex (cc));
+
+                if (editA->areAnyTracksSolo())
+                    skip.insert ("led 73");
+
+                for (int i = 0; i < 8; ++i)
+                    if (auto* t = ecm.getChannelTrack (theirController->getActiveChannels().getStart() + i))
+                        if ((t->getMuteAndSoloLightState() & (te::Track::soloFlashing | te::Track::muteFlashing)) != 0)
+                        {
+                            skip.insert ("led " + SurfaceModel::hex (0x08 + i));
+                            skip.insert ("led " + SurfaceModel::hex (0x10 + i));
+                        }
+
+                juce::String differ;
+                std::set<std::string> keys;
+
+                for (auto& kv : modelA.state)  keys.insert (kv.first);
+                for (auto& kv : modelB.state)  keys.insert (kv.first);
+
+                for (auto& k : keys)
+                {
+                    if (skip.count (k) != 0)
+                        continue;
+
+                    ++compared;
+                    auto a = modelA.state.find (k), b = modelB.state.find (k);
+                    const auto x = a != modelA.state.end() ? a->second : std::string ("-"), y = b != modelB.state.end() ? b->second : std::string ("-");
+
+                    if (x != y && differ.isEmpty())
+                        differ = juce::String (k) + ": " + x + " (Tracktion's) / " + y;
+                }
+
+                if (differ.isEmpty())
+                {
+                    ++sameSteps;
+                }
+                else
+                {
+                    ++differentSteps;
+
+                    if (firstDifferent < 0)
+                    {
+                        firstDifferent = step;
+                        firstWhat = said;
+                        firstKey = differ;
+
+                        auto dump = [] (const SurfaceModel& m)
+                        {
+                            juce::String text;
+                            for (auto& kv : m.state)
+                                text << kv.first << " = " << kv.second << "\n";
+                            return text;
+                        };
+
+                        folder.getChildFile ("tracktion.txt").replaceWithText (dump (modelA));
+                        folder.getChildFile ("engine.txt").replaceWithText (dump (modelB));
+                    }
+
+                    // Start the next step alike
+                    modelB = modelA;
+                }
+            }
+
+            engineSurface.detach();
+            engineSurface.setInputPort ({});
+            engineSurface.setOutputPort ({});
+        }
+
+        ecm.setCurrentEdit (nullptr, nullptr);
+        ecm.deleteController (theirController);
+        ElsewhereUIBehaviour::currentEdit() = wasFocused;
+        cleanUp();
+
+        c.check ("Mackie desk: " + juce::String (steps) + " steps (the songs changed, and the surfaces used, alike) leave the engine's surface showing what Tracktion's does ("
+                   + juce::String ((int) compared) + " things compared)",
+                 sameSteps == steps && compared > (size_t) steps * 100,
+                 firstDifferent < 0 ? juce::String() : "step " + juce::String (firstDifferent) + " (" + firstWhat + "): " + firstKey + ", " + juce::String (differentSteps) + " differ");
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -9410,6 +9827,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     outputsAgainstTracktion (c, engine, outDir);
     midiLearnAgainstTracktion (c, engine, outDir);
     mackieAgainstTracktion (c, engine, outDir);
+    deskAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

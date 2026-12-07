@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Widgets.h"
+#include "engine/adapters/MackieSurface.h"
 
 namespace elsewhere
 {
@@ -21,33 +22,77 @@ namespace elsewhere
 */
 namespace ControlSurfaces
 {
+    /** Tracktion's surface (with Tracktion's engine or JUCE's devices), else null. */
     inline te::ExternalController* findMackie (te::Engine& engine)
     {
+        if (engine::mackie::isOwn())
+            return nullptr;
+
         for (auto c : engine.getExternalControllerManager().getControllers())
-            if (c->getName() == "Mackie Control Universal")
+            if (c->getName() == engine::mackie::surfaceName)
                 return c;
 
         return nullptr;
     }
 
+    /** Whether there's a surface to set up. */
+    inline bool exists (te::Engine& engine)
+    {
+        return engine::mackie::getSurface() != nullptr || findMackie (engine) != nullptr;
+    }
+
+    /** The mixer's channels: audio tracks and groups, not the master (it has its own fader),
+        the engine's tempo and marker tracks or anything hidden. */
+    inline bool isChannel (const te::Track& t)
+    {
+        return (t.isAudioTrack() || t.isFolderTrack()) && ! t.isMasterTrack() && ! EditViewState::isTrackHidden (t);
+    }
+
     /** Points the surfaces at a project, and at what's visible in it. */
     inline void attach (EditViewState& vs)
     {
-        auto& ecm = vs.edit.engine.getExternalControllerManager();
-        // The mixer's channels: audio tracks and groups, not the master (it has its own fader),
-        // the engine's tempo and marker tracks or anything hidden
-        ecm.isVisibleOnControlSurface = [] (const te::Track& t)
+        if (auto* s = engine::mackie::getSurface())
         {
-            return (t.isAudioTrack() || t.isFolderTrack()) && ! t.isMasterTrack() && ! EditViewState::isTrackHidden (t);
-        };
+            s->attach (vs.edit, &vs.selectionManager, isChannel);
+            return;
+        }
+
+        auto& ecm = vs.edit.engine.getExternalControllerManager();
+        ecm.isVisibleOnControlSurface = isChannel;
         ecm.setCurrentEdit (&vs.edit, &vs.selectionManager);
     }
 
     inline void detach (EditViewState& vs)
     {
+        if (auto* s = engine::mackie::getSurface())
+        {
+            if (s->getEdit() == &vs.edit)
+                s->detach();
+
+            return;
+        }
+
         auto& ecm = vs.edit.engine.getExternalControllerManager();
         ecm.detachFromEdit (&vs.edit);
         ecm.detachFromSelectionManager (&vs.selectionManager);
+    }
+
+    /** Whether the surfaces follow this project. */
+    inline bool isAttached (te::Edit& edit)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            return s->getEdit() == &edit;
+
+        return edit.engine.getExternalControllerManager().isAttachedToEdit (edit);
+    }
+
+    /** The track on one of the surface's channels (counting from the first, across banks). */
+    inline te::Track* channelTrack (te::Engine& engine, int index)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            return s->getChannelTrack (index);
+
+        return engine.getExternalControllerManager().getChannelTrack (index);
     }
 
     /** A port name as the engine stores it, or empty for none. */
@@ -56,18 +101,104 @@ namespace ControlSurfaces
         return s == te::ExternalController::getNoDeviceSelectedMessage() ? juce::String() : s;
     }
 
-    /** On once it has a port to listen to: the engine's rule for MIDI surfaces. */
-    inline bool isOn (te::ExternalController& c)     { return c.isEnabled(); }
+    /** The ports to choose from, "none" first. */
+    inline juce::StringArray inputPorts (te::Engine& engine)
+    {
+        if (engine::mackie::getSurface() != nullptr)
+        {
+            auto list = engine::mackie::EngineSurface::getInputPorts();
+            list.insert (0, {});
+            return list;
+        }
+
+        if (auto* c = findMackie (engine))
+            return c->getMidiInputPorts();
+
+        return {};
+    }
+
+    inline juce::StringArray outputPorts (te::Engine& engine)
+    {
+        if (engine::mackie::getSurface() != nullptr)
+        {
+            auto list = engine::mackie::EngineSurface::getOutputPorts();
+            list.insert (0, {});
+            return list;
+        }
+
+        if (auto* c = findMackie (engine))
+            return c->getMidiOutputPorts();
+
+        return {};
+    }
+
+    /** The ports chosen (empty for none). */
+    inline juce::String inputPort (te::Engine& engine)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            return s->getInputPort();
+
+        if (auto* c = findMackie (engine))
+            return portOrNone (c->getMidiInputDevice (0));
+
+        return {};
+    }
+
+    inline juce::String outputPort (te::Engine& engine)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            return s->getOutputPort();
+
+        if (auto* c = findMackie (engine))
+            return portOrNone (c->getBackChannelDevice (0));
+
+        return {};
+    }
+
+    inline void setInputPort (te::Engine& engine, const juce::String& name)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            s->setInputPort (portOrNone (name));
+        else if (auto* c = findMackie (engine))
+            c->setMidiInputDevice (0, portOrNone (name));
+    }
+
+    inline void setOutputPort (te::Engine& engine, const juce::String& name)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            s->setOutputPort (portOrNone (name));
+        else if (auto* c = findMackie (engine))
+            c->setBackChannelDevice (0, portOrNone (name));
+    }
+
+    /** On once it has a port to listen to. */
+    inline bool isOn (te::Engine& engine)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            return s->isOn();
+
+        auto* c = findMackie (engine);
+        return c != nullptr && c->isEnabled();
+    }
 
     /** What's set up, or what's missing, for the settings window. */
-    inline juce::String describe (te::ExternalController& c)
+    inline juce::String describe (te::Engine& engine)
     {
-        auto in = portOrNone (c.getMidiInputDevice (0)), out = portOrNone (c.getBackChannelDevice (0));
+        auto in = inputPort (engine), out = outputPort (engine);
 
         if (in.isEmpty() && out.isEmpty())  return "Choose the surface's MIDI ports to use it";
         if (in.isEmpty())                   return "Choose the port the surface sends on";
         if (out.isEmpty())                  return "Choose the port back to the surface, for its motors, lights and displays";
         return "Faders, transport and track names on " + in;
+    }
+
+    /** As if the surface sent this (for tests). */
+    inline void receive (te::Engine& engine, const juce::MidiMessage& m)
+    {
+        if (auto* s = engine::mackie::getSurface())
+            s->receive (m.getRawData(), (std::size_t) m.getRawDataSize());
+        else if (auto* c = findMackie (engine))
+            c->getControlSurface().acceptMidiMessage (0, m);
     }
 }
 
@@ -96,14 +227,12 @@ public:
 
         inBox.onChange = [this]
         {
-            if (auto mcu = ControlSurfaces::findMackie (engine))
-                mcu->setMidiInputDevice (0, ControlSurfaces::portOrNone (inBox.getText()));
+            ControlSurfaces::setInputPort (engine, inBox.getSelectedId() <= 1 ? juce::String() : inBox.getText());
             refresh();
         };
         outBox.onChange = [this]
         {
-            if (auto mcu = ControlSurfaces::findMackie (engine))
-                mcu->setBackChannelDevice (0, ControlSurfaces::portOrNone (outBox.getText()));
+            ControlSurfaces::setOutputPort (engine, outBox.getSelectedId() <= 1 ? juce::String() : outBox.getText());
             refresh();
         };
         addAndMakeVisible (inBox);
@@ -146,24 +275,24 @@ private:
         for (int i = 0; i < items.size(); ++i)
             box.addItem (i == 0 ? juce::String ("None") : items[i], i + 1);
 
-        box.setSelectedId (juce::jmax (0, items.indexOf (current.isEmpty() ? items[0] : current)) + 1, juce::dontSendNotification);
+        box.setSelectedId (juce::jmax (0, current.isEmpty() ? 0 : items.indexOf (current)) + 1, juce::dontSendNotification);
     }
 
     void refresh()
     {
-        auto mcu = ControlSurfaces::findMackie (engine);
-        status.setText (mcu != nullptr && ControlSurfaces::isOn (*mcu) ? "Enabled" : "Disabled", juce::dontSendNotification);
-        state.setText (mcu == nullptr ? juce::String ("Control surfaces aren't part of this build")
-                                      : ControlSurfaces::describe (*mcu), juce::dontSendNotification);
+        const bool exists = ControlSurfaces::exists (engine);
+        status.setText (ControlSurfaces::isOn (engine) ? "Enabled" : "Disabled", juce::dontSendNotification);
+        state.setText (! exists ? juce::String ("Control surfaces aren't part of this build")
+                                : ControlSurfaces::describe (engine), juce::dontSendNotification);
 
-        if (mcu != nullptr && ! inBox.isPopupActive() && ! outBox.isPopupActive())
+        if (exists && ! inBox.isPopupActive() && ! outBox.isPopupActive())
         {
-            fill (inBox, mcu->getMidiInputPorts(), mcu->getMidiInputDevice (0));
-            fill (outBox, mcu->getMidiOutputPorts(), mcu->getBackChannelDevice (0));
+            fill (inBox, ControlSurfaces::inputPorts (engine), ControlSurfaces::inputPort (engine));
+            fill (outBox, ControlSurfaces::outputPorts (engine), ControlSurfaces::outputPort (engine));
         }
 
         for (auto* c : std::initializer_list<juce::Component*> { &inBox, &outBox, &inLabel, &outLabel })
-            c->setEnabled (mcu != nullptr);
+            c->setEnabled (exists);
     }
 
     void timerCallback() override   { refresh(); }   // surfaces get plugged in and out

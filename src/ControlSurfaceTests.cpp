@@ -6,6 +6,7 @@
 #include "ControlSurfaces.h"
 #include "PluginWindow.h"
 #include "engine/adapters/MackieSurface.h"
+#include "io/adapters/DeviceLayer.h"
 
 namespace elsewhere::ControlSurfaceTests
 {
@@ -34,11 +35,20 @@ namespace
         return true;
     }
 
-    void sendToSurface (te::ExternalController& c, std::initializer_list<int> bytes)
+    void sendToSurface (te::Engine& engine, std::initializer_list<int> bytes)
     {
         std::vector<juce::uint8> b;
         for (auto x : bytes) b.push_back ((juce::uint8) x);
-        c.getControlSurface().acceptMidiMessage (0, juce::MidiMessage (b.data(), (int) b.size()));
+        ControlSurfaces::receive (engine, juce::MidiMessage (b.data(), (int) b.size()));
+    }
+
+    bool tracktionLists (te::Engine& engine, const juce::String& input)
+    {
+        for (auto& d : engine.getDeviceManager().getMidiInDevices())
+            if (d->getName() == input)
+                return true;
+
+        return false;
     }
 }
 
@@ -53,20 +63,18 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     //==============================================================================
     // Mackie Control
-    auto mcu = ControlSurfaces::findMackie (engine);
-    log.check (mcu != nullptr, "a Mackie Control surface to set up");
+    const bool own = engine::mackie::isOwn();
+    log.check (ControlSurfaces::exists (engine), "a Mackie Control surface to set up");
+    log.check ((engine::mackie::getSurface() != nullptr) == own && (ControlSurfaces::findMackie (engine) == nullptr) == own,
+               juce::String ("it's ") + (own ? "the engine's" : "Tracktion's"));
 
-    if (mcu != nullptr)
-        log.check ((dynamic_cast<te::MackieMCU*> (&mcu->getControlSurface()) == nullptr) == engine::mackie::isOwn(),
-                   juce::String ("it's ") + (engine::mackie::isOwn() ? "the engine's" : "Tracktion's"));
-
-    if (mcu != nullptr)
+    if (ControlSurfaces::exists (engine))
     {
-        auto wasIn = mcu->getMidiInputDevice (0), wasOut = mcu->getBackChannelDevice (0);
-        mcu->setMidiInputDevice (0, {});
-        mcu->setBackChannelDevice (0, {});
-        log.check (! ControlSurfaces::isOn (*mcu) && ControlSurfaces::describe (*mcu).startsWith ("Choose the surface's MIDI ports"),
-                   "off until it has ports, and says so (" + ControlSurfaces::describe (*mcu) + ")");
+        auto wasIn = ControlSurfaces::inputPort (engine), wasOut = ControlSurfaces::outputPort (engine);
+        ControlSurfaces::setInputPort (engine, {});
+        ControlSurfaces::setOutputPort (engine, {});
+        log.check (! ControlSurfaces::isOn (engine) && ControlSurfaces::describe (engine).startsWith ("Choose the surface's MIDI ports"),
+                   "off until it has ports, and says so (" + ControlSurfaces::describe (engine) + ")");
 
         editA.ensureNumberOfAudioTracks (3);
         auto tracks = te::getAudioTracks (editA);
@@ -79,34 +87,58 @@ int run (te::Engine& engine, const juce::File& outDir)
         EditViewState vs (editA, sm);
         ControlSurfaces::attach (vs);
         ElsewhereUIBehaviour::currentEdit() = &editA;    // what the surface's transport keys act on
-        auto& ecm = engine.getExternalControllerManager();
-        log.check (ecm.isAttachedToEdit (editA), "it follows the open project");
-        log.check (ecm.getChannelTrack (0) == tracks[0] && ecm.getChannelTrack (1) == tracks[2], "hidden tracks are skipped on the faders");
+        log.check (ControlSurfaces::isAttached (editA), "it follows the open project");
+        log.check (ControlSurfaces::channelTrack (engine, 0) == tracks[0] && ControlSurfaces::channelTrack (engine, 1) == tracks[2],
+                   "hidden tracks are skipped on the faders");
 
         // Fader 2 to the top: that's the bass
         auto before = tracks[2]->getVolumePlugin()->getSliderPos();
-        sendToSurface (*mcu, { 0xe1, 0x70, 0x7e });
+        sendToSurface (engine, { 0xe1, 0x70, 0x7e });
         auto after = tracks[2]->getVolumePlugin()->getSliderPos();
         log.check (after > 0.95f && before < 0.95f, "moving a fader moves the track's (" + juce::String (before, 2) + " to " + juce::String (after, 2) + ")");
 
-        sendToSurface (*mcu, { 0x90, 0x10, 0x7f });
-        sendToSurface (*mcu, { 0x90, 0x10, 0x00 });
+        sendToSurface (engine, { 0x90, 0x10, 0x7f });
+        sendToSurface (engine, { 0x90, 0x10, 0x00 });
         log.check (tracks[0]->isMuted (false), "its mute button mutes Drums");
 
-        sendToSurface (*mcu, { 0x90, 0x5e, 0x7f });
-        sendToSurface (*mcu, { 0x90, 0x5e, 0x00 });
+        sendToSurface (engine, { 0x90, 0x5e, 0x7f });
+        sendToSurface (engine, { 0x90, 0x5e, 0x00 });
         auto playing = waitFor ([&] { return Playback (editA).isPlaying(); }, 2000);
         log.check (playing, "Play plays");
-        // Stop goes to the surface's own project, which it only has once it's on: borrow a real
-        // MIDI input for that (the engine won't take a virtual one), if this machine has one
-        if (auto ports = mcu->getMidiInputPorts(); ports.size() > 1)
-        {
-            mcu->setMidiInputDevice (0, ports[1]);
-            ecm.setCurrentEdit (&editA, &sm);
-            log.check (ControlSurfaces::isOn (*mcu), "with a port it's on (" + ports[1] + ")");
 
-            sendToSurface (*mcu, { 0x90, 0x5d, 0x7f });
-            sendToSurface (*mcu, { 0x90, 0x5d, 0x00 });
+        if (own)
+        {
+            // The surface on a port of its own: off the tracks' inputs while it has it
+            const juce::String port ("Elsewhere Surface Test Port");
+            DeviceLayer::setTestInput (port, true);
+            waitFor ([&] { return tracktionLists (engine, port); }, 2000);
+            const bool listedBefore = tracktionLists (engine, port);
+            ControlSurfaces::setInputPort (engine, port);
+            log.check (ControlSurfaces::isOn (engine), "with a port it's on");
+            const bool hidden = waitFor ([&] { return ! tracktionLists (engine, port); }, 2000);
+            log.check (listedBefore && hidden, "and its port is no longer one of the tracks' inputs");
+
+            const juce::uint8 stop[] = { 0x90, 0x5d, 0x7f, 0x90, 0x5d, 0x00 };
+            DeviceLayer::sendToTestInput (port, stop, 3);
+            DeviceLayer::sendToTestInput (port, stop + 3, 3);
+            auto stopped = waitFor ([&] { return ! Playback (editA).isPlaying(); }, 2000);
+            log.check (stopped, "and Stop on it stops");
+
+            ControlSurfaces::setInputPort (engine, {});
+            const bool back = waitFor ([&] { return tracktionLists (engine, port); }, 2000);
+            log.check (back, "letting go of the port gives it back to the tracks");
+            DeviceLayer::setTestInput (port, false);
+        }
+        // Stop goes to Tracktion's surface's own project, which it only has once it's on: borrow
+        // a real MIDI input for that (the engine won't take a virtual one), if this machine has one
+        else if (auto ports = ControlSurfaces::inputPorts (engine); ports.size() > 1)
+        {
+            ControlSurfaces::setInputPort (engine, ports[1]);
+            engine.getExternalControllerManager().setCurrentEdit (&editA, &sm);
+            log.check (ControlSurfaces::isOn (engine), "with a port it's on (" + ports[1] + ")");
+
+            sendToSurface (engine, { 0x90, 0x5d, 0x7f });
+            sendToSurface (engine, { 0x90, 0x5d, 0x00 });
             auto stopped = waitFor ([&] { return ! Playback (editA).isPlaying(); }, 2000);
             log.check (stopped, "and Stop stops");
         }
@@ -117,10 +149,10 @@ int run (te::Engine& engine, const juce::File& outDir)
         }
 
         ControlSurfaces::detach (vs);
-        log.check (! ecm.isAttachedToEdit (editA), "and lets go when the project closes");
+        log.check (! ControlSurfaces::isAttached (editA), "and lets go when the project closes");
         ElsewhereUIBehaviour::currentEdit() = nullptr;
-        mcu->setMidiInputDevice (0, ControlSurfaces::portOrNone (wasIn));
-        mcu->setBackChannelDevice (0, ControlSurfaces::portOrNone (wasOut));
+        ControlSurfaces::setInputPort (engine, wasIn);
+        ControlSurfaces::setOutputPort (engine, wasOut);
     }
 
     std::cout << "Control surface tests\n" << log.text << (log.failures == 0 ? "All passed\n" : juce::String (log.failures) + " failed\n");

@@ -2,7 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "MackieSurface.h"
+#include "EditSongWriter.h"
 #include "OwnEngine.h"
+#include "../MackieDesk.h"
+#include "../../io/adapters/DeviceLayer.h"
+
+#include <atomic>
+#include <mutex>
 
 namespace elsewhere::engine::mackie
 {
@@ -361,15 +367,930 @@ namespace
     };
 }
 
+//==============================================================================
+struct EngineSurface::Impl final : private Mixer,
+                                   private juce::AsyncUpdater
+{
+    Impl (te::Engine& e, const juce::String& n) : engine (e), name (n), desk (*this)
+    {
+        auto& storage = engine.getPropertyStorage();
+        inputName = storage.getPropertyItem (te::SettingID::externControlIn, name).toString();
+        outputName = storage.getPropertyItem (te::SettingID::externControlOut, name).toString();
+        desk.surface().oneTouchRecord = storage.getProperty (te::SettingID::MCUoneTouchRecord, false);
+
+        following.fire = [this] { follow(); };
+        metering.fire = [this] { desk.showLevels(); };
+        blinking.fire = [this] { desk.blink(); };
+        restarting.fire = [this] { restart(); };
+
+        for (int i = 0; i < 3; ++i)
+            timers[(size_t) i].fire = [this, i] { desk.surface().timerFired ((Timer) i); };
+
+        portsListener = DeviceLayer::addPortsListener ([this] { connect(); });
+        connect();
+    }
+
+    ~Impl() override
+    {
+        DeviceLayer::removePortsListener (portsListener);
+        input.reset();      // nothing more comes in
+
+        engine.getPropertyStorage().setProperty (te::SettingID::MCUoneTouchRecord, desk.surface().oneTouchRecord);
+
+        if (output != nullptr)
+            desk.stop();
+
+        for (auto* t : allTimers())
+            t->stopTimer();
+
+        cancelPendingUpdate();
+        detach();
+        output.reset();
+    }
+
+    //==============================================================================
+    void setPorts (const juce::String& in, const juce::String& out)
+    {
+        auto& storage = engine.getPropertyStorage();
+
+        if (in != inputName)
+        {
+            inputName = in;
+            storage.setPropertyItem (te::SettingID::externControlIn, name, in);
+        }
+
+        if (out != outputName)
+        {
+            outputName = out;
+            storage.setPropertyItem (te::SettingID::externControlOut, name, out);
+        }
+
+        connect();
+    }
+
+    /** Opens the ports chosen, as they come and go; the surface starts afresh soon after. */
+    void connect()
+    {
+        const auto inputs = DeviceLayer::getMidiInputNames(), outputs = DeviceLayer::getMidiOutputNames();
+        bool changed = false;
+
+        if (input != nullptr && (openInput != inputName || ! inputs.contains (openInput)))
+        {
+            input.reset();
+            openInput = {};
+            changed = true;
+        }
+
+        if (input == nullptr && inputName.isNotEmpty() && inputs.contains (inputName))
+        {
+            input = DeviceLayer::openOwnMidiInput (inputName, [this] (const std::uint8_t* data, std::size_t size)
+            {
+                {
+                    const std::lock_guard<std::mutex> sl (incomingLock);
+                    incoming.emplace_back (data, data + size);
+                }
+
+                triggerAsyncUpdate();
+            });
+
+            if (input != nullptr)
+            {
+                openInput = inputName;
+                changed = true;
+            }
+        }
+
+        if (output != nullptr && (openOutput != outputName || ! outputs.contains (openOutput)))
+        {
+            output.reset();
+            openOutput = {};
+            changed = true;
+        }
+
+        if (output == nullptr && outputName.isNotEmpty() && outputs.contains (outputName))
+        {
+            output = DeviceLayer::openOwnMidiOutput (outputName);
+
+            if (output != nullptr)
+            {
+                openOutput = outputName;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            for (auto* t : { &following, &metering, &blinking })
+                t->stopTimer();
+
+            restarting.startTimer (100);
+        }
+    }
+
+    void restart()
+    {
+        restarting.stopTimer();
+
+        if (output != nullptr)
+            desk.start();
+
+        if (isOn())
+        {
+            following.startTimer (40);
+            metering.startTimer (20);
+            blinking.startTimer (750);
+        }
+    }
+
+    bool isOn() const   { return input != nullptr; }
+
+    //==============================================================================
+    void attach (te::Edit& e, te::SelectionManager* s, std::function<bool (const te::Track&)> visible)
+    {
+        edit = &e;
+        selection = s;
+        isVisible = std::move (visible);
+        shownPlugin = nullptr;
+        desk.songChanged();
+    }
+
+    void detach()
+    {
+        if (edit == nullptr)
+            return;
+
+        for (auto& m : meters)
+        {
+            if (auto* measurer = m.measurer.get())
+                measurer->removeClient (m.client);
+
+            m.measurer = nullptr;
+        }
+
+        edit = nullptr;
+        selection = nullptr;
+        shownPlugin = nullptr;
+        desk.songChanged();
+    }
+
+    void follow()
+    {
+        // The device shown is the one last picked on its own
+        if (auto* sm = selection.get(); sm != nullptr && sm->getNumObjectsSelected() == 1)
+            if (auto* p = dynamic_cast<te::Plugin*> (sm->getSelectedObject (0)); p != nullptr && p != shownPlugin.get())
+                shownPlugin = p;
+
+        desk.follow();
+    }
+
+    juce::Array<te::Track*> channelTracks() const
+    {
+        juce::Array<te::Track*> list;
+
+        if (edit != nullptr && isVisible)
+        {
+            edit->visitAllTracksRecursive ([&] (te::Track& t)
+            {
+                if (isVisible (t))
+                    list.add (&t);
+
+                return true;
+            });
+        }
+
+        return list;
+    }
+
+    te::Track* track (int index) const      { return channelTracks()[index]; }
+
+    bool isWaiting() const
+    {
+        {
+            const std::lock_guard<std::mutex> sl (const_cast<std::mutex&> (incomingLock));
+
+            if (! incoming.empty())
+                return true;
+        }
+
+        return isUpdatePending() || restarting.isTimerRunning()
+                || timers[(size_t) Timer::assignment].isTimerRunning() || timers[(size_t) Timer::aux].isTimerRunning();
+    }
+
+    void receive (const std::uint8_t* data, std::size_t size)
+    {
+        desk.receive (data, size);
+    }
+
+    te::Engine& engine;
+    const juce::String name;
+    Desk desk;
+    juce::String inputName, outputName;
+    te::Edit* edit = nullptr;
+
+private:
+    struct Ticker final : juce::Timer
+    {
+        std::function<void()> fire;
+        void timerCallback() override   { fire(); }
+    };
+
+    struct Meter
+    {
+        juce::WeakReference<te::LevelMeasurer> measurer;
+        te::LevelMeasurer::Client client;
+    };
+
+    juce::WeakReference<te::SelectionManager> selection;
+    std::function<bool (const te::Track&)> isVisible;
+    te::Selectable::WeakRef shownPlugin;
+    te::AutomatableParameter::Array shownParameters;
+
+    std::unique_ptr<DeviceLayer::OwnMidiInput> input;
+    std::unique_ptr<DeviceLayer::OwnMidiOutput> output;
+    juce::String openInput, openOutput;
+    int portsListener = 0;
+
+    std::mutex incomingLock;
+    std::vector<std::vector<std::uint8_t>> incoming;
+    std::atomic<bool> displaysPending { false };
+
+    Ticker following, metering, blinking, restarting;
+    std::array<Ticker, 3> timers;
+    std::array<Meter, Desk::numFaders> meters;
+
+    std::vector<juce::Timer*> allTimers()
+    {
+        return { &following, &metering, &blinking, &restarting, &timers[0], &timers[1], &timers[2] };
+    }
+
+    void handleAsyncUpdate() override
+    {
+        std::vector<std::vector<std::uint8_t>> messages;
+
+        {
+            const std::lock_guard<std::mutex> sl (incomingLock);
+            messages.swap (incoming);
+        }
+
+        for (auto& m : messages)
+            desk.receive (m.data(), m.size());
+
+        if (displaysPending.exchange (false))
+            desk.surface().showDisplays();
+    }
+
+    //==============================================================================
+    // What the desk reads
+    bool hasSong() override             { return edit != nullptr; }
+    int numChannels() override          { return channelTracks().size(); }
+
+    Channel channel (int index) override
+    {
+        Channel c;
+        c.fader = zeroDbFaderPosition();
+
+        auto* t = track (index);
+
+        if (t == nullptr)
+            return c;
+
+        c.name = t->getName().toStdString();
+
+        if (auto* at = dynamic_cast<te::AudioTrack*> (t))
+        {
+            if (auto vp = at->getVolumePlugin())
+            {
+                c.fader = vp->getSliderPos();
+                c.pan = vp->getPan();
+            }
+
+            for (auto* in : edit->getAllInputDevices())
+                if (in->isRecordingActive (at->itemID) && in->getTargets().contains (at->itemID))
+                    c.recording = true;
+        }
+        else if (auto* ft = dynamic_cast<te::FolderTrack*> (t))
+        {
+            if (auto vca = ft->getVCAPlugin())
+                c.fader = vca->getSliderPos();
+        }
+
+        const auto flags = t->getMuteAndSoloLightState();
+        c.lights = { (flags & te::Track::soloLit) != 0, (flags & te::Track::soloFlashing) != 0,
+                     (flags & te::Track::muteLit) != 0, (flags & te::Track::muteFlashing) != 0 };
+
+        if (auto* sm = selection.get())
+            c.selected = sm->isSelected (t);
+
+        return c;
+    }
+
+    float masterFader() override
+    {
+        if (auto mv = edit->getMasterVolumePlugin())
+            return mv->getSliderPos();
+
+        return zeroDbFaderPosition();
+    }
+
+    bool anySoloed() override           { return edit->areAnyTracksSolo(); }
+
+    Switches switches() override
+    {
+        auto& tc = edit->getTransport();
+        auto& automation = edit->getAutomationRecordManager();
+        Switches s;
+        s.playing = tc.isPlaying();
+        s.recording = tc.isRecording();
+        s.readingAutomation = automation.isReadingAutomation();
+        s.writingAutomation = automation.isWritingAutomation();
+        s.snap = tc.snapToTimecode;
+        s.loop = tc.looping;
+        s.click = edit->clickTrackEnabled;
+        s.punch = edit->recordingPunchInOut;
+        s.sync = edit->isTimecodeSyncEnabled();
+        s.playInStop = playsInStop();
+        s.scrolling = isScrolling();
+        s.bigInputMeters = showsBigInputMeters();
+        return s;
+    }
+
+    Timecode timecode() override
+    {
+        juce::String parts[4];
+        const auto format = edit->getTimecodeFormat();
+        format.getPartStrings (te::TimecodeDuration::fromSecondsOnly (te::toDuration (edit->getTransport().getPosition())),
+                               edit->tempoSequence, false, parts);
+
+        Timecode t;
+        t.isBarsBeats = format.isBarsBeats();
+        t.isFrames = format.isSMPTE();
+
+        if (t.isBarsBeats)
+        {
+            t.barsOrHours = parts[2].getIntValue();
+            t.beatsOrMinutes = parts[1].getIntValue();
+            t.ticksOrSeconds = parts[0].getIntValue();
+        }
+        else
+        {
+            t.barsOrHours = parts[3].getIntValue();
+            t.beatsOrMinutes = parts[2].getIntValue();
+            t.ticksOrSeconds = parts[1].getIntValue();
+            t.millisecs = parts[0].getIntValue();
+        }
+
+        return t;
+    }
+
+    std::vector<Marker> markers() override
+    {
+        std::vector<Marker> list;
+
+        for (auto* m : edit->getMarkerManager().getMarkers())
+            list.push_back ({ m->getMarkerID(), m->getName().toStdString() });
+
+        return list;
+    }
+
+    te::Plugin* currentPlugin() const   { return dynamic_cast<te::Plugin*> (shownPlugin.get()); }
+
+    ShownDevice shownDevice() override
+    {
+        shownParameters.clear();
+        ShownDevice d;
+
+        if (auto* p = currentPlugin())
+        {
+            shownParameters = p->getFlattenedParameterTree();
+            d.id = p->itemID.getRawID();
+            d.name = p->getName().toStdString();
+            d.numParameters = shownParameters.size();
+
+            if (auto* t = p->getOwnerTrack())
+                d.trackName = t->getName().toStdString();
+        }
+
+        return d;
+    }
+
+    Parameter parameter (int index) override
+    {
+        Parameter result;
+
+        if (auto p = shownParameters[index])
+        {
+            const auto base = p->getCurrentBaseValue();
+            result.shortName = p->getParameterShortName (Desk::numLabelChars).toStdString();
+            result.value = juce::jlimit (0.0f, 1.0f, p->valueRange.convertTo0to1 (base));
+            auto text = p->getLabelForValue (base);
+
+            if (text.isEmpty())
+                text = p->getCurrentValueAsString();
+
+            result.valueText = text.toStdString();
+        }
+
+        return result;
+    }
+
+    void levels (int index, std::vector<float>& out) override
+    {
+        const int slot = index - desk.firstChannel();
+
+        if (slot < 0 || slot >= Desk::numFaders)
+            return;
+
+        te::LevelMeasurer* measurer = nullptr;
+
+        if (auto* t = track (index))
+            for (auto* p : t->pluginList)
+                if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (p))
+                {
+                    measurer = &lm->measurer;
+                    break;
+                }
+
+        auto& m = meters[(size_t) slot];
+
+        if (m.measurer.get() != measurer)
+        {
+            if (auto* old = m.measurer.get())
+                old->removeClient (m.client);
+
+            m.measurer = measurer;
+
+            if (measurer != nullptr)
+                measurer->addClient (m.client);
+        }
+
+        if (measurer == nullptr)
+            return;
+
+        for (int i = 0; i < m.client.getNumChannelsUsed(); ++i)
+            out.push_back (te::dbToGain (m.client.getAndClearAudioLevel (i).dB));
+    }
+
+    //==============================================================================
+    // What the surface needs
+    void send (int device, const std::uint8_t* data, std::size_t size) override
+    {
+        // No extenders: the main unit is the only device
+        if (device == 0 && output != nullptr)
+            output->send (data, size);
+    }
+
+    bool safeRecording() const          { return edit != nullptr && edit->getTransport().isSafeRecording(); }
+    bool canChangeSong() override       { return edit != nullptr && ! safeRecording(); }
+    bool playsInStop() override         { return edit != nullptr && edit->playInStopEnabled; }
+    bool showsBigInputMeters() override { return engine.getUIBehaviour().getBigInputMetersMode(); }
+    float zeroDbFaderPosition() override    { return te::decibelsToVolumeFaderPosition (0.0f); }
+    std::uint32_t nowMs() override      { return juce::Time::getMillisecondCounter(); }
+    void pause (int ms) override        { juce::Thread::sleep (ms); }
+    void startTimer (Timer t, int ms) override  { timers[(size_t) t].startTimer (ms); }
+    void stopTimer (Timer t) override   { timers[(size_t) t].stopTimer(); }
+    void displaysChanged() override     { displaysPending = true; triggerAsyncUpdate(); }
+
+    bool isScrolling() override
+    {
+        auto& ecm = engine.getExternalControllerManager();
+        return edit != nullptr && ecm.isScrollingEnabled ? ecm.isScrollingEnabled (*edit) : false;
+    }
+
+    int cpuPercent() override
+    {
+        return juce::roundToInt (engine.getDeviceManager().getCpuUsage() * 100.0f);
+    }
+
+    std::string describeAuxLevel (float position) override
+    {
+        return juce::Decibels::toString (te::volumeFaderPositionToDB (position), 1, -96.0f).toStdString();
+    }
+
+    //==============================================================================
+    // What the surface asks for
+    te::Edit* editIfOnEditScreen() const
+    {
+        return engine.getUIBehaviour().getCurrentlyFocusedEdit() == edit ? edit : nullptr;
+    }
+
+    static void flipMonitoringIfNotAutomatic (te::InputDevice& in)
+    {
+        using M = te::InputDevice::MonitorMode;
+
+        if (in.getMonitorMode() == M::on)
+            in.setMonitorMode (M::off);
+        else if (in.getMonitorMode() == M::off)
+            in.setMonitorMode (M::on);
+    }
+
+    void setRecordEnabled (int index, bool monitoring)
+    {
+        auto* ed = editIfOnEditScreen();
+        auto* t = ed != nullptr ? track (index) : nullptr;
+
+        if (t == nullptr)
+            return;
+
+        juce::Array<te::InputDeviceInstance*> active, inactive;
+
+        for (auto* in : ed->getAllInputDevices())
+            if (in->getTargets().contains (t->itemID))
+                (in->isRecordingActive (t->itemID) ? active : inactive).add (in);
+
+        if (monitoring)
+        {
+            for (auto* in : active)     flipMonitoringIfNotAutomatic (in->owner);
+            for (auto* in : inactive)   flipMonitoringIfNotAutomatic (in->owner);
+            return;
+        }
+
+        if (! active.isEmpty())
+            for (auto* in : active)
+                edits::setRecordingEnabled (*in, t->itemID, false);
+        else
+            for (auto* in : inactive)
+                edits::setRecordingEnabled (*in, t->itemID, true);
+
+        if (! active.isEmpty() || ! inactive.isEmpty())
+            ed->restartPlayback();
+    }
+
+    void perform (const Action& a) override
+    {
+        const int ch = a.channel;
+        const float v = a.value;
+        const bool ok = ! safeRecording();
+        using AF = void (*)();
+
+        const auto app = [ok] (AF f)
+        {
+            if (ok)
+                f();
+        };
+
+        switch (a.command)
+        {
+            case Command::fader:
+                if (! ok)
+                    break;
+
+                if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
+                {
+                    if (auto vp = at->getVolumePlugin())
+                        edits::setSliderPos (*vp, v);
+                    else if (ch - desk.firstChannel() < Desk::numFaders)
+                        desk.surface().moveFader (ch - desk.firstChannel(), zeroDbFaderPosition());
+                }
+                else if (auto* ft = dynamic_cast<te::FolderTrack*> (track (ch)))
+                {
+                    if (auto vca = ft->getVCAPlugin())
+                        vca->setSliderPos (v);
+                    else if (auto vp = ft->getVolumePlugin())
+                        edits::setSliderPos (*vp, v);
+                    else if (ch - desk.firstChannel() < Desk::numFaders)
+                        desk.surface().moveFader (ch - desk.firstChannel(), zeroDbFaderPosition());
+                }
+                break;
+
+            case Command::masterFader:
+                if (ok && edit != nullptr)
+                    if (auto mv = edit->getMasterVolumePlugin())
+                        edits::setSliderPos (*mv, v);
+                break;
+
+            case Command::pan:
+                if (! ok)
+                    break;
+
+                if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
+                {
+                    if (auto vp = at->getVolumePlugin())
+                        edits::setPan (*vp, v);
+                }
+                else if (auto* ft = dynamic_cast<te::FolderTrack*> (track (ch)))
+                {
+                    if (auto vp = ft->getVolumePlugin())
+                        edits::setPan (*vp, v);
+                }
+                break;
+
+            case Command::parameter:
+                if (ok)
+                    if (auto p = shownParameters[ch])
+                        p->midiControllerMoved (v);
+                break;
+
+            case Command::pressParameter:
+                if (ok)
+                    if (auto p = shownParameters[ch])
+                        p->midiControllerPressed();
+                break;
+
+            case Command::aux:
+                if (ok)
+                    if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
+                        if (auto* aux = at->getAuxSendPlugin (desk.sendBank(), te::AuxPosition::byBus))
+                            aux->setGainDb (te::volumeFaderPositionToDB (v));
+                break;
+
+            case Command::pressAux:
+                if (ok)
+                    if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
+                        if (auto* aux = at->getAuxSendPlugin (desk.sendBank()))
+                            aux->setMute (! aux->isMute());
+                break;
+
+            case Command::goToMarker:
+                if (ok && edit != nullptr)
+                    if (auto m = edit->getMarkerManager().getMarkers()[ch])
+                        edit->getTransport().setPosition (m->getPosition().getStart());
+                break;
+
+            case Command::rewind:
+                if (ok && edit != nullptr)
+                    edit->getTransport().setRewindButtonDown (a.flag);
+                break;
+
+            case Command::fastForward:
+                if (ok && edit != nullptr)
+                    edit->getTransport().setFastForwardButtonDown (a.flag);
+                break;
+
+            case Command::jogWheel:
+                if (ok && edit != nullptr)
+                    te::scrub (edit->getTransport(), v);
+                break;
+
+            case Command::stop:
+                if (ok && edit != nullptr)
+                {
+                    auto& tc = edit->getTransport();
+
+                    if (tc.isPlaying() || tc.isRecording())
+                        tc.stop (false, false);
+                    else
+                        tc.setPosition (te::TimePosition());
+                }
+                break;
+
+            case Command::solo:
+                if (ok)
+                    if (auto* t = track (ch))
+                        edits::setSoloed (*t, ! t->isSolo (false));
+                break;
+
+            case Command::soloIsolate:
+                if (ok)
+                    if (auto* t = track (ch))
+                        edits::setSoloIsolated (*t, ! t->isSoloIsolate (false));
+                break;
+
+            case Command::mute:
+                if (ok)
+                {
+                    if (auto* t = track (ch))
+                    {
+                        if (! a.flag)
+                            edits::setMuted (*t, ! t->isMuted (false));
+                        else if (auto* at = dynamic_cast<te::AudioTrack*> (t))
+                            if (auto vp = at->getVolumePlugin())
+                                vp->muteOrUnmute();
+                    }
+                }
+                break;
+
+            case Command::selectClip:
+                if (ok)
+                    if (auto* sm = selection.get())
+                        if (auto* t = track (ch); t != nullptr && t->getNumTrackItems() > 0)
+                            if (auto* item = t->getTrackItem (0))
+                                sm->selectOnly (item);
+                break;
+
+            case Command::selectPlugin:
+                if (ok)
+                    if (auto* sm = selection.get())
+                        if (auto* t = track (ch))
+                            if (auto p = t->pluginList.getPlugins().getFirst())
+                                sm->selectOnly (p.get());
+                break;
+
+            case Command::recordEnable:
+                if (ok)
+                    setRecordEnabled (ch, a.flag);
+                break;
+
+            case Command::mutePluginsInTrack:
+                if (auto* p = currentPlugin())
+                    if (auto* t = p->getOwnerTrack())
+                        t->flipAllPluginsEnablement();
+                break;
+
+            case Command::masterPlugins:
+                if (canChangeSong())
+                {
+                    auto& masterPlugins = edit->getMasterPluginList();
+                    int numEnabled = 0;
+
+                    for (auto f : masterPlugins)
+                        if (f->isEnabled())
+                            ++numEnabled;
+
+                    const bool enabled = numEnabled < masterPlugins.size();
+
+                    for (auto f : masterPlugins)
+                        f->setEnabled (enabled);
+                }
+                break;
+
+            case Command::createMarker:
+                if (ok)
+                    if (auto* ed = editIfOnEditScreen())
+                        ed->getMarkerManager().createMarker (-1, ed->getTransport().getPosition(), {}, selection.get());
+                break;
+
+            case Command::automationRead:
+                if (ok && edit != nullptr)
+                    edit->getAutomationRecordManager().setReadingAutomation (! edit->getAutomationRecordManager().isReadingAutomation());
+                break;
+
+            case Command::automationWrite:
+                if (ok && edit != nullptr)
+                    edit->getAutomationRecordManager().toggleWriteAutomationMode();
+                break;
+
+            case Command::selectOther:
+                if (auto* sm = selection.get())
+                {
+                    using R = te::SelectableClass::Relationship;
+                    const R ways[] = { R::moveUp, R::moveDown, R::moveLeft, R::moveRight };
+                    auto* p = currentPlugin();
+
+                    if (a.flag && p != nullptr && ! sm->isSelected (p))
+                        sm->selectOnly (p);
+
+                    sm->selectOtherObjects (ways[juce::jlimit (0, 3, ch)], false);
+                }
+                break;
+
+            case Command::pluginPreset:
+                if (auto* ep = dynamic_cast<te::ExternalPlugin*> (currentPlugin()))
+                    if (ep->getNumPrograms() > 1)
+                        ep->setCurrentProgram (juce::jlimit (0, ep->getNumPrograms() - 1, ep->getCurrentProgram() + ch), true);
+                break;
+
+            case Command::zoomToSelection:
+                if (canChangeSong())
+                    te::AppFunctions::zoomToSelection();
+                break;
+
+            case Command::showProjects:
+                if (edit == nullptr || canChangeSong())
+                    te::AppFunctions::showProjectScreen();
+                break;
+
+            case Command::showSettings:
+                if (edit == nullptr || canChangeSong())
+                    te::AppFunctions::showSettingsScreen();
+                break;
+
+            case Command::showSong:
+                if (edit == nullptr || canChangeSong())
+                    te::AppFunctions::showEditScreen();
+                break;
+
+            case Command::bigInputMeters:
+                engine.getUIBehaviour().setBigInputMetersMode (! engine.getUIBehaviour().getBigInputMetersMode());
+                break;
+
+            case Command::playInStop:
+                if (edit != nullptr)
+                    edit->playInStopEnabled = ! edit->playInStopEnabled;
+                break;
+
+            case Command::resetOverloads:
+                te::AppFunctions::resetOverloads();
+                break;
+
+            case Command::footswitch:
+            {
+                // As keys the focused control can take: Mackie's own key codes
+                const juce::KeyPress key (ch == 1 ? 0x123001 : 0x123002);
+
+                if (auto focused = juce::Component::getCurrentlyFocusedComponent())
+                    focused->keyPressed (key);
+                break;
+            }
+
+            case Command::markIn:               if (ok) te::AppFunctions::markIn (true); break;
+            case Command::markOut:              if (ok) te::AppFunctions::markOut (true); break;
+            case Command::nudgeLeft:            app (&te::AppFunctions::nudgeLeft); break;
+            case Command::nudgeRight:           app (&te::AppFunctions::nudgeRight); break;
+            case Command::markerLeft:           app (&te::AppFunctions::tabBack); break;
+            case Command::markerRight:          app (&te::AppFunctions::tabForward); break;
+            case Command::home:                 app (&te::AppFunctions::goToStart); break;
+            case Command::record:               app (&te::AppFunctions::record); break;
+            case Command::play:                 app (&te::AppFunctions::startStopPlay); break;
+            case Command::armAll:               app (&te::AppFunctions::armOrDisarmAllInputs); break;
+            case Command::beatsOrSeconds:       app (&te::AppFunctions::toggleTimecode); break;
+            case Command::jumpToMarkIn:         app (&te::AppFunctions::goToMarkIn); break;
+            case Command::jumpToMarkOut:        app (&te::AppFunctions::goToMarkOut); break;
+            case Command::cut:                  app (&te::AppFunctions::cut); break;
+            case Command::copy:                 app (&te::AppFunctions::copy); break;
+            case Command::paste:                app (a.flag ? &te::AppFunctions::insertPaste : &te::AppFunctions::paste); break;
+            case Command::deleteSelected:       app (a.flag ? &te::AppFunctions::deleteRegion : &te::AppFunctions::deleteSelected); break;
+            case Command::zoomToFit:            app (&te::AppFunctions::zoomToFitHorizontally); break;
+            case Command::zoomFitToTracks:      app (&te::AppFunctions::zoomToFitVertically); break;
+            case Command::previousMarker:       app (&te::AppFunctions::moveToPrevMarker); break;
+            case Command::nextMarker:           app (&te::AppFunctions::moveToNextMarker); break;
+            case Command::insertTempo:          app (&te::AppFunctions::insertTempoChange); break;
+            case Command::insertTimeSignature:  app (&te::AppFunctions::insertTimeSigChange); break;
+            case Command::insertPitch:          app (&te::AppFunctions::insertPitchChange); break;
+            case Command::save:                 app (&te::AppFunctions::saveEdit); break;
+            case Command::saveAs:               app (&te::AppFunctions::saveEditAs); break;
+            case Command::undo:                 app (&te::AppFunctions::undo); break;
+            case Command::redo:                 app (&te::AppFunctions::redo); break;
+            case Command::freeze:               app (&te::AppFunctions::toggleTrackFreeze); break;
+            case Command::loop:                 app (&te::AppFunctions::toggleLoop); break;
+            case Command::punch:                app (&te::AppFunctions::togglePunch); break;
+            case Command::click:                app (&te::AppFunctions::toggleClick); break;
+            case Command::snap:                 app (&te::AppFunctions::toggleSnap); break;
+            case Command::scroll:               app (&te::AppFunctions::toggleScroll); break;
+            case Command::videoWindow:          app (&te::AppFunctions::showHideVideo); break;
+            case Command::sync:                 app (&te::AppFunctions::toggleMidiChase); break;
+            case Command::zoomTracksIn:         app (&te::AppFunctions::zoomTracksIn); break;
+            case Command::zoomTracksOut:        app (&te::AppFunctions::zoomTracksOut); break;
+            case Command::zoomIn:               app (&te::AppFunctions::zoomIn); break;
+            case Command::zoomOut:              app (&te::AppFunctions::zoomOut); break;
+            case Command::scrollTracksUp:       app (&te::AppFunctions::scrollTracksUp); break;
+            case Command::scrollTracksDown:     app (&te::AppFunctions::scrollTracksDown); break;
+            case Command::scrollTracksLeft:     app (&te::AppFunctions::scrollTracksLeft); break;
+            case Command::scrollTracksRight:    app (&te::AppFunctions::scrollTracksRight); break;
+
+            // The desk's own
+            case Command::faderBanks:
+            case Command::parameterBank:
+            case Command::markerBank:
+            case Command::auxBank:
+            case Command::updateDeviceState:
+            case Command::redrawSelectedPlugin:
+                break;
+        }
+    }
+
+    JUCE_DECLARE_NON_COPYABLE (Impl)
+};
+
+//==============================================================================
+EngineSurface::EngineSurface (te::Engine& e, const juce::String& n) : impl (std::make_unique<Impl> (e, n)) {}
+EngineSurface::~EngineSurface() = default;
+
+juce::String EngineSurface::getInputPort() const            { return impl->inputName; }
+juce::String EngineSurface::getOutputPort() const           { return impl->outputName; }
+void EngineSurface::setInputPort (const juce::String& s)    { impl->setPorts (s, impl->outputName); }
+void EngineSurface::setOutputPort (const juce::String& s)   { impl->setPorts (impl->inputName, s); }
+juce::StringArray EngineSurface::getInputPorts()            { return DeviceLayer::getMidiInputNames(); }
+juce::StringArray EngineSurface::getOutputPorts()           { return DeviceLayer::getMidiOutputNames(); }
+bool EngineSurface::isOn() const                            { return impl->isOn(); }
+te::Edit* EngineSurface::getEdit() const                    { return impl->edit; }
+te::Track* EngineSurface::getChannelTrack (int i) const     { return impl->track (i); }
+int EngineSurface::getNumChannels() const                   { return impl->channelTracks().size(); }
+void EngineSurface::receive (const std::uint8_t* d, std::size_t n)  { impl->receive (d, n); }
+bool EngineSurface::isWaiting() const                       { return impl->isWaiting(); }
+void EngineSurface::follow()                                { impl->follow(); }
+void EngineSurface::detach()                                { impl->detach(); }
+
+void EngineSurface::attach (te::Edit& e, te::SelectionManager* sm, std::function<bool (const te::Track&)> isVisible)
+{
+    impl->attach (e, sm, std::move (isVisible));
+}
+
+//==============================================================================
+static std::unique_ptr<EngineSurface>& appSurface()
+{
+    static std::unique_ptr<EngineSurface> s;
+    return s;
+}
+
 bool isOwn()
 {
-    return engine::isOwn();
+    return engine::isOwn() && DeviceLayer::isOwn();
 }
 
 void addSurface (te::Engine& engine)
 {
-    if (isOwn())
-        engine.getExternalControllerManager().addController (new OwnSurface (engine.getExternalControllerManager()));
+    if (isOwn() && appSurface() == nullptr)
+        appSurface() = std::make_unique<EngineSurface> (engine, surfaceName);
+}
+
+void removeSurface()
+{
+    appSurface().reset();
+}
+
+EngineSurface* getSurface()
+{
+    return appSurface().get();
 }
 
 te::ControlSurface* createSurface (te::ExternalControllerManager& ecm)

@@ -81,6 +81,9 @@ So far:
   controls to parameters, read, matched and changed.
 - `Mackie.h`: Mackie Control (`engine::mackie`): what a surface sends read as actions for the app, and the
   app's state shown on it, through a `Host` that sends its bytes and runs its timers.
+- `MackieDesk.h`: a Mackie Control surface following a song: its faders on a bank of the song's channels,
+  the transport, markers and a device's parameters read from a `Mixer` (the app's side) and only what
+  changed sent; banking, and what the surface asks for put in the song's terms.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and
@@ -113,8 +116,8 @@ So far:
 - `adapters/EditItemIds.h`: new items' ids handed out by the engine from its tree of the song, from a
   collaborator's range once they've claimed one. Collaboration (`src/Collab.h`) names the song's parts
   through `Collaboration.h` on the same tree.
-- `adapters/MackieSurface.h`: the engine's Mackie Control surface as the control surface the surface
-  manager drives.
+- `adapters/MackieSurface.h`: the engine's Mackie Control surface (`EngineSurface`) on MIDI ports of its own,
+  opened through the device layer, following the open song and doing what it asks.
 - `adapters/MidiLearn.h`: MIDI learn: listens to the MIDI inputs, maps controls in MIDI Map mode and moves
   what's mapped, through `MidiControl.h`.
 

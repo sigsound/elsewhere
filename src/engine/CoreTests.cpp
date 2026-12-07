@@ -16,6 +16,7 @@
 #include "SongEdits.h"
 #include "MidiControl.h"
 #include "Mackie.h"
+#include "MackieDesk.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
@@ -2657,6 +2658,154 @@ namespace
         c.check ("automation: a point taken out", curve.numChildren() == 1 && curve.child (0).get ("t") == "3.0");
     }
 
+    void mackieDeskChecks (Checks& c)
+    {
+        using mackie::Desk;
+
+        c.check ("Mackie desk: names made to fit a channel's display",
+                 Desk::channelName ("Track 12", 6) == "12" && Desk::channelName ("Drums", 6) == "Drums"
+                   && Desk::channelName ("A long track name", 6) == "A lng " && Desk::channelName ("Track 1", 7) == "Track 1"
+                   && Desk::shortenName ("Track Seven", 7) == "Trk Svn" && Desk::shortenName ("Gr\xc3\xbcn", 7) == "Gr\xc3\xbcn");
+        c.check ("Mackie desk: text cut to whole characters that fit, with room for its end",
+                 Desk::fitBytes ("Gr\xc3\xbcnes", 6) == "Gr\xc3\xbcn" && Desk::fitBytes ("Gr\xc3\xbc", 4) == "Gr" && Desk::fitBytes ("Bass", 6) == "Bass");
+
+        struct FakeMixer final : mackie::Mixer
+        {
+            std::vector<mackie::Channel> list;
+            std::vector<mackie::Marker> markerList;
+            mackie::ShownDevice device;
+            mackie::Switches state;
+            std::vector<std::vector<std::uint8_t>> sent;
+            std::vector<mackie::Action> asked;
+            bool song = true;
+
+            bool hasSong() override                         { return song; }
+            int numChannels() override                      { return (int) list.size(); }
+            mackie::Channel channel (int i) override        { return list[(size_t) i]; }
+            float masterFader() override                    { return 0.75f; }
+            bool anySoloed() override                       { return false; }
+            mackie::Switches switches() override            { return state; }
+            mackie::Timecode timecode() override            { return {}; }
+            std::vector<mackie::Marker> markers() override  { return markerList; }
+            mackie::ShownDevice shownDevice() override      { return device; }
+            mackie::Parameter parameter (int i) override    { return { "Param" + std::to_string (i), "50 %", 0.5f }; }
+            void levels (int, std::vector<float>&) override {}
+
+            void send (int, const std::uint8_t* d, std::size_t n) override   { sent.emplace_back (d, d + n); }
+            void perform (const mackie::Action& a) override                    { asked.push_back (a); }
+            bool canChangeSong() override               { return song; }
+            bool playsInStop() override                 { return false; }
+            bool isScrolling() override                 { return false; }
+            bool showsBigInputMeters() override         { return false; }
+            int cpuPercent() override                   { return 0; }
+            float zeroDbFaderPosition() override        { return 0.75f; }
+            std::string describeAuxLevel (float) override   { return "-6.0"; }
+            std::uint32_t nowMs() override              { return 1000; }
+            void pause (int) override                   {}
+            void startTimer (mackie::Timer, int) override   {}
+            void stopTimer (mackie::Timer) override     {}
+            void displaysChanged() override             {}
+
+            bool sentContains (const std::string& text) const
+            {
+                for (auto& m : sent)
+                    if (std::string (m.begin(), m.end()).find (text) != std::string::npos)
+                        return true;
+
+                return false;
+            }
+        };
+
+        FakeMixer mixer;
+
+        for (int i = 0; i < 20; ++i)
+        {
+            mackie::Channel ch;
+            ch.name = "Track " + std::to_string (i + 1);
+            ch.fader = 0.5f;
+            mixer.list.push_back (ch);
+        }
+
+        Desk desk (mixer);
+        desk.start();
+        auto press = [&] (std::uint8_t button)
+        {
+            const std::uint8_t down[] = { 0x90, button, 0x7f }, up[] = { 0x90, button, 0x00 };
+            desk.receive (down, 3);
+            desk.receive (up, 3);
+        };
+
+        desk.follow();      // (the timecode, the first time)
+        mixer.sent.clear();
+        desk.follow();
+        const bool quiet = mixer.sent.empty();
+        mixer.list[2].fader = 1.0f;
+        desk.follow();
+        c.check ("Mackie desk: following sends only what changed (a fader moved)",
+                 quiet && mixer.sent.size() == 1 && mixer.sent[0] == std::vector<std::uint8_t> { 0xe2, 0x7f, 0x7f });
+
+        press (0x2f);
+        const int afterBank = desk.firstChannel();
+        press (0x2f);
+        const int atEnd = desk.firstChannel();
+        press (0x2e);
+        press (0x31);
+        c.check ("Mackie desk: banks of eight, and one at a time, not past the last eight channels",
+                 afterBank == 8 && atEnd == 12 && desk.firstChannel() == 5);
+
+        mixer.asked.clear();
+        const std::uint8_t fader[] = { 0xe1, 0x70, 0x7e };
+        desk.receive (fader, 3);
+        c.check ("Mackie desk: a fader moved is asked for on the song's channel under it",
+                 mixer.asked.size() == 1 && mixer.asked[0].command == mackie::Command::fader && mixer.asked[0].channel == 6);
+
+        mixer.list[6].lights.soloFlashing = true;
+        desk.follow();
+        mixer.sent.clear();
+        desk.blink();
+        const auto first = mixer.sent;
+        mixer.sent.clear();
+        desk.blink();
+        auto lit = [] (const std::vector<std::vector<std::uint8_t>>& sent, bool on)
+        {
+            for (auto& m : sent)
+                if (m == std::vector<std::uint8_t> { 0x90, 0x09, (std::uint8_t) (on ? 0x7f : 0x00) })
+                    return true;
+
+            return false;
+        };
+        c.check ("Mackie desk: a flashing solo light flashes", lit (first, true) != lit (mixer.sent, true) && (lit (first, false) || lit (mixer.sent, false)));
+
+        mixer.device = { 42, "Echo", "Vox", 3 };
+        desk.follow();
+        mixer.sent.clear();
+        press (0x2a);
+        desk.surface().showDisplays();
+        const bool labels = mixer.sentContains ("Param") && mixer.sentContains ("Echo");
+        mixer.asked.clear();
+        const std::uint8_t first2[] = { 0xb0, 0x10, 0x41 }, third[] = { 0xb0, 0x12, 0x01 };
+        desk.receive (first2, 3);
+        desk.receive (third, 3);
+        c.check ("Mackie desk: a device's parameters on the V-Pots, after its track's and its own name",
+                 labels && mixer.asked.size() == 1 && mixer.asked[0].command == mackie::Command::parameter && mixer.asked[0].channel == 0);
+
+        mixer.markerList = { { 3, "Marker 3" }, { 4, "" } };
+        mixer.sent.clear();
+        press (0x2b);
+        desk.surface().showDisplays();
+        c.check ("Mackie desk: markers on the displays, \"marker\" shortened, one without a name by its number",
+                 mixer.sentContains ("mk 3") && mixer.sentContains ("4"));
+
+        mixer.list[(size_t) desk.firstChannel()].selected = mixer.list[(size_t) desk.firstChannel()].recording = true;
+        desk.follow();
+        mixer.song = false;
+        mixer.sent.clear();
+        desk.songChanged();
+        auto sentMessage = [&] (std::vector<std::uint8_t> m) { return std::find (mixer.sent.begin(), mixer.sent.end(), m) != mixer.sent.end(); };
+        c.check ("Mackie desk: with no song, the selection and record lights go out",
+                 sentMessage ({ 0x90, 0x18, 0x00 }) && sentMessage ({ 0x90, 0x00, 0x00 }));
+    }
+
     void mackieChecks (Checks& c)
     {
         struct FakeHost final : mackie::Host
@@ -3450,6 +3599,7 @@ int run (std::ostream& log)
     routingEditChecks (c);
     midiControlChecks (c);
     mackieChecks (c);
+    mackieDeskChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
