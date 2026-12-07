@@ -999,6 +999,28 @@ nothing that plays sound depends on Tracktion's objects.
     clip left unsplit) through the engine with its history and with the engine off,
     leaving the edit as Tracktion's calls did at every step, then undone and redone step by
     step the same (`EngineTests.cpp`).
+
+    13d-10 is done: clips' gain, fades and loops are set through the engine. A clip's gain
+    (`song::setClipGain`) is an audio clip's "gain" (-100 to +24 dB) or a MIDI clip's
+    volume (-100 to 0), kept as a float as it always has been. An audio clip's fades
+    (`song::setFadeIn`, `setFadeOut`) are no longer than the clip, and when the two would
+    overlap both are scaled back to fit. A MIDI clip's loop in beats (`song::setMidiLoop`)
+    starts no earlier than 0, plays the clip at its own speed, and a clip starting to loop
+    keeps its length in beats; an audio clip's (`song::setAudioLoop`) is kept within its
+    loop's beats (up to twice them for its length) and stretched to the tempo, Tracktion
+    still following the change of stretching as it always has. Turning a loop off
+    (`edits::disableLooping`) leaves the clip playing what its loop played the once, as
+    Tracktion did: the adapter works out the place from the tempo and the loop as kept,
+    and the engine writes the loop and the place. Every place the app sets these goes this
+    way (the clip panel, the arrangement's fade and loop handles and menu, Session clips,
+    drums, normalizing and the audio editor's gain, mastering's fades, imports, dropped and
+    Somewhere audio, and a split's fades), and an Alt-dragged copy is placed through the
+    engine too. Test: gains and their limits, fades scaled together, MIDI and audio loops,
+    case by case (`CoreTests.cpp`); and 400 random steps (MIDI and audio clips, from a
+    plain take and a loop, given gains past their limits, fades past their lengths, loops
+    from before 0 to past their beats, loops turned off, places and moves) through the
+    engine with its history and with the engine off, leaving the edit as Tracktion's calls
+    did at every step, then undone and redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

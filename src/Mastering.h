@@ -875,8 +875,8 @@ namespace Mastering
             else if (auto c = engine::edits::insertWaveClip (t, songNameOf (t), render, { { te::TimePosition(), length }, {} }))
             {
                 c->setAutoTempo (false);    // a song's mix plays as it was rendered
-                c->setFadeIn (te::TimeDuration());
-                c->setFadeOut (te::TimeDuration());
+                engine::edits::setFadeIn (*c, te::TimeDuration());
+                engine::edits::setFadeOut (*c, te::TimeDuration());
             }
 
             t.state.setProperty (renderedFromId, renderedFrom, &um);

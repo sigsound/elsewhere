@@ -6777,6 +6777,184 @@ namespace
         x.history.reset();
     }
 
+    void clipLevelsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("clip-levels");
+        folder.createDirectory();
+
+        auto writeWav = [&folder] (const juce::String& name, double seconds, std::unordered_map<juce::String, juce::String> metadata)
+        {
+            auto file = folder.getChildFile (name);
+            file.deleteFile();
+            juce::AudioBuffer<float> b (1, (int) (seconds * 44100.0));
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample (0, i, 0.25f * std::sin ((float) i * 0.04f));
+
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (file);
+            juce::WavAudioFormat wav;
+
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (1)
+                                                                                           .withBitsPerSample (16).withMetadataValues (metadata)))
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+
+            return file;
+        };
+
+        const auto plain = writeWav ("take.wav", 2.5, {});
+        const auto loop = writeWav ("loop.wav", 2.0, { { juce::WavAudioFormat::acidBeats, "4" }, { juce::WavAudioFormat::acidNumerator, "4" },
+                                                       { juce::WavAudioFormat::acidDenominator, "4" }, { juce::WavAudioFormat::acidTempo, "120" } });
+
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("clip-levels.tracktionedit"));
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            for (int i = 0; i < 2; ++i)
+                e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            e.tempoSequence.getTempos()[0]->setBpm (104.0);
+            xml = e.state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+
+        auto clipsOf = [] (te::Edit& e)
+        {
+            juce::Array<te::Clip*> clips;
+
+            for (auto t : te::getAudioTracks (e))
+                for (auto clip : t->getClips())
+                    clips.add (clip);
+
+            return clips;
+        };
+
+        juce::Random random (5353);
+        constexpr int steps = 400;
+        int sameSteps = 0, loopsSet = 0, loopsOff = 0, fades = 0;
+        const char* kinds[] = { "a clip made", "a gain", "a fade in", "a fade out", "a loop", "a loop turned off", "a place", "a move" };
+        std::vector<int> stepKinds;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto refClips = clipsOf (reference);
+            int what = refClips.size() < 3 || random.nextInt (12) == 0 ? 0 : 1 + random.nextInt (7);
+            stepKinds.push_back (what);
+
+            const int pick = refClips.isEmpty() ? 0 : random.nextInt (refClips.size());
+            const int trackPick = random.nextInt (2), kind = random.nextInt (3);
+            const double r1 = random.nextDouble(), r2 = random.nextDouble();
+            const float db = random.nextInt (8) == 0 ? (random.nextBool() ? -140.0f : 40.0f) : (float) (r1 * 30.0 - 20.0);
+            const double start = random.nextDouble() * 24.0, length = 0.5 + random.nextDouble() * 5.0;
+            const te::TimeRange range (te::TimePosition::fromSeconds (start), te::TimeDuration::fromSeconds (length));
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* track = te::getAudioTracks (*e)[trackPick];
+                auto* clip = clipsOf (*e)[pick];
+                auto* audio = dynamic_cast<te::AudioClipBase*> (clip);
+                auto* midi = dynamic_cast<te::MidiClip*> (clip);
+
+                switch (what)
+                {
+                    case 0:
+                        if (kind == 0) { if (before) track->insertMIDIClip ("Notes", range, nullptr); else engine::edits::insertMIDIClip (*track, "Notes", range); }
+                        else
+                        {
+                            const auto& file = kind == 1 ? plain : loop;
+                            if (before) track->insertWaveClip ("Take", file, { range, {} }, false); else engine::edits::insertWaveClip (*track, "Take", file, { range, {} });
+                        }
+                        break;
+
+                    case 1:
+                        if (before) { if (audio != nullptr) audio->setGainDB (db); else if (midi != nullptr) midi->setVolumeDb (db); }
+                        else engine::edits::setClipGain (*clip, db);
+                        break;
+
+                    case 2:
+                    case 3:
+                        if (audio != nullptr)
+                        {
+                            // Up to past its length, so fades overlap and are scaled back
+                            const auto fade = clip->getPosition().getLength() * (r1 * 1.3);
+                            if (what == 2) { if (before) audio->setFadeIn (fade); else engine::edits::setFadeIn (*audio, fade); }
+                            else { if (before) audio->setFadeOut (fade); else engine::edits::setFadeOut (*audio, fade); }
+                            fades += before ? 1 : 0;
+                        }
+                        break;
+
+                    case 4:
+                    {
+                        const auto from = te::BeatPosition::fromBeats (std::round (r1 * 8.0) / 2.0 - (r2 < 0.05 ? 3.0 : 0.0));
+                        const te::BeatRange loopRange (from, te::BeatDuration::fromBeats (r2 < 0.1 ? 0.0 : std::round (r2 * 24.0) / 2.0));
+                        if (before) clip->setLoopRangeBeats (loopRange); else engine::edits::setLoopRangeBeats (*clip, loopRange);
+                        loopsSet += before ? 1 : 0;
+                        break;
+                    }
+
+                    case 5:
+                        loopsOff += before && clip->isLooping() ? 1 : 0;
+                        if (before) clip->disableLooping(); else engine::edits::disableLooping (*clip);
+                        break;
+
+                    case 6:
+                    {
+                        const te::ClipPosition position { range, te::TimeDuration::fromSeconds (r1 < 0.1 ? -1.0 : r1 * 2.0) };
+                        if (before) clip->setPosition (position); else engine::edits::setClipPosition (*clip, position);
+                        break;
+                    }
+
+                    default:
+                        if (before) clip->setStart (range.getStart(), r1 < 0.5, true); else engine::edits::setClipStart (*clip, range.getStart(), r1 < 0.5, true);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("clip levels: gains, fades and loops set and loops turned off through the engine, on MIDI clips and audio clips (stretched to the tempo or not), leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (clipsOf (reference).size()) + " clips; " + juce::String (fades) + " fades, "
+                 + juce::String (loopsSet) + " loops set, " + juce::String (loopsOff) + " turned off; " + juce::String (x.onlyLastDigit)
+                 + " compared with a place differing only past its 15th digit), with the engine's history and with the engine off",
+                 sameSteps == steps && loopsOff > 0, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+        x.anyOrder = true;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step) + " (" + kinds[stepKinds[(size_t) (steps - undone + step)]] + ")") && redoneSame;
+        }
+
+        c.check ("clip levels: and undone and redone step by step the same, " + juce::String (undone) + " steps back ("
+                   + juce::String (x.onlyOrder) + " compared with an audio clip's source elsewhere among its properties)",
+                 undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -7523,6 +7701,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipPlacesAgainstTracktion (c, engine, outDir);
     clipsMadeAgainstTracktion (c, engine, outDir);
     clipsSplitAgainstTracktion (c, engine, outDir);
+    clipLevelsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

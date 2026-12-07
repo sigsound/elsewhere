@@ -289,7 +289,7 @@ namespace Launcher
                 auto beatsPerBar = ts.getTimeSig (0)->numerator.get() * 4.0 / ts.getTimeSig (0)->denominator.get();
                 auto lenBeats = clip->getLengthInBeats().inBeats();
                 auto bars = juce::jmax (1.0, std::round (lenBeats / beatsPerBar));
-                clip->setLoopRangeBeats ({ te::BeatPosition(), te::BeatDuration::fromBeats (bars * beatsPerBar) });
+                engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition(), te::BeatDuration::fromBeats (bars * beatsPerBar) });
                 launchClip (*clip);
             }
         });
@@ -533,7 +533,7 @@ public:
 
             if (auto mc = engine::edits::insertMIDIClip (*slot, "MIDI Clip", ts.toTime ({ 0_bp, te::BeatDuration::fromBeats (bar) })))
             {
-                mc->setLoopRangeBeats ({ 0_bp, te::BeatDuration::fromBeats (bar) });
+                engine::edits::setLoopRangeBeats (*mc, { 0_bp, te::BeatDuration::fromBeats (bar) });
                 viewState.selectionManager.selectOnly (mc.get());
             }
         }

@@ -276,7 +276,7 @@ namespace Normalise
 
         for (size_t i = 0; i < parts.size(); ++i)
             if (changes[i] != 0.0f)
-                parts[i].clip->setGainDB (parts[i].clip->getGainDB() + changes[i]);
+                engine::edits::setClipGain (*parts[i].clip, parts[i].clip->getGainDB() + changes[i]);
     }
 
     //==============================================================================

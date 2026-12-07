@@ -2464,6 +2464,67 @@ namespace
                  front && now.start == 3.0 && now.end == 5.0 && now.offset == 2.0);
     }
 
+    void clipLevelChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1">
+              <AUDIOCLIP id="2" start="0.0" length="4.0" offset="0.0"/>
+              <MIDICLIP id="3" start="0.0" length="2.0" offset="0.0" speed="2.0"/>
+            </TRACK></EDIT>)"));
+
+        // Counts what's written
+        struct Counting final : song::Writer
+        {
+            explicit Counting (Tree& t) : tree (t) {}
+            const Node& root() const override           { return tree.root(); }
+            void apply (const Op& op, Undo) override    { tree.apply (op); ++writes; }
+            Tree& tree;
+            int writes = 0;
+        } w (tree);
+
+        auto audio = [&tree] () -> const Node& { return tree.root().child (0).child (0); };
+        auto midi = [&tree] () -> const Node& { return tree.root().child (0).child (1); };
+
+        song::setClipGain (w, audio(), 0.1f);
+        song::setClipGain (w, midi(), 6.0f);
+        const auto writes = w.writes;
+        song::setClipGain (w, audio(), 0.1f);
+        c.check ("clip gains: kept as a float, an audio clip's up to +24, a MIDI clip's volume up to 0, nothing written for the same",
+                 audio().get ("gain") == Values::fromDouble ((double) 0.1f) && midi().get ("volDb") == "0.0" && w.writes == writes,
+                 std::string (audio().get ("gain")));
+
+        song::setClipGain (w, audio(), 40.0f);
+        song::setClipGain (w, midi(), -300.0f);
+        c.check ("clip gains: limited", audio().get ("gain") == "24.0" && midi().get ("volDb") == "-100.0");
+
+        song::setFadeIn (w, audio(), 1.0);
+        song::setFadeOut (w, audio(), 1.5);
+        const bool apart = audio().get ("fadeIn") == "1.0" && audio().get ("fadeOut") == "1.5";
+        song::setFadeIn (w, audio(), 3.5);
+        c.check ("fades: set, and scaled back together when they'd overlap", apart
+                   && Values::getDouble (audio(), "fadeIn", 0) == 3.5 * 4.0 / 5.0 && Values::getDouble (audio(), "fadeOut", 0) == 1.5 * 4.0 / 5.0);
+
+        song::setFadeOut (w, audio(), 10.0);
+        const auto in = Values::getDouble (audio(), "fadeIn", 0), out = Values::getDouble (audio(), "fadeOut", 0);
+        c.check ("fades: no longer than the clip (the other scaled back with it)",
+                 std::abs (out - 4.0 * 4.0 / (4.0 + 2.8)) < 1.0e-12 && std::abs (in + out - 4.0) < 1.0e-12);
+
+        song::setMidiLoop (w, midi(), -1.0, 4.0, 3.0);
+        c.check ("MIDI loops: from no earlier than 0, at its own speed, its length in beats kept as it starts looping",
+                 midi().get ("loopStartBeats") == "0.0" && midi().get ("loopLengthBeats") == "4.0" && midi().get ("speed") == "1.0"
+                   && midi().get ("originalLength") == "3.0" && song::isLooping (midi()));
+
+        song::setMidiLoop (w, midi(), 1.0, 2.0, 9.0);
+        c.check ("MIDI loops: a clip already looping keeps its first length", midi().get ("originalLength") == "3.0" && midi().get ("loopStartBeats") == "1.0");
+
+        song::setAudioLoop (w, audio(), 6.0, 20.0, 4.0);
+        c.check ("audio loops: within the loop's beats (up to twice them), stretched to the tempo",
+                 audio().get ("loopStartBeats") == "4.0" && audio().get ("loopLengthBeats") == "8.0" && audio().get ("autoTempo") == "1"
+                   && song::isLooping (audio()));
+
+        song::setAudioLoop (w, audio(), 0.0, 0.0, 4.0);
+        c.check ("audio loops: none", ! song::isLooping (audio()));
+    }
+
     void clipPlaceChecks (Checks& c)
     {
         c.check ("numbers written: whole, fractions, tiny and huge, as projects always have",
@@ -3036,6 +3097,7 @@ int run (std::ostream& log)
     clipPlaceChecks (c);
     clipMakingChecks (c);
     clipSplitChecks (c);
+    clipLevelChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

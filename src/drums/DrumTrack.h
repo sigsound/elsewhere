@@ -163,7 +163,7 @@ namespace DrumTrack
         if (um != nullptr)
         {
             if (clip.isLooping())
-                clip.disableLooping();
+                engine::edits::disableLooping (clip);
             if (clip.getPosition().getOffset() != te::TimeDuration())
                 engine::edits::setClipOffset (clip, {});
         }

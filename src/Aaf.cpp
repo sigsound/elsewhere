@@ -1331,9 +1331,9 @@ struct Importer::Impl
                 if (auto clip = SessionImport::addAudioClip (*at, c.name.isNotEmpty() ? c.name : e.local.getFileNameWithoutExtension(),
                                                               e.local, c.start, c.end, c.sourceStart))
                 {
-                    clip->setGainDB ((float) c.gainDb);
-                    clip->setFadeIn (te::TimeDuration::fromSeconds (std::min (c.fadeIn, c.end - c.start)));
-                    clip->setFadeOut (te::TimeDuration::fromSeconds (std::min (c.fadeOut, c.end - c.start)));
+                    engine::edits::setClipGain (*clip, (float) c.gainDb);
+                    engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (std::min (c.fadeIn, c.end - c.start)));
+                    engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (std::min (c.fadeOut, c.end - c.start)));
                     ++summary.audioClips;
                 }
             }

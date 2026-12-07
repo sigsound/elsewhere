@@ -136,7 +136,7 @@ public:
 
                 for (size_t i = 0; i < ps.size(); ++i)
                     if (ps[i].range.contains (middle) && changes[i] != 0.0f)
-                        piece->setGainDB (piece->getGainDB() + changes[i]);
+                        engine::edits::setClipGain (*piece, piece->getGainDB() + changes[i]);
             }
 
             if (sp != nullptr)

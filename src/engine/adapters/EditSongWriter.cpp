@@ -811,10 +811,10 @@ namespace edits
         // An audio clip's fades stay at the outer ends; set before the places, so moving them
         // doesn't change the fades
         if (auto* acb = dynamic_cast<te::AudioClipBase*> (second))
-            acb->setFadeIn ({});
+            setFadeIn (*acb, {});
 
         if (auto* acb = dynamic_cast<te::AudioClipBase*> (&clip))
-            acb->setFadeOut ({});
+            setFadeOut (*acb, {});
 
         const bool isChord = dynamic_cast<te::ChordClip*> (&clip) != nullptr;
         setClipStart (*second, time, ! isChord, false);
@@ -915,6 +915,101 @@ namespace edits
                 selection->addToSelection (c);
 
         return made;
+    }
+
+    void setClipPosition (te::Clip& clip, te::ClipPosition position)
+    {
+        onClip (clip, [&] (EditSongWriter& w, const Node& n)
+        {
+            song::place (w, n, { position.getStart().inSeconds(), position.getEnd().inSeconds(), position.getOffset().inSeconds() });
+        });
+    }
+
+    void setClipGain (te::Clip& clip, float db)
+    {
+        onClip (clip, [db] (EditSongWriter& w, const Node& n) { song::setClipGain (w, n, db); });
+    }
+
+    void setFadeIn (te::AudioClipBase& clip, te::TimeDuration d)
+    {
+        onClip (clip, [d] (EditSongWriter& w, const Node& n) { song::setFadeIn (w, n, d.inSeconds()); });
+    }
+
+    void setFadeOut (te::AudioClipBase& clip, te::TimeDuration d)
+    {
+        onClip (clip, [d] (EditSongWriter& w, const Node& n) { song::setFadeOut (w, n, d.inSeconds()); });
+    }
+
+    void setLoopRangeBeats (te::Clip& clip, te::BeatRange range)
+    {
+        const auto start = range.getStart().inBeats(), length = range.getLength().inBeats();
+
+        if (auto* mc = dynamic_cast<te::MidiClip*> (&clip))
+        {
+            const auto clipBeats = mc->getLengthInBeats().inBeats();
+            onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setMidiLoop (w, n, start, length, clipBeats); });
+        }
+        else if (auto* acb = dynamic_cast<te::AudioClipBase*> (&clip))
+        {
+            const auto loopBeats = acb->getLoopInfo().getNumBeats();
+            onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setAudioLoop (w, n, start, length, loopBeats); });
+        }
+        else
+        {
+            clip.setLoopRangeBeats (range);
+        }
+    }
+
+    void disableLooping (te::Clip& clip)
+    {
+        te::Clip::Ptr hold (&clip);
+
+        if (auto* mc = dynamic_cast<te::MidiClip*> (&clip))
+        {
+            if (! mc->isLooping())
+                return;
+
+            auto pos = mc->getPosition();
+            auto offsetBeats = mc->getLoopStartBeats() + mc->getOffsetInBeats();
+            pos.time = pos.time.withEnd (std::min (mc->getTimeOfRelativeBeat (mc->getLoopLengthBeats()), pos.getEnd()));
+            pos.offset = mc->getTimeOfRelativeBeat (toDuration (offsetBeats)) - pos.getStart();
+
+            // No loop (a loop of no time, which is none in beats), then the place
+            setLoopRangeBeats (clip, {});
+            setClipPosition (clip, pos);
+        }
+        else if (auto* acb = dynamic_cast<te::AudioClipBase*> (&clip))
+        {
+            auto pos = acb->getPosition();
+
+            // The loop as it's kept, in beats or in time (not as the clip's getters give it,
+            // which go by whichever it loops by)
+            auto kept = [&clip] (const juce::Identifier& name) { return static_cast<double> (clip.state.getProperty (name, 0.0)); };
+
+            if (acb->getAutoTempo())
+            {
+                pos.time = pos.time.withEnd (acb->getTimeOfRelativeBeat (te::BeatDuration::fromBeats (kept (te::IDs::loopLengthBeats))));
+                pos.offset = toDuration (acb->getTimeOfRelativeBeat (te::BeatDuration::fromBeats (kept (te::IDs::loopStartBeats)))) - toDuration (pos.getStart());
+                setLoopRangeBeats (clip, {});
+            }
+            else
+            {
+                pos.time = pos.time.withEnd (pos.time.getStart() + te::TimeDuration::fromSeconds (kept (te::IDs::loopLength)));
+                pos.offset = te::TimeDuration::fromSeconds (kept (te::IDs::loopStart));
+
+                if (acb->getSourceLength() > 0s)
+                    onClip (clip, [] (EditSongWriter& w, const Node& n) { song::setAudioLoopTime (w, n, 0.0, 0.0); });
+            }
+
+            setClipPosition (clip, pos);
+
+            if (acb->getPosition().getLength() > acb->getMaximumLength())
+                setClipLength (clip, acb->getMaximumLength(), true);
+        }
+        else
+        {
+            clip.disableLooping();
+        }
     }
 }
 

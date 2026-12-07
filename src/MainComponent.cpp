@@ -759,8 +759,8 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
                                                        { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
         {
             clip->setAutoTempo (false);
-            clip->setFadeIn ({});
-            clip->setFadeOut ({});
+            engine::edits::setFadeIn (*clip, {});
+            engine::edits::setFadeOut (*clip, {});
         }
     }
 
@@ -823,13 +823,13 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
         {
             // Loops follow the song tempo in Session view
             wc->setAutoTempo (true);
-            wc->setLoopRangeBeats ({ 0_bp, wc->getLengthInBeats() });
+            engine::edits::setLoopRangeBeats (*wc, { 0_bp, wc->getLengthInBeats() });
         }
     }
     else if (f.hasFileExtension (te::midiFileExtensions))
     {
         if (auto mc = te::createClipFromFile (f, slot, te::MidiList::looksLikeMPEData (f)))
-            mc->setLoopRangeBeats (mc->getEditBeatRange());
+            engine::edits::setLoopRangeBeats (*mc, mc->getEditBeatRange());
     }
 }
 

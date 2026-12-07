@@ -566,8 +566,8 @@ namespace SomewhereBeat
                                                            { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
             {
                 clip->setAutoTempo (false);
-                clip->setFadeIn ({});
-                clip->setFadeOut ({});
+                engine::edits::setFadeIn (*clip, {});
+                engine::edits::setFadeOut (*clip, {});
             }
 
             // Whichever version plays, the other is there but muted

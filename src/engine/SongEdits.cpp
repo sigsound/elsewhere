@@ -1077,4 +1077,133 @@ void trimAway (Writer& w, const Node& clip, double from, double to)
         setClipEnd (w, clip, from, true);
 }
 
+//==============================================================================
+namespace
+{
+    // Writes a number if it's not there or differs, as the clip's own values always have
+    void setNumber (Writer& w, const Node& clip, const char* name, double v)
+    {
+        setSeconds (w, clip, name, v);
+    }
+
+    bool isAudio (const Node& clip) noexcept
+    {
+        return clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP");
+    }
+}
+
+void setClipGain (Writer& w, const Node& clip, float db)
+{
+    const bool audio = isAudio (clip);
+    const auto* name = audio ? "gain" : "volDb";
+    const float highest = audio ? 24.0f : 0.0f;
+    const float kept = db < -100.0f ? -100.0f : (highest < db ? highest : db);
+
+    if (auto* text = clip.find (name); text == nullptr || (float) Values::toDouble (*text) != kept)
+        w.apply (Op::set (clip.path(), name, Values::fromDouble ((double) kept)));
+}
+
+namespace
+{
+    void setFade (Writer& w, const Node& clip, double seconds, bool in)
+    {
+        if (! isAudio (clip))
+            return;
+
+        const auto path = clip.path();
+        const auto len = placeOf (clip).end - placeOf (clip).start;
+        const auto mine = in ? "fadeIn" : "fadeOut", other = in ? "fadeOut" : "fadeIn";
+        const auto v = limit (0.0, len, seconds);
+        const auto otherNow = Values::getDouble (clip, other, 0.0);
+
+        // Fades that would overlap are both scaled back to fit, this one first
+        if (v + otherNow > len)
+        {
+            const double scale = len / (v + otherNow);
+            setNumber (w, clip, "fadeIn", (in ? v : otherNow) * scale);
+
+            if (auto* c = now (w, path))
+                setNumber (w, *c, "fadeOut", (in ? otherNow : v) * scale);
+        }
+        else if (Values::getDouble (clip, mine, 0.0) != v)
+        {
+            setNumber (w, clip, mine, v);
+        }
+    }
+
+    // A clip set to play at its own speed
+    void ownSpeed (Writer& w, const Node& clip)
+    {
+        if (Values::getDouble (clip, "speed", 1.0) != 1.0)
+            w.apply (Op::set (clip.path(), "speed", Values::fromDouble (1.0)));
+    }
+
+    void setLoopBeats (Writer& w, const std::vector<size_t>& path, double start, double length)
+    {
+        if (auto* c = now (w, path))
+            setNumber (w, *c, "loopStartBeats", start);
+
+        if (auto* c = now (w, path))
+            setNumber (w, *c, "loopLengthBeats", length);
+    }
+}
+
+void setFadeIn (Writer& w, const Node& clip, double seconds)    { setFade (w, clip, seconds, true); }
+void setFadeOut (Writer& w, const Node& clip, double seconds)   { setFade (w, clip, seconds, false); }
+
+bool isLooping (const Node& clip) noexcept
+{
+    if (isAudio (clip) && ! Values::getBool (clip, "autoTempo", false))
+        return Values::getDouble (clip, "loopLength", 0.0) > 0.0;
+
+    return Values::getDouble (clip, "loopLengthBeats", 0.0) > 0.0;
+}
+
+void setMidiLoop (Writer& w, const Node& clip, double startBeats, double lengthBeats, double clipLengthBeats)
+{
+    const auto start = larger (0.0, startBeats), length = larger (0.0, lengthBeats);
+
+    if (Values::getDouble (clip, "loopStartBeats", 0.0) == start && Values::getDouble (clip, "loopLengthBeats", 0.0) == length)
+        return;
+
+    const auto path = clip.path();
+    const bool wasLooping = isLooping (clip);
+    ownSpeed (w, clip);
+
+    if (! wasLooping)
+        if (auto* c = now (w, path))
+            setNumber (w, *c, "originalLength", clipLengthBeats);
+
+    setLoopBeats (w, path, start, length);
+}
+
+void setAudioLoop (Writer& w, const Node& clip, double startBeats, double lengthBeats, double loopBeats)
+{
+    const auto start = limit (0.0, loopBeats, startBeats), length = limit (0.0, loopBeats * 2.0, lengthBeats);
+
+    if (Values::getDouble (clip, "loopStartBeats", 0.0) == start && Values::getDouble (clip, "loopLengthBeats", 0.0) == length)
+        return;
+
+    const auto path = clip.path();
+    ownSpeed (w, clip);
+
+    // Stretched to the tempo (written if it isn't already, or isn't there)
+    if (auto* c = now (w, path); c != nullptr && (! c->has ("autoTempo") || ! Values::getBool (*c, "autoTempo", false)))
+        w.apply (Op::set (path, "autoTempo", "1"));
+
+    setLoopBeats (w, path, start, length);
+}
+
+void setAudioLoopTime (Writer& w, const Node& clip, double start, double length)
+{
+    if (Values::getDouble (clip, "loopStart", 0.0) == start && Values::getDouble (clip, "loopLength", 0.0) == length)
+        return;
+
+    const auto path = clip.path();
+    setNumber (w, clip, "loopStart", start);
+
+    if (auto* c = now (w, path))
+        setNumber (w, *c, "loopLength", length);
+}
+
 } // namespace elsewhere::engine::song

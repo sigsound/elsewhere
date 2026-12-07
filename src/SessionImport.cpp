@@ -111,8 +111,8 @@ te::WaveAudioClip::Ptr addAudioClip (te::AudioTrack& track, const juce::String& 
         clip->setPosition (position);     // the length may have been capped before the speed was set
     }
 
-    clip->setFadeIn ({});
-    clip->setFadeOut ({});
+    engine::edits::setFadeIn (*clip, {});
+    engine::edits::setFadeOut (*clip, {});
     return clip;
 }
 

@@ -498,9 +498,9 @@ private:
             auto length = Mastering::lengthOf (*dragging);
 
             if (dragMode == DragMode::fadeIn && clip != nullptr)
-                clip->setFadeIn (te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeOut().inSeconds(), dragStartFadeIn + dt)));
+                engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeOut().inSeconds(), dragStartFadeIn + dt)));
             else if (dragMode == DragMode::fadeOut && clip != nullptr)
-                clip->setFadeOut (te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeIn().inSeconds(), dragStartFadeOut - dt)));
+                engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeIn().inSeconds(), dragStartFadeOut - dt)));
             else if (dragMode == DragMode::move && e.getDistanceFromDragStart() > 3)
             {
                 // Past the middle of another song: reorder. Otherwise the gap before it changes
@@ -790,13 +790,13 @@ private:
             {
                 if (auto* t = owner.selected())
                     if (auto c = Mastering::clipOf (*t))
-                        c->setFadeIn (te::TimeDuration::fromSeconds (v));
+                        engine::edits::setFadeIn (*c, te::TimeDuration::fromSeconds (v));
             };
             fadeOut.onValueChange = [this] (double v)
             {
                 if (auto* t = owner.selected())
                     if (auto c = Mastering::clipOf (*t))
-                        c->setFadeOut (te::TimeDuration::fromSeconds (v));
+                        engine::edits::setFadeOut (*c, te::TimeDuration::fromSeconds (v));
             };
 
             openButton.onClick = [this] { if (auto* t = owner.selected()) owner.open (*t); };

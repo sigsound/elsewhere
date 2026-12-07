@@ -1588,7 +1588,7 @@ public:
         };
 
         setup (gain, gainLabel, "Gain (dB)", -48.0, 24.0, 0.1, clip->getGainDB());
-        gain.onValueChange = [this] { clip->setGainDB ((float) gain.getValue()); };
+        gain.onValueChange = [this] { engine::edits::setClipGain (*clip, (float) gain.getValue()); };
 
         setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0, clip->getPitchChange());
         pitch.onValueChange = [this] { clip->setPitchChange ((float) pitch.getValue()); };
@@ -1611,9 +1611,9 @@ public:
         toggle (loop, "Loop", clip->isLooping(), [this]
         {
             if (loop.getToggleState())
-                clip->setLoopRangeBeats ({ te::BeatPosition() + clip->getOffsetInBeats(), clip->getLengthInBeats() });
+                engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition() + clip->getOffsetInBeats(), clip->getLengthInBeats() });
             else
-                clip->disableLooping();
+                engine::edits::disableLooping (*clip);
         });
 
         // The selection (or the whole clip, from the warp editor)

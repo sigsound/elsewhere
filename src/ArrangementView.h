@@ -333,7 +333,7 @@ public:
         // Alt-drag duplicates, leaving the original in place
         if (e.mods.isAltDown() && dragZone == DragZone::body)
             if (auto dup = engine::edits::duplicateClip (*clip))
-                dup->setPosition (dragStartPos);
+                engine::edits::setClipPosition (*dup, dragStartPos);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -385,7 +385,7 @@ public:
                 const auto handleStart = dragStartBeat + dragStartLoop.getLength().inBeats() - offset;
                 auto beat = viewState.snapBeat (handleStart + deltaBeats, bypassSnap);
                 auto length = juce::jmax (1.0 / 16.0, beat - dragStartBeat + offset);
-                clip->setLoopRangeBeats ({ start, start + te::BeatDuration::fromBeats (length) });
+                engine::edits::setLoopRangeBeats (*clip, { start, start + te::BeatDuration::fromBeats (length) });
                 repaint();
                 break;
             }
@@ -399,9 +399,9 @@ public:
                     auto secs = juce::jlimit (0.0, len, (double) x / getWidth() * len);
 
                     if (dragZone == DragZone::fadeIn)
-                        ac->setFadeIn (te::TimeDuration::fromSeconds (secs));
+                        engine::edits::setFadeIn (*ac, te::TimeDuration::fromSeconds (secs));
                     else
-                        ac->setFadeOut (te::TimeDuration::fromSeconds (len - secs));
+                        engine::edits::setFadeOut (*ac, te::TimeDuration::fromSeconds (len - secs));
                 }
                 break;
             }
@@ -636,9 +636,9 @@ private:
             m.addItem ("Loop", true, clip->isLooping(), [clipRef]
             {
                 if (clipRef->isLooping())
-                    clipRef->disableLooping();
+                    engine::edits::disableLooping (*clipRef);
                 else
-                    clipRef->setLoopRangeBeats ({ te::BeatPosition() + clipRef->getOffsetInBeats(), clipRef->getLengthInBeats() });
+                    engine::edits::setLoopRangeBeats (*clipRef, { te::BeatPosition() + clipRef->getOffsetInBeats(), clipRef->getLengthInBeats() });
             });
 
         if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))

@@ -161,6 +161,25 @@ namespace edits
         one it overlaps at an end. Returns the second halves of clips split, added to the
         selection if one's given. */
     juce::Array<te::Clip*> deleteRegion (te::ClipOwner&, te::TimeRange, te::SelectionManager* = nullptr);
+
+    /** Puts a clip there, as Clip::setPosition has (see song::place). */
+    void setClipPosition (te::Clip&, te::ClipPosition);
+
+    /** A clip's gain (an audio clip's, or a MIDI clip's volume), see song::setClipGain. */
+    void setClipGain (te::Clip&, float db);
+
+    /** An audio clip's fades (see song::setFadeIn). */
+    void setFadeIn (te::AudioClipBase&, te::TimeDuration);
+    void setFadeOut (te::AudioClipBase&, te::TimeDuration);
+
+    /** A clip's loop in beats: a MIDI clip's (song::setMidiLoop) or an audio clip's, within
+        its loop info's beats (song::setAudioLoop); other clips as Tracktion loops them. */
+    void setLoopRangeBeats (te::Clip&, te::BeatRange);
+
+    /** Stops a MIDI or audio clip looping, as Tracktion has: it's left playing what its loop
+        played the once (its end at the loop's end, what's in it from the loop's start), and
+        an audio clip no longer than its file allows. */
+    void disableLooping (te::Clip&);
 }
 
 } // namespace elsewhere::engine

@@ -316,6 +316,38 @@ namespace song
         where it is in the song: its front up to the region's end if the clip goes on past
         that, otherwise its end back to the region's start. */
     void trimAway (Writer&, const Node& clip, double from, double to);
+
+    //==============================================================================
+    /*
+        Clips' gain, fades and loops. Each is a step that undoes, and each value is written
+        only if it changes (or isn't there yet).
+    */
+
+    /** A clip's gain in dB: an audio clip's "gain" (-100 to +24), a MIDI or step clip's
+        "volDb" (-100 to 0), kept as a float as it always has been. */
+    void setClipGain (Writer&, const Node& clip, float db);
+
+    /** An audio clip's fade in or out, in seconds: no longer than the clip, and if the two
+        would overlap, both scaled back to fit. */
+    void setFadeIn (Writer&, const Node& clip, double seconds);
+    void setFadeOut (Writer&, const Node& clip, double seconds);
+
+    /** Whether a clip loops: by beats ("loopLengthBeats"), or for an audio clip not stretched
+        to the tempo, by time ("loopLength"). */
+    bool isLooping (const Node& clip) noexcept;
+
+    /** A MIDI clip's loop, in beats from the start of what's in it (no less than 0); a clip
+        starting to loop keeps its length in beats ("originalLength") and plays at its own
+        speed. */
+    void setMidiLoop (Writer&, const Node& clip, double startBeats, double lengthBeats, double clipLengthBeats);
+
+    /** An audio clip's loop in beats: within its loop's beats (its length up to twice them);
+        it plays at its own speed, stretched to the tempo. */
+    void setAudioLoop (Writer&, const Node& clip, double startBeats, double lengthBeats, double loopBeats);
+
+    /** An audio clip's loop in time (for one not stretched to the tempo), already kept
+        within what its file allows. */
+    void setAudioLoopTime (Writer&, const Node& clip, double start, double length);
 }
 
 } // namespace elsewhere::engine

@@ -1112,12 +1112,12 @@ struct Importer::Impl
             if (clip == nullptr)
                 continue;
 
-            clip->setFadeIn (te::TimeDuration::fromSeconds (p.fadeIn));
-            clip->setFadeOut (te::TimeDuration::fromSeconds (run.back().fadeOut));
+            engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (p.fadeIn));
+            engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (run.back().fadeOut));
             clip->disabled = p.disabled;
 
             if (p.gain != 1.0)
-                clip->setGainDB (juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
+                engine::edits::setClipGain (*clip, juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
 
             if (p.transpose != 0.0)
                 clip->setPitchChange ((float) p.transpose);
