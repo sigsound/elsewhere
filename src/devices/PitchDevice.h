@@ -175,7 +175,7 @@ public:
     {
         const auto ladder = ladderArea();
         const float s = juce::jmap (e.position.x, ladder.getX(), ladder.getRight(), -24.0f, 24.0f);
-        dev.semitones.param().setParameter ((float) juce::jlimit (-24, 24, juce::roundToInt (s)), juce::sendNotification);
+        engine::edits::setParameter (dev.semitones.param(), (float) juce::jlimit (-24, 24, juce::roundToInt (s)));
     }
 
     void mouseUp (const juce::MouseEvent&) override     { dev.semitones.param().parameterChangeGestureEnd(); }

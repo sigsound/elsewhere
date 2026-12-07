@@ -193,7 +193,7 @@ public:
         const double lowHz = m == PhaserEngine::flange ? PhaserEngine::flangeLowHz : PhaserEngine::phaseLowHz;
         const double octaves = m == PhaserEngine::flange ? PhaserEngine::flangeOctaves : PhaserEngine::phaseOctaves;
         const float manual = (float) juce::jlimit (0.0, 100.0, 100.0 * std::log2 (hz / lowHz) / octaves);
-        dev.manual.param().setParameter (manual, juce::sendNotification);
+        engine::edits::setParameter (dev.manual.param(), manual);
     }
 
     void mouseUp (const juce::MouseEvent&) override     { dev.manual.param().parameterChangeGestureEnd(); }

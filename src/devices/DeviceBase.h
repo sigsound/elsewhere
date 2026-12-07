@@ -26,9 +26,20 @@ namespace elsewhere
     Each device also provides its own view for the device chain (and plugin window).
 */
 class ElsewhereDevice : public ProcessorPlugin,
-                        public engine::Processor
+                        public engine::Processor,
+                        public engine::edits::StoredParameters
 {
 public:
+    /** The setting each of the device's parameters keeps its value in. */
+    juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
+    {
+        for (auto& param : params)
+            if (param->parameter.get() == &p)
+                return param->value.get();
+
+        return nullptr;
+    }
+
     ElsewhereDevice (te::PluginCreationInfo info) : ProcessorPlugin (info, *this) {}
 
     ~ElsewhereDevice() override
@@ -394,7 +405,7 @@ namespace DeviceUI
         {
             auto i = juce::jlimit (0, names.size() - 1, e.x * names.size() / juce::jmax (1, getWidth()));
             param->parameterChangeGestureBegin();
-            param->setParameter ((float) (i + firstValue), juce::sendNotification);
+            engine::edits::setParameter (*param, (float) (i + firstValue));
             param->parameterChangeGestureEnd();
             repaint();
         }
@@ -431,7 +442,7 @@ namespace DeviceUI
         void mouseDown (const juce::MouseEvent&) override
         {
             param->parameterChangeGestureBegin();
-            param->setParameter (param->getCurrentValue() > 0.5f ? 0.0f : 1.0f, juce::sendNotification);
+            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
             param->parameterChangeGestureEnd();
             repaint();
         }

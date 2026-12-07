@@ -292,7 +292,7 @@ public:
         if (ownUndoStep)
             edit.getUndoManager().beginNewTransaction ("Load Poly patch");
         for (auto& p : params)
-            p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
+            engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
 
         setSetting ("patch", index, &edit.getUndoManager());
     }

@@ -323,7 +323,7 @@ namespace SynthPanel
         {
             const int i = juce::jlimit (0, count() - 1, e.x * count() / juce::jmax (1, getWidth()));
             param->parameterChangeGestureBegin();
-            param->setParameter (param->valueRange.start + (float) i, juce::sendNotification);
+            engine::edits::setParameter (*param, param->valueRange.start + (float) i);
             param->parameterChangeGestureEnd();
             if (onTouch) onTouch (*param);
             repaint();
@@ -366,7 +366,7 @@ namespace SynthPanel
         void mouseDown (const juce::MouseEvent&) override
         {
             param->parameterChangeGestureBegin();
-            param->setParameter (param->getCurrentValue() > 0.5f ? 0.0f : 1.0f, juce::sendNotification);
+            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
             param->parameterChangeGestureEnd();
             if (onTouch) onTouch (*param);
             repaint();

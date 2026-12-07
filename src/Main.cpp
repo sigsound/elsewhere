@@ -378,7 +378,7 @@ public:
             auto edit = te::createEmptyEdit (*engine, juce::File::createTempFile (".tracktionedit"));
             edit->ensureNumberOfAudioTracks (1);
             auto track = te::getAudioTracks (*edit).getFirst();
-            edit->getMasterVolumePlugin()->setVolumeDb (-100.0f);   // (listen, don't play)
+            engine::edits::setVolumeDb (*edit->getMasterVolumePlugin(), -100.0f);   // (listen, don't play)
             Playback (*edit).connect();
 
             for (auto wave : dm.getWaveInputDevices())
@@ -2000,9 +2000,9 @@ private:
             engine::edits::insertDevice (vocal.pluginList, sc, 0, nullptr);
             if (auto* d = dynamic_cast<SomewhereControlDevice*> (sc.get()))
             {
-                d->effect.param().setParameter (1.0f, juce::sendNotification);
-                d->x.param().setParameter (0.62f, juce::sendNotification);
-                d->y.param().setParameter (0.7f, juce::sendNotification);
+                engine::edits::setParameter (d->effect.param(), 1.0f);
+                engine::edits::setParameter (d->x.param(), 0.62f);
+                engine::edits::setParameter (d->y.param(), 0.7f);
             }
         }
         Showcase::clearInputs (mc->getProject().getEdit());
@@ -2640,10 +2640,9 @@ private:
                     if (t->getName().startsWith ("03"))
                     {
                         auto vol = t->getVolumePlugin()->volParam;
-                        auto& um = edit.getUndoManager();
-                        vol->getCurve().addPoint (0s, 0.2f, 0.0f, &um);
-                        vol->getCurve().addPoint (4s, 0.9f, 0.0f, &um);
-                        vol->getCurve().addPoint (8s, 0.5f, 0.0f, &um);
+                        engine::edits::addPoint (vol->getCurve(), 0s, 0.2f, 0.0f);
+                        engine::edits::addPoint (vol->getCurve(), 4s, 0.9f, 0.0f);
+                        engine::edits::addPoint (vol->getCurve(), 8s, 0.5f, 0.0f);
                         vs.automationLanes[t->itemID] = vol.get();
 
                         if (auto send = Mixing::findSend (*t, 0))
@@ -2905,8 +2904,8 @@ private:
 
             // 2. Undo only takes back your own change: Alice sets the track to -6 dB, Bob then
             //    sets it to -12 dB, Alice undoes. Bob's -12 dB should stay, on both copies
-            at (3.0, [=, &edit] { if (role == "A") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); t->getVolumePlugin()->setVolumeDb (-6.0f); edit.getUndoManager().beginNewTransaction(); } });
-            at (4.5, [=, &edit] { if (role == "B") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); t->getVolumePlugin()->setVolumeDb (-12.0f); } });
+            at (3.0, [=, &edit] { if (role == "A") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); engine::edits::setVolumeDb (*t->getVolumePlugin(), -6.0f); edit.getUndoManager().beginNewTransaction(); } });
+            at (4.5, [=, &edit] { if (role == "B") if (auto t = findTrack ("net ")) { edit.getUndoManager().beginNewTransaction ("vol"); engine::edits::setVolumeDb (*t->getVolumePlugin(), -12.0f); } });
             at (5.8, [=]
             {
                 if (role == "A")
@@ -3250,7 +3249,7 @@ private:
             {
                 auto t = mainComponent->addTrack (true);
                 engine::edits::setName (*t, "A track");
-                t->getVolumePlugin()->setVolumeDb (-6.0f);
+                engine::edits::setVolumeDb (*t->getVolumePlugin(), -6.0f);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by A");
                 if (auto d = findTrack ("drums"))
                     Comments::add (edit, mainComponent->getCollab()->getIdentity(), d->itemID, te::TimeRange (4s, te::TimePosition (8s)), "Kick is too loud in the intro");
@@ -3277,7 +3276,7 @@ private:
             {
                 for (auto t : te::getAudioTracks (edit))
                     if (t->getName() == "drums")
-                        t->getVolumePlugin()->setVolumeDb (-3.0f);
+                        engine::edits::setVolumeDb (*t->getVolumePlugin(), -3.0f);
 
                 // A drum track with a chorus section (its notes aren't synced: Bob generates his own)
                 if (auto dt = mainComponent->addDrumTrack())
@@ -3372,7 +3371,7 @@ private:
         {
             auto& edit = mainComponent->getProject().getEdit();
             if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NO_MUTE", {}).isEmpty())
-                edit.getMasterVolumePlugin()->setVolumeDb (-100.0f);   // silent speakers; capture happens before the master fader
+                engine::edits::setVolumeDb (*edit.getMasterVolumePlugin(), -100.0f);   // silent speakers; capture happens before the master fader
             if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_REALTIME", {}).isNotEmpty())
                 mainComponent->getLive()->setRealtime (true);
 
@@ -3543,7 +3542,7 @@ private:
                 auto param = reverb->getAutomatableParameters().getFirst();
                 auto original = param->getCurrentValue();
                 report ("preset save", Library::savePreset (*reverb, "Test Preset"));
-                param->setParameter (param->getValueRange().getStart(), juce::sendNotification);
+                engine::edits::setParameter (*param, param->getValueRange().getStart());
                 auto presetFile = Library::getPresetFolder (*reverb).getChildFile ("Test Preset.elsewherepreset");
                 report ("preset load", Library::loadPreset (*reverb, presetFile));
                 report ("preset restores value", std::abs (param->getCurrentValue() - original) < 0.001f);

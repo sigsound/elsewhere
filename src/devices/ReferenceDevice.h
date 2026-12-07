@@ -59,7 +59,7 @@ public:
     void setListeningToReference (bool b)
     {
         listen.param().parameterChangeGestureBegin();
-        listen.param().setParameter (b ? 1.0f : 0.0f, juce::sendNotification);
+        engine::edits::setParameter (listen.param(), b ? 1.0f : 0.0f);
         listen.param().parameterChangeGestureEnd();
     }
 

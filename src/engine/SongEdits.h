@@ -451,6 +451,28 @@ namespace song
 
     /** Sets a time signature's numerator and denominator, each if it isn't that already. */
     void setTimeSignature (Writer&, const Node& timeSignature, int numerator, int denominator);
+
+    //==============================================================================
+    /*
+        Automation: an AUTOMATIONCURVE's POINTs, each at a time in seconds ("t") with a value
+        ("v") and how it moves on to the next ("c"), kept in order of time. Values and curves
+        are kept as floats, as they always have been.
+    */
+
+    /** Where a point at a time goes: just after the last that's at or before it. */
+    size_t pointSlot (const Node& curve, double seconds) noexcept;
+
+    /** Puts a point in where it goes (see pointSlot). Returns its index. */
+    size_t addPoint (Writer&, const Node& curve, double seconds, float value, float curve_);
+
+    /** Takes a point out. */
+    void removePoint (Writer&, const Node& curve, size_t index);
+
+    /** Moves a point to a time and value: kept between the points either side (and not
+        before the start), and, if asked, the points it passes over taken out (not those at
+        its old time on the side it's leaving). The value's written as given. Returns its
+        index after. */
+    int movePoint (Writer&, const Node& curve, int index, double seconds, float value, bool removeInterveningPoints);
 }
 
 } // namespace elsewhere::engine

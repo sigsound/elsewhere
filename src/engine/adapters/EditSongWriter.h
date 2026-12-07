@@ -242,6 +242,40 @@ namespace edits
 
     /** A time signature from text such as "3/4"; anything without a "/" is ignored. */
     void setTimeSignature (te::TimeSigSetting&, const juce::String&);
+
+    //==============================================================================
+    /** What keeps its parameters' values in settings of its own (a device) says which setting
+        holds each, so the engine can write it. */
+    struct StoredParameters
+    {
+        virtual ~StoredParameters() = default;
+        virtual juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter&) = 0;
+    };
+
+    /** The setting a parameter keeps its value in, where that's known: a device's (see
+        StoredParameters), the volume's and pan's, and a modulator's. */
+    juce::CachedValue<float>* storedValueOf (te::AutomatableParameter&);
+
+    /** Sets a parameter as Tracktion's setParameter did, telling whoever listens: the value it
+        keeps (kept within its range and steps, with what modulates it added) is written by the
+        engine, then Tracktion's parameter takes it up (automation with a single point moved
+        with it, or recorded while automation's being written). A parameter that keeps its value
+        elsewhere (a hosted plugin's) is set by Tracktion. */
+    void setParameter (te::AutomatableParameter&, float value);
+    void setNormalisedParameter (te::AutomatableParameter&, float normalised);
+
+    /** A track's (or the master's) volume, in decibels or as a fader position (0 to 1), and
+        pan (-1 to 1, within half a percent of the middle taken as the middle). */
+    void setVolumeDb (te::VolumeAndPanPlugin&, float db);
+    void setSliderPos (te::VolumeAndPanPlugin&, float position);
+    void setPan (te::VolumeAndPanPlugin&, float pan);
+
+    /** Automation points (see song::addPoint, removePoint and movePoint): a curve with no
+        points isn't in the song, so it goes in with its first point and comes out with its
+        last. movePoint keeps the value within the parameter's range and steps. */
+    int addPoint (te::AutomationCurve&, te::TimePosition, float value, float curve);
+    void removePoint (te::AutomationCurve&, int index);
+    int movePoint (te::AutomationCurve&, te::AutomatableParameter&, int index, te::TimePosition, float value, bool removeInterveningPoints);
 }
 
 } // namespace elsewhere::engine

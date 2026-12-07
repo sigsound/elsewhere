@@ -253,7 +253,7 @@ public:
             p->parameterChangeGestureBegin();
 
         dragging = true;
-        device.on.param().setParameter (1.0f, juce::sendNotification);
+        engine::edits::setParameter (device.on.param(), 1.0f);
         moveTo (e.position);
     }
 
@@ -268,15 +268,15 @@ private:
     void moveTo (juce::Point<float> p)
     {
         auto r = getLocalBounds().toFloat();
-        device.x.param().setParameter (juce::jlimit (0.0f, 1.0f, (p.x - r.getX()) / r.getWidth()), juce::sendNotification);
-        device.y.param().setParameter (juce::jlimit (0.0f, 1.0f, (r.getBottom() - p.y) / r.getHeight()), juce::sendNotification);
+        engine::edits::setParameter (device.x.param(), juce::jlimit (0.0f, 1.0f, (p.x - r.getX()) / r.getWidth()));
+        engine::edits::setParameter (device.y.param(), juce::jlimit (0.0f, 1.0f, (r.getBottom() - p.y) / r.getHeight()));
         repaint();
     }
 
     void finish()
     {
         dragging = false;
-        device.on.param().setParameter (0.0f, juce::sendNotification);
+        engine::edits::setParameter (device.on.param(), 0.0f);
 
         for (auto* p : { &device.x.param(), &device.y.param(), &device.on.param() })
             p->parameterChangeGestureEnd();

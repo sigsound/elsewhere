@@ -648,13 +648,13 @@ public:
         auto yToMult = [&] (float y) { return std::pow (2.0f, juce::jmap (y, curve.getBottom(), curve.getY(), -2.0f, 1.3f)); };
 
         if (dragging == 0)
-            rev.lowDecay.param().setParameter (juce::jlimit (0.25f, 2.5f, yToMult (e.position.y)), juce::sendNotification);
+            engine::edits::setParameter (rev.lowDecay.param(), juce::jlimit (0.25f, 2.5f, yToMult (e.position.y)));
         else if (dragging == 1)
-            rev.decay.param().setParameter (juce::jlimit (0.2f, 30.0f, 2.2f * yToMult (e.position.y) * 1.5f), juce::sendNotification);
+            engine::edits::setParameter (rev.decay.param(), juce::jlimit (0.2f, 30.0f, 2.2f * yToMult (e.position.y) * 1.5f));
         else if (dragging == 2)
         {
-            rev.highDecay.param().setParameter (juce::jlimit (0.1f, 1.5f, yToMult (e.position.y)), juce::sendNotification);
-            rev.damping.param().setParameter (juce::jlimit (1000.0f, 20000.0f, xToFreq (e.position.x, curve)), juce::sendNotification);
+            engine::edits::setParameter (rev.highDecay.param(), juce::jlimit (0.1f, 1.5f, yToMult (e.position.y)));
+            engine::edits::setParameter (rev.damping.param(), juce::jlimit (1000.0f, 20000.0f, xToFreq (e.position.x, curve)));
         }
     }
 
@@ -1194,7 +1194,7 @@ public:
         {
             if (result <= 0) return;
             p->parameterChangeGestureBegin();
-            p->setParameter ((float) (result - 1), juce::sendNotification);
+            engine::edits::setParameter (*p, (float) (result - 1));
             p->parameterChangeGestureEnd();
         });
     }

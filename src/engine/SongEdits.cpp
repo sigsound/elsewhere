@@ -1484,4 +1484,90 @@ void setTimeSignature (Writer& w, const Node& timeSignature, int numerator, int 
         setWhole (w, *t, "denominator", denominator);
 }
 
+//==============================================================================
+namespace
+{
+    double pointTime (const Node& curve, size_t i)      { return Values::getDouble (curve.child (i), "t", 0.0); }
+}
+
+size_t pointSlot (const Node& curve, double seconds) noexcept
+{
+    auto i = curve.numChildren();
+
+    while (i > 0 && pointTime (curve, i - 1) > seconds)
+        --i;
+
+    return i;
+}
+
+size_t addPoint (Writer& w, const Node& curve, double seconds, float value, float curveValue)
+{
+    const auto slot = pointSlot (curve, seconds);
+    auto point = std::make_shared<Node> ("POINT");
+    point->set ("t", Values::fromDouble (seconds));
+    point->set ("v", Values::fromDouble ((double) value));
+    point->set ("c", Values::fromDouble ((double) curveValue));
+    w.apply (Op::insert (curve.path(), slot, std::move (point)));
+    return slot;
+}
+
+void removePoint (Writer& w, const Node& curve, size_t index)
+{
+    if (index < curve.numChildren())
+        w.apply (Op::erase (curve.path(), index));
+}
+
+int movePoint (Writer& w, const Node& curveNode, int index, double seconds, float value, bool removeInterveningPoints)
+{
+    const auto path = curveNode.path();
+    const auto* curve = &curveNode;
+
+    if (index < 0 || (size_t) index >= curve->numChildren())
+        return index;
+
+    if (removeInterveningPoints)
+    {
+        const auto oldTime = pointTime (*curve, (size_t) index);
+        const bool movingBack = seconds < oldTime;
+        const auto t1 = std::min (seconds, oldTime) - 0.00001;
+        const auto t2 = std::max (seconds, oldTime) + 0.00001;
+
+        for (auto i = (int) curve->numChildren(); --i >= 0;)
+        {
+            const auto t = pointTime (*curve, (size_t) i);
+
+            if (t < t1)
+                break;
+
+            // Points at the same time stay
+            if (t == oldTime && (movingBack ? index < i : index > i))
+                break;
+
+            if (t < t2 && i != index)
+            {
+                if (i < index)
+                    --index;
+
+                w.apply (Op::erase (path, (size_t) i));
+
+                if ((curve = now (w, path)) == nullptr)
+                    return index;
+            }
+        }
+    }
+
+    seconds = index > 0 ? std::max (pointTime (*curve, (size_t) index - 1), seconds) : std::max (0.0, seconds);
+
+    if ((size_t) index + 1 < curve->numChildren())
+        seconds = std::min (seconds, pointTime (*curve, (size_t) index + 1));
+
+    const auto pointPath = curve->child ((size_t) index).path();
+    setProperty (w, curve->child ((size_t) index), "t", Values::fromDouble (seconds));
+
+    if (auto* p = now (w, pointPath))
+        setProperty (w, *p, "v", Values::fromDouble ((double) value));
+
+    return index;
+}
+
 } // namespace elsewhere::engine::song

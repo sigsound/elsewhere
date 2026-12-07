@@ -5,6 +5,7 @@
 
 #include "Theme.h"
 #include "Accessibility.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -604,7 +605,7 @@ public:
         return std::make_unique<AccessibilityHandler> (*this);
     }
 
-    void valueChanged() override                          { param->setParameter ((float) getValue(), juce::sendNotification); }
+    void valueChanged() override                          { engine::edits::setParameter (*param, (float) getValue()); }
     void startedDragging() override                       { param->parameterChangeGestureBegin(); }
     void stoppedDragging() override                       { param->parameterChangeGestureEnd(); }
 

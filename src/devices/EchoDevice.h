@@ -128,7 +128,7 @@ public:
         const auto& patch = patches()[(size_t) index];
         edit.getUndoManager().beginNewTransaction ("Load Tape Echo patch");
         for (auto& p : params)
-            p->getParameter().setParameter (patchValue (patch, p->getParameter()), juce::sendNotification);
+            engine::edits::setParameter (p->getParameter(), patchValue (patch, p->getParameter()));
         setSetting ("patch", index, &edit.getUndoManager());
     }
 

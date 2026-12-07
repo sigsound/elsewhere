@@ -101,7 +101,7 @@ public:
         {
             auto& ap = prm.param();
             ap.parameterChangeGestureBegin();
-            ap.setParameter (v, juce::sendNotification);
+            engine::edits::setParameter (ap, v);
             ap.parameterChangeGestureEnd();
         };
 
@@ -560,7 +560,7 @@ public:
 
         // Dragging a band that's off turns it on
         if (band.on.get() < 0.5f)
-            band.on.param().setParameter (1.0f, juce::sendNotification);
+            engine::edits::setParameter (band.on.param(), 1.0f);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -569,10 +569,10 @@ public:
             return;
 
         auto& band = eq.bands[(size_t) dragging];
-        band.freq.param().setParameter ((float) juce::jlimit (20.0, 20000.0, xToFreq (e.position.x)), juce::sendNotification);
+        engine::edits::setParameter (band.freq.param(), (float) juce::jlimit (20.0, 20000.0, xToFreq (e.position.x)));
 
         if (! EqDevice::isFilter (dragging))
-            band.gain.param().setParameter (juce::jlimit (-24.0f, 24.0f, yToDb (e.position.y)), juce::sendNotification);
+            engine::edits::setParameter (band.gain.param(), juce::jlimit (-24.0f, 24.0f, yToDb (e.position.y)));
 
         repaint();
     }
@@ -594,7 +594,7 @@ public:
         auto h = findHandle (e.position);
         if (h < 0) return;
         auto& on = eq.bands[(size_t) h].on.param();
-        on.setParameter (on.getCurrentValue() > 0.5f ? 0.0f : 1.0f, juce::sendNotification);
+        engine::edits::setParameter (on, on.getCurrentValue() > 0.5f ? 0.0f : 1.0f);
         repaint();
     }
 
@@ -603,7 +603,7 @@ public:
         auto h = hovered >= 0 ? hovered : findHandle (e.position);
         if (h < 0) return;
         auto& q = eq.bands[(size_t) h].q.param();
-        q.setParameter (juce::jlimit (0.1f, 18.0f, q.getCurrentValue() * std::pow (1.25f, w.deltaY * 4.0f)), juce::sendNotification);
+        engine::edits::setParameter (q, juce::jlimit (0.1f, 18.0f, q.getCurrentValue() * std::pow (1.25f, w.deltaY * 4.0f)));
         repaint();
     }
 
@@ -790,7 +790,7 @@ private:
     {
         auto& p = eq.bands[(size_t) band].on.param();
         p.parameterChangeGestureBegin();
-        p.setParameter (on ? 1.0f : 0.0f, juce::sendNotification);
+        engine::edits::setParameter (p, on ? 1.0f : 0.0f);
         p.parameterChangeGestureEnd();
     }
 

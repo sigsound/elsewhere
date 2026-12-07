@@ -1131,6 +1131,28 @@ nothing that plays sound depends on Tracktion's objects.
     MIDI clips and audio clips, some following the tempo, and a loop range, through the
     engine with its history and with the engine off, leaving the edit as Tracktion's calls
     did at every step, then undone and redone step by step the same (`EngineTests.cpp`).
+
+    13d-18 is done: parameters, volume, pan and automation points go through the engine.
+    The adapter's `setParameter` works out the value a parameter keeps, as Tracktion did
+    (within its range and steps, with what modulates it added), and has the engine write
+    the setting it's kept in, only if it changes; then Tracktion's parameter takes it up,
+    tells its listeners, and moves a single automation point with it or records it while
+    automation is being written, as it always has. Which setting holds a parameter is known
+    for our devices (each says, through `StoredParameters`), the volume and pan, and a
+    modulator's settings and its on switch; a hosted plugin's parameters, which keep their
+    values in the plugin, are still set by Tracktion. `setNormalisedParameter`,
+    `setVolumeDb`, `setSliderPos` and `setPan` (within half a percent of the middle taken as
+    the middle) go through it. `song::addPoint`, `removePoint` and `movePoint` change a
+    curve's points (in order of time; a point moved kept between its neighbours and, if
+    asked, the points it passes over taken out); a curve with no points isn't in the song,
+    so the adapter puts it in, the very one, with its first point and takes it out with its
+    last. Every device, the mixer, the modulators, presets, plugin windows, mastering,
+    Somewhere's link and beats, importing and the automation lanes use them. Test: 400
+    random steps (devices' parameters, set and normalised, volume, pan, a modulator's
+    settings, and points put in, taken out and moved) through the engine with its history
+    and with the engine off, leaving the edit as Tracktion's calls did at every step, then
+    undone and redone step by step the same, with each parameter holding the value
+    Tracktion's does (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

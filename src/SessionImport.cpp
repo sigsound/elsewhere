@@ -210,7 +210,7 @@ double addHeadroom (te::Edit& edit)
     auto down = (double) juce::Decibels::gainToDecibels (stats.peak) + 1.0;
 
     if (auto master = edit.getMasterVolumePlugin())
-        master->setVolumeDb ((float) (master->getVolumeDb() - down));
+        engine::edits::setVolumeDb (*master, (float) (master->getVolumeDb() - down));
 
     return down;
 }

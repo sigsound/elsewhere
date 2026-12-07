@@ -177,7 +177,7 @@ public:
         if (ownUndoStep)
             edit.getUndoManager().beginNewTransaction ("Load Organic patch");
         for (auto& p : params)
-            p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
+            engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
 
         setSourceKey (0, patch.a);
         setSourceKey (1, patch.b);

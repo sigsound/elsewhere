@@ -252,7 +252,7 @@ struct Importer::Impl
 
             if (t.pan)
                 if (auto* volume = at->getVolumePlugin())
-                    volume->setPan ((float) *t.pan);
+                    engine::edits::setPan (*volume, (float) *t.pan);
 
             for (auto& r : t.regions)
             {

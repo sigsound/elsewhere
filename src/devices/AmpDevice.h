@@ -152,7 +152,7 @@ public:
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
         setSetting (customIrProp, path, getUndoManager());
-        cab.param().setParameter ((float) cabCustom, juce::sendNotification);
+        engine::edits::setParameter (cab.param(), (float) cabCustom);
         rebuildIrIfNeeded (false);
     }
 
@@ -281,7 +281,7 @@ private:
     {
         auto& ap = prm.param();
         ap.parameterChangeGestureBegin();
-        ap.setParameter (v, juce::sendNotification);
+        engine::edits::setParameter (ap, v);
         ap.parameterChangeGestureEnd();
     }
 
@@ -543,7 +543,7 @@ namespace AmpUI
         void mouseDown (const juce::MouseEvent&) override
         {
             param->parameterChangeGestureBegin();
-            param->setParameter (param->getCurrentValue() > 0.5f ? 0.0f : 1.0f, juce::sendNotification);
+            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
             param->parameterChangeGestureEnd();
             repaint();
         }
@@ -593,7 +593,7 @@ namespace AmpUI
         {
             const int i = juce::jlimit (0, names.size() - 1, (e.x - 2) * names.size() / juce::jmax (1, getWidth() - 4));
             param->parameterChangeGestureBegin();
-            param->setParameter ((float) i, juce::sendNotification);
+            engine::edits::setParameter (*param, (float) i);
             param->parameterChangeGestureEnd();
             repaint();
         }
@@ -788,7 +788,7 @@ public:
         if (! dragging || radius <= 0.0f)
             return;
         const float v = juce::jlimit (0.0f, 1.0f, std::abs (e.position.x - centre.x) / (radius * 0.88f));
-        amp.mic.param().setParameter (v * 100.0f, juce::sendNotification);
+        engine::edits::setParameter (amp.mic.param(), v * 100.0f);
         repaint();
     }
 
@@ -1355,7 +1355,7 @@ private:
         {
             auto& p = amp.cab.param();
             p.parameterChangeGestureBegin();
-            p.setParameter ((float) c, juce::sendNotification);
+            engine::edits::setParameter (p, (float) c);
             p.parameterChangeGestureEnd();
         };
 

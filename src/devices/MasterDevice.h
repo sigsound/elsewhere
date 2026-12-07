@@ -239,7 +239,7 @@ public:
 
         // Loudness: gain to reach the target (+0.5 dB for what the glue/limiter take away)
         auto gainDb = juce::jlimit (-24.0, 24.0, target.get() - measured + 0.5);
-        inputGain.param().setParameter ((float) gainDb, juce::sendNotification);
+        engine::edits::setParameter (inputGain.param(), (float) gainDb);
 
         // Tonal balance: energy per octave in each region vs a typical finished-master curve
         static const double edges[numBands + 1] = { 20, 90, 250, 900, 3000, 9000, 20000 };
@@ -266,7 +266,7 @@ public:
         for (int b = 0; b < numBands; ++b)
         {
             lastBalance[(size_t) b] = (float) (measuredDb[(size_t) b] - meanM);
-            eq[(size_t) b].param().setParameter ((float) juce::jlimit (-12.0, 12.0, correction[(size_t) b] - meanC), juce::sendNotification);
+            engine::edits::setParameter (eq[(size_t) b].param(), (float) juce::jlimit (-12.0, 12.0, correction[(size_t) b] - meanC));
         }
 
         hasAnalysis = true;
@@ -285,7 +285,7 @@ public:
         if (std::abs (trim) < 0.01f)
             return false;
 
-        inputGain.param().setParameter (juce::jlimit (-24.0f, 24.0f, inputGain.get() + trim), juce::sendNotification);
+        engine::edits::setParameter (inputGain.param(), juce::jlimit (-24.0f, 24.0f, inputGain.get() + trim));
         resetOutputMeter();
         return true;
     }
@@ -576,7 +576,7 @@ public:
         if (dragging < 0) return;
         // The handle shows the band's effective gain (after EQ Amount), so undo that scaling
         auto amount = juce::jmax (0.05f, dev.eqAmount.get() / 100.0f);
-        dev.eq[(size_t) dragging].param().setParameter (juce::jlimit (-12.0f, 12.0f, yToDb (e.position.y) / amount), juce::sendNotification);
+        engine::edits::setParameter (dev.eq[(size_t) dragging].param(), juce::jlimit (-12.0f, 12.0f, yToDb (e.position.y) / amount));
         repaint();
     }
 
@@ -589,7 +589,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (auto h = find (e.position); h >= 0)
-            dev.eq[(size_t) h].param().setParameter (0.0f, juce::sendNotification);
+            engine::edits::setParameter (dev.eq[(size_t) h].param(), 0.0f);
     }
 
 private:

@@ -112,9 +112,9 @@ namespace Mixing
             for (auto param : fx->getAutomatableParameters())
             {
                 if (param->paramID == "mix" || param->paramID == "echo")
-                    param->setParameter (param->getValueRange().getEnd(), juce::sendNotification);
+                    engine::edits::setParameter (*param, param->getValueRange().getEnd());
                 else if (param->paramID == "dry")
-                    param->setParameter (param->getValueRange().getStart(), juce::sendNotification);
+                    engine::edits::setParameter (*param, param->getValueRange().getStart());
             }
         }
 

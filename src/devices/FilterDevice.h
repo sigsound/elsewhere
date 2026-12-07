@@ -166,13 +166,13 @@ public:
     {
         const auto plot = plotArea();
         const double hz = 20.0 * std::pow (1000.0, juce::jlimit (0.0, 1.0, (double) (e.position.x - plot.getX()) / plot.getWidth()));
-        dev.frequency.param().setParameter ((float) hz, juce::sendNotification);
+        engine::edits::setParameter (dev.frequency.param(), (float) hz);
 
         if (e.getDistanceFromDragStartY() != 0)
         {
             // Up for more resonance, an octave of Q for every 40 pixels
             const float q = juce::jlimit (0.5f, 12.0f, startQ * std::pow (2.0f, (float) -e.getDistanceFromDragStartY() / 40.0f));
-            dev.resonance.param().setParameter (q, juce::sendNotification);
+            engine::edits::setParameter (dev.resonance.param(), q);
         }
     }
 
@@ -184,7 +184,7 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent&) override
     {
-        dev.resonance.param().setParameter (FilterEngine::defaultQ, juce::sendNotification);
+        engine::edits::setParameter (dev.resonance.param(), FilterEngine::defaultQ);
     }
 
 private:

@@ -121,7 +121,7 @@ namespace Library
                 auto item = params.getChildWithProperty ("id", param->paramID);
 
                 if (item.isValid())
-                    param->setParameter ((float) item["value"], juce::sendNotification);
+                    engine::edits::setParameter (*param, (float) item["value"]);
             }
         }
 

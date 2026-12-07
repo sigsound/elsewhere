@@ -215,7 +215,7 @@ public:
             edit.getUndoManager().beginNewTransaction ("Load Haze patch");
         for (auto& p : params)
             if (! isWearRate (p->getParameter()))
-                p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
+                engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
         setSetting ("patch", index, &edit.getUndoManager());
     }
 

@@ -146,7 +146,7 @@ namespace SomewhereBeat
                         d->loadPatch (synth.patch, false);      // part of the import
                         for (auto& [id, value] : synth.params)
                             if (auto ap = d->getAutomatableParameterByID (id))
-                                ap->setParameter (ap->getValueRange().clipValue (value), juce::sendNotification);
+                                engine::edits::setParameter (*ap, ap->getValueRange().clipValue (value));
 
                         // The phone's pad, so wear can go back and forth with it; and Haze's wear itself
                         engine::edits::setProperty (d->edit, d->state, HazeDevice::somewherePadProp, synth.pad + 1, false);

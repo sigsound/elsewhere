@@ -241,7 +241,7 @@ public:
         if (draggingIndex < 0)
         {
             auto time = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x), e.mods.isCommandDown()));
-            draggingIndex = param->getCurve().addPoint (time, yToValue ((float) e.y), 0.0f, &um);
+            draggingIndex = engine::edits::addPoint (param->getCurve(), time, yToValue ((float) e.y), 0.0f);
         }
 
         repaint();
@@ -254,7 +254,7 @@ public:
             return;
 
         auto time = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x), e.mods.isCommandDown()));
-        draggingIndex = param->getCurve().movePoint (*param, draggingIndex, time, yToValue ((float) e.y), false, &track->edit.getUndoManager());
+        draggingIndex = engine::edits::movePoint (param->getCurve(), *param, draggingIndex, time, yToValue ((float) e.y), false);
         repaint();
     }
 
@@ -274,7 +274,7 @@ public:
 
         if (index >= 0)
         {
-            param->getCurve().removePoint (index, &track->edit.getUndoManager());
+            engine::edits::removePoint (param->getCurve(), index);
             draggingIndex = -1;
             repaint();
         }

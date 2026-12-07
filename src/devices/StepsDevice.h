@@ -388,14 +388,14 @@ public:
             writeRow (r, row);
         }
 
-        length.param().setParameter ((float) (len * 2), juce::sendNotification);
+        engine::edits::setParameter (length.param(), (float) (len * 2));
     }
 
     /** Back to the pattern a new Step Sequencer starts with. */
     void loadDefaults()
     {
         for (auto& p : params)
-            p->getParameter().setParameter (p->getParameter().getDefaultValue().value_or (p->getParameter().getCurrentBaseValue()), juce::sendNotification);
+            engine::edits::setParameter (p->getParameter(), p->getParameter().getDefaultValue().value_or (p->getParameter().getCurrentBaseValue()));
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))
@@ -1399,7 +1399,7 @@ private:
             if (safe == nullptr || result <= 0) return;
             auto& p = safe->dev.scale.param();
             p.parameterChangeGestureBegin();
-            p.setParameter ((float) (result - 1), juce::sendNotification);
+            engine::edits::setParameter (p, (float) (result - 1));
             p.parameterChangeGestureEnd();
         });
     }

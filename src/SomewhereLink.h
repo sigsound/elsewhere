@@ -1300,7 +1300,7 @@ private:
         }
 
         if (hasValue && std::isfinite ((double) v))
-            param->setNormalisedParameter (juce::jlimit (0.0f, 1.0f, (float) (double) v), juce::sendNotification);
+            engine::edits::setNormalisedParameter (*param, juce::jlimit (0.0f, 1.0f, (float) (double) v));
 
         if (! touching)
             endKnob (c);
@@ -1419,7 +1419,7 @@ private:
                     t->edit.getUndoManager().beginNewTransaction ("Somewhere fader");
 
                 c.lastFaderMove = juce::Time::getCurrentTime();
-                vp->setSliderPos (juce::jlimit (0.0f, 1.0f, position));
+                engine::edits::setSliderPos (*vp, juce::jlimit (0.0f, 1.0f, position));
             }
     }
 
@@ -1427,7 +1427,7 @@ private:
     {
         if (auto* t = target())
             if (auto* vp = Mixing::findVolume (*t))
-                vp->setPan (juce::jlimit (-1.0f, 1.0f, pan));
+                engine::edits::setPan (*vp, juce::jlimit (-1.0f, 1.0f, pan));
     }
 
     void moveChaos (Connection& c, float x, float y, bool touching)
@@ -1455,8 +1455,8 @@ private:
             c.chaos.y->parameterChangeGestureBegin();
         }
 
-        c.chaos.x->setNormalisedParameter (juce::jlimit (0.0f, 1.0f, x), juce::sendNotification);
-        c.chaos.y->setNormalisedParameter (juce::jlimit (0.0f, 1.0f, y), juce::sendNotification);
+        engine::edits::setNormalisedParameter (*c.chaos.x, juce::jlimit (0.0f, 1.0f, x));
+        engine::edits::setNormalisedParameter (*c.chaos.y, juce::jlimit (0.0f, 1.0f, y));
     }
 
     /** Finger lifted (or phone gone): spring back to where the controls were. */
@@ -1465,8 +1465,8 @@ private:
         if (c.chaos.x == nullptr)
             return;
 
-        c.chaos.x->setNormalisedParameter (c.chaosStartX, juce::sendNotification);
-        c.chaos.y->setNormalisedParameter (c.chaosStartY, juce::sendNotification);
+        engine::edits::setNormalisedParameter (*c.chaos.x, c.chaosStartX);
+        engine::edits::setNormalisedParameter (*c.chaos.y, c.chaosStartY);
         c.chaos.x->parameterChangeGestureEnd();
         c.chaos.y->parameterChangeGestureEnd();
         c.chaos = {};
@@ -1575,7 +1575,7 @@ private:
         auto set = [] (ElsewhereDevice::Param p, float v)
         {
             if (p.get() != v)
-                p.param().setParameter (v, juce::sendNotification);
+                engine::edits::setParameter (p.param(), v);
         };
 
         for (auto* p : devices)
@@ -1604,7 +1604,7 @@ private:
             if (auto* d = dynamic_cast<SomewhereControlDevice*> (p))
             {
                 if (d->on.get() > 0.5f)
-                    d->on.param().setParameter (0.0f, juce::sendNotification);
+                    engine::edits::setParameter (d->on.param(), 0.0f);
 
                 if (c.fxPlaying)
                     for (auto* ap : { &d->effect.param(), &d->x.param(), &d->y.param(), &d->on.param() })

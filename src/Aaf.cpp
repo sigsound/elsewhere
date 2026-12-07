@@ -1313,10 +1313,10 @@ struct Importer::Impl
 
             if (auto* volume = at->getVolumePlugin())
             {
-                volume->setVolumeDb ((float) t.volumeDb);
+                engine::edits::setVolumeDb (*volume, (float) t.volumeDb);
 
                 if (pan)
-                    volume->setPan ((float) *pan);
+                    engine::edits::setPan (*volume, (float) *pan);
             }
 
             for (auto& c : t.clips)

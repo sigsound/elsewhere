@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -75,7 +76,7 @@ struct GenericParameterEditor : public te::Plugin::EditorComponent
             s->setValue (param->getCurrentValue(), juce::dontSendNotification);
             s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
             s->textFromValueFunction = [param] (double) { return param->getCurrentValueAsStringWithLabel(); };
-            s->onValueChange = [param, s] { param->setParameter ((float) s->getValue(), juce::sendNotification); };
+            s->onValueChange = [param, s] { engine::edits::setParameter (*param, (float) s->getValue()); };
             s->onDragStart = [param] { param->parameterChangeGestureBegin(); };
             s->onDragEnd = [param] { param->parameterChangeGestureEnd(); };
             addAndMakeVisible (s);

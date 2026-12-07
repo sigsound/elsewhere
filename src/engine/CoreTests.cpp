@@ -2628,6 +2628,33 @@ namespace
                  first != nullptr && first->get ("numerator") == "4" && first->get ("denominator") == "4" && first->get ("startBeat") == "0.0");
     }
 
+    void automationPointChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><AUTOMATIONCURVE paramID="volume"><POINT t="1.0" v="0.5" c="0.0"/><POINT t="2.0" v="0.25" c="0.0"/>
+            <POINT t="3.0" v="0.75" c="0.0"/></AUTOMATIONCURVE></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& curve = tree.root().child (0);
+
+        c.check ("automation: a point goes just after the last at or before its time",
+                 song::pointSlot (curve, 0.5) == 0 && song::pointSlot (curve, 2.0) == 2 && song::pointSlot (curve, 9.0) == 3);
+
+        const auto at = song::addPoint (w, curve, 2.0, 0.1f, 0.5f);
+        c.check ("automation: put in where it goes", at == 2 && curve.numChildren() == 4 && curve.child (2).get ("v") == Values::fromDouble ((double) 0.1f)
+                                                          && curve.child (2).get ("c") == "0.5");
+
+        // Kept between its neighbours
+        const auto kept = song::movePoint (w, curve, 1, 5.0, 0.3f, false);
+        c.check ("automation: a point moved is kept between the points either side", kept == 1 && curve.child (1).get ("t") == "2.0");
+
+        // Passing over the points between, which go
+        const auto passed = song::movePoint (w, curve, 0, 2.5, 0.9f, true);
+        c.check ("automation: and passing over others takes them out", passed == 0 && curve.numChildren() == 2 && curve.child (0).get ("t") == "2.5"
+                                                                        && curve.child (1).get ("t") == "3.0");
+
+        song::removePoint (w, curve, 0);
+        c.check ("automation: a point taken out", curve.numChildren() == 1 && curve.child (0).get ("t") == "3.0");
+    }
+
     void takeChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
@@ -3231,6 +3258,7 @@ int run (std::ostream& log)
     settingAndNoteChecks (c);
     deviceListChecks (c);
     tempoEditChecks (c);
+    automationPointChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

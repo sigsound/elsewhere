@@ -35,7 +35,7 @@ namespace Modulators
     {
         auto d = lfo.depthParam->getCurrentBaseValue();
         auto bipolar = lfo.bipolarParam->getCurrentBaseValue() > 0.5f;
-        lfo.offsetParam->setParameter (bipolar ? (1.0f - d) * 0.5f : 0.0f, juce::sendNotification);
+        engine::edits::setParameter (*lfo.offsetParam, bipolar ? (1.0f - d) * 0.5f : 0.0f);
     }
 
     inline te::LFOModifier::Ptr addLFO (te::Track& track)
@@ -49,12 +49,12 @@ namespace Modulators
         if (lfo != nullptr)
         {
             // Sensible start: a 1-bar sine synced to the song, swinging both ways around the knob
-            lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::bar, juce::sendNotification);
-            lfo->rateParam->setParameter (1.0f, juce::sendNotification);
-            lfo->syncTypeParam->setParameter ((float) te::ModifierCommon::transport, juce::sendNotification);
-            lfo->depthParam->setParameter (1.0f, juce::sendNotification);
-            lfo->bipolarParam->setParameter (1.0f, juce::sendNotification);
-            lfo->phaseParam->setParameter (0.0f, juce::sendNotification);
+            engine::edits::setParameter (*lfo->rateTypeParam, (float) te::ModifierCommon::bar);
+            engine::edits::setParameter (*lfo->rateParam, 1.0f);
+            engine::edits::setParameter (*lfo->syncTypeParam, (float) te::ModifierCommon::transport);
+            engine::edits::setParameter (*lfo->depthParam, 1.0f);
+            engine::edits::setParameter (*lfo->bipolarParam, 1.0f);
+            engine::edits::setParameter (*lfo->phaseParam, 0.0f);
             centre (*lfo);
         }
 
@@ -184,7 +184,7 @@ public:
             b->setColour (juce::TextButton::buttonOnColourId, colour().withAlpha (0.5f));
             b->onClick = [this, value = w]
             {
-                lfo->waveParam->setParameter ((float) value, juce::sendNotification);
+                engine::edits::setParameter (*lfo->waveParam, (float) value);
                 refresh();
             };
             addAndMakeVisible (b);
@@ -194,9 +194,9 @@ public:
         rateType.changeItemText (1, "Hz (free)");
         rateType.onChange = [this]
         {
-            lfo->rateTypeParam->setParameter ((float) (rateType.getSelectedId() - 1), juce::sendNotification);
+            engine::edits::setParameter (*lfo->rateTypeParam, (float) (rateType.getSelectedId() - 1));
             if (rateType.getSelectedId() > 1)
-                lfo->rateParam->setParameter (1.0f, juce::sendNotification);
+                engine::edits::setParameter (*lfo->rateParam, 1.0f);
             refresh();
         };
         addAndMakeVisible (rateType);
@@ -204,7 +204,7 @@ public:
         syncType.addItem ("Free running", 1);
         syncType.addItem ("Locked to song", 2);
         syncType.addItem ("Restart on note", 3);
-        syncType.onChange = [this] { lfo->syncTypeParam->setParameter ((float) (syncType.getSelectedId() - 1), juce::sendNotification); };
+        syncType.onChange = [this] { engine::edits::setParameter (*lfo->syncTypeParam, (float) (syncType.getSelectedId() - 1)); };
         syncType.setTooltip ("Free: runs continuously. Locked to song: always in the same place at the same bar. "
                              "Restart on note: starts from the beginning with each MIDI note on this track.");
         addAndMakeVisible (syncType);
@@ -220,7 +220,7 @@ public:
 
         power.setClickingTogglesState (true);
         power.setColour (juce::TextButton::buttonOnColourId, colour());
-        power.onClick = [this] { lfo->enabledParam->setParameter (power.getToggleState() ? 1.0f : 0.0f, juce::sendNotification); };
+        power.onClick = [this] { engine::edits::setParameter (*lfo->enabledParam, power.getToggleState() ? 1.0f : 0.0f); };
         power.setTitle ("Modulator On");
         addAndMakeVisible (power);
 

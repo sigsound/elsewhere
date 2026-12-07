@@ -626,10 +626,10 @@ struct Importer::Impl
         if (volume != nullptr)
         {
             if (auto* v = channel.getChildByName ("Volume"))
-                volume->setVolumeDb (volumeDb (*v));
+                engine::edits::setVolumeDb (*volume, volumeDb (*v));
 
             if (auto* p = channel.getChildByName ("Pan"))
-                volume->setPan (panValue (*p));
+                engine::edits::setPan (*volume, panValue (*p));
         }
 
         if (track != nullptr)

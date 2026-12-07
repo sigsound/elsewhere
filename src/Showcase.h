@@ -171,8 +171,8 @@ namespace Showcase
     {
         if (auto v = t.getVolumePlugin())
         {
-            v->setVolumeDb (db);
-            v->setPan (pan);
+            engine::edits::setVolumeDb (*v, db);
+            engine::edits::setPan (*v, pan);
         }
     }
 

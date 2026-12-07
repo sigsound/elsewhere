@@ -7963,6 +7963,187 @@ namespace
         x.history.reset();
     }
 
+    void parametersAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("parameters");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("parameters.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 2; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            for (auto t : te::getAudioTracks (*edit))
+            {
+                t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+                t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereFilter", {}), 1, nullptr);
+            }
+
+            if (auto* list = te::getAudioTracks (*edit)[0]->getModifierList())
+                list->insertModifier (juce::ValueTree (te::IDs::LFO), -1, nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (4747);
+
+        // The parameters of the devices (Echo and Filter on each track), each in the same order in every edit
+        auto deviceParams = [] (te::Edit& e)
+        {
+            juce::Array<te::AutomatableParameter*> params;
+
+            for (auto t : te::getAudioTracks (e))
+                for (auto p : t->pluginList)
+                    if (dynamic_cast<ElsewhereDevice*> (p) != nullptr)
+                        for (auto* ap : p->getAutomatableParameters())
+                            params.add (ap);
+
+            return params;
+        };
+
+        auto lfoParams = [] (te::Edit& e)
+        {
+            juce::Array<te::AutomatableParameter*> params;
+
+            if (auto* list = te::getAudioTracks (e)[0]->getModifierList())
+                for (auto m : list->getModifiers())
+                    for (auto* ap : m->getAutomatableParameters())
+                        params.add (ap);
+
+            return params;
+        };
+
+        c.check ("parameters: every device parameter and the modulator's keep their values where the engine can write them",
+                 [&]
+                 {
+                     for (auto* p : deviceParams (*x.viaEngine))     if (engine::edits::storedValueOf (*p) == nullptr) return false;
+                     for (auto* p : lfoParams (*x.viaEngine))        if (engine::edits::storedValueOf (*p) == nullptr) return false;
+                     return lfoParams (*x.viaEngine).size() == 9 && deviceParams (*x.viaEngine).size() > 6;
+                 }());
+
+        constexpr int steps = 400;
+        int sameSteps = 0, points = 0, moved = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a device's parameter", "a device's parameter, normalised", "a volume", "a pan", "the modulator", "an automation point", "an automation point taken out", "an automation point moved" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto refParams = deviceParams (reference), refLfo = lfoParams (reference);
+            const int what = random.nextInt (8);
+            stepKinds.push_back (what);
+
+            // Points go on the first few parameters, so curves fill up
+            const int pick = what >= 5 ? random.nextInt (4) : random.nextInt (refParams.size());
+            const int lfoPick = random.nextInt (refLfo.size()), track = random.nextInt (2);
+            auto* refParam = refParams[pick];
+            const auto range = refParam->getValueRange();
+            const float value = range.getStart() + (float) (random.nextDouble() * 1.4 - 0.2) * range.getLength();
+            const auto lfoRange = refLfo[lfoPick]->getValueRange();
+            const float lfoValue = lfoRange.getStart() + (float) (random.nextDouble() * 1.2 - 0.1) * lfoRange.getLength();
+            const float normalised = (float) (random.nextDouble() * 1.2 - 0.1);
+            const float db = random.nextInt (6) == 0 ? -100.0f : (float) (random.nextDouble() * 18.0 - 12.0);
+            const float pan = random.nextInt (5) == 0 ? (float) (random.nextDouble() * 0.01 - 0.005) : (float) (random.nextDouble() * 2.4 - 1.2);
+            const auto time = te::TimePosition::fromSeconds (random.nextInt (6) == 0 ? (double) random.nextInt (8) : std::round (random.nextDouble() * 8000.0) / 1000.0);
+            const float curveValue = random.nextBool() ? 0.0f : (float) (random.nextDouble() * 2.0 - 1.0);
+            const int numPoints = refParam->getCurve().getNumPoints();
+            const int pointPick = numPoints > 0 ? random.nextInt (numPoints) : 0;
+            const bool removeIntervening = random.nextBool(), takeOut = random.nextInt (3) == 0;
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto& param = *deviceParams (*e)[pick];
+                auto& curve = param.getCurve();
+                auto& volume = *te::getAudioTracks (*e)[track]->getVolumePlugin();
+                auto& um = e->getUndoManager();
+
+                switch (what)
+                {
+                    case 0:  if (before) param.setParameter (value, juce::sendNotification); else engine::edits::setParameter (param, value); break;
+                    case 1:  if (before) param.setNormalisedParameter (normalised, juce::sendNotification); else engine::edits::setNormalisedParameter (param, normalised); break;
+                    case 2:  if (before) volume.setVolumeDb (db); else engine::edits::setVolumeDb (volume, db); break;
+                    case 3:  if (before) volume.setPan (pan); else engine::edits::setPan (volume, pan); break;
+
+                    case 4:
+                    {
+                        auto& lfo = *lfoParams (*e)[lfoPick];
+                        if (before) lfo.setParameter (lfoValue, juce::sendNotification); else engine::edits::setParameter (lfo, lfoValue);
+                        break;
+                    }
+
+                    case 5:
+                        if (curve.getNumPoints() < 12)
+                        {
+                            if (before) { curve.addPoint (time, value, curveValue, &um); ++points; }
+                            else        engine::edits::addPoint (curve, time, value, curveValue);
+                        }
+                        break;
+
+                    case 6:
+                        if (numPoints > 0 && takeOut)
+                        {
+                            if (before) curve.removePoint (pointPick, &um); else engine::edits::removePoint (curve, pointPick);
+                        }
+                        break;
+
+                    default:
+                        if (numPoints > 0)
+                        {
+                            if (before) { curve.movePoint (param, pointPick, time, value, removeIntervening, &um); ++moved; }
+                            else        engine::edits::movePoint (curve, param, pointPick, time, value, removeIntervening);
+                        }
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("parameters: devices' parameters, volume, pan, the modulator's and automation points through the engine leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (points) + " points put in, " + juce::String (moved) + " moved), with the engine's history and with the engine off",
+                 sameSteps == steps && points > 10 && moved > 10, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("parameters: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        // And the parameters themselves hold what Tracktion's do
+        bool valuesSame = true;
+        const auto refParams = deviceParams (reference), engineParams = deviceParams (*x.viaEngine);
+
+        for (int i = 0; i < refParams.size(); ++i)
+            valuesSame = valuesSame && refParams[i]->getCurrentValue() == engineParams[i]->getCurrentValue();
+
+        c.check ("parameters: each holds the value Tracktion's does, after all that", valuesSame);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8717,6 +8898,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceSettingsAgainstTheOldWay (c, engine, outDir);
     clipPropertiesAgainstTracktion (c, engine, outDir);
     tempoAgainstTracktion (c, engine, outDir);
+    parametersAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

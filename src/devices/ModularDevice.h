@@ -233,7 +233,7 @@ public:
         if (ownUndoStep)
             edit.getUndoManager().beginNewTransaction ("Load Modular patch");
         buildPatch (patches()[(size_t) index], getUndo());
-        voices.param().setParameter ((float) patches()[(size_t) index].voices, juce::sendNotification);
+        engine::edits::setParameter (voices.param(), (float) patches()[(size_t) index].voices);
         setSetting ("patch", index, getUndo());
     }
 

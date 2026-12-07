@@ -1314,6 +1314,116 @@ namespace edits
         else
             sig.setStringTimeSig (text);
     }
+
+    //==============================================================================
+    juce::CachedValue<float>* storedValueOf (te::AutomatableParameter& p)
+    {
+        auto* owner = &p.automatableEditElement;
+
+        if (auto* s = dynamic_cast<StoredParameters*> (owner))
+            return s->storedValueOf (p);
+
+        if (auto* v = dynamic_cast<te::VolumeAndPanPlugin*> (owner))
+            return &p == v->volParam.get() ? &v->volume : &p == v->panParam.get() ? &v->pan : nullptr;
+
+        if (auto* lfo = dynamic_cast<te::LFOModifier*> (owner))
+        {
+            const std::pair<te::AutomatableParameter*, juce::CachedValue<float>*> stored[] =
+                { { lfo->waveParam.get(), &lfo->wave }, { lfo->syncTypeParam.get(), &lfo->syncType }, { lfo->rateParam.get(), &lfo->rate },
+                  { lfo->rateTypeParam.get(), &lfo->rateType }, { lfo->depthParam.get(), &lfo->depth }, { lfo->bipolarParam.get(), &lfo->bipolar },
+                  { lfo->phaseParam.get(), &lfo->phase }, { lfo->offsetParam.get(), &lfo->offset } };
+
+            for (auto& [param, value] : stored)
+                if (param == &p)
+                    return value;
+        }
+
+        if (auto* m = dynamic_cast<te::Modifier*> (owner); m != nullptr && &p == m->enabledParam.get())
+            return &m->enabled;
+
+        return nullptr;
+    }
+
+    void setParameter (te::AutomatableParameter& p, float value)
+    {
+        // What Tracktion's parameter would keep: within its range and steps, with what modulates it
+        const auto range = p.getValueRange();
+        auto kept = p.snapToState (range.clipValue (value));
+
+        if (const auto modifier = p.getCurrentModifierValue(); modifier != 0.0f)
+            kept = p.snapToState (range.clipValue (kept + modifier));
+
+        if (kept != p.getCurrentValue())
+            if (auto* stored = storedValueOf (p))
+                setProperty (p.getEdit(), stored->getValueTree(), stored->getPropertyID(), kept, true);
+
+        p.setParameter (value, juce::sendNotification);
+    }
+
+    void setNormalisedParameter (te::AutomatableParameter& p, float normalised)
+    {
+        setParameter (p, p.valueRange.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised)));
+    }
+
+    void setVolumeDb (te::VolumeAndPanPlugin& v, float db)         { setSliderPos (v, te::decibelsToVolumeFaderPosition (db)); }
+    void setSliderPos (te::VolumeAndPanPlugin& v, float position)  { setParameter (*v.volParam, juce::jlimit (0.0f, 1.0f, position)); }
+
+    void setPan (te::VolumeAndPanPlugin& v, float pan)
+    {
+        if (pan >= -0.005f && pan <= 0.005f)
+            pan = 0.0f;
+
+        setParameter (*v.panParam, juce::jlimit (-1.0f, 1.0f, pan));
+    }
+
+    //==============================================================================
+    int addPoint (te::AutomationCurve& curve, te::TimePosition time, float value, float curveValue)
+    {
+        auto& edit = curve.edit;
+
+        if (curve.timeBase == te::AutomationCurve::TimeBase::time && ! curve.state.getParent().isValid()
+             && EditSongWriter (edit).nodeFor (curve.parentState) != nullptr)
+            appendChild (edit, curve.parentState, curve.state, true);   // in it goes, the very one, with its first point
+
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (curve.state);
+
+        if (n == nullptr || curve.timeBase != te::AutomationCurve::TimeBase::time)
+            return curve.addPoint (time, value, curveValue, &edit.getUndoManager());
+
+        return (int) song::addPoint (w, *n, time.inSeconds(), value, curveValue);
+    }
+
+    void removePoint (te::AutomationCurve& curve, int index)
+    {
+        auto& edit = curve.edit;
+
+        {
+            EditSongWriter w (edit);
+            auto* n = w.nodeFor (curve.state);
+
+            if (n == nullptr)
+                return curve.removePoint (index, &edit.getUndoManager());
+
+            if (index >= 0)
+                song::removePoint (w, *n, (size_t) index);
+        }
+
+        if (curve.getNumPoints() == 0 && curve.state.getParent() == curve.parentState)
+            removeChild (edit, curve.state, true);      // out with its last point
+    }
+
+    int movePoint (te::AutomationCurve& curve, te::AutomatableParameter& param, int index, te::TimePosition time, float value, bool removeInterveningPoints)
+    {
+        auto& edit = curve.edit;
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (curve.state);
+
+        if (n == nullptr || curve.timeBase != te::AutomationCurve::TimeBase::time)
+            return curve.movePoint (param, index, time, value, removeInterveningPoints, &edit.getUndoManager());
+
+        return song::movePoint (w, *n, index, time.inSeconds(), param.getValueRange().clipValue (param.snapToState (value)), removeInterveningPoints);
+    }
 }
 
 } // namespace elsewhere::engine
