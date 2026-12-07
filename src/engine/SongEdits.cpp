@@ -1570,4 +1570,202 @@ int movePoint (Writer& w, const Node& curveNode, int index, double seconds, floa
     return index;
 }
 
+//==============================================================================
+namespace
+{
+    // A child of a kind, made on the end if it isn't there; returns its path
+    std::vector<size_t> childPath (Writer& w, const Node& parent, const char* type)
+    {
+        if (auto* c = parent.firstChild (type))
+            return c->path();
+
+        const auto path = parent.path();
+        const auto slot = parent.numChildren();
+        w.apply (Op::insert (path, slot, std::make_shared<Node> (type)));
+        auto p = path;
+        p.push_back (slot);
+        return p;
+    }
+}
+
+void setTrackOutput (Writer& w, const Node& track, std::string_view destination)
+{
+    const auto outputs = childPath (w, track, "OUTPUTDEVICES");
+
+    if (auto* o = now (w, outputs))
+    {
+        const auto device = childPath (w, *o, "DEVICE");
+
+        if (auto* d = now (w, device))
+            setProperty (w, *d, "name", destination);
+    }
+}
+
+void setOutputToTrack (Writer& w, const Node& edit, const Node& track, const Node* destination)
+{
+    const int number = destination != nullptr ? Routing (edit).audioTrackNumber (*destination) : 0;
+    setTrackOutput (w, track, number > 0 ? "track " + std::to_string (number) : std::string());
+}
+
+//==============================================================================
+void setSidechainSource (Writer& w, const Node& device, std::string_view trackId)
+{
+    setProperty (w, device, "sidechainSourceID", trackId);
+}
+
+void addSidechainWires (Writer& w, const Node& device, int numInputs)
+{
+    static constexpr int one[][2]   = { { 0, 0 }, { 1, 0 } };
+    static constexpr int two[][2]   = { { 0, 0 }, { 1, 0 }, { 2, 1 }, { 3, 1 } };
+    static constexpr int three[][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 3, 2 } };
+    static constexpr int more[][2]  = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 3, 3 } };
+
+    const auto wire = [&] (int src, int dst)
+    {
+        const auto device_ = device.path();
+
+        if (auto* d = now (w, device_))
+            if (auto* list = d->firstChild ("SIDECHAINCONNECTIONS"))
+                for (size_t i = 0; i < list->numChildren(); ++i)
+                    if (auto& c = list->child (i); c.hasType ("SIDECHAINCONNECTION")
+                         && Values::getInt (c, "srcChan", 0) == src && Values::getInt (c, "dstChan", 0) == dst)
+                        return;
+
+        auto* d = now (w, device_);
+
+        if (d == nullptr)
+            return;
+
+        const auto list = childPath (w, *d, "SIDECHAINCONNECTIONS");
+
+        if (auto* l = now (w, list))
+        {
+            auto c = std::make_shared<Node> ("SIDECHAINCONNECTION");
+            c->set ("srcChan", std::to_string (src));
+            c->set ("dstChan", std::to_string (dst));
+            w.apply (Op::insert (list, l->numChildren(), std::move (c)));
+        }
+    };
+
+    auto each = [&] (const auto& pairs) { for (auto& p : pairs) wire (p[0], p[1]); };
+
+    if (numInputs == 1)         each (one);
+    else if (numInputs == 2)    each (two);
+    else if (numInputs == 3)    each (three);
+    else                        each (more);
+}
+
+//==============================================================================
+bool isModulator (const Node& n) noexcept
+{
+    for (auto* type : { "LFO", "BREAKPOINTOSCILLATOR", "STEP", "ENVELOPEFOLLOWER", "RANDOM", "MIDITRACKER" })
+        if (n.hasType (type))
+            return true;
+
+    return false;
+}
+
+const Node* insertModulator (Writer& w, const Node& list, std::shared_ptr<const Node> modulator, int index,
+                             std::shared_ptr<const void> source)
+{
+    if (modulator == nullptr || ! isModulator (*modulator))
+        return nullptr;
+
+    size_t slot = list.numChildren();
+    int n = 0;
+
+    for (size_t i = 0; i < list.numChildren(); ++i)
+        if (isModulator (list.child (i)) && n++ == index)
+        {
+            slot = i;
+            break;
+        }
+
+    const auto path = list.path();
+    auto op = Op::insert (path, slot, std::move (modulator));
+    op.source = std::move (source);
+    w.apply (op);
+
+    auto* l = now (w, path);
+    return l != nullptr && slot < l->numChildren() ? &l->child (slot) : nullptr;
+}
+
+//==============================================================================
+void setInputTarget (Writer& w, const Node& inputNode, std::string_view targetId, bool only, std::optional<int> index, Writer::Undo undo)
+{
+    const auto path = inputNode.path();
+
+    if (only)
+    {
+        for (auto i = inputNode.numChildren(); i > 0; --i)
+            if (auto* input = now (w, path); input != nullptr && input->child (i - 1).hasType ("INPUTDEVICEDESTINATION"))
+                w.apply (Op::erase (path, i - 1), undo);
+    }
+    else
+    {
+        removeInputTarget (w, inputNode, targetId, undo);
+    }
+
+    auto destination = std::make_shared<Node> ("INPUTDEVICEDESTINATION");
+    destination->set ("targetID", std::string (targetId));
+
+    if (index.has_value())
+        destination->set ("targetIndex", std::to_string (*index));
+
+    if (auto* input = now (w, path))
+        w.apply (Op::insert (path, input->numChildren(), std::move (destination)), undo);
+}
+
+void removeInputTarget (Writer& w, const Node& inputNode, std::string_view targetId, Writer::Undo undo)
+{
+    const auto path = inputNode.path();
+
+    for (auto i = inputNode.numChildren(); i > 0; --i)
+        if (auto* input = now (w, path))
+            if (auto& d = input->child (i - 1); d.hasType ("INPUTDEVICEDESTINATION") && d.get ("targetID") == targetId)
+                w.apply (Op::erase (path, i - 1), undo);
+}
+
+void setInputArmed (Writer& w, const Node& inputNode, std::string_view targetId, bool armed)
+{
+    const auto path = inputNode.path();
+
+    for (size_t i = 0; i < inputNode.numChildren(); ++i)
+        if (auto* input = now (w, path))
+            if (auto& d = input->child (i); d.hasType ("INPUTDEVICEDESTINATION") && d.get ("targetID") == targetId)
+                setProperty (w, d, "armed", armed ? "1" : "0", Writer::Undo::no);
+}
+
+//==============================================================================
+void setLoopRange (Writer& w, const Node& transport, double start, double end, double latest)
+{
+    const auto path = transport.path();
+    setProperty (w, transport, "loopPoint1", Values::fromDouble (limit (0.0, latest, start)), Writer::Undo::no);
+
+    if (auto* t = now (w, path))
+        setProperty (w, *t, "loopPoint2", Values::fromDouble (limit (0.0, latest, end)), Writer::Undo::no);
+}
+
+void setLooping (Writer& w, const Node& transport, bool on)
+{
+    const auto path = transport.path();
+
+    if (on)
+        setProperty (w, transport, "recordPunchInOut", "0", Writer::Undo::no);
+
+    if (auto* t = now (w, path))
+        setProperty (w, *t, "looping", on ? "1" : "0", Writer::Undo::no);
+}
+
+void setPunching (Writer& w, const Node& transport, bool on)
+{
+    const auto path = transport.path();
+
+    if (on)
+        setProperty (w, transport, "looping", "0", Writer::Undo::no);
+
+    if (auto* t = now (w, path))
+        setProperty (w, *t, "recordPunchInOut", on ? "1" : "0", Writer::Undo::no);
+}
+
 } // namespace elsewhere::engine::song

@@ -232,12 +232,12 @@ namespace Launcher
         SlotRecording rec { slot.itemID, track.itemID, input->isRecordingEnabled (track.itemID) };
 
         // Record into the slot instead of the arrangement lane
-        input->setRecordingEnabled (track.itemID, false);
+        engine::edits::setRecordingEnabled (*input, track.itemID, false);
 
-        if (! input->setTarget (slot.itemID, false, nullptr))
+        if (! engine::edits::setTarget (*input, slot.itemID, false, false, std::nullopt))
             return false;
 
-        input->setRecordingEnabled (slot.itemID, true);
+        engine::edits::setRecordingEnabled (*input, slot.itemID, true);
         activeSlotRecording() = rec;
 
         // Let the playback graph pick up the new destination before recording starts
@@ -274,8 +274,8 @@ namespace Launcher
             {
                 if (auto input = EngineHelpers::getInputOnTrack (*track))
                 {
-                    [[maybe_unused]] auto r = input->removeTarget (rec->slotID, nullptr);
-                    input->setRecordingEnabled (track->itemID, rec->trackWasArmed);
+                    [[maybe_unused]] auto r = engine::edits::removeTarget (*input, rec->slotID, false);
+                    engine::edits::setRecordingEnabled (*input, track->itemID, rec->trackWasArmed);
                 }
             }
 

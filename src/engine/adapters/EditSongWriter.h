@@ -276,6 +276,42 @@ namespace edits
     int addPoint (te::AutomationCurve&, te::TimePosition, float value, float curve);
     void removePoint (te::AutomationCurve&, int index);
     int movePoint (te::AutomationCurve&, te::AutomatableParameter&, int index, te::TimePosition, float value, bool removeInterveningPoints);
+
+    //==============================================================================
+    /** Where a track's sound goes (see song::setTrackOutput): another track that plays clips,
+        a device by its id, or the default audio or MIDI output. */
+    void setOutputToTrack (te::AudioTrack&, te::AudioTrack* destination);
+    void setOutputToDeviceID (te::AudioTrack&, const juce::String& deviceId);
+    void setOutputToDefaultDevice (te::AudioTrack&, bool isMidi);
+    void setOutputToNone (te::AudioTrack&);
+
+    /** The track a device's sidechain comes from (none for an invalid id), and its wires
+        guessed from the device's inputs (see song::addSidechainWires). */
+    void setSidechainSource (te::Plugin&, te::EditItemID);
+    void guessSidechainWires (te::Plugin&);
+
+    /** Puts a modulator on a track's list (see song::insertModulator): the very tree, given an id of
+        its own first if it has none, taken off any list it's on. Returns it, selected if
+        given a SelectionManager. */
+    te::Modifier::Ptr insertModulator (te::Track&, juce::ValueTree, int index, te::SelectionManager*);
+
+    /** Freezes a track (or unfreezes it) on its own; one whose sound goes to another track
+        can't be, as Tracktion has said. */
+    void setFrozen (te::AudioTrack&, bool);
+
+    /** An input's targets and arming (see song::setInputTarget, removeInputTarget and
+        setInputArmed), refused while it records as Tracktion refused. A track's own input
+        (one track recording another) is still Tracktion's. */
+    tl::expected<te::InputDeviceInstance::Destination*, juce::String>
+        setTarget (te::InputDeviceInstance&, te::EditItemID, bool only, bool undoable, std::optional<int> index = std::nullopt);
+    juce::Result removeTarget (te::InputDeviceInstance&, te::EditItemID, bool undoable);
+    void setRecordingEnabled (te::InputDeviceInstance&, te::EditItemID, bool);
+
+    /** The song's loop, within the song and three quarters of the longest a song can be past
+        it; looping, and punching in and out (each turning the other off). */
+    void setLoopRange (te::Edit&, te::TimeRange);
+    void setLooping (te::Edit&, bool);
+    void setPunching (te::Edit&, bool);
 }
 
 } // namespace elsewhere::engine

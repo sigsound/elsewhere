@@ -34,6 +34,13 @@ namespace engine::edits
     void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable);
     void appendChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable);
     void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable);
+    tl::expected<te::InputDeviceInstance::Destination*, juce::String>
+        setTarget (te::InputDeviceInstance&, te::EditItemID, bool only, bool undoable, std::optional<int> index);
+    juce::Result removeTarget (te::InputDeviceInstance&, te::EditItemID, bool undoable);
+    void setRecordingEnabled (te::InputDeviceInstance&, te::EditItemID, bool);
+    void setLoopRange (te::Edit&, te::TimeRange);
+    void setLooping (te::Edit&, bool);
+    void setPunching (te::Edit&, bool);
 }
 
 namespace EngineHelpers
@@ -67,7 +74,7 @@ namespace EngineHelpers
     {
         for (auto instance : t.edit.getAllInputDevices())
             if (te::isOnTargetTrack (*instance, t, 0))
-                instance->setRecordingEnabled (t.itemID, arm);
+                engine::edits::setRecordingEnabled (*instance, t.itemID, arm);
 
         engine::edits::setProperty (t.edit, t.state, armedByHandProp(), arm, false);
     }
@@ -91,12 +98,12 @@ namespace EngineHelpers
             for (auto target : instance->getTargets())
                 if (target != at.itemID)
                     if (auto t = te::findTrackForID (edit, target); t != nullptr && ! EngineHelpers::isArmedByHand (*t))
-                        [[maybe_unused]] auto r = instance->removeTarget (target, nullptr);
+                        [[maybe_unused]] auto r = engine::edits::removeTarget (*instance, target, false);
 
             if (! instance->getTargets().contains (at.itemID))
-                [[maybe_unused]] auto res = instance->setTarget (at.itemID, false, nullptr);
+                [[maybe_unused]] auto res = engine::edits::setTarget (*instance, at.itemID, false, false, std::nullopt);
 
-            instance->setRecordingEnabled (at.itemID, true);
+            engine::edits::setRecordingEnabled (*instance, at.itemID, true);
         }
     }
 
@@ -112,14 +119,14 @@ namespace EngineHelpers
     /** Routes the given input to a track (and only that track). */
     inline void assignInputToTrack (te::InputDeviceInstance& instance, te::AudioTrack& t)
     {
-        [[maybe_unused]] auto res = instance.setTarget (t.itemID, true, &t.edit.getUndoManager(), 0);
+        [[maybe_unused]] auto res = engine::edits::setTarget (instance, t.itemID, true, true, 0);
     }
 
     inline void clearInputsFromTrack (te::AudioTrack& t)
     {
         for (auto instance : t.edit.getAllInputDevices())
             if (te::isOnTargetTrack (*instance, t, 0))
-                [[maybe_unused]] auto res = instance->removeTarget (t.itemID, &t.edit.getUndoManager());
+                [[maybe_unused]] auto res = engine::edits::removeTarget (*instance, t.itemID, true);
     }
 
     inline bool isInstrumentTrack (te::AudioTrack& t)

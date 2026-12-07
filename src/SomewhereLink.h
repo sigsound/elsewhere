@@ -1388,13 +1388,13 @@ private:
             if (! instance->getTargets().contains (at->itemID))
             {
                 for (auto id : instance->getTargets())
-                    [[maybe_unused]] auto r = instance->removeTarget (id, nullptr);
+                    [[maybe_unused]] auto r = engine::edits::removeTarget (*instance, id, false);
 
-                [[maybe_unused]] auto res = instance->setTarget (at->itemID, false, nullptr);
+                [[maybe_unused]] auto res = engine::edits::setTarget (*instance, at->itemID, false, false, std::nullopt);
             }
 
             if (! instance->isRecordingEnabled (at->itemID))
-                instance->setRecordingEnabled (at->itemID, true);
+                engine::edits::setRecordingEnabled (*instance, at->itemID, true);
         }
     }
 

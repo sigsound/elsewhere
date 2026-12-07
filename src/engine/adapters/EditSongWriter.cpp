@@ -1424,6 +1424,216 @@ namespace edits
 
         return song::movePoint (w, *n, index, time.inSeconds(), param.getValueRange().clipValue (param.snapToState (value)), removeInterveningPoints);
     }
+
+    //==============================================================================
+    namespace
+    {
+        void setOutput (te::AudioTrack& track, const juce::String& destination)
+        {
+            EditSongWriter w (track.edit);
+
+            if (auto* n = w.nodeFor (track.state))
+                song::setTrackOutput (w, *n, destination.toStdString());
+            else
+                track.getOutput().setOutputToDeviceID (destination);
+        }
+    }
+
+    void setOutputToTrack (te::AudioTrack& track, te::AudioTrack* destination)
+    {
+        EditSongWriter w (track.edit);
+        auto* n = w.nodeFor (track.state);
+        auto* e = w.nodeFor (track.edit.state);
+        auto* d = destination != nullptr ? w.nodeFor (destination->state) : nullptr;
+
+        if (n == nullptr || e == nullptr || (destination != nullptr && d == nullptr))
+            return track.getOutput().setOutputToTrack (destination);
+
+        song::setOutputToTrack (w, *e, *n, d);
+    }
+
+    void setOutputToDeviceID (te::AudioTrack& track, const juce::String& deviceId)     { setOutput (track, deviceId); }
+    void setOutputToNone (te::AudioTrack& track)                                        { setOutput (track, "(none)"); }
+
+    void setOutputToDefaultDevice (te::AudioTrack& track, bool isMidi)
+    {
+        setOutput (track, isMidi ? te::DeviceManager::getDefaultMidiOutDeviceName (false)
+                                 : te::DeviceManager::getDefaultAudioOutDeviceName (false));
+    }
+
+    //==============================================================================
+    void setSidechainSource (te::Plugin& device, te::EditItemID source)
+    {
+        EditSongWriter w (device.edit);
+
+        if (auto* n = w.nodeFor (device.state))
+            song::setSidechainSource (w, *n, juce::String ((juce::int64) source.getRawID()).toStdString());
+        else
+            device.setSidechainSourceID (source);
+    }
+
+    void guessSidechainWires (te::Plugin& device)
+    {
+        juce::StringArray ins;
+        device.getChannelNames (&ins, nullptr);
+        EditSongWriter w (device.edit);
+
+        if (auto* n = w.nodeFor (device.state))
+            song::addSidechainWires (w, *n, ins.size());
+        else
+            device.guessSidechainRouting();
+    }
+
+    //==============================================================================
+    te::Modifier::Ptr insertModulator (te::Track& track, juce::ValueTree v, int index, te::SelectionManager* sm)
+    {
+        auto* list = track.getModifierList();
+
+        if (list == nullptr)
+            return {};
+
+        auto& edit = track.edit;
+        const auto listState = track.state.getChildWithName (te::IDs::MODIFIERS);
+
+        {
+            EditSongWriter w (edit);
+
+            if (w.nodeFor (listState) == nullptr || ! te::ModifierList::isModifier (v.getType()))
+                return list->insertModifier (v, index, sm);
+
+            if (v.getParent().isValid())
+                removeChild (edit, v, true);
+
+            if (! te::EditItemID::fromID (v).isValid())
+                v.setProperty (te::IDs::id, (juce::int64) w.newItemId(), nullptr);   // (free, not in the song yet)
+
+            if (auto* l = w.nodeFor (listState))
+                song::insertModulator (w, *l, std::shared_ptr<const Node> (toNode (v)), index, std::make_shared<juce::ValueTree> (v));
+        }
+
+        for (auto m : list->getModifiers())
+            if (m->state == v)
+            {
+                if (sm != nullptr)
+                    sm->selectOnly (m);
+
+                return m;
+            }
+
+        return {};
+    }
+
+    //==============================================================================
+    void setFrozen (te::AudioTrack& track, bool frozen)
+    {
+        if (track.isFrozen (te::Track::individualFreeze) == frozen)
+            return;
+
+        if (frozen && track.getOutput().getDestinationTrack() != nullptr)
+        {
+            track.edit.engine.getUIBehaviour().showWarningMessage (TRANS("Tracks which output to another track can't themselves be frozen; "
+                                                                         "instead, you should freeze the track they input into."));
+            return;
+        }
+
+        setProperty (track.edit, track.state, te::IDs::frozenIndividually, frozen, false);
+    }
+
+    //==============================================================================
+    tl::expected<te::InputDeviceInstance::Destination*, juce::String>
+        setTarget (te::InputDeviceInstance& input, te::EditItemID target, bool only, bool undoable, std::optional<int> index)
+    {
+        auto& edit = input.edit;
+        auto* um = undoable ? &edit.getUndoManager() : nullptr;
+
+        if (te::findTrackForID (edit, target) == nullptr && te::findClipSlotForID (edit, target) == nullptr)
+            return {};
+
+        if (input.isRecording())
+            return tl::unexpected (TRANS("Can't change tracks whilst recording is active"));
+
+        {
+            EditSongWriter w (edit);
+            auto* n = w.nodeFor (input.state);
+
+            if (n == nullptr || input.owner.isTrackDevice())
+                return input.setTarget (target, only, um, index);
+
+            song::setInputTarget (w, *n, target.toString().toStdString(), only, index,
+                                  undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        }
+
+        if (input.destinations.isEmpty())
+            return {};
+
+        return input.destinations[input.destinations.size() - 1];
+    }
+
+    juce::Result removeTarget (te::InputDeviceInstance& input, te::EditItemID target, bool undoable)
+    {
+        auto& edit = input.edit;
+
+        if (input.isRecording())
+            return juce::Result::fail (TRANS("Can't change tracks whilst recording is active"));
+
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (input.state);
+
+        if (n == nullptr || input.owner.isTrackDevice())
+            return input.removeTarget (target, undoable ? &edit.getUndoManager() : nullptr);
+
+        song::removeInputTarget (w, *n, target.toString().toStdString(), undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        return juce::Result::ok();
+    }
+
+    void setRecordingEnabled (te::InputDeviceInstance& input, te::EditItemID target, bool armed)
+    {
+        EditSongWriter w (input.edit);
+
+        if (auto* n = w.nodeFor (input.state))
+            song::setInputArmed (w, *n, target.toString().toStdString(), armed);
+        else
+            input.setRecordingEnabled (target, armed);
+    }
+
+    //==============================================================================
+    void setLoopRange (te::Edit& edit, te::TimeRange range)
+    {
+        auto& transport = edit.getTransport();
+        const auto latest = te::toPosition (edit.getLength() + te::Edit::getMaximumLength() * 0.75);
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (transport.state))
+            song::setLoopRange (w, *n, range.getStart().inSeconds(), range.getEnd().inSeconds(), latest.inSeconds());
+        else
+            transport.setLoopRange (range);
+    }
+
+    void setLooping (te::Edit& edit, bool on)
+    {
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (edit.getTransport().state))
+            return song::setLooping (w, *n, on);
+
+        if (on)
+            edit.recordingPunchInOut = false;
+
+        edit.getTransport().looping = on;
+    }
+
+    void setPunching (te::Edit& edit, bool on)
+    {
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (edit.getTransport().state))
+            return song::setPunching (w, *n, on);
+
+        if (on)
+            edit.getTransport().looping = false;
+
+        edit.recordingPunchInOut = on;
+    }
 }
 
 } // namespace elsewhere::engine

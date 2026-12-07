@@ -390,7 +390,7 @@ public:
                     if (wave->getChannels().size() == 1 && ++mono == 3)
                     {
                         EngineHelpers::assignInputToTrack (*instance, *track);
-                        instance->setRecordingEnabled (track->itemID, true);
+                        engine::edits::setRecordingEnabled (*instance, track->itemID, true);
                         std::cout << "TRACK input=" << wave->getName() << std::endl;
                     }
 
@@ -2512,7 +2512,7 @@ private:
 
                     mc->getViewState().takeLanes.insert (at->itemID);
                     Playback (edit).setPunching (true);
-                    Playback (edit).setLoopRange ({ ts.toTime (20_bp), ts.toTime (28_bp) });
+                    engine::edits::setLoopRange (edit, { ts.toTime (20_bp), ts.toTime (28_bp) });
                     mc->getViewState().sendChangeMessage();
                 }
 
@@ -3063,7 +3063,7 @@ private:
             at (20.0, [=, &edit]
             {
                 if (role != "A") return;
-                Playback (edit).setLoopRange ({ te::TimePosition (2s), te::TimePosition (6s) });
+                engine::edits::setLoopRange (edit, { te::TimePosition (2s), te::TimePosition (6s) });
                 Playback (edit).setLooping (true);
             });
             at (21.5, [=, &edit]
@@ -3562,7 +3562,7 @@ private:
         // Freeze
         if (vocals != nullptr)
         {
-            vocals->setFrozen (true, te::Track::individualFreeze);
+            engine::edits::setFrozen (*vocals, true);
             report ("freeze", vocals->isFrozen (te::Track::individualFreeze));
         }
 

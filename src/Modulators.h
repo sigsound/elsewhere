@@ -43,7 +43,7 @@ namespace Modulators
         if (track.getModifierList() == nullptr)
             return {};
 
-        auto m = track.getModifierList()->insertModifier (juce::ValueTree (te::IDs::LFO), -1, nullptr);
+        auto m = engine::edits::insertModulator (track, juce::ValueTree (te::IDs::LFO), -1, nullptr);
         te::LFOModifier::Ptr lfo (dynamic_cast<te::LFOModifier*> (m.get()));
 
         if (lfo != nullptr)

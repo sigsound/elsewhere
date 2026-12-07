@@ -62,27 +62,15 @@ public:
         happens, and the engine can't do both at once, so turning one on turns the other off. */
     bool isLooping() const                      { return transport().looping.get(); }
 
-    void setLooping (bool loop)
-    {
-        if (loop)
-            edit.recordingPunchInOut = false;
-
-        transport().looping = loop;
-    }
+    void setLooping (bool loop)                 { engine::edits::setLooping (edit, loop); }
 
     bool isPunching() const                     { return edit.recordingPunchInOut.get(); }
 
-    void setPunching (bool punch)
-    {
-        if (punch)
-            transport().looping = false;
-
-        edit.recordingPunchInOut = punch;
-    }
+    void setPunching (bool punch)               { engine::edits::setPunching (edit, punch); }
 
     /** The brace on the ruler: the loop, or where recording punches in and out. */
     te::TimeRange getLoopRange() const          { return transport().getLoopRange(); }
-    void setLoopRange (te::TimeRange r)         { transport().setLoopRange (r); }
+    void setLoopRange (te::TimeRange r)         { engine::edits::setLoopRange (edit, r); }
 
     /** Bars played before the punch-in when recording starts from stopped (0, 1 or 2). */
     int getPreRollBars() const                  { return (int) edit.state.getProperty (preRollProp, 0); }

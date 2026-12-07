@@ -2655,6 +2655,60 @@ namespace
         c.check ("automation: a point taken out", curve.numChildren() == 1 && curve.child (0).get ("t") == "3.0");
     }
 
+    void routingEditChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRANSPORT/><INPUTDEVICES><INPUTDEVICE name="in"/></INPUTDEVICES>
+            <TRACK id="1"><PLUGIN type="a" id="5"/><MODIFIERS><LFO id="7"/><RANDOM id="8"/></MODIFIERS></TRACK>
+            <TRACK id="2"><OUTPUTDEVICES><DEVICE name=""/></OUTPUTDEVICES></TRACK><FOLDERTRACK id="3"/><TRACK id="4"/></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& edit = tree.root();
+        const auto& first = edit.child (2);
+
+        song::setOutputToTrack (w, edit, first, &edit.child (5));
+        song::setOutputToTrack (w, edit, edit.child (3), nullptr);
+        c.check ("routing edits: an output to the third track that plays clips (the folder isn't one), its parts made; to none, nothing",
+                 first.firstChild ("OUTPUTDEVICES") != nullptr && first.firstChild ("OUTPUTDEVICES")->firstChild ("DEVICE")->get ("name") == "track 3"
+                   && edit.child (3).child (0).child (0).get ("name") == "");
+
+        auto& device = first.child (0);
+        song::setSidechainSource (w, device, "2");
+        song::addSidechainWires (w, device, 2);
+        song::addSidechainWires (w, device, 2);
+        auto* wires = device.firstChild ("SIDECHAINCONNECTIONS");
+        c.check ("routing edits: a sidechain from a track, wired as a two-input device always was, without doubling",
+                 device.get ("sidechainSourceID") == "2" && wires != nullptr && wires->numChildren() == 4
+                   && wires->child (2).get ("srcChan") == "2" && wires->child (2).get ("dstChan") == "1");
+
+        auto lfo = std::make_shared<Node> ("LFO");
+        lfo->set ("id", "9");
+        auto* list = first.firstChild ("MODIFIERS");
+        auto* in = song::insertModulator (w, *list, lfo, 1);
+        auto* last = song::insertModulator (w, *list, std::make_shared<Node> ("STEP"), -1);
+        c.check ("routing edits: a modulator in before the nth, or on the end", in != nullptr && list->indexOf (*in) == 1 && last != nullptr && list->indexOf (*last) == 3
+                   && song::insertModulator (w, *list, std::make_shared<Node> ("PLUGIN"), 0) == nullptr);
+
+        const auto& input = edit.child (1).child (0);
+        song::setInputTarget (w, input, "1", false, std::nullopt);
+        song::setInputTarget (w, input, "2", false, 0);
+        song::setInputTarget (w, input, "1", false, std::nullopt);
+        song::setInputArmed (w, input, "1", true);
+        const bool both = input.numChildren() == 2 && input.child (0).get ("targetID") == "2" && input.child (0).get ("targetIndex") == "0"
+                            && input.child (1).get ("armed") == "1";
+        song::setInputTarget (w, input, "4", true, std::nullopt);
+        const bool only = input.numChildren() == 1 && input.child (0).get ("targetID") == "4";
+        song::removeInputTarget (w, input, "4");
+        c.check ("routing edits: an input onto targets (once each), armed, moved onto one only, and taken off", both && only && input.numChildren() == 0);
+
+        const auto& transport = edit.child (0);
+        song::setLoopRange (w, transport, -2.0, 50.0, 40.0);
+        song::setPunching (w, transport, true);
+        const bool punching = transport.get ("recordPunchInOut") == "1" && transport.get ("looping") == "0";
+        song::setLooping (w, transport, true);
+        c.check ("routing edits: the loop kept within the song, and looping and punching each turning the other off",
+                 transport.get ("loopPoint1") == "0.0" && transport.get ("loopPoint2") == "40.0" && punching
+                   && transport.get ("looping") == "1" && transport.get ("recordPunchInOut") == "0");
+    }
+
     void takeChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
@@ -3259,6 +3313,7 @@ int run (std::ostream& log)
     deviceListChecks (c);
     tempoEditChecks (c);
     automationPointChecks (c);
+    routingEditChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

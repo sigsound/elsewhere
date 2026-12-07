@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -473,6 +474,66 @@ namespace song
         its old time on the side it's leaving). The value's written as given. Returns its
         index after. */
     int movePoint (Writer&, const Node& curve, int index, double seconds, float value, bool removeInterveningPoints);
+
+    //==============================================================================
+    /** Where a track's sound goes: its OUTPUTDEVICES' DEVICE "name" (a device's name or id,
+        "track N" for the Nth track that plays clips, or nothing for the default), the two
+        made if they're not there. */
+    void setTrackOutput (Writer&, const Node& track, std::string_view destination);
+
+    /** A track's sound to another track that plays clips ("track N"), or to the default if
+        it's null or isn't one. */
+    void setOutputToTrack (Writer&, const Node& edit, const Node& track, const Node* destination);
+
+    //==============================================================================
+    /** The track a device's sidechain comes from: its id, or "0" for none. */
+    void setSidechainSource (Writer&, const Node& device, std::string_view trackId);
+
+    /** Wires a device's sidechain as it was always guessed from how many inputs the device
+        has: the track's own channels to the first (one or two) inputs and the key's to the
+        next. Wires already there aren't doubled; the SIDECHAINCONNECTIONS list goes in on the
+        end of the device if it isn't there. */
+    void addSidechainWires (Writer&, const Node& device, int numInputs);
+
+    //==============================================================================
+    /** Whether a node is a modulator (an LFO, breakpoint oscillator, step, envelope follower,
+        random or MIDI tracker). */
+    bool isModulator (const Node&) noexcept;
+
+    /** Puts a modulator on a MODIFIERS list as its `index`th (just before the modulator
+        that's there now; on the end past the last or below 0). `source` as for insertDevice.
+        Returns it. */
+    const Node* insertModulator (Writer&, const Node& list, std::shared_ptr<const Node> modulator, int index,
+                                 std::shared_ptr<const void> source = {});
+
+    //==============================================================================
+    /*
+        Inputs: each input's INPUTDEVICE (in the song's INPUTDEVICES) holds its targets, an
+        INPUTDEVICEDESTINATION each, with the target's id ("targetID"), where it goes in a
+        track's inputs ("targetIndex", if given) and whether it's armed to record ("armed").
+    */
+
+    /** Sends an input to a target: off every other target first if `only`, otherwise off any
+        it already had for this one, then onto the end. */
+    void setInputTarget (Writer&, const Node& input, std::string_view targetId, bool only, std::optional<int> index,
+                         Writer::Undo = Writer::Undo::yes);
+
+    /** Takes an input off a target (every destination it has for it). */
+    void removeInputTarget (Writer&, const Node& input, std::string_view targetId, Writer::Undo = Writer::Undo::yes);
+
+    /** Arms (or disarms) an input to record onto a target, for each destination it has for it. */
+    void setInputArmed (Writer&, const Node& input, std::string_view targetId, bool armed);
+
+    //==============================================================================
+    /** The song's loop (TRANSPORT's "loopPoint1" and "loopPoint2", in seconds), each kept from
+        0 to `latest`. Not undone, as the transport never has been. */
+    void setLoopRange (Writer&, const Node& transport, double start, double end, double latest);
+
+    /** Looping on or off; turning it on turns punching in and out off (they share the brace). */
+    void setLooping (Writer&, const Node& transport, bool on);
+
+    /** Punching in and out on or off; turning it on turns looping off. */
+    void setPunching (Writer&, const Node& transport, bool on);
 }
 
 } // namespace elsewhere::engine

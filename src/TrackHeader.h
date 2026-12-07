@@ -116,7 +116,7 @@ inline void showOutputMenu (te::Track& track, juce::Component* target)
 
         // One undo for the bus and the route into it
         if (auto bus = Routing::createBus (ref->edit))
-            ref->getOutput().setOutputToTrack (bus);
+            engine::edits::setOutputToTrack (*ref, bus);
     });
 
     m.addSectionHeader ("Audio Outputs");
@@ -127,7 +127,7 @@ inline void showOutputMenu (te::Track& track, juce::Component* target)
         {
             auto id = dev->getDeviceID();
             m.addItem (dev->getName(), true, ! out.usesDefaultAudioOut() && out.getOutputDeviceID() == id,
-                       [ref, id] { ref->getOutput().setOutputToDeviceID (id); });
+                       [ref, id] { engine::edits::setOutputToDeviceID (*ref, id); });
         }
     }
 
@@ -277,7 +277,7 @@ inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<v
         m.addSeparator();
         m.addItem (frozen ? "Unfreeze Track" : "Freeze Track", [atRef, frozen]
         {
-            atRef->setFrozen (! frozen, te::Track::individualFreeze);
+            engine::edits::setFrozen (*atRef, ! frozen);
         });
         m.addItem ("Bounce to New Audio Track", [atRef, &edit, &evs] { bounceTrack (*atRef, edit, evs); });
 

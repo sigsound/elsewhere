@@ -8144,6 +8144,147 @@ namespace
         x.history.reset();
     }
 
+    void outputsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("outputs");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("outputs.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 4; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            for (auto t : te::getAudioTracks (*edit))
+            {
+                t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+                t->insertMIDIClip ("Notes", { te::TimePosition::fromSeconds (1.0), te::TimeDuration::fromSeconds (4.0) }, nullptr);
+            }
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (6262);
+
+        constexpr int steps = 240;
+        int sameSteps = 0, modulators = 0, wired = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "an output to a track", "an output to a device", "the default output", "no output", "a sidechain",
+                                "a modulator", "a loop", "looping", "punching" };
+        const juce::Identifier modulatorTypes[] = { te::IDs::LFO, te::IDs::STEP, te::IDs::RANDOM, te::IDs::ENVELOPEFOLLOWER };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (9);
+            stepKinds.push_back (what);
+            const int pick = random.nextInt (4), other = random.nextInt (5), index = random.nextInt (4) - 1;
+            const auto type = modulatorTypes[random.nextInt (4)];
+            const bool on = random.nextBool(), midi = random.nextBool();
+            const bool room = te::getAudioTracks (reference)[pick]->getModifierList()->getModifiers().size() < 4;
+            const auto start = te::TimePosition::fromSeconds (std::round (random.nextDouble() * 20000.0) / 1000.0);
+            const auto end = random.nextInt (8) == 0 ? te::TimePosition::fromSeconds (500000.0)
+                                                     : start + te::TimeDuration::fromSeconds (std::round (random.nextDouble() * 8000.0) / 1000.0);
+            const auto deviceId = juce::String ("device ") + juce::String (random.nextInt (3));
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto tracks = te::getAudioTracks (*e);
+                auto& track = *tracks[pick];
+                auto* to = other < 4 && other != pick ? tracks[other] : nullptr;
+                auto& device = *track.pluginList[0];
+                auto* source = other < 4 ? tracks[other] : nullptr;
+
+                switch (what)
+                {
+                    case 0:  if (before) track.getOutput().setOutputToTrack (to); else engine::edits::setOutputToTrack (track, to); break;
+                    case 1:  if (before) track.getOutput().setOutputToDeviceID (deviceId); else engine::edits::setOutputToDeviceID (track, deviceId); break;
+                    case 2:  if (before) track.getOutput().setOutputToDefaultDevice (midi); else engine::edits::setOutputToDefaultDevice (track, midi); break;
+                    case 3:  if (before) track.getOutput().setOutputToNone(); else engine::edits::setOutputToNone (track); break;
+
+                    case 4:
+                        if (before)
+                        {
+                            device.setSidechainSourceID (source != nullptr ? source->itemID : te::EditItemID());
+                            if (source != nullptr) { device.guessSidechainRouting(); ++wired; }
+                        }
+                        else
+                        {
+                            engine::edits::setSidechainSource (device, source != nullptr ? source->itemID : te::EditItemID());
+                            if (source != nullptr) engine::edits::guessSidechainWires (device);
+                        }
+                        break;
+
+                    case 5:
+                        if (room)
+                        {
+                            if (before) { track.getModifierList()->insertModifier (juce::ValueTree (type), index, nullptr); ++modulators; }
+                            else        engine::edits::insertModulator (track, juce::ValueTree (type), index, nullptr);
+                        }
+                        break;
+
+                    case 6:  if (before) e->getTransport().setLoopRange ({ start, end }); else engine::edits::setLoopRange (*e, { start, end }); break;
+
+                    case 7:
+                        if (before) { if (on) e->recordingPunchInOut = false; e->getTransport().looping = on; }
+                        else        engine::edits::setLooping (*e, on);
+                        break;
+
+                    default:
+                        if (before) { if (on) e->getTransport().looping = false; e->recordingPunchInOut = on; }
+                        else        engine::edits::setPunching (*e, on);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("outputs: outputs, sidechains, modulators, the loop, looping and punching through the engine leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (modulators) + " modulators, " + juce::String (wired)
+                 + " sidechains wired), with the engine's history and with the engine off",
+                 sameSteps == steps && modulators > 5 && wired > 5, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("outputs: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        // Each modulator made is Tracktion's object for its tree, with an id of its own
+        bool modulatorsMade = true;
+
+        for (auto t : te::getAudioTracks (*x.viaEngine))
+            for (auto m : t->getModifierList()->getModifiers())
+                modulatorsMade = modulatorsMade && m->state.getParent().isValid() && m->itemID.isValid();
+
+        c.check ("outputs: each modulator put in is Tracktion's, with its own id", modulatorsMade);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8899,6 +9040,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipPropertiesAgainstTracktion (c, engine, outDir);
     tempoAgainstTracktion (c, engine, outDir);
     parametersAgainstTracktion (c, engine, outDir);
+    outputsAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

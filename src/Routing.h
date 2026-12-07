@@ -113,15 +113,15 @@ namespace Routing
         t.edit.getUndoManager().beginNewTransaction (dest != nullptr ? "Output to " + dest->getName() : "Output to Main");
 
         if (dest != nullptr)
-            t.getOutput().setOutputToTrack (dest);
+            engine::edits::setOutputToTrack (t, dest);
         else
-            t.getOutput().setOutputToDefaultDevice (false);
+            engine::edits::setOutputToDefaultDevice (t, false);
     }
 
     inline void setNoOutput (te::AudioTrack& t)
     {
         t.edit.getUndoManager().beginNewTransaction ("No output");
-        t.getOutput().setOutputToNone();
+        engine::edits::setOutputToNone (t);
     }
 
     /** A new, empty track to gather others: "Bus", "Bus 2"... before the returns. */
@@ -212,12 +212,12 @@ namespace Routing
 
         if (source == nullptr)
         {
-            p.setSidechainSourceID ({});
+            engine::edits::setSidechainSource (p, {});
             return;
         }
 
-        p.setSidechainSourceID (source->itemID);
-        p.guessSidechainRouting();
+        engine::edits::setSidechainSource (p, source->itemID);
+        engine::edits::guessSidechainWires (p);
     }
 
     /** Devices keyed from this track. */

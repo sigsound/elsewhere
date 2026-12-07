@@ -75,7 +75,8 @@ So far:
   gain, fades and loops, takes (added, numbered on and removed), any one setting set or removed as its text,
   a MIDI sequence's notes replaced (a drum section's, regenerated), devices put on, moved, taken out and
   turned on and off, clips moved to another track, tempo and time signatures (set, and new ones put in), and
-  automation points (put in, taken out and moved).
+  automation points (put in, taken out and moved), tracks' outputs, sidechains, modulators, inputs' targets
+  and arming, and the loop.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and

@@ -1153,6 +1153,29 @@ nothing that plays sound depends on Tracktion's objects.
     and with the engine off, leaving the edit as Tracktion's calls did at every step, then
     undone and redone step by step the same, with each parameter holding the value
     Tracktion's does (`EngineTests.cpp`).
+
+    13d-19 is done: where tracks' sound goes, sidechains, modulators, freezing, the loop and
+    inputs go through the engine. `song::setTrackOutput` and `setOutputToTrack` set a
+    track's output ("track N" for the Nth track that plays clips, a device, the default or
+    none), making its OUTPUTDEVICES and DEVICE if they're not there;
+    `song::setSidechainSource` and `addSidechainWires` set a device's sidechain and wire it as
+    it was always guessed from the device's inputs; `song::insertModulator` puts a
+    modulator on a track's list (the adapter gives it an id of its own first, so Tracktion's
+    modulator is made for the very tree); `song::setInputTarget`, `removeInputTarget` and
+    `setInputArmed` send an input to its targets and arm it; `song::setLoopRange`,
+    `setLooping` and `setPunching` set the loop (kept within the song and three quarters of
+    the longest a song can be past it, the song's length still Tracktion's for now) and
+    turn looping and punching on and off, each turning the other off. Freezing a track on
+    its own writes its setting, refused for a track whose sound goes to another as Tracktion
+    refused; the freeze file is still Tracktion's to render, as is a track's own input (one
+    track recording another). The track menus, routing, the mixer's sidechains, the
+    modulators, the arrangement's loop brace, the transport, Session recording, arming and
+    Somewhere's link use them. Test: 240 random steps (outputs to tracks, devices, the
+    default and none, sidechains, modulators, the loop, looping and punching) through the
+    engine with its history and with the engine off, leaving the edit as Tracktion's calls
+    did at every step, then undone and redone step by step the same, every modulator
+    Tracktion's for its tree (`EngineTests.cpp`); inputs and freezing are checked by the
+    recording and device suites.
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

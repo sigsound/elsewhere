@@ -1347,17 +1347,17 @@ public:
             {
                 auto delta = viewState.snapBeat (e.getDistanceFromDragStartX() / viewState.pixelsPerBeat);
                 auto newStart = juce::jmax (0.0, startB + delta);
-                transport.setLoopRange ({ viewState.beatToTime (newStart), viewState.beatToTime (newStart + endB - startB) });
+                engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (newStart), viewState.beatToTime (newStart + endB - startB) });
                 break;
             }
 
             case Drag::newLoop:
                 if (std::abs (beat - dragStartBeat) > 0.0)
                 {
-                    transport.setLoopRange ({ viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
+                    engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
                                               viewState.beatToTime (juce::jmax (beat, dragStartBeat)) });
                     if (! Playback (viewState.edit).isPunching())
-                        transport.setLooping (true);
+                        engine::edits::setLooping (viewState.edit, true);
                 }
                 break;
 
@@ -1370,7 +1370,7 @@ public:
                 auto fixed = drag == Drag::loopStart ? endB : startB;
 
                 if (std::abs (moved - fixed) > 1.0e-6)
-                    transport.setLoopRange ({ viewState.beatToTime (juce::jmin (moved, fixed)),
+                    engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (juce::jmin (moved, fixed)),
                                               viewState.beatToTime (juce::jmax (moved, fixed)) });
                 break;
             }
