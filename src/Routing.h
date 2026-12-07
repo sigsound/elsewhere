@@ -150,7 +150,7 @@ namespace Routing
 
         engine::edits::setName (*bus, name);
         engine::edits::setColour (*bus, juce::Colour (0xff9a9da3));
-        bus->state.setProperty (busProp, true, nullptr);
+        engine::edits::setProperty (bus->edit, bus->state, busProp, true, false);
         Mixing::ensureSends (*bus);
         return bus.get();
     }
@@ -208,7 +208,7 @@ namespace Routing
 
         // Fresh wires each time: the track's own channels, then the key's
         if (auto wires = p.state.getChildWithName (te::IDs::SIDECHAINCONNECTIONS); wires.isValid())
-            p.state.removeChild (wires, &um);
+            engine::edits::removeChild (p.edit, wires, true);
 
         if (source == nullptr)
         {

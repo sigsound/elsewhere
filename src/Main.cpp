@@ -2482,8 +2482,8 @@ private:
                     if (auto dt = mc->addDrumTrack())
                         if (auto chorus = DrumTrack::createSection (*dt, 32.0, 64.0, "Chorus", drums::Style::rock))
                         {
-                            chorus->state.setProperty (DrumTrack::Props::loudness, 0.9, nullptr);
-                            chorus->state.setProperty (DrumTrack::Props::complexity, 0.7, nullptr);
+                            engine::edits::setProperty (chorus->edit, chorus->state, DrumTrack::Props::loudness, 0.9, false);
+                            engine::edits::setProperty (chorus->edit, chorus->state, DrumTrack::Props::complexity, 0.7, false);
                             DrumTrack::regenerate (*chorus);
                             mc->getViewState().selectionManager.selectOnly (chorus);
                             mc->getViewState().detailMode = EditViewState::DetailMode::clip;
@@ -3310,8 +3310,8 @@ private:
                     if (DrumTrack::isSection (*c) && DrumTrack::getLabel (c->state) == "Chorus")
                     {
                         edit.getUndoManager().beginNewTransaction ("test");
-                        if (role == "A") c->state.setProperty (DrumTrack::Props::complexity, 0.9, &edit.getUndoManager());
-                        else             c->state.setProperty (DrumTrack::Props::style, (int) drums::Style::funk, &edit.getUndoManager());
+                        if (role == "A") engine::edits::setProperty (c->edit, c->state, DrumTrack::Props::complexity, 0.9, true);
+                        else             engine::edits::setProperty (c->edit, c->state, DrumTrack::Props::style, (int) drums::Style::funk, true);
                     }
         });
 

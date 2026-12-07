@@ -185,6 +185,11 @@ namespace edits
     void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable = true);
     void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable = true);
 
+    /** Something added on the end of part of the edit (its very tree, as the engine adds a
+        device), or taken out of it; a step that undoes unless told otherwise. */
+    void appendChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable = true);
+    void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable = true);
+
     /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
     void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
     /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if

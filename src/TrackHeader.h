@@ -24,7 +24,7 @@ inline void showInputMenu (te::AudioTrack& track, juce::Component* target)
     m.addItem ("No Input", true, current == nullptr, [trackRef]
     {
         EngineHelpers::clearInputsFromTrack (*trackRef);
-        trackRef->state.setProperty (EngineHelpers::armedByHandProp(), false, nullptr);
+        engine::edits::setProperty (trackRef->edit, trackRef->state, EngineHelpers::armedByHandProp(), false, false);
     });
     m.addSectionHeader ("Audio Inputs");
 
@@ -52,7 +52,7 @@ inline void showInputMenu (te::AudioTrack& track, juce::Component* target)
             {
                 EngineHelpers::clearInputsFromTrack (*trackRef);
                 EngineHelpers::assignInputToTrack (*instance, *trackRef);
-                trackRef->state.setProperty (EngineHelpers::armedByHandProp(), true, nullptr);   // a chosen input stays
+                engine::edits::setProperty (trackRef->edit, trackRef->state, EngineHelpers::armedByHandProp(), true, false);   // a chosen input stays
             });
     }
 

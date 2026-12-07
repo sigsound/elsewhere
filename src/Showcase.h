@@ -296,7 +296,7 @@ namespace Showcase
 
             if (auto intro = DrumTrack::createSection (*tr.drums, 0.0, 16.0, "Intro", drums::Style::halfTime))
             {
-                intro->state.setProperty (DrumTrack::Props::loudness, 0.3, nullptr);
+                engine::edits::setProperty (intro->edit, intro->state, DrumTrack::Props::loudness, 0.3, false);
                 DrumTrack::regenerate (*intro);
             }
 
@@ -304,8 +304,8 @@ namespace Showcase
 
             if ((tr.chorusDrums = DrumTrack::createSection (*tr.drums, 48.0, 80.0, "Chorus", drums::Style::rock)) != nullptr)
             {
-                tr.chorusDrums->state.setProperty (DrumTrack::Props::loudness, 0.85, nullptr);
-                tr.chorusDrums->state.setProperty (DrumTrack::Props::complexity, 0.7, nullptr);
+                engine::edits::setProperty (tr.chorusDrums->edit, tr.chorusDrums->state, DrumTrack::Props::loudness, 0.85, false);
+                engine::edits::setProperty (tr.chorusDrums->edit, tr.chorusDrums->state, DrumTrack::Props::complexity, 0.7, false);
                 DrumTrack::regenerate (*tr.chorusDrums);
             }
         }

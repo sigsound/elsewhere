@@ -430,7 +430,7 @@ te::AudioTrack* MainComponent::addDrumTrack()
             vol->setParameter (-6.0f, juce::sendNotification);
     }
 
-    track->state.setProperty (DrumTrack::trackProp, true, &edit.getUndoManager());
+    engine::edits::setProperty (track->edit, track->state, DrumTrack::trackProp, true, true);
     engine::edits::setName (*track, "Drums");
     DrumTrack::createSection (*track, 0.0, 8.0 * juce::jmax (1, edit.tempoSequence.getTimeSig (0)->numerator.get()), "Verse");
     viewState->focusTrack (track);
@@ -665,7 +665,7 @@ void MainComponent::importSomewhereBeat (const juce::File& folder, te::TimePosit
                 continue;
 
             if (replacing.isNotEmpty())
-                t->state.setProperty (sentAs, replacing, &edit.getUndoManager());
+                engine::edits::setProperty (t->edit, t->state, sentAs, replacing, true);
 
             // Ready for the phone's FX pad: each of the beat's tracks gets its Somewhere Control
             SomewhereControlDevice::findOrAddTo (*t);

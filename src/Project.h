@@ -478,7 +478,7 @@ public:
         }
 
         if (savedByName.isNotEmpty())
-            edit->state.setProperty ("elsewhereSavedBy", savedByName, nullptr);
+            engine::edits::setProperty (*edit, edit->state, "elsewhereSavedBy", savedByName, false);
 
         // Someone else's save (a synced folder), or one from before the history held the latest
         // save: keep it before it's replaced

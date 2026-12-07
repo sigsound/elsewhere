@@ -206,13 +206,13 @@ namespace DrumTrack
     inline void convertToMidi (te::MidiClip& clip)
     {
         // The section flag goes first, so removing the rest doesn't regenerate anything
-        engine::edits::removeProperty (clip.edit, clip.state, Props::section);
+        engine::edits::removeProperty (clip.edit, clip.state, Props::section, true);
 
         for (int i = clip.state.getNumProperties(); --i >= 0;)
         {
             auto name = clip.state.getPropertyName (i);
             if (Props::isSettingsProperty (name))
-                engine::edits::removeProperty (clip.edit, clip.state, name);
+                engine::edits::removeProperty (clip.edit, clip.state, name, true);
         }
     }
 

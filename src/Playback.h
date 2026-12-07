@@ -86,7 +86,7 @@ public:
 
     /** Bars played before the punch-in when recording starts from stopped (0, 1 or 2). */
     int getPreRollBars() const                  { return (int) edit.state.getProperty (preRollProp, 0); }
-    void setPreRollBars (int bars)              { edit.state.setProperty (preRollProp, bars, nullptr); }
+    void setPreRollBars (int bars)              { engine::edits::setProperty (edit, edit.state, preRollProp, bars, false); }
 
     //==============================================================================
     /** The space bar: plays, or stops if playing. */

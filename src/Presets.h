@@ -108,7 +108,7 @@ namespace Library
                 auto id = v.getPropertyName (i);
 
                 if (id != te::IDs::id && id != te::IDs::type && ! id.toString().startsWith ("window"))
-                    p.state.setProperty (id, v[id], &p.edit.getUndoManager());
+                    engine::edits::setProperty (p.edit, p.state, id, v[id], true);
             }
         }
 

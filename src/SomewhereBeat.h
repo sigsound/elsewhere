@@ -149,7 +149,7 @@ namespace SomewhereBeat
                                 ap->setParameter (ap->getValueRange().clipValue (value), juce::sendNotification);
 
                         // The phone's pad, so wear can go back and forth with it; and Haze's wear itself
-                        d->state.setProperty (HazeDevice::somewherePadProp, synth.pad + 1, nullptr);
+                        engine::edits::setProperty (d->edit, d->state, HazeDevice::somewherePadProp, synth.pad + 1, false);
                         if constexpr (std::is_same_v<Device, HazeDevice>)
                             if (synth.wear.isNotEmpty())
                                 d->takeWear (synth.wear);
@@ -445,7 +445,7 @@ namespace SomewhereBeat
             if ((r.drums = detail::newTrack (edit, after, "Drums (" + beat.name + ")")) != nullptr)
             {
                 after = r.drums;
-                r.drums->state.setProperty (DrumTrack::trackProp, true, &um);
+                engine::edits::setProperty (r.drums->edit, r.drums->state, DrumTrack::trackProp, true, true);
 
                 if (auto p = DeviceRegistry::create (edit, DrumsDevice::xmlTypeName))
                 {

@@ -30,6 +30,10 @@ namespace engine::edits
 {
     bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, te::SelectionManager*);
     void removeDevice (te::Plugin&);
+    void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable);
+    void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable);
+    void appendChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable);
+    void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable);
 }
 
 namespace EngineHelpers
@@ -65,7 +69,7 @@ namespace EngineHelpers
             if (te::isOnTargetTrack (*instance, t, 0))
                 instance->setRecordingEnabled (t.itemID, arm);
 
-        t.state.setProperty (armedByHandProp(), arm, nullptr);
+        engine::edits::setProperty (t.edit, t.state, armedByHandProp(), arm, false);
     }
 
     /** Auto arm: every MIDI input goes to this track, armed, and leaves the other tracks it was

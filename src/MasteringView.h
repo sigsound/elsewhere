@@ -511,7 +511,7 @@ private:
                 dragTarget = (newIndex != from && std::abs (e.getDistanceFromDragStartX()) > 12) ? to : -1;
 
                 if (dragTarget < 0)
-                    dragging->state.setProperty (Mastering::gapId, juce::jlimit (-30.0, 120.0, dragStartGap + dt), &owner.edit.getUndoManager());
+                    engine::edits::setProperty (dragging->edit, dragging->state, Mastering::gapId, juce::jlimit (-30.0, 120.0, dragStartGap + dt), true);
 
                 Mastering::arrange (owner.edit);
             }
@@ -526,7 +526,7 @@ private:
             {
                 auto songs = Mastering::getSongs (owner.edit);
                 auto from = songs.indexOf (dragging.get());
-                dragging->state.setProperty (Mastering::gapId, dragStartGap, &owner.edit.getUndoManager());
+                engine::edits::setProperty (dragging->edit, dragging->state, Mastering::gapId, dragStartGap, true);
                 Mastering::moveSong (owner.edit, *dragging, dragTarget > from ? dragTarget - 1 : dragTarget);
             }
 

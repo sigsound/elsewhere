@@ -122,7 +122,7 @@ namespace Collab
             if (active)
                 return;
 
-            edit.state.setProperty (collabEnabledProp, true, nullptr);
+            engine::edits::setProperty (edit, edit.state, collabEnabledProp, true, false);
             start();
             flush();
             project.save();
@@ -275,7 +275,7 @@ namespace Collab
 
             // Not sent as an op: every user writes their own view of the clock
             juce::ScopedValueSetter<bool> svs (applyingRemote, true);
-            edit.state.setProperty (collabClockProp, juce::JSON::toString (juce::var (clock.get()), true), nullptr);
+            engine::edits::setProperty (edit, edit.state, collabClockProp, juce::JSON::toString (juce::var (clock.get()), true), false);
         }
 
         juce::File getFolder() const        { return project.getFolder().getChildFile ("Collab"); }

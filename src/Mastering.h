@@ -187,7 +187,7 @@ namespace Mastering
 
     inline void setTarget (te::Edit& edit, double lufs)
     {
-        edit.state.setProperty (targetId, juce::jlimit (-24.0, -6.0, lufs), &edit.getUndoManager());
+        engine::edits::setProperty (edit, edit.state, targetId, juce::jlimit (-24.0, -6.0, lufs), true);
     }
 
     /** The song's own mastering chain, and the album's (the master track's). */
@@ -305,8 +305,8 @@ namespace Mastering
         {
             auto& um = edit.getUndoManager();
             auto leadIn = gapOf (*oldFirst);
-            oldFirst->state.setProperty (gapId, gapOf (*newFirst), &um);
-            newFirst->state.setProperty (gapId, leadIn, &um);
+            engine::edits::setProperty (oldFirst->edit, oldFirst->state, gapId, gapOf (*newFirst), true);
+            engine::edits::setProperty (newFirst->edit, newFirst->state, gapId, leadIn, true);
         }
 
         arrange (edit);
@@ -333,9 +333,9 @@ namespace Mastering
         auto& um = edit.getUndoManager();
         engine::edits::setName (*track, song.getFileNameWithoutExtension());
         engine::edits::setColour (*track, EngineHelpers::trackColourFor (songs.size()));
-        track->state.setProperty (songPathId, ref.relative, &um);
-        track->state.setProperty (songFileId, ref.absolute, &um);
-        track->state.setProperty (gapId, songs.isEmpty() ? 0.0 : defaultGap, &um);
+        engine::edits::setProperty (track->edit, track->state, songPathId, ref.relative, true);
+        engine::edits::setProperty (track->edit, track->state, songFileId, ref.absolute, true);
+        engine::edits::setProperty (track->edit, track->state, gapId, songs.isEmpty() ? 0.0 : defaultGap, true);
 
         if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
         {
@@ -356,14 +356,14 @@ namespace Mastering
     {
         auto ref = makeRef (song, folderOf (t.edit));
         auto& um = t.edit.getUndoManager();
-        t.state.setProperty (songPathId, ref.relative, &um);
-        t.state.setProperty (songFileId, ref.absolute, &um);
-        t.state.removeProperty (renderedFromId, &um);   // render it again from there
+        engine::edits::setProperty (t.edit, t.state, songPathId, ref.relative, true);
+        engine::edits::setProperty (t.edit, t.state, songFileId, ref.absolute, true);
+        engine::edits::removeProperty (t.edit, t.state, renderedFromId, true);   // render it again from there
     }
 
     inline void setGap (te::AudioTrack& song, double seconds)
     {
-        song.state.setProperty (gapId, juce::jlimit (-30.0, 120.0, seconds), &song.edit.getUndoManager());
+        engine::edits::setProperty (song.edit, song.state, gapId, juce::jlimit (-30.0, 120.0, seconds), true);
         arrange (song.edit);
     }
 
@@ -686,8 +686,8 @@ namespace Mastering
 
         Project p (engine, file);
         auto& edit = p.getEdit();
-        edit.state.setProperty (masteringId, true, nullptr);
-        edit.state.setProperty (targetId, defaultTarget, nullptr);
+        engine::edits::setProperty (edit, edit.state, masteringId, true, false);
+        engine::edits::setProperty (edit, edit.state, targetId, defaultTarget, false);
 
         for (auto t : te::getAudioTracks (edit))
             engine::edits::deleteTrack (t);
@@ -800,7 +800,7 @@ namespace Mastering
         {
             failures.erase (t.itemID);
             failedAt.erase (t.itemID);
-            t.state.removeProperty (renderedFromId, nullptr);
+            engine::edits::removeProperty (t.edit, t.state, renderedFromId, false);
             check();
         }
 
@@ -879,10 +879,10 @@ namespace Mastering
                 engine::edits::setFadeOut (*c, te::TimeDuration());
             }
 
-            t.state.setProperty (renderedFromId, renderedFrom, &um);
-            t.state.setProperty (lengthId, seconds, &um);
-            t.state.removeProperty (masterLufsId, &um);    // measured from the old one
-            t.state.removeProperty (masterPeakId, &um);
+            engine::edits::setProperty (t.edit, t.state, renderedFromId, renderedFrom, true);
+            engine::edits::setProperty (t.edit, t.state, lengthId, seconds, true);
+            engine::edits::removeProperty (t.edit, t.state, masterLufsId, true);    // measured from the old one
+            engine::edits::removeProperty (t.edit, t.state, masterPeakId, true);
             arrange (t.edit);
         }
 
@@ -1061,7 +1061,7 @@ namespace Mastering
                             // Its own step, so undoing what you did last doesn't take it back
                             edit.getUndoManager().beginNewTransaction ("Update " + songNameOf (*t));
                             applyRender (*t, file, version, m.seconds);
-                            t->state.setProperty (mixLufsId, m.lufs, nullptr);
+                            engine::edits::setProperty (t->edit, t->state, mixLufsId, m.lufs, false);
                         }
                     }
 
@@ -1139,8 +1139,8 @@ namespace Mastering
 
                         if (auto* t = findSong (id); t != nullptr && m.ok)
                         {
-                            t->state.setProperty (masterLufsId, m.lufs, nullptr);
-                            t->state.setProperty (masterPeakId, m.truePeak, nullptr);
+                            engine::edits::setProperty (t->edit, t->state, masterLufsId, m.lufs, false);
+                            engine::edits::setProperty (t->edit, t->state, masterPeakId, m.truePeak, false);
                         }
 
                         measured();

@@ -58,9 +58,9 @@ public:
     static void setTrackHidden (te::Track& t, bool hidden)
     {
         if (hidden)
-            t.state.setProperty (hiddenProperty, true, nullptr);
+            engine::edits::setProperty (t.edit, t.state, hiddenProperty, true, false);
         else
-            t.state.removeProperty (hiddenProperty, nullptr);
+            engine::edits::removeProperty (t.edit, t.state, hiddenProperty, false);
     }
 
     // Which bottom panel is showing

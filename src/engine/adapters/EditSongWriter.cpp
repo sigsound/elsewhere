@@ -1030,6 +1030,8 @@ namespace edits
         if (auto* n = w.nodeFor (state))
             song::setProperty (w, *n, name.toString().toStdString(), toText (value),
                                undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        else    // not part of the song (yet): written as it always was
+            juce::ValueTree (state).setProperty (name, value, undoable ? &edit.getUndoManager() : nullptr);
     }
 
     void removeProperty (te::Edit& edit, const juce::ValueTree& state, const juce::Identifier& name, bool undoable)
@@ -1038,6 +1040,34 @@ namespace edits
 
         if (auto* n = w.nodeFor (state))
             song::removeProperty (w, *n, name.toString().toStdString(), undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        else
+            juce::ValueTree (state).removeProperty (name, undoable ? &edit.getUndoManager() : nullptr);
+    }
+
+    void appendChild (te::Edit& edit, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable)
+    {
+        EditSongWriter w (edit);
+        auto* n = w.nodeFor (parent);
+
+        if (n == nullptr || child.getParent().isValid())
+        {
+            juce::ValueTree (parent).appendChild (child, undoable ? &edit.getUndoManager() : nullptr);
+            return;
+        }
+
+        auto op = Op::insert (n->path(), n->numChildren(), toNode (child));
+        op.source = std::make_shared<juce::ValueTree> (child);
+        w.apply (op, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+    }
+
+    void removeChild (te::Edit& edit, const juce::ValueTree& child, bool undoable)
+    {
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (child); n != nullptr && n->parent() != nullptr)
+            w.apply (Op::erase (n->parent()->path(), (size_t) n->parent()->indexOf (*n)), undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        else if (auto parent = child.getParent(); parent.isValid())
+            parent.removeChild (child, undoable ? &edit.getUndoManager() : nullptr);
     }
 
     void replaceNotes (te::MidiClip& clip, const std::vector<song::NewNote>& notes, bool undoable)

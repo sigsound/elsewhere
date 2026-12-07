@@ -1067,6 +1067,21 @@ nothing that plays sound depends on Tracktion's objects.
     and off) through the engine with its history and with the engine off, leaving the edit
     as Tracktion's calls did at every step, each device put on the very one made for it, then
     undone and redone step by step the same (`EngineTests.cpp`).
+
+    13d-14 is done: the app's own settings on the song go through the engine. Mastering
+    (target loudness, each song's file, gap, render and measurements), the live mode's
+    settings, track flags (armed by hand, hidden, drum track, return bus, bus), comments,
+    presets on built-in effects, the Somewhere beat, collaboration's clock and the project's
+    "saved by" were written straight to the edit's tree; now each is `edits::setProperty` or
+    `edits::removeProperty` (song::setProperty), and adding comments' list or taking a
+    device's sidechain wires out is `edits::appendChild` or `edits::removeChild`, the very
+    tree put in as the engine puts in a device. Anything not yet part of the song is still
+    written as it always was. What's left writing straight to the tree is the devices' own
+    settings, from inside each device. Test: 200 random steps on the edit and three tracks
+    (settings set, set without undo, removed, and things added and taken out) through the
+    engine with its history and with the engine off, leaving the edit as the app's own
+    writes did at every step, then undone and redone step by step the same
+    (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

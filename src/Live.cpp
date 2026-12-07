@@ -2408,7 +2408,7 @@ int Session::getBarsPerInterval() const  { return impl->getBarsPerInterval(); }
 
 void Session::setBarsPerInterval (int bars)
 {
-    impl->edit.state.setProperty (barsPerIntervalProp, juce::jlimit (1, 16, bars), nullptr);
+    engine::edits::setProperty (impl->edit, impl->edit.state, barsPerIntervalProp, juce::jlimit (1, 16, bars), false);
     impl->reconfigureIfNeeded();
 }
 
@@ -2482,7 +2482,7 @@ bool Session::isSharingLaunches() const
 
 void Session::setSharingLaunches (bool share)
 {
-    impl->edit.state.setProperty (shareLaunchesProp, share, nullptr);
+    engine::edits::setProperty (impl->edit, impl->edit.state, shareLaunchesProp, share, false);
 }
 
 void Session::sendLauncherAction (const juce::var& v)
@@ -2494,7 +2494,7 @@ void Session::sendLauncherAction (const juce::var& v)
 void Session::setRealtime (bool shouldBeRealtime)
 {
     // Stored in the project, so it syncs and everyone switches together
-    impl->edit.state.setProperty (liveModeProp, shouldBeRealtime ? "realtime" : "interval", nullptr);
+    engine::edits::setProperty (impl->edit, impl->edit.state, liveModeProp, shouldBeRealtime ? "realtime" : "interval", false);
     impl->applyMode();
 }
 

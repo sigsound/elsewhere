@@ -47,7 +47,7 @@ namespace Comments
         if (! root.isValid())
         {
             root = juce::ValueTree (rootType);
-            edit.state.appendChild (root, nullptr);
+            engine::edits::appendChild (edit, edit.state, root, false);
         }
 
         return root;
@@ -258,7 +258,7 @@ namespace Comments
                 {
                     auto& um = viewState.edit.getUndoManager();
                     um.beginNewTransaction ("Resolve comment");
-                    c->state.setProperty ("resolved", ! c->isResolved(), &um);
+                    engine::edits::setProperty (viewState.edit, c->state, "resolved", ! c->isResolved(), true);
                 }
             };
             removeButton.onClick = [this]

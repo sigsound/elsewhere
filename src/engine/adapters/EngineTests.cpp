@@ -7410,6 +7410,140 @@ namespace
         x.history.reset();
     }
 
+    void songSettingsAgainstTheOldWay (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("settings");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("settings.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (4343);
+        const juce::Identifier childType ("ELSEWHERE_NOTE"), names[] = { "elsewhereMastering", "songGap", "armedByHand", "hidden", "returnBus" };
+
+        // The edit itself, or one of its tracks
+        auto partOf = [] (te::Edit& e, int pick) { return pick < 3 ? te::getAudioTracks (e)[pick]->state : e.state; };
+        auto added = [&] (te::Edit& e)
+        {
+            juce::Array<juce::ValueTree> all;
+
+            for (int p = 0; p < 4; ++p)
+                for (auto child : partOf (e, p))
+                    if (child.hasType (childType))
+                        all.add (child);
+
+            return all;
+        };
+
+        constexpr int steps = 200;
+        int sameSteps = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a setting set", "a setting set that doesn't undo", "a setting removed", "something added", "something taken out" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto there = added (reference);
+            int what = random.nextInt (5);
+
+            if (what == 4 && there.isEmpty())
+                what = 3;
+
+            // Settings that don't undo are kept to a name of their own, as the app's are
+            stepKinds.push_back (what);
+            const int pick = random.nextInt (4), which = there.isEmpty() ? 0 : random.nextInt (there.size());
+            const juce::Identifier name (what == 1 ? juce::Identifier ("elsewhereSavedBy") : names[random.nextInt (5)]);
+            // Each setting always one kind of value, as the app writes them
+            const bool flag = name == juce::Identifier ("armedByHand") || name == juce::Identifier ("hidden");
+            const juce::var value = flag ? juce::var (random.nextBool()) : juce::var (random.nextInt (20) * 0.5);
+            const auto label = "Note " + juce::String (step);
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto part = partOf (*e, pick);
+                auto* um = &e->getUndoManager();
+
+                switch (what)
+                {
+                    case 0:
+                        if (before) part.setProperty (name, value, um);
+                        else        engine::edits::setProperty (*e, part, name, value, true);
+                        break;
+
+                    case 1:
+                        if (before) part.setProperty (name, label, nullptr);
+                        else        engine::edits::setProperty (*e, part, name, label, false);
+                        break;
+
+                    case 2:
+                        if (before) part.removeProperty (name, um);
+                        else        engine::edits::removeProperty (*e, part, name, true);
+                        break;
+
+                    case 3:
+                    {
+                        juce::ValueTree child (childType, { { "text", label }, { "at", value } });
+
+                        if (before) part.appendChild (child, um);
+                        else        engine::edits::appendChild (*e, part, child, true);
+                        break;
+                    }
+
+                    default:
+                    {
+                        auto child = added (*e)[which];
+
+                        if (before) child.getParent().removeChild (child, um);
+                        else        engine::edits::removeChild (*e, child, true);
+                        break;
+                    }
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("song settings: set, removed, and things added to and taken out of the edit and its tracks through the engine leave the edit as the app's own writes did, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("song settings: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8160,6 +8294,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     takesAgainstTheOldWay (c, engine, outDir);
     drumsAgainstTheOldWay (c, engine, outDir);
     devicesAgainstTracktion (c, engine, outDir);
+    songSettingsAgainstTheOldWay (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

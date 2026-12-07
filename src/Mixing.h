@@ -91,7 +91,7 @@ namespace Mixing
 
         bool isReverb = bus % 2 == 0;
         auto name = busLetter (bus) + " " + (isReverb ? "Reverb" : "Delay");
-        track->state.setProperty (returnBusProp, bus, nullptr);
+        engine::edits::setProperty (track->edit, track->state, returnBusProp, bus, false);
         engine::edits::setName (*track, name);
         engine::edits::setColour (*track, juce::Colour (0xff8b8e94));
         edit.setAuxBusName (bus, name);
