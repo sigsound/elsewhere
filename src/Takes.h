@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Theme.h"
+#include "engine/Values.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/Waveform.h"
 
@@ -49,24 +50,16 @@ namespace Takes
         te::TimePosition origin() const     { return range.getStart() - offset; }
     };
 
-    inline juce::ValueTree getTree (te::Track& track, bool create)
+    inline juce::ValueTree getTree (te::Track& track)
     {
-        auto tree = track.state.getChildWithName (takesType);
-
-        if (! tree.isValid() && create)
-        {
-            tree = juce::ValueTree (takesType, { { cidProp, "takes" }, { nextProp, 1 } });
-            track.state.appendChild (tree, &track.edit.getUndoManager());
-        }
-
-        return tree;
+        return track.state.getChildWithName (takesType);
     }
 
     inline std::vector<Take> getTakes (te::Track& track)
     {
         std::vector<Take> takes;
 
-        for (auto t : getTree (track, false))
+        for (auto t : getTree (track))
         {
             if (! t.hasType (takeType))
                 continue;
@@ -87,32 +80,36 @@ namespace Takes
     inline int getNumTakes (te::Track& track)
     {
         int n = 0;
-        for (auto t : getTree (track, false))
+        for (auto t : getTree (track))
             n += t.hasType (takeType) ? 1 : 0;
         return n;
     }
 
     inline Take addTake (te::Track& track, const juce::File& file, te::TimeRange range, te::TimeDuration offset)
     {
-        auto um = &track.edit.getUndoManager();
-        auto tree = getTree (track, true);
-        int number = juce::jmax (1, (int) tree[nextProp]);
-        tree.setProperty (nextProp, number + 1, um);
+        engine::EditSongWriter w (track.edit);
+        auto* n = w.nodeFor (track);
 
-        juce::ValueTree t (takeType, { { cidProp, juce::Uuid().toDashedString() },
-                                       { numberProp, number },
-                                       { sourceProp, te::SourceFileReference::findPathFromFile (track.edit, file, true) },
-                                       { startProp, range.getStart().inSeconds() },
-                                       { lengthProp, range.getLength().inSeconds() },
-                                       { offsetProp, offset.inSeconds() } });
-        tree.appendChild (t, um);
-        return { t, number, file, range, offset };
+        if (n == nullptr)
+            return {};
+
+        auto* added = engine::song::addTake (w, *n, juce::Uuid().toDashedString().toStdString(),
+                                             te::SourceFileReference::findPathFromFile (track.edit, file, true).toStdString(),
+                                             range.getStart().inSeconds(), range.getLength().inSeconds(), offset.inSeconds());
+
+        if (added == nullptr)
+            return {};
+
+        return { w.stateFor (*added), engine::Values::getInt (*added, "number", 0), file, range, offset };
     }
 
     /** Removes the take from the list. Its audio file is left alone, as a comp may still use it. */
     inline void removeTake (te::Track& track, const Take& take)
     {
-        getTree (track, false).removeChild (take.state, &track.edit.getUndoManager());
+        engine::EditSongWriter w (track.edit);
+
+        if (auto* n = w.nodeFor (take.state))
+            engine::song::removeTake (w, *n);
     }
 
     //==============================================================================

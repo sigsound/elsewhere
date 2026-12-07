@@ -348,6 +348,25 @@ namespace song
     /** An audio clip's loop in time (for one not stretched to the tempo), already kept
         within what its file allows. */
     void setAudioLoopTime (Writer&, const Node& clip, double start, double length);
+
+    //==============================================================================
+    /*
+        Takes. A track keeps the takes recorded on it in a list of its own ("ELSEWHERE_TAKES",
+        made the first time one's added), each a TAKE: its number, the file it plays, where
+        it was recorded ("start", "length") and how far into its file that is ("offset").
+        Collaboration names the list and each take by "cid".
+    */
+
+    /** A track's list of takes, or null if it has none yet. */
+    const Node* takesOf (const Node& track) noexcept;
+
+    /** Adds a take to a track (making its list if it hasn't one), numbered next after the
+        last, and returns it. */
+    const Node* addTake (Writer&, const Node& track, std::string_view cid, std::string_view source,
+                         double start, double length, double offset);
+
+    /** Takes a take off its track's list (its file is left alone: a comp may still use it). */
+    void removeTake (Writer&, const Node& take);
 }
 
 } // namespace elsewhere::engine

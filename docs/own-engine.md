@@ -1021,6 +1021,17 @@ nothing that plays sound depends on Tracktion's objects.
     from before 0 to past their beats, loops turned off, places and moves) through the
     engine with its history and with the engine off, leaving the edit as Tracktion's calls
     did at every step, then undone and redone step by step the same (`EngineTests.cpp`).
+
+    13d-11 is done: takes are kept through the engine. A track's takes were the app's own
+    writes straight to its tree; now the engine adds a take (`song::addTake`: the track's
+    list of takes made the first time, numbered on from the last, with its file and where
+    it was recorded) and takes one off (`song::removeTake`), so recording into takes, the
+    take lanes' menu and deleting unused takes go through the engine like everything else.
+    Comping was already clips made and regions cleared through the engine. Test: the list
+    made, numbers never used again and only takes removed, case by case (`CoreTests.cpp`);
+    and 200 random takes added and removed through the engine with its history and with
+    the engine off, leaving the edit as the app's own writes did at every step, then undone
+    and redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

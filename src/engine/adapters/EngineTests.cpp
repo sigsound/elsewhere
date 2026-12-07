@@ -6955,6 +6955,146 @@ namespace
         x.history.reset();
     }
 
+    void takesAgainstTheOldWay (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("takes");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("takes.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        const juce::Identifier listType ("ELSEWHERE_TAKES"), takeType ("TAKE");
+
+        // Takes as the app always added and removed them, straight to the track's tree
+        auto addTheOldWay = [&] (te::Track& track, const juce::String& cid, const juce::String& source, double start, double length, double offset)
+        {
+            auto um = &track.edit.getUndoManager();
+            auto tree = track.state.getChildWithName (listType);
+
+            if (! tree.isValid())
+            {
+                tree = juce::ValueTree (listType, { { "cid", "takes" }, { "next", 1 } });
+                track.state.appendChild (tree, um);
+            }
+
+            int number = juce::jmax (1, (int) tree["next"]);
+            tree.setProperty ("next", number + 1, um);
+            tree.appendChild (juce::ValueTree (takeType, { { "cid", cid }, { "number", number }, { "source", source },
+                                                           { "start", start }, { "length", length }, { "offset", offset } }), um);
+        };
+
+        auto takesOf = [&] (te::Edit& e)
+        {
+            juce::Array<juce::ValueTree> takes;
+
+            for (auto t : te::getAudioTracks (e))
+                for (auto take : t->state.getChildWithName (listType))
+                    takes.add (take);
+
+            return takes;
+        };
+
+        juce::Random random (2121);
+        constexpr int steps = 200;
+        int sameSteps = 0, added = 0, removed = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a take added", "a take removed" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto refTakes = takesOf (reference);
+            const int what = refTakes.isEmpty() || random.nextInt (3) > 0 ? 0 : 1;
+            stepKinds.push_back (what);
+            const int pick = refTakes.isEmpty() ? 0 : random.nextInt (refTakes.size()), trackPick = random.nextInt (3);
+            const auto cid = juce::Uuid().toDashedString();
+            const auto source = "Samples/Recorded/Take_" + juce::String (step) + ".wav";
+            const double start = random.nextDouble() * 60.0, length = 0.1 + random.nextDouble() * 12.0, offset = random.nextBool() ? 0.0 : random.nextDouble() * 4.0;
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* track = te::getAudioTracks (*e)[trackPick];
+
+                if (what == 0)
+                {
+                    if (before)
+                    {
+                        addTheOldWay (*track, cid, source, start, length, offset);
+                    }
+                    else
+                    {
+                        engine::EditSongWriter w (*e);
+
+                        if (auto* n = w.nodeFor (*track))
+                            engine::song::addTake (w, *n, cid.toStdString(), source.toStdString(), start, length, offset);
+                    }
+
+                    added += before ? 1 : 0;
+                }
+                else
+                {
+                    auto take = takesOf (*e)[pick];
+
+                    if (before)
+                    {
+                        take.getParent().removeChild (take, &e->getUndoManager());
+                    }
+                    else
+                    {
+                        engine::EditSongWriter w (*e);
+
+                        if (auto* n = w.nodeFor (take))
+                            engine::song::removeTake (w, *n);
+                    }
+
+                    removed += before ? 1 : 0;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("takes: added (the list made on the first) and removed through the engine leave the edit as the app's own writes did, "
+                 + juce::String (steps) + " steps (" + juce::String (added) + " added, " + juce::String (removed) + " removed), with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("takes: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -7702,6 +7842,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipsMadeAgainstTracktion (c, engine, outDir);
     clipsSplitAgainstTracktion (c, engine, outDir);
     clipLevelsAgainstTracktion (c, engine, outDir);
+    takesAgainstTheOldWay (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

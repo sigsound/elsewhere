@@ -2525,6 +2525,32 @@ namespace
         c.check ("audio loops: none", ! song::isLooping (audio()));
     }
 
+    void takeChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& track = tree.root().child (0);
+
+        auto* first = song::addTake (w, track, "a", "Samples/Recorded/One.wav", 8.0, 4.0, 0.0);
+        auto* second = song::addTake (w, track, "b", "Samples/Recorded/Two.wav", 8.0, 2.5, 0.5);
+        const auto* list = song::takesOf (track);
+
+        c.check ("takes: the list made on the first (after what the track had), numbered on, each with its file and place",
+                 list != nullptr && track.indexOf (*list) == 1 && list->get ("cid") == "takes" && list->get ("next") == "3"
+                   && first != nullptr && second != nullptr && list->numChildren() == 2
+                   && list->child (0).get ("number") == "1" && list->child (1).get ("number") == "2"
+                   && list->child (1).get ("source") == "Samples/Recorded/Two.wav" && list->child (1).get ("length") == "2.5"
+                   && list->child (1).get ("offset") == "0.5" && list->child (0).get ("offset") == "0.0");
+
+        song::removeTake (w, list->child (0));
+        song::addTake (w, track, "c", "Samples/Recorded/Three.wav", 0.0, 1.0, 0.0);
+        c.check ("takes: removed, and numbers never used again", list->numChildren() == 2 && list->child (0).get ("cid") == "b"
+                   && list->child (1).get ("number") == "3" && list->get ("next") == "4");
+
+        song::removeTake (w, track.child (0));
+        c.check ("takes: only takes are removed as takes", track.numChildren() == 2);
+    }
+
     void clipPlaceChecks (Checks& c)
     {
         c.check ("numbers written: whole, fractions, tiny and huge, as projects always have",
@@ -3098,6 +3124,7 @@ int run (std::ostream& log)
     clipMakingChecks (c);
     clipSplitChecks (c);
     clipLevelChecks (c);
+    takeChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

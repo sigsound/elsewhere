@@ -1206,4 +1206,55 @@ void setAudioLoopTime (Writer& w, const Node& clip, double start, double length)
         setNumber (w, *c, "loopLength", length);
 }
 
+//==============================================================================
+const Node* takesOf (const Node& track) noexcept
+{
+    return track.firstChild ("ELSEWHERE_TAKES");
+}
+
+const Node* addTake (Writer& w, const Node& track, std::string_view cid, std::string_view source,
+                     double start, double length, double offset)
+{
+    const auto path = track.path();
+
+    if (takesOf (track) == nullptr)
+    {
+        auto list = std::make_shared<Node> ("ELSEWHERE_TAKES");
+        list->set ("cid", "takes");
+        list->set ("next", "1");
+        w.apply (Op::insert (path, track.numChildren(), std::move (list)));
+    }
+
+    auto* t = now (w, path);
+    auto* list = t != nullptr ? takesOf (*t) : nullptr;
+
+    if (list == nullptr)
+        return nullptr;
+
+    const auto number = std::max (1, Values::getInt (*list, "next", 0));
+    const auto listPath = list->path();
+    w.apply (Op::set (listPath, "next", std::to_string (number + 1)));
+
+    auto take = std::make_shared<Node> ("TAKE");
+    take->set ("cid", std::string (cid));
+    take->set ("number", std::to_string (number));
+    take->set ("source", std::string (source));
+    take->set ("start", Values::fromDouble (start));
+    take->set ("length", Values::fromDouble (length));
+    take->set ("offset", Values::fromDouble (offset));
+
+    list = now (w, listPath);
+    const auto index = list != nullptr ? list->numChildren() : 0;
+    w.apply (Op::insert (listPath, index, std::move (take)));
+
+    list = now (w, listPath);
+    return list != nullptr && index < list->numChildren() ? &list->child (index) : nullptr;
+}
+
+void removeTake (Writer& w, const Node& take)
+{
+    if (auto* list = take.parent(); list != nullptr && list->hasType ("ELSEWHERE_TAKES") && take.hasType ("TAKE"))
+        w.apply (Op::erase (list->path(), (size_t) list->indexOf (take)));
+}
+
 } // namespace elsewhere::engine::song
