@@ -177,7 +177,7 @@ public:
     {
         ElsewhereDevice::restorePluginStateFromValueTree (v);
         if (v.hasProperty (wearProp))
-            state.setProperty (wearProp, v[wearProp], nullptr);
+            setSetting (wearProp, v[wearProp], nullptr);
         loadWear();
     }
 
@@ -216,7 +216,7 @@ public:
         for (auto& p : params)
             if (! isWearRate (p->getParameter()))
                 p->getParameter().setParameter (patchValue (index, p->getParameter()), juce::sendNotification);
-        state.setProperty ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, &edit.getUndoManager());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }
@@ -356,7 +356,7 @@ private:
     void writeWear (juce::UndoManager* um)
     {
         savedWear = juce::String (wearModel.save());
-        state.setProperty (wearProp, savedWear, um);
+        setSetting (wearProp, savedWear, um);
         wearChanged = false;
         ticksSinceSave = 0;
     }

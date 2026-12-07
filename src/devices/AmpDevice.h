@@ -121,7 +121,7 @@ public:
         applySettings (AmpCore::homePreset (m), &edit.getUndoManager());
         if (m < AmpCore::firstNewModel)
             setValue (model, (float) m);
-        state.removeProperty (presetNameID, nullptr);
+        removeSetting (presetNameID, nullptr);
     }
 
     /** Loads a factory preset, as one undoable step. */
@@ -129,7 +129,7 @@ public:
     {
         edit.getUndoManager().beginNewTransaction ("Load " + juce::String (p.name));
         applySettings (p, &edit.getUndoManager());
-        state.setProperty (presetNameID, getPresetFullName (p), nullptr);
+        setSetting (presetNameID, getPresetFullName (p), nullptr);
     }
 
     static juce::String getPresetFullName (const AmpCore::Preset& p)
@@ -151,7 +151,7 @@ public:
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        state.setProperty (customIrProp, path, getUndoManager());
+        setSetting (customIrProp, path, getUndoManager());
         cab.param().setParameter ((float) cabCustom, juce::sendNotification);
         rebuildIrIfNeeded (false);
     }
@@ -180,8 +180,8 @@ public:
         um.beginNewTransaction ("Load capture");
         if (currentModel() != AmpCore::capture)
             applySettings (AmpCore::homePreset (AmpCore::capture), &um);
-        state.setProperty (captureProp, path, &um);
-        state.removeProperty (presetNameID, nullptr);
+        setSetting (captureProp, path, &um);
+        removeSetting (presetNameID, nullptr);
         rebuildCaptureIfNeeded (false);
 
         const bool hasCab = captureIncludesCab.load();

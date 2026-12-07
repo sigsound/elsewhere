@@ -160,7 +160,7 @@ public:
     void setKit (int index)
     {
         index = juce::jlimit (0, (int) DrumKits::kits().size() - 1, index);
-        state.setProperty ("kit", DrumKits::kits()[(size_t) index].id, getUndoManager());
+        setSetting ("kit", DrumKits::kits()[(size_t) index].id, getUndoManager());
     }
 
     void allNotesOff() override
@@ -189,14 +189,14 @@ public:
     static inline const juce::Identifier plainVelocityProp { "plainVelocity" };
 
     bool hasPlainVelocity() const           { return plainVelocity.load(); }
-    void setPlainVelocity (bool on)         { state.setProperty (plainVelocityProp, on, getUndoManager()); }
+    void setPlainVelocity (bool on)         { setSetting (plainVelocityProp, on, getUndoManager()); }
 
     /** Replaces a pad's sound with an audio file (copied into the project), or restores the built-in one. */
     void setPadSample (int pad, const juce::File& file)
     {
         if (file == juce::File())
         {
-            state.removeProperty (sampleProp (pad), getUndoManager());
+            removeSetting (sampleProp (pad), getUndoManager());
             return;
         }
 
@@ -207,7 +207,7 @@ public:
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        state.setProperty (sampleProp (pad), path, getUndoManager());
+        setSetting (sampleProp (pad), path, getUndoManager());
     }
 
     /**
@@ -1515,7 +1515,7 @@ private:
     void setKitMode (bool kit)
     {
         kitMode = kit;
-        drums.state.setProperty ("view", kit ? "kit" : "pads", nullptr);
+        drums.setSetting ("view", kit ? "kit" : "pads", nullptr);
         resized();
         repaint();
     }

@@ -188,19 +188,19 @@ public:
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))
-                state.removeChild (i, nullptr);
+                removePart (state.getChild (i), nullptr);
 
         bool any = false;
         for (auto child : v)
             if (child.hasType (rowType()) && getNumRowTrees() < maxRows)
             {
-                state.appendChild (child.createCopy(), nullptr);
+                addPart (state, child.createCopy(), -1, nullptr);
                 any = true;
             }
 
         // (a preset or project from before there were rows: one row, made from its steps)
         if (! any)
-            state.appendChild (rowFromOldSteps (v), nullptr);
+            addPart (state, rowFromOldSteps (v), -1, nullptr);
 
         refresh();
     }
@@ -249,7 +249,7 @@ public:
         if (! isRow (row) || ! juce::isPositiveAndBelow (step, numSteps)) return;
         auto text = onText (shown.rows[(size_t) row]);
         text = text.replaceSection (step, 1, shouldBeOn ? "1" : "0");
-        rowTree (row).setProperty (onId(), text, um());
+        setSetting (rowTree (row), onId(), text, um());
     }
 
     void setStep (int row, int lane, int step, int value)
@@ -257,13 +257,13 @@ public:
         if (! isRow (row) || ! juce::isPositiveAndBelow (step, numSteps)) return;
         auto values = shown.rows[(size_t) row].value[(size_t) lane];
         values[(size_t) step] = (short) juce::jlimit (laneInfo (lane).min, laneInfo (lane).max, value);
-        rowTree (row).setProperty (laneInfo (lane).id, laneText (values), um());
+        setSetting (rowTree (row), laneInfo (lane).id, laneText (values), um());
     }
 
-    void setRowName (int row, const juce::String& name)     { if (isRow (row)) rowTree (row).setProperty (nameId(), name.trim().substring (0, 24), um()); }
-    void setRowNote (int row, int note)                     { if (isRow (row)) rowTree (row).setProperty (noteId(), juce::jlimit (0, 127, note), um()); }
-    void setRowMute (int row, bool mute)                    { if (isRow (row)) rowTree (row).setProperty (muteId(), mute, um()); }
-    void setRowSteps (int row, int steps)                   { if (isRow (row)) rowTree (row).setProperty (stepsId(), juce::jlimit (0, numSteps, steps), um()); }
+    void setRowName (int row, const juce::String& name)     { if (isRow (row)) setSetting (rowTree (row), nameId(), name.trim().substring (0, 24), um()); }
+    void setRowNote (int row, int note)                     { if (isRow (row)) setSetting (rowTree (row), noteId(), juce::jlimit (0, 127, note), um()); }
+    void setRowMute (int row, bool mute)                    { if (isRow (row)) setSetting (rowTree (row), muteId(), mute, um()); }
+    void setRowSteps (int row, int steps)                   { if (isRow (row)) setSetting (rowTree (row), stepsId(), juce::jlimit (0, numSteps, steps), um()); }
 
     bool canAddRow() const      { return getNumRows() < maxRows; }
 
@@ -271,27 +271,27 @@ public:
     int addRow (const juce::String& name, int note)
     {
         if (! canAddRow()) return -1;
-        state.appendChild (newRowTree (name, note), um());
+        addPart (state, newRowTree (name, note), -1, um());
         return getNumRows() - 1;
     }
 
     void removeRow (int row)
     {
         if (isRow (row) && getNumRows() > 1)
-            state.removeChild (rowTree (row), um());
+            removePart (rowTree (row), um());
     }
 
     void duplicateRow (int row)
     {
         if (! isRow (row) || ! canAddRow()) return;
         auto copy = rowTree (row).createCopy();
-        state.addChild (copy, state.indexOf (rowTree (row)) + 1, um());
+        addPart (state, copy, state.indexOf (rowTree (row)) + 1, um());
     }
 
     void clearRow (int row)
     {
         if (isRow (row))
-            rowTree (row).setProperty (onId(), juce::String::repeatedString ("0", numSteps), um());
+            setSetting (rowTree (row), onId(), juce::String::repeatedString ("0", numSteps), um());
     }
 
     /** Different values for one kind of thing along a row. */
@@ -318,7 +318,7 @@ public:
             values[(size_t) i] = (short) v;
         }
 
-        rowTree (row).setProperty (laneInfo (lane).id, laneText (values), um());
+        setSetting (rowTree (row), laneInfo (lane).id, laneText (values), um());
     }
 
     /** Different steps playing along a row. */
@@ -329,7 +329,7 @@ public:
         juce::String text;
         for (int i = 0; i < numSteps; ++i)
             text << (i < stepsInRow (row) && (r.nextFloat() < 0.45f) ? "1" : "0");
-        rowTree (row).setProperty (onId(), text, um());
+        setSetting (rowTree (row), onId(), text, um());
     }
 
     /** Sets every step of a row back to the ordinary value for one kind of thing. */
@@ -338,7 +338,7 @@ public:
         if (! isRow (row)) return;
         std::array<short, numSteps> values;
         values.fill ((short) laneInfo (lane).normal);
-        rowTree (row).setProperty (laneInfo (lane).id, laneText (values), um());
+        setSetting (rowTree (row), laneInfo (lane).id, laneText (values), um());
     }
 
     /** Moves a row (all it holds) one step later (+1) or earlier (-1), round its end. */
@@ -399,9 +399,9 @@ public:
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))
-                state.removeChild (i, um());
+                removePart (state.getChild (i), um());
 
-        state.appendChild (rowFromOldSteps ({}), um());
+        addPart (state, rowFromOldSteps ({}), -1, um());
     }
 
     /** Rows for a drum kit: the first pads of Elsewhere's Drums, named, with a plain beat. */
@@ -416,13 +416,13 @@ public:
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))
-                state.removeChild (i, um());
+                removePart (state.getChild (i), um());
 
         for (int i = 0; i < 5; ++i)
         {
             auto row = newRowTree (names[i], 36 + i);
             row.setProperty (onId(), juce::String (beats[i]), nullptr);
-            state.appendChild (row, um());
+            addPart (state, row, -1, um());
         }
     }
 
@@ -518,9 +518,9 @@ private:
     void writeRow (int row, const Row& r)
     {
         auto tree = rowTree (row);
-        tree.setProperty (onId(), onText (r), um());
+        setSetting (tree, onId(), onText (r), um());
         for (int l = 0; l < numLanes; ++l)
-            tree.setProperty (laneInfo (l).id, laneText (r.value[(size_t) l]), um());
+            setSetting (tree, laneInfo (l).id, laneText (r.value[(size_t) l]), um());
     }
 
     /** Reads the rows out of the state, and hands them to the audio thread. */

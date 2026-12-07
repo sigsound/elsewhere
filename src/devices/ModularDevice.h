@@ -106,7 +106,7 @@ public:
     double getTailLength() const override               { return 4.0; }
     int getNumOutputChannelsGivenInputs (int) override  { return 2; }
 
-    juce::ValueTree getPatch()                          { return state.getOrCreateChildWithName (Modular::patchId, nullptr); }
+    juce::ValueTree getPatch()                          { return partNamed (state, Modular::patchId, nullptr); }
     juce::UndoManager* getUndo()                        { return &edit.getUndoManager(); }
 
     /** Presets copy the patch too, not just the parameters. */
@@ -115,7 +115,7 @@ public:
         ElsewhereDevice::restorePluginStateFromValueTree (v);
         auto incoming = v.getChildWithName (Modular::patchId);
         if (incoming.isValid())
-            getPatch().copyPropertiesAndChildrenFrom (incoming, getUndo());
+            copyPart (getPatch(), incoming, getUndo());
     }
 
     //==============================================================================
@@ -147,7 +147,7 @@ public:
         m.setProperty ("pos", (int) list.size(), nullptr);
         for (auto& p : spec->params)
             m.setProperty (Modular::paramProperty (p), p.def, nullptr);
-        getPatch().appendChild (m, um);
+        addPart (getPatch(), m, -1, um);
         moveModule ((int) m["id"], insertAt, um);
         return m;
     }
@@ -160,7 +160,7 @@ public:
             auto c = patch.getChild (i);
             if ((c.hasType (Modular::moduleId) && (int) c["id"] == id)
                 || (c.hasType (Modular::cableId) && ((int) c["from"] == id || (int) c["to"] == id)))
-                patch.removeChild (i, um);
+                removePart (patch.getChild (i), um);
         }
         normalisePositions (um);
     }
@@ -173,7 +173,7 @@ public:
         c.setProperty ("out", out, nullptr);
         c.setProperty ("to", toId, nullptr);
         c.setProperty ("in", in, nullptr);
-        getPatch().appendChild (c, um);
+        addPart (getPatch(), c, -1, um);
     }
 
     void disconnectInput (int toId, const juce::String& in, juce::UndoManager* um)
@@ -183,7 +183,7 @@ public:
         {
             auto c = patch.getChild (i);
             if (c.hasType (Modular::cableId) && (int) c["to"] == toId && c["in"].toString() == in)
-                patch.removeChild (i, um);
+                removePart (patch.getChild (i), um);
         }
     }
 
@@ -203,7 +203,7 @@ public:
         int i = 0;
         for (auto& m : modulesInOrder())
             if ((int) m["pos"] != i)
-                m.setProperty ("pos", i++, um);
+                setSetting (m, "pos", i++, um);
             else
                 ++i;
     }
@@ -220,7 +220,7 @@ public:
         list.insert (list.begin() + newIndex, m);
         for (int i = 0; i < (int) list.size(); ++i)
             if ((int) list[(size_t) i]["pos"] != i)
-                list[(size_t) i].setProperty ("pos", i, um);
+                setSetting (list[(size_t) i], "pos", i, um);
     }
 
     //==============================================================================
@@ -234,7 +234,7 @@ public:
             edit.getUndoManager().beginNewTransaction ("Load Modular patch");
         buildPatch (patches()[(size_t) index], getUndo());
         voices.param().setParameter ((float) patches()[(size_t) index].voices, juce::sendNotification);
-        state.setProperty ("patch", index, getUndo());
+        setSetting ("patch", index, getUndo());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }
@@ -308,8 +308,8 @@ private:
     /** A factory patch into the tree, its macros patched in: just as ModularEngine::setPatch builds it. */
     void buildPatch (const Modular::FactoryPatch& fp, juce::UndoManager* um)
     {
-        auto patch = state.getOrCreateChildWithName (Modular::patchId, um);
-        patch.removeAllChildren (um);
+        auto patch = partNamed (state, Modular::patchId, um);
+        removeAllParts (patch, um);
 
         const auto desc = Modular::describe (fp);
         for (int i = 0; i < (int) desc.modules.size(); ++i)
@@ -322,7 +322,7 @@ private:
             m.setProperty ("pos", i, nullptr);
             for (size_t k = 0; k < spec->params.size(); ++k)
                 m.setProperty (Modular::paramProperty (spec->params[k]), dm.params[k], nullptr);
-            patch.appendChild (m, um);
+            addPart (patch, m, -1, um);
         }
 
         for (auto& c : desc.cables)
@@ -332,7 +332,7 @@ private:
             cable.setProperty ("out", juce::String (c.out), nullptr);
             cable.setProperty ("to", c.to, nullptr);
             cable.setProperty ("in", juce::String (c.in), nullptr);
-            patch.appendChild (cable, um);
+            addPart (patch, cable, -1, um);
         }
     }
 
@@ -446,13 +446,13 @@ namespace ModularUI
     public:
         std::function<void (const juce::String&, const juce::String&, float)> onTouch;
 
-        ModKnob (juce::ValueTree module, const Modular::ParamSpec& p, juce::UndoManager* um, juce::Colour colour)
+        ModKnob (ElsewhereDevice& device, juce::ValueTree module, const Modular::ParamSpec& p, juce::UndoManager* um, juce::Colour colour)
             : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox), spec (p), undo (um)
         {
             setNormalisableRange (Modular::rangeFor (p));
             setDoubleClickReturnValue (true, p.def);
             setColour (juce::Slider::rotarySliderFillColourId, colour);
-            getValueObject().referTo (module.getPropertyAsValue (Modular::paramProperty (p), um));
+            getValueObject().referTo (device.settingAsValue (module, Modular::paramProperty (p), um));
             onDragStart = [this] { if (undo != nullptr) undo->beginNewTransaction ("Modular knob"); report(); };
             onValueChange = [this] { report(); };
         }
@@ -945,7 +945,7 @@ namespace ModularUI
     {
         for (auto& p : spec->params)
         {
-            auto k = std::make_unique<ModKnob> (tree, p, um, moduleColour (spec->type));
+            auto k = std::make_unique<ModKnob> (rack.getDevice(), tree, p, um, moduleColour (spec->type));
             k->onTouch = [this] (const juce::String& n, const juce::String& v, float pr) { rack.touched (n, v, pr); };
             addAndMakeVisible (*k);
             knobs.push_back (std::move (k));

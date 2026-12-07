@@ -72,7 +72,7 @@ public:
     void setSpectrum (Spectrum m)
     {
         spectrumMode = (int) m;
-        state.setProperty (spectrumID, (int) m, nullptr);
+        setSetting (spectrumID, (int) m, nullptr);
     }
 
     /** The preset last loaded, as "Drums \xc2\xb7 Kick \xc2\xb7 Punch" (empty for none). */
@@ -126,7 +126,7 @@ public:
         }
 
         set (outputGain, 0.0f);
-        state.setProperty (presetNameID, p.getFullName(), nullptr);
+        setSetting (presetNameID, p.getFullName(), nullptr);
     }
 
     /** Every band back to where a new EQ starts: nothing changed. */
@@ -138,7 +138,7 @@ public:
             flat.bands.push_back ({ b, bandInfo (b).freq, 0.0f, bandInfo (b).q, 0 });
 
         loadPreset (flat);
-        state.removeProperty (presetNameID, nullptr);
+        removeSetting (presetNameID, nullptr);
     }
 
     /** True when no band changes the sound (every band off, or on at 0 dB, and no cut). */
@@ -994,7 +994,7 @@ private:
             mine.addItem (f.getFileNameWithoutExtension(), [this, f]
             {
                 Library::loadPreset (eq, f);
-                eq.state.setProperty (EqDevice::presetNameID, f.getFileNameWithoutExtension(), nullptr);
+                eq.setSetting (EqDevice::presetNameID, f.getFileNameWithoutExtension(), nullptr);
             });
 
         m.addSeparator();
@@ -1019,7 +1019,7 @@ private:
             auto name = aw->getTextEditorContents ("name").trim();
 
             if (r == 1 && name.isNotEmpty() && Library::savePreset (*p, name))
-                p->state.setProperty (EqDevice::presetNameID, name, nullptr);
+                static_cast<EqDevice&> (*p).setSetting (EqDevice::presetNameID, name, nullptr);
         }), true);
     }
 };

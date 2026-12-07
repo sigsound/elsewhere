@@ -1082,6 +1082,22 @@ nothing that plays sound depends on Tracktion's objects.
     engine with its history and with the engine off, leaving the edit as the app's own
     writes did at every step, then undone and redone step by step the same
     (`EngineTests.cpp`).
+
+    13d-15 is done: devices change their own settings through the engine. `ElsewhereDevice`
+    has `setSetting`, `removeSetting`, `addPart`, `removePart`, `removeAllParts`,
+    `partNamed`, `copyPart` and `settingAsValue` (for a control bound to a setting), each
+    going through `engine::edits` (a part put in is the very tree, as a device is). Steps'
+    rows, Modular's patch, modules, cables and knobs, Drums' kit and samples, the Amp's
+    presets, impulse and capture, the EQ's spectrum and presets, Haze's wear, Organic's
+    sources, the Reference file and every device's patch number go through them. A device
+    putting its own new state in order as it's made (its defaults, an older project brought
+    up to date, a row or module built before it's added) still writes it directly, and the
+    devices' parameters are still Tracktion's: both move when devices leave Tracktion.
+    Test: 200 random steps on parts inside a Steps and a Modular device (settings set and
+    removed, parts added anywhere, taken out, emptied, made by name, copied, and settings
+    set through bound values) through the devices, with the engine's history and with the
+    engine off, leaving the edit as JUCE's own calls did at every step, then undone and
+    redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

@@ -1046,16 +1046,23 @@ namespace edits
 
     void appendChild (te::Edit& edit, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable)
     {
+        insertChild (edit, parent, child, -1, undoable);
+    }
+
+    void insertChild (te::Edit& edit, const juce::ValueTree& parent, const juce::ValueTree& child, int index, bool undoable)
+    {
         EditSongWriter w (edit);
         auto* n = w.nodeFor (parent);
 
         if (n == nullptr || child.getParent().isValid())
         {
-            juce::ValueTree (parent).appendChild (child, undoable ? &edit.getUndoManager() : nullptr);
+            juce::ValueTree (parent).addChild (child, index, undoable ? &edit.getUndoManager() : nullptr);
             return;
         }
 
-        auto op = Op::insert (n->path(), n->numChildren(), toNode (child));
+        // On the end for an index out of range, as juce::ValueTree::addChild puts it
+        const auto at = index < 0 || (size_t) index > n->numChildren() ? n->numChildren() : (size_t) index;
+        auto op = Op::insert (n->path(), at, toNode (child));
         op.source = std::make_shared<juce::ValueTree> (child);
         w.apply (op, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
     }

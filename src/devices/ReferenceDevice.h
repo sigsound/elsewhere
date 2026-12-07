@@ -74,7 +74,7 @@ public:
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        state.setProperty (fileProp, path, getUndoManager());
+        setSetting (fileProp, path, getUndoManager());
         loadFile();
     }
 

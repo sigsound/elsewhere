@@ -188,6 +188,7 @@ namespace edits
     /** Something added on the end of part of the edit (its very tree, as the engine adds a
         device), or taken out of it; a step that undoes unless told otherwise. */
     void appendChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, bool undoable = true);
+    void insertChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, int index, bool undoable = true);
     void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable = true);
 
     /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */

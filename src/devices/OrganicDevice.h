@@ -117,7 +117,7 @@ public:
 
     void setSourceKey (int layer, const juce::String& key)
     {
-        state.setProperty (layer == 0 ? "srcA" : "srcB", key, &edit.getUndoManager());
+        setSetting (layer == 0 ? "srcA" : "srcB", key, &edit.getUndoManager());
     }
 
     /** The playing source's name (or the wanted one, if its pack isn't installed). */
@@ -181,7 +181,7 @@ public:
 
         setSourceKey (0, patch.a);
         setSourceKey (1, patch.b);
-        state.setProperty ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, &edit.getUndoManager());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }

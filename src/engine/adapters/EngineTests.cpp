@@ -7544,6 +7544,159 @@ namespace
         x.history.reset();
     }
 
+    void deviceSettingsAgainstTheOldWay (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("device-settings");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("device-settings.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            if (auto t = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr))
+                for (auto* type : { "elsewhereSteps", "elsewhereModular" })
+                    if (auto p = DeviceRegistry::create (*edit, type))
+                    {
+                        t->pluginList.insertPlugin (p, 0, nullptr);
+
+                        // The test's own part of each device, away from the parts the device
+                        // keeps for itself (which it makes again if they go)
+                        p->state.appendChild (juce::ValueTree ("TESTPART"), nullptr);
+                    }
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (2727);
+        const juce::Identifier partType ("PART"), named ("PATCH"), names[] = { "kit", "patch", "on", "note", "pos" };
+
+        auto deviceOf = [] (te::Edit& e, int pick) -> ElsewhereDevice*
+        {
+            auto devices = te::getAudioTracks (e)[0]->pluginList.getPlugins();
+            juce::Array<ElsewhereDevice*> own;
+
+            for (auto* p : devices)
+                if (auto* d = dynamic_cast<ElsewhereDevice*> (p))
+                    own.add (d);
+
+            return own[pick % juce::jmax (1, own.size())];
+        };
+
+        // A tree in the device: its state, or a part of it (the first of the parts, by count)
+        auto treeIn = [] (ElsewhereDevice& d, int which)
+        {
+            auto t = d.state.getChildWithName ("TESTPART");
+
+            for (int depth = 0; depth < 2 && t.getNumChildren() > 0 && which > 0; ++depth, which /= 3)
+                t = t.getChild (which % t.getNumChildren());
+
+            return t;
+        };
+
+        constexpr int steps = 200;
+        int sameSteps = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a setting set", "a setting removed", "a part added", "a part taken out", "a part's parts all taken out",
+                                "a part made by name", "a part copied from another", "a setting set through a value" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (8);
+            stepKinds.push_back (what);
+            const int pick = random.nextInt (2), which = random.nextInt (12), index = random.nextInt (8) - 2;
+            // What doesn't undo is a setting of its own ("view", say), as devices' are: never a
+            // part added or taken out, which the UndoManager would take back by where it was
+            const bool undoable = what != 0 || random.nextInt (5) > 0;
+            const juce::Identifier name (undoable ? names[random.nextInt (5)] : "view");
+            const juce::var value = random.nextInt (16) * 0.25;
+
+            juce::ValueTree source (partType, { { "pos", random.nextInt (9) }, { "on", "0101" } });
+            source.appendChild (juce::ValueTree (partType, { { "note", 36 + random.nextInt (12) } }), nullptr);
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* d = deviceOf (*e, pick);
+                auto tree = treeIn (*d, which);
+                auto* um = undoable ? &e->getUndoManager() : nullptr;
+                auto part = juce::ValueTree (partType, { { "pos", step } });
+
+                switch (what)
+                {
+                    case 0:  if (before) tree.setProperty (name, value, um);    else d->setSetting (tree, name, value, um);   break;
+                    case 1:  if (before) tree.removeProperty (name, um);        else d->removeSetting (tree, name, um);       break;
+                    case 2:  if (before) tree.addChild (part, index, um);       else d->addPart (tree, part, index, um);      break;
+
+                    case 3:
+                        if (! tree.hasType ("TESTPART"))
+                        {
+                            if (before) tree.getParent().removeChild (tree, um);
+                            else        d->removePart (tree, um);
+                        }
+                        break;
+
+                    case 4:
+                        if (! tree.hasType ("TESTPART"))
+                        {
+                            if (before) tree.removeAllChildren (um);
+                            else        d->removeAllParts (tree, um);
+                        }
+                        break;
+
+                    case 5:  if (before) tree.getOrCreateChildWithName (named, um);    else d->partNamed (tree, named, um);    break;
+
+                    case 6:
+                        if (! tree.hasType ("TESTPART"))
+                        {
+                            if (before) tree.copyPropertiesAndChildrenFrom (source, &e->getUndoManager());
+                            else        d->copyPart (tree, source, &e->getUndoManager());
+                        }
+                        break;
+
+                    default:
+                        if (before) tree.getPropertyAsValue (name, um) = value;
+                        else        d->settingAsValue (tree, name, um) = value;
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("device settings: set, removed, parts added at any place, taken out, emptied, made by name, copied and set through values, through the engine, leave the edit as the devices' own writes did, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("device settings: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8295,6 +8448,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     drumsAgainstTheOldWay (c, engine, outDir);
     devicesAgainstTracktion (c, engine, outDir);
     songSettingsAgainstTheOldWay (c, engine, outDir);
+    deviceSettingsAgainstTheOldWay (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

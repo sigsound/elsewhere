@@ -6,6 +6,7 @@
 #include "../Widgets.h"
 #include "../engine/Processor.h"
 #include "../engine/adapters/ProcessorPlugin.h"
+#include "../engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -102,6 +103,106 @@ public:
     }
 
     std::unique_ptr<EditorComponent> createEditor() override;
+
+    //==============================================================================
+    /** A device's own settings (a kit, a patch, a step row, a module), changed through the
+        engine's song (engine::edits): on the device's state or a tree inside it. The
+        UndoManager is the edit's, or none for a change that doesn't undo. A device putting
+        its own new state in order as it's made (its defaults, an older project's settings
+        brought up to date, a row or module built before it's added) writes it directly. */
+    void setSetting (const juce::ValueTree& tree, const juce::Identifier& id, const juce::var& v, juce::UndoManager* um)
+    {
+        jassert (um == nullptr || um == &edit.getUndoManager());
+        engine::edits::setProperty (edit, tree, id, v, um != nullptr);
+    }
+
+    void setSetting (const juce::Identifier& id, const juce::var& v, juce::UndoManager* um)     { setSetting (state, id, v, um); }
+
+    void removeSetting (const juce::ValueTree& tree, const juce::Identifier& id, juce::UndoManager* um)
+    {
+        jassert (um == nullptr || um == &edit.getUndoManager());
+        engine::edits::removeProperty (edit, tree, id, um != nullptr);
+    }
+
+    void removeSetting (const juce::Identifier& id, juce::UndoManager* um)      { removeSetting (state, id, um); }
+
+    /** Puts a part (the very tree) into the device's state, as child `index` of `parent` (or
+        on the end), or takes one out, or all of a parent's (last first). */
+    void addPart (const juce::ValueTree& parent, const juce::ValueTree& child, int index, juce::UndoManager* um)
+    {
+        jassert (um == nullptr || um == &edit.getUndoManager());
+        engine::edits::insertChild (edit, parent, child, index, um != nullptr);
+    }
+
+    void removePart (const juce::ValueTree& child, juce::UndoManager* um)
+    {
+        jassert (um == nullptr || um == &edit.getUndoManager());
+        engine::edits::removeChild (edit, child, um != nullptr);
+    }
+
+    void removeAllParts (const juce::ValueTree& parent, juce::UndoManager* um)
+    {
+        for (int i = parent.getNumChildren(); --i >= 0;)
+            removePart (parent.getChild (i), um);
+    }
+
+    /** The part of a type inside a parent, made (on the end) if there isn't one, as
+        juce::ValueTree::getOrCreateChildWithName makes it. */
+    juce::ValueTree partNamed (const juce::ValueTree& parent, const juce::Identifier& type, juce::UndoManager* um)
+    {
+        if (auto existing = parent.getChildWithName (type); existing.isValid())
+            return existing;
+
+        juce::ValueTree made (type);
+        addPart (parent, made, -1, um);
+        return made;
+    }
+
+    /** A part made the same as another, as juce::ValueTree::copyPropertiesAndChildrenFrom makes
+        it with an UndoManager: settings the other hasn't taken away (last first), each of its
+        set, everything in the part taken out and copies of the other's put in. */
+    void copyPart (const juce::ValueTree& target, const juce::ValueTree& source, juce::UndoManager* um)
+    {
+        for (int i = target.getNumProperties(); --i >= 0;)
+            if (auto name = target.getPropertyName (i); ! source.hasProperty (name))
+                removeSetting (target, name, um);
+
+        for (int i = 0; i < source.getNumProperties(); ++i)
+            setSetting (target, source.getPropertyName (i), source.getProperty (source.getPropertyName (i)), um);
+
+        removeAllParts (target, um);
+
+        for (const auto& child : source)
+            addPart (target, child.createCopy(), -1, um);
+    }
+
+    /** A setting as a juce::Value (for a control bound to it): read from the tree, written
+        through setSetting. */
+    juce::Value settingAsValue (const juce::ValueTree& tree, const juce::Identifier& id, juce::UndoManager* um)
+    {
+        struct Source final : juce::Value::ValueSource, private juce::ValueTree::Listener
+        {
+            Source (ElsewhereDevice& d, juce::ValueTree t, juce::Identifier i, juce::UndoManager* u)
+                : device (d), tree (std::move (t)), id (i), undo (u)    { tree.addListener (this); }
+            ~Source() override                                          { tree.removeListener (this); }
+
+            juce::var getValue() const override                         { return tree[id]; }
+            void setValue (const juce::var& v) override                 { device.setSetting (tree, id, v, undo); }
+
+            void valueTreePropertyChanged (juce::ValueTree& t, const juce::Identifier& p) override
+            {
+                if (t == tree && p == id)
+                    sendChangeMessage (false);
+            }
+
+            ElsewhereDevice& device;
+            juce::ValueTree tree;
+            juce::Identifier id;
+            juce::UndoManager* undo;
+        };
+
+        return juce::Value (new Source (*this, tree, id, um));
+    }
 
     /** Set by the app: copies a file a device uses (e.g. a drum sample) into the project and returns the copy. */
     static inline std::function<juce::File (const juce::File&)> importFileHook;

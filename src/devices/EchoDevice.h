@@ -129,7 +129,7 @@ public:
         edit.getUndoManager().beginNewTransaction ("Load Tape Echo patch");
         for (auto& p : params)
             p->getParameter().setParameter (patchValue (patch, p->getParameter()), juce::sendNotification);
-        state.setProperty ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, &edit.getUndoManager());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", 0); }
