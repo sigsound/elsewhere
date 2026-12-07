@@ -225,6 +225,23 @@ namespace edits
     /** Moves a clip onto the end of another track (see song::moveClip), refusing what
         Tracktion refuses. Whether it moved. */
     bool moveClip (te::Clip&, te::ClipTrack&);
+
+    //==============================================================================
+    /** A tempo's beats per minute and curve (see song::setTempo). If either changes, clips
+        and automation keep their bars and beats, moved by Tracktion's remapper for now. */
+    void setTempo (te::TempoSetting&, double bpm, float curve);
+    void setBpm (te::TempoSetting&, double bpm);
+    void setCurve (te::TempoSetting&, float curve);
+
+    /** A new tempo on a beat (see song::insertTempo); returns the tempo in force there. */
+    te::TempoSetting::Ptr insertTempo (te::TempoSequence&, te::BeatPosition, double bpm, float curve);
+
+    /** A new time signature on the nearest beat (see song::insertTimeSignature); returns the
+        one in force there. */
+    te::TimeSigSetting::Ptr insertTimeSig (te::TempoSequence&, te::BeatPosition);
+
+    /** A time signature from text such as "3/4"; anything without a "/" is ignored. */
+    void setTimeSignature (te::TimeSigSetting&, const juce::String&);
 }
 
 } // namespace elsewhere::engine

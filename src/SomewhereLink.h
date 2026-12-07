@@ -1065,7 +1065,7 @@ private:
 
         auto& edit = project.getEdit();
         edit.getUndoManager().beginNewTransaction ("Somewhere tempo");
-        edit.tempoSequence.getTempo (0)->setBpm (bpm);
+        engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
     }
 
     /** record { on }: Elsewhere's record. What the phone moves while it records is written as automation,

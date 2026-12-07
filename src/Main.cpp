@@ -3263,7 +3263,7 @@ private:
             {
                 auto t = mainComponent->addTrack (false);
                 engine::edits::setName (*t, "B track");
-                edit.tempoSequence.getTempo (0)->setBpm (128.0);
+                engine::edits::setBpm (*edit.tempoSequence.getTempo (0), 128.0);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by B");
                 if (auto g = findTrack ("Guitar")) g->setMute (true);
             }

@@ -1239,6 +1239,81 @@ namespace edits
         to.changed();
         return clip.state.getParent() == to.state;
     }
+
+    //==============================================================================
+    void setTempo (te::TempoSetting& tempo, double bpm, float curve)
+    {
+        auto& edit = tempo.getEdit();
+        const auto newBpm = juce::jlimit (te::TempoSetting::minBPM, te::TempoSetting::maxBPM, bpm);
+        const auto newCurve = juce::jlimit (-1.0f, 1.0f, curve);
+
+        if (newBpm == tempo.getBpm() && newCurve == tempo.getCurve())
+            return;
+
+        te::EditTimecodeRemapperSnapshot snap;
+        snap.savePreChangeState (edit);
+
+        {
+            EditSongWriter w (edit);
+
+            if (auto* n = w.nodeFor (tempo.state))
+                song::setTempo (w, *n, newBpm, (double) newCurve);
+            else
+                return tempo.set (tempo.getStartBeat(), newBpm, newCurve, true);
+        }
+
+        tempo.changed();
+        snap.remapEdit (edit);
+    }
+
+    void setBpm (te::TempoSetting& tempo, double bpm)       { setTempo (tempo, bpm, tempo.getCurve()); }
+    void setCurve (te::TempoSetting& tempo, float curve)    { setTempo (tempo, tempo.getBpm(), curve); }
+
+    te::TempoSetting::Ptr insertTempo (te::TempoSequence& sequence, te::BeatPosition beat, double bpm, float curve)
+    {
+        {
+            EditSongWriter w (sequence.edit);
+
+            if (auto* n = w.nodeFor (sequence.getState()))
+                song::insertTempo (w, *n, beat.inBeats(), bpm, (double) curve);
+            else
+                return sequence.insertTempo (beat, bpm, curve);
+        }
+
+        return sequence.getTempoAt (beat);
+    }
+
+    te::TimeSigSetting::Ptr insertTimeSig (te::TempoSequence& sequence, te::BeatPosition beat)
+    {
+        // (through time and back, as Tracktion has always found the beat)
+        const auto onBeat = sequence.toBeats (sequence.toTime (beat));
+
+        {
+            EditSongWriter w (sequence.edit);
+
+            if (auto* n = w.nodeFor (sequence.getState()))
+                song::insertTimeSignature (w, *n, onBeat.inBeats());
+            else
+                return sequence.insertTimeSig (beat);
+        }
+
+        return sequence.getNumTimeSigs() > 0 ? &sequence.getTimeSigAt (te::roundToNearestBeat (onBeat)) : nullptr;
+    }
+
+    void setTimeSignature (te::TimeSigSetting& sig, const juce::String& text)
+    {
+        if (! text.containsChar ('/'))
+            return;
+
+        const auto numerator = text.upToFirstOccurrenceOf ("/", false, false).trim().getIntValue();
+        const auto denominator = text.fromLastOccurrenceOf ("/", false, false).trim().getIntValue();
+        EditSongWriter w (sig.edit);
+
+        if (auto* n = w.nodeFor (sig.state))
+            song::setTimeSignature (w, *n, numerator, denominator);
+        else
+            sig.setStringTimeSig (text);
+    }
 }
 
 } // namespace elsewhere::engine

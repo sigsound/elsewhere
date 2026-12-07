@@ -224,7 +224,7 @@ namespace Showcase
         auto& vs = mc.getViewState();
         Tracks tr;
 
-        edit.tempoSequence.getTempo (0)->setBpm (bpm);
+        engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
 
         for (auto t : te::getAudioTracks (edit))
             engine::edits::deleteTrack (t);

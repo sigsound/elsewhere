@@ -7836,6 +7836,133 @@ namespace
         x.history.reset();
     }
 
+    void tempoAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("tempo");
+        folder.createDirectory();
+
+        auto loop = folder.getChildFile ("loop.wav");
+        loop.deleteFile();
+
+        {
+            juce::AudioBuffer<float> b (1, 88200);
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample (0, i, 0.25f * std::sin ((float) i * 0.04f));
+
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (loop);
+            juce::WavAudioFormat wav;
+
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (1).withBitsPerSample (16)
+                                                              .withMetadataValues ({ { juce::WavAudioFormat::acidBeats, "4" }, { juce::WavAudioFormat::acidNumerator, "4" },
+                                                                                     { juce::WavAudioFormat::acidDenominator, "4" }, { juce::WavAudioFormat::acidTempo, "120" } })))
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("tempo.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 2; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            int n = 0;
+
+            for (auto t : te::getAudioTracks (*edit))
+                for (int i = 0; i < 4; ++i, ++n)
+                {
+                    const te::TimeRange range (te::TimePosition::fromSeconds (i * 5.0 + 0.5 * n), te::TimeDuration::fromSeconds (3.0));
+
+                    if (n % 2 == 0)
+                        t->insertMIDIClip ("Notes", range, nullptr);
+                    else if (auto w = t->insertWaveClip ("Loop", loop, { range, {} }, false); w != nullptr && n % 4 == 1)
+                        w->setAutoTempo (true);
+                }
+
+            edit->getTransport().setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (10.0) });
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (5151);
+
+        constexpr int steps = 160;
+        int sameSteps = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "a tempo's bpm", "a tempo's curve", "a tempo's bpm and curve", "a new tempo", "a new time signature", "a time signature" };
+        const char* signatures[] = { "3/4", "7/8", "4/4", "5/4", "6/8", "12/8", "4", " 2 / 2 " };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto& refSeq = reference.tempoSequence;
+            const int what = random.nextInt (6);
+            stepKinds.push_back (what);
+            const int tempoPick = random.nextInt (refSeq.getNumTempos()), sigPick = random.nextInt (refSeq.getNumTimeSigs());
+            // (tempos to a thousandth of a beat a minute and beats to a thousandth of a beat, as the app and the songs it reads give
+            // them: they're written as text, to the 15 figures a saved song keeps, so one with more would come back a hair
+            // different from the number Tracktion moves clips with)
+            const double bpm = random.nextInt (8) == 0 ? (random.nextBool() ? 5.0 : 400.0) : std::round ((60.0 + random.nextDouble() * 140.0) * 1000.0) / 1000.0;
+            const float curve = random.nextInt (8) == 0 ? (random.nextBool() ? -3.0f : 2.0f) : (float) (random.nextDouble() * 2.0 - 1.0);
+            const double beat = random.nextInt (5) == 0 ? (double) random.nextInt (40) : std::round (random.nextDouble() * 40000.0) / 1000.0;
+            const auto sig = juce::String (signatures[random.nextInt (8)]);
+            const bool room = what == 3 ? refSeq.getNumTempos() < 8 : refSeq.getNumTimeSigs() < 8;
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto& seq = e->tempoSequence;
+                auto& tempo = *seq.getTempo (tempoPick);
+                auto& timeSig = *seq.getTimeSig (sigPick);
+
+                switch (what)
+                {
+                    case 0:  if (before) tempo.setBpm (bpm); else engine::edits::setBpm (tempo, bpm); break;
+                    case 1:  if (before) tempo.setCurve (curve); else engine::edits::setCurve (tempo, curve); break;
+                    case 2:  if (before) tempo.set (tempo.getStartBeat(), bpm, curve, true); else engine::edits::setTempo (tempo, bpm, curve); break;
+                    case 3:  if (room) { if (before) seq.insertTempo (te::BeatPosition::fromBeats (beat), bpm, curve); else engine::edits::insertTempo (seq, te::BeatPosition::fromBeats (beat), bpm, curve); } break;
+                    case 4:  if (room) { if (before) seq.insertTimeSig (te::BeatPosition::fromBeats (beat)); else engine::edits::insertTimeSig (seq, te::BeatPosition::fromBeats (beat)); } break;
+                    default: if (before) { if (sig.containsChar ('/')) timeSig.setStringTimeSig (sig); } else engine::edits::setTimeSignature (timeSig, sig); break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        const auto tempos = reference.tempoSequence.getNumTempos(), sigs = reference.tempoSequence.getNumTimeSigs();
+        c.check ("tempo: bpm, curves, new tempos, new time signatures and time signatures through the engine leave the edit as Tracktion's calls did, clips kept on their beats, "
+                 + juce::String (steps) + " steps (" + juce::String (tempos) + " tempos, " + juce::String (sigs) + " time signatures), with the engine's history and with the engine off",
+                 sameSteps == steps && tempos > 2 && sigs > 2, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("tempo: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -8589,6 +8716,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     songSettingsAgainstTheOldWay (c, engine, outDir);
     deviceSettingsAgainstTheOldWay (c, engine, outDir);
     clipPropertiesAgainstTracktion (c, engine, outDir);
+    tempoAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

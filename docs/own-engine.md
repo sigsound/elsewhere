@@ -1113,6 +1113,24 @@ nothing that plays sound depends on Tracktion's objects.
     through the engine with its history and with the engine off, leaving the edit as
     Tracktion's calls did at every step, then undone and redone step by step the same
     (`EngineTests.cpp`).
+
+    13d-17 is done: tempo and time signatures go through the engine. `song::setTempo` sets a
+    tempo's beats per minute (20 to 300) and curve (-1 to 1, kept as a float), writing
+    nothing if neither changes; `song::insertTempo` puts a new one just after the tempo in
+    force on its beat; `song::insertTimeSignature` puts a copy of the time signature in
+    force on the nearest whole beat just after it (nothing where one already starts, a 4/4
+    from the start if there are none); `song::setTimeSignature` sets its numerator and
+    denominator. The adapter's `setTempo`, `setBpm` and `setCurve` keep clips, automation,
+    the loop and the start position on their bars and beats with Tracktion's remapper,
+    around the engine's write; moving them through the engine waits for step 15, with the
+    rest of Tracktion's clips. A tempo or beat is written as text, to the 15 figures a saved
+    song keeps, so one with more comes back a hair different from the number it was given,
+    as it always has after saving and opening a song. The transport bar, importing,
+    Somewhere's beats and link, and the showcase use them. Test: 160 random steps (tempos'
+    bpm and curves, new tempos, new time signatures and time signatures) on an edit with
+    MIDI clips and audio clips, some following the tempo, and a loop range, through the
+    engine with its history and with the engine off, leaving the edit as Tracktion's calls
+    did at every step, then undone and redone step by step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

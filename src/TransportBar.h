@@ -7,6 +7,7 @@
 #include "Widgets.h"
 #include "Mark.h"
 #include "Theme.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -256,7 +257,7 @@ public:
         tempo.onValueChange = [this] (double bpm)
         {
             edit.getUndoManager().beginNewTransaction ("Tempo");
-            edit.tempoSequence.getTempo (0)->setBpm (bpm);
+            engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
         };
         addAndMakeVisible (tempo);
 
@@ -285,7 +286,7 @@ public:
         {
             auto s = timeSig.getText();
             if (s.containsChar ('/'))
-                edit.tempoSequence.getTimeSig (0)->setStringTimeSig (s);
+                engine::edits::setTimeSignature (*edit.tempoSequence.getTimeSig (0), s);
             refresh();
         };
         addAndMakeVisible (timeSig);

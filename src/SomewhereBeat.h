@@ -435,7 +435,7 @@ namespace SomewhereBeat
         if (auto* tempo = edit.tempoSequence.getTempo (0); tempo != nullptr && beat.bpm > 0.0)
         {
             if (empty)
-                tempo->setBpm (juce::jlimit (20.0, 999.0, beat.bpm));
+                engine::edits::setBpm (*tempo, juce::jlimit (20.0, 999.0, beat.bpm));
             else if (std::abs (tempo->getBpm() - beat.bpm) > 0.01)
                 r.songBpm = tempo->getBpm();
         }

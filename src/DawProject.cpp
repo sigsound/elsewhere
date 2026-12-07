@@ -533,11 +533,11 @@ struct Importer::Impl
             {
                 minBpm = num (*t, "min", minBpm);
                 maxBpm = num (*t, "max", maxBpm);
-                ts.getTempo (0)->setBpm (juce::jlimit (20.0, 999.0, num (*t, "value", 120.0)));
+                engine::edits::setBpm (*ts.getTempo (0), juce::jlimit (20.0, 999.0, num (*t, "value", 120.0)));
             }
 
             if (auto* sig = transport->getChildByName ("TimeSignature"))
-                ts.getTimeSig (0)->setStringTimeSig (juce::String ((int) num (*sig, "numerator", 4)) + "/"
+                engine::edits::setTimeSignature (*ts.getTimeSig (0), juce::String ((int) num (*sig, "numerator", 4)) + "/"
                                                       + juce::String ((int) num (*sig, "denominator", 4)));
         }
 
@@ -569,12 +569,11 @@ struct Importer::Impl
 
                 if (beat < 1.0e-6)
                 {
-                    ts.getTempo (0)->setBpm (bpm);
-                    ts.getTempo (0)->setCurve (curve);
+                    engine::edits::setTempo (*ts.getTempo (0), bpm, curve);
                 }
                 else
                 {
-                    ts.insertTempo (te::BeatPosition::fromBeats (beat), bpm, curve);
+                    engine::edits::insertTempo (ts, te::BeatPosition::fromBeats (beat), bpm, curve);
                 }
             }
         }
@@ -590,9 +589,9 @@ struct Importer::Impl
                 auto sig = juce::String ((int) num (*p, "numerator", 4)) + "/" + juce::String ((int) num (*p, "denominator", 4));
 
                 if (beat < 1.0e-6)
-                    ts.getTimeSig (0)->setStringTimeSig (sig);
-                else if (auto s = ts.insertTimeSig (te::BeatPosition::fromBeats (beat)))
-                    s->setStringTimeSig (sig);
+                    engine::edits::setTimeSignature (*ts.getTimeSig (0), sig);
+                else if (auto s = engine::edits::insertTimeSig (ts, te::BeatPosition::fromBeats (beat)))
+                    engine::edits::setTimeSignature (*s, sig);
             }
         }
     }

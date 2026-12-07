@@ -422,6 +422,35 @@ namespace song
     /** Moves a clip onto the end of another track (as the very one), as clips have always
         moved between tracks. Returns it. */
     const Node* moveClip (Writer&, const Node& clip, const Node& track);
+
+    //==============================================================================
+    /*
+        Tempo and time signatures: TEMPO and TIMESIG children of the song's TEMPOSEQUENCE, each
+        starting on a beat ("startBeat"). A tempo has its beats per minute ("bpm") and how it
+        moves on to the next ("curve", -1 to 1); a time signature its "numerator" and
+        "denominator".
+
+        These write the song only. Clips and automation that keep their beats when the tempo
+        changes are moved by whoever changes it (see docs/own-engine.md).
+    */
+    inline constexpr double minBpm = 20.0, maxBpm = 300.0;
+
+    /** Sets a tempo's beats per minute and curve, kept within their limits (the curve is kept
+        as a float, as it always has been). Nothing's written if neither changes. Returns
+        whether anything did. */
+    bool setTempo (Writer&, const Node& tempo, double bpm, double curve);
+
+    /** Puts a new tempo in on a beat, just after the tempo that's in force there (on the end,
+        if there are none). Its numbers are written as given. Returns it. */
+    const Node* insertTempo (Writer&, const Node& sequence, double beat, double bpm, double curve);
+
+    /** Puts a new time signature in on the nearest whole beat: a copy of the one in force
+        there, just after it, or, if one already starts on that beat, nothing (that one's
+        returned). With none yet, a 4/4 goes in on the end, starting at the beginning. */
+    const Node* insertTimeSignature (Writer&, const Node& sequence, double beat);
+
+    /** Sets a time signature's numerator and denominator, each if it isn't that already. */
+    void setTimeSignature (Writer&, const Node& timeSignature, int numerator, int denominator);
 }
 
 } // namespace elsewhere::engine

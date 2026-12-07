@@ -7,6 +7,7 @@
 #include "Collaboration.h"
 
 #include <algorithm>
+#include <cmath>
 #include <map>
 #include <optional>
 
@@ -1371,6 +1372,116 @@ const Node* moveClip (Writer& w, const Node& clip, const Node& track)
 
     auto* t = now (w, path);
     return t != nullptr && t->numChildren() > 0 ? &t->child (t->numChildren() - 1) : nullptr;
+}
+
+//==============================================================================
+namespace
+{
+    void setWhole (Writer& w, const Node& n, const char* name, int v)
+    {
+        if (auto* text = n.find (name); text == nullptr || Values::getInt (n, name, 0) != v)
+            w.apply (Op::set (n.path(), name, std::to_string (v)));
+    }
+
+    // The last of a kind of change starting on or before a beat (the first, if none do)
+    const Node* inForce (const Node& sequence, const char* type, double beat)
+    {
+        const Node* first = nullptr;
+        const Node* found = nullptr;
+
+        for (size_t i = 0; i < sequence.numChildren(); ++i)
+        {
+            auto& c = sequence.child (i);
+
+            if (! c.hasType (type))
+                continue;
+
+            if (first == nullptr)
+                first = &c;
+
+            if (Values::getDouble (c, "startBeat", 0.0) <= beat)
+                found = &c;
+        }
+
+        return found != nullptr ? found : first;
+    }
+}
+
+bool setTempo (Writer& w, const Node& tempo, double bpm, double curve)
+{
+    const auto newBpm = limit (minBpm, maxBpm, bpm);
+    const auto newCurve = (float) limit (-1.0, 1.0, (double) (float) curve);
+
+    if (newBpm == Values::getDouble (tempo, "bpm", 120.0) && newCurve == (float) Values::getDouble (tempo, "curve", 0.0))
+        return false;
+
+    const auto path = tempo.path();
+    setNumber (w, tempo, "bpm", newBpm);
+
+    if (auto* t = now (w, path))
+        setNumber (w, *t, "curve", (double) newCurve);
+
+    if (auto* t = now (w, path))
+        setNumber (w, *t, "startBeat", Values::getDouble (*t, "startBeat", 0.0));
+
+    return true;
+}
+
+const Node* insertTempo (Writer& w, const Node& sequence, double beat, double bpm, double curve)
+{
+    const auto path = sequence.path();
+    auto* at = inForce (sequence, "TEMPO", beat);
+    const auto slot = at != nullptr ? (size_t) sequence.indexOf (*at) + 1 : sequence.numChildren();
+
+    auto tempo = std::make_shared<Node> ("TEMPO");
+    tempo->set ("startBeat", Values::fromDouble (beat));
+    tempo->set ("bpm", Values::fromDouble (bpm));
+    tempo->set ("curve", Values::fromDouble ((double) (float) curve));
+    w.apply (Op::insert (path, slot, std::move (tempo)));
+
+    auto* s = now (w, path);
+    return s != nullptr && slot < s->numChildren() ? &s->child (slot) : nullptr;
+}
+
+const Node* insertTimeSignature (Writer& w, const Node& sequence, double beat)
+{
+    const auto path = sequence.path();
+    std::shared_ptr<Node> sig;
+    size_t slot = sequence.numChildren();
+    double startBeat = 0.0;
+
+    if (auto* prev = inForce (sequence, "TIMESIG", 0.0); prev != nullptr)
+    {
+        startBeat = std::nearbyint (beat);
+        prev = inForce (sequence, "TIMESIG", startBeat);
+
+        if (Values::getDouble (*prev, "startBeat", 0.0) == startBeat)
+            return prev;    // don't put one where another already starts
+
+        slot = (size_t) sequence.indexOf (*prev) + 1;
+        sig = prev->clone();
+    }
+    else
+    {
+        sig = std::make_shared<Node> ("TIMESIG");
+        sig->set ("numerator", "4");
+        sig->set ("denominator", "4");
+    }
+
+    sig->set ("startBeat", Values::fromDouble (startBeat));
+    w.apply (Op::insert (path, slot, std::move (sig)));
+
+    auto* s = now (w, path);
+    return s != nullptr && slot < s->numChildren() ? &s->child (slot) : nullptr;
+}
+
+void setTimeSignature (Writer& w, const Node& timeSignature, int numerator, int denominator)
+{
+    const auto path = timeSignature.path();
+    setWhole (w, timeSignature, "numerator", numerator);
+
+    if (auto* t = now (w, path))
+        setWhole (w, *t, "denominator", denominator);
 }
 
 } // namespace elsewhere::engine::song

@@ -2592,6 +2592,42 @@ namespace
         c.check ("devices: turned on (set even when it was never set) and off", setWhenUnset && empty.child (1).get ("enabled") == "0");
     }
 
+    void tempoEditChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TEMPOSEQUENCE><TEMPO startBeat="0.0" bpm="120.0" curve="1.0"/><TEMPO startBeat="8.0" bpm="90.0" curve="1.0"/>
+            <TIMESIG numerator="4" denominator="4" startBeat="0.0"/></TEMPOSEQUENCE></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& seq = tree.root().child (0);
+
+        const bool same = ! song::setTempo (w, seq.child (0), 120.0, 1.0);
+        song::setTempo (w, seq.child (0), 500.0, -4.0);
+        c.check ("tempo edits: nothing written if nothing changes; otherwise kept within 20 to 300 and -1 to 1",
+                 same && seq.child (0).get ("bpm") == "300.0" && seq.child (0).get ("curve") == "-1.0");
+
+        auto* mid = song::insertTempo (w, seq, 4.5, 100.0, 0.25);
+        auto* late = song::insertTempo (w, seq, 12.0, 140.0, 0.0);
+        c.check ("tempo edits: a new tempo goes just after the one in force on its beat",
+                 mid != nullptr && seq.indexOf (*mid) == 1 && mid->get ("startBeat") == "4.5" && mid->get ("bpm") == "100.0"
+                   && late != nullptr && seq.indexOf (*late) == 3);
+
+        auto* sig = song::insertTimeSignature (w, seq, 6.4);
+        c.check ("tempo edits: a new time signature on the nearest beat, a copy of the one before, after it",
+                 sig != nullptr && sig->get ("startBeat") == "6.0" && sig->get ("numerator") == "4" && seq.indexOf (*sig) == 5);
+
+        song::setTimeSignature (w, *sig, 7, 8);
+        auto* again = song::insertTimeSignature (w, seq, 5.6);
+        auto* copied = song::insertTimeSignature (w, seq, 9.0);
+        c.check ("tempo edits: none put where one starts already; set; and copied on",
+                 again == &seq.child (5) && seq.child (5).get ("numerator") == "7" && seq.child (5).get ("denominator") == "8"
+                   && copied != nullptr && copied->get ("numerator") == "7" && copied->get ("startBeat") == "9.0");
+
+        Tree bare (Xml::read ("<EDIT><TEMPOSEQUENCE/></EDIT>"));
+        song::TreeWriter bw (bare);
+        auto* first = song::insertTimeSignature (bw, bare.root().child (0), 7.0);
+        c.check ("tempo edits: with no time signature yet, a 4/4 from the start",
+                 first != nullptr && first->get ("numerator") == "4" && first->get ("denominator") == "4" && first->get ("startBeat") == "0.0");
+    }
+
     void takeChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
@@ -3194,6 +3230,7 @@ int run (std::ostream& log)
     takeChecks (c);
     settingAndNoteChecks (c);
     deviceListChecks (c);
+    tempoEditChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
