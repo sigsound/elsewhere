@@ -25,6 +25,7 @@
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "LiveMidiInputNode.h"
+#include "MidiIntakeHost.h"
 #include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
 #include "Recording.h"
 #include "Launching.h"
@@ -9286,6 +9287,216 @@ namespace
         dm.rescanMidiDeviceList();
     }
 
+    //==============================================================================
+    /** What MIDI inputs on the computer take in, through the engine's intake and Tracktion's
+        side by side: two test inputs, one left to Tracktion, sent the same messages in bursts
+        with pauses between, their settings (shortest note, channels, notes, full velocity)
+        changed alike now and then; what reaches the song from each is the same, at the same
+        times to within a few milliseconds. */
+    void midiIntakeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! engine::isOwn())
+        {
+            c.check ("MIDI intake: Tracktion's is used here (with its engine)", true);
+            return;
+        }
+
+        const juce::String names[] = { "Elsewhere Intake Test Tracktion", "Elsewhere Intake Test Engine" };
+        engine::MidiIntakeHost::leaveToTracktion (names[0], true);
+
+        for (auto& n : names)
+            DeviceLayer::setTestInput (n, true);
+
+        auto& dm = engine.getDeviceManager();
+        dm.rescanMidiDeviceList();
+        auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+        auto inputNamed = [&] (const juce::String& name) -> te::MidiInputDevice*
+        {
+            for (auto& d : dm.getMidiInDevices())
+                if (d->getName() == name)
+                    return d.get();
+
+            return {};
+        };
+
+        for (int i = 0; i < 100 && (inputNamed (names[0]) == nullptr || inputNamed (names[1]) == nullptr); ++i)
+            pump (20);
+
+        te::MidiInputDevice* devices[] = { inputNamed (names[0]), inputNamed (names[1]) };
+
+        auto cleanUp = [&]
+        {
+            for (auto& n : names)
+            {
+                DeviceLayer::setTestInput (n, false);
+                engine::MidiIntakeHost::leaveToTracktion (n, false);
+            }
+
+            dm.rescanMidiDeviceList();
+            pump (50);
+        };
+
+        if (devices[0] == nullptr || devices[1] == nullptr)
+        {
+            cleanUp();
+            c.check ("MIDI intake: the test inputs are listed", false);
+            return;
+        }
+
+        auto applySettings = [&] (double shortest, int disallowed, int noteStart, int noteEnd, bool full)
+        {
+            for (auto* d : devices)
+            {
+                d->setMinimumLengthMs (shortest);
+
+                for (int ch = 1; ch <= 16; ++ch)
+                    d->setChannelAllowed (ch, ch != disallowed);
+
+                te::MidiInputDevice::NoteFilterRange range;
+                range.set (noteStart, noteEnd);
+                d->setNoteFilterRange (range);
+                d->setOverridingNoteVelocities (full);
+            }
+        };
+
+        applySettings (0.0, 0, 0, 128, false);
+
+        for (auto* d : devices)
+            d->setEnabled (true);
+
+        dm.dispatchPendingUpdates();
+        pump (100);
+
+        // What reaches the song from each, through a listener on the input as the song plays it
+        struct Heard final : public te::InputDeviceInstance::Consumer
+        {
+            std::mutex lock;
+            std::vector<std::pair<std::vector<std::uint8_t>, double>> messages;
+
+            void handleIncomingMidiMessage (const juce::MidiMessage& m, te::MPESourceID) override
+            {
+                const std::lock_guard<std::mutex> sl (lock);
+                messages.push_back ({ std::vector<std::uint8_t> (m.getRawData(), m.getRawData() + m.getRawDataSize()), m.getTimeStamp() });
+            }
+        };
+
+        Heard heard[2];
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("midi-intake.tracktionedit"));
+        edit->getTransport().ensureContextAllocated();
+        te::InputDeviceInstance* instances[2] = {};
+
+        if (auto context = edit->getCurrentPlaybackContext())
+            for (auto in : context->getAllInputs())
+                for (int i = 0; i < 2; ++i)
+                    if (&in->getInputDevice() == devices[i])
+                        instances[i] = in;
+
+        if (instances[0] == nullptr || instances[1] == nullptr)
+        {
+            edit.reset();
+            cleanUp();
+            c.check ("MIDI intake: the test inputs in the song's playback", false);
+            return;
+        }
+
+        for (int i = 0; i < 2; ++i)
+            instances[i]->addConsumer (&heard[i]);
+
+        juce::Random random (7171);
+        int sent = 0, settingsChanged = 0;
+
+        for (int burst = 0; burst < 250; ++burst)
+        {
+            if (burst % 40 == 39)
+            {
+                const double lengths[] = { 0.0, 12.0, 25.0 };
+                applySettings (lengths[random.nextInt (3)], random.nextInt (3) == 0 ? 1 + random.nextInt (4) : 0,
+                               random.nextInt (2) == 0 ? 0 : 50, random.nextInt (2) == 0 ? 128 : 70, random.nextInt (3) == 0);
+                ++settingsChanged;
+            }
+
+            // A burst of a few messages, sent to both at once: few notes on few channels, so they're
+            // played again while held and let go of when they aren't
+            for (int i = random.nextInt (5) + 1; --i >= 0;)
+            {
+                const int channel = random.nextInt (4);
+                const int note = 48 + random.nextInt (30);
+                std::vector<std::uint8_t> m;
+
+                switch (random.nextInt (8))
+                {
+                    case 0: case 1: case 2: m = { (std::uint8_t) (0x90 | channel), (std::uint8_t) note, (std::uint8_t) (1 + random.nextInt (127)) }; break;
+                    case 3: case 4: m = { (std::uint8_t) (0x80 | channel), (std::uint8_t) note, 0 }; break;
+                    case 5: m = { (std::uint8_t) (0x90 | channel), (std::uint8_t) note, 0 }; break;
+                    case 6: m = { (std::uint8_t) (0xb0 | channel), (std::uint8_t) random.nextInt (100), (std::uint8_t) random.nextInt (128) }; break;
+                    default: m = random.nextBool() ? std::vector<std::uint8_t> { 0xfe } : std::vector<std::uint8_t> { 0xf0, 0x7d, 1, 0xf7 }; break;
+                }
+
+                for (auto& n : names)
+                    DeviceLayer::sendToTestInput (n, m.data(), m.size());
+
+                ++sent;
+            }
+
+            juce::Thread::sleep (3 + random.nextInt (40));
+        }
+
+        juce::Thread::sleep (200);     // the last notes held on
+
+        for (int i = 0; i < 2; ++i)
+            instances[i]->removeConsumer (&heard[i]);
+
+        // Each side's messages, the same ones; in step to within a few milliseconds (each input
+        // keeps its own timer for the notes it holds on)
+        auto lists = [&] (int i)
+        {
+            const std::lock_guard<std::mutex> sl (heard[i].lock);
+            return heard[i].messages;
+        };
+
+        auto theirs = lists (0), ours = lists (1);
+        juce::String apart;
+        double worst = 0.0;
+        int heldOn = 0;
+
+        auto inOrder = [] (auto list)
+        {
+            std::stable_sort (list.begin(), list.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+            return list;
+        };
+
+        if (theirs.size() != ours.size())
+            apart << (int) ours.size() << " messages, not " << (int) theirs.size();
+
+        const auto a = inOrder (theirs), b = inOrder (ours);
+
+        for (size_t i = 0; i < std::min (a.size(), b.size()) && apart.isEmpty(); ++i)
+        {
+            if (a[i].first != b[i].first)
+                apart << "message " << (int) i << " differs";
+
+            worst = std::max (worst, std::abs (a[i].second - b[i].second));
+        }
+
+        // How far each kept to the other, in the order they came
+        for (size_t i = 0; i < std::min (theirs.size(), ours.size()); ++i)
+            if (theirs[i].first != ours[i].first)
+                ++heldOn;
+
+        c.check ("MIDI intake: what two inputs take in is the same through the engine as through Tracktion ("
+                   + juce::String (sent) + " messages sent, " + juce::String ((int) theirs.size()) + " taken in, "
+                   + juce::String (settingsChanged) + " changes of settings)",
+                 apart.isEmpty() && worst < 0.008 && ! theirs.empty() && (int) theirs.size() < sent,
+                 apart + " (apart by up to " + juce::String (worst * 1000.0, 2) + " ms; " + juce::String (heldOn) + " out of step)");
+        c.check ("MIDI intake: the engine took in for its input, and not for the one left to Tracktion",
+                 devices[1]->getHostIntake() != nullptr && devices[0]->getHostIntake() == nullptr);
+
+        edit.reset();
+        applySettings (0.0, 0, 0, 128, false);
+        cleanUp();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -10046,6 +10257,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     mackieAgainstTracktion (c, engine, outDir);
     deskAgainstTracktion (c, engine, outDir);
     liveMidiInputAgainstTracktion (c, engine, outDir);
+    midiIntakeAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

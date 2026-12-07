@@ -1,0 +1,111 @@
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
+index 479ece2aff9..0d3841aac3d 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
+@@ -181,6 +181,32 @@ public:
+         MidiKeyChangeDispatcher() {}
+     };
+ 
++    //==============================================================================
++    /** The host's own taking in of what an input brings in, in place of the device's. */
++    struct HostMidiIntake
++    {
++        virtual ~HostMidiIntake() = default;
++
++        /** A message as an input on the computer brought it in: hands on what goes on from it
++            (none, one or more), now, or later through handleIncomingMidiMessage(). */
++        virtual void arrive (const juce::MidiMessage&, MPESourceID,
++                             const std::function<void (const juce::MidiMessage&, MPESourceID)>& handOn) = 0;
++
++        /** Filters and stamps a message: false drops it. */
++        virtual bool accept (juce::MidiMessage&) = 0;
++    };
++
++    /** If set and it returns one when it's first asked (as the input first brings something
++        in), the host takes in what the input brings in, in place of the device. */
++    static inline std::function<std::unique_ptr<HostMidiIntake> (MidiInputDevice&)> hostTakesMidiIn;
++
++    /** The host's intake for this input, if it has one. */
++    HostMidiIntake* getHostIntake()
++    {
++        std::call_once (hostIntakeAsked, [this] { if (hostTakesMidiIn) hostIntake = hostTakesMidiIn (*this); });
++        return hostIntake.get();
++    }
++
+ protected:
+     class MidiEventSnifferNode;
+     class NoteDispatcher;
+@@ -208,6 +234,10 @@ protected:
+     juce::CriticalSection instanceLock;
+     juce::Array<MidiInputDeviceInstanceBase*> instances;
+     std::unique_ptr<RetrospectiveMidiBuffer> retrospectiveBuffer;
++    std::unique_ptr<HostMidiIntake> hostIntake;
++    std::once_flag hostIntakeAsked;
++
++    bool handleIncomingMessageFromHost (juce::MidiMessage&, HostMidiIntake&);
+ 
+     void handleNoteOn (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity) override;
+     void handleNoteOff (juce::MidiKeyboardState*, int midiChannel, int midiNoteNumber, float velocity) override;
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
+index a283de188d1..5cd3ddb7ddc 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
+@@ -1640,6 +1640,9 @@ private:
+ //==============================================================================
+ bool MidiInputDevice::handleIncomingMessage (juce::MidiMessage& m)
+ {
++    if (auto host = getHostIntake())
++        return handleIncomingMessageFromHost (m, *host);
++
+     if (m.isActiveSense())
+         return false;
+ 
+@@ -1706,4 +1709,27 @@ void MidiInputDevice::sendMessageToInstances (const juce::MidiMessage& message,
+             warnOfWasted (this);
+ }
+ 
++bool MidiInputDevice::handleIncomingMessageFromHost (juce::MidiMessage& m, HostMidiIntake& host)
++{
++    // The host filters and stamps it; the rest is as handleIncomingMessage() does
++    if (! host.accept (m))
++        return false;
++
++    if (! retrospectiveRecordLock && retrospectiveBuffer != nullptr)
++    {
++        if (! retrospectiveBuffer->hostAsked)
++        {
++            retrospectiveBuffer->hostAsked = true;
++
++            if (hostKeepsMidiHistory)
++                retrospectiveBuffer->host = hostKeepsMidiHistory (*this);
++        }
++
++        retrospectiveBuffer->addMessage (m, adjustSecs);
++    }
++
++    sendNoteOnToMidiKeyListeners (m);
++    return true;
++}
++
+ } // namespace tracktion::inline engine
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
+index 9e5416edee4..7b38f2c73ac 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_PhysicalMidiInputDevice.cpp
+@@ -416,6 +416,16 @@ bool PhysicalMidiInputDevice::tryToSendTimecode (const juce::MidiMessage& messag
+ 
+ void PhysicalMidiInputDevice::handleIncomingMidiMessage (const juce::MidiMessage& m, MPESourceID sourceID)
+ {
++    if (auto host = getHostIntake())
++    {
++        host->arrive (m, sourceID, [this] (const juce::MidiMessage& message, MPESourceID source)
++        {
++            handleIncomingMidiMessageInt (message, source);
++        });
++
++        return;
++    }
++
+     if (minimumLengthMs > 0)
+     {
+         if (m.isNoteOn())

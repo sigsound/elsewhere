@@ -73,8 +73,9 @@ detection.
 `modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
-Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records` and `host-launches` (the
-engine plays songs live, keeps their time, records their inputs and keeps clips' launch handles),
+Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records`, `host-launches` and `host-takes-midi-in`
+(the engine plays songs live, keeps their time, records their inputs, keeps clips' launch handles
+and takes in what MIDI inputs bring in),
 `session-clips-timing` (three timing bugs in how Tracktion plays Session clips, fixed the same way
 in the engine, so the two can be compared). Each one goes away with the piece of Tracktion it
 patches.
@@ -1260,6 +1261,22 @@ nothing that plays sound depends on Tracktion's objects.
     pauses and the graph rebuilt, what each plays the same block by block
     (`EngineTests.cpp`); the queue, channels, programs and looping in `CoreTests.cpp`; and
     the live input cases (the phone's virtual input among them) on both engines.
+    14c-2 comes in two parts: 14c-2a takes in what each input brings in, and 14c-2b sends
+    it on to the tracks the input feeds and records it (targets, arming, takes starting and
+    stopping).
+    14c-2a is done: the engine takes in what MIDI inputs bring in. `MidiIntake`
+    (`engine/MidiIntake.h`) tidies an input on the computer's notes (a note played again
+    while held is let go of first, one let go of that wasn't held is ignored, and one let go
+    of sooner than the input's shortest note waits until it's been held that long), then for
+    every input drops active sensing, channels it isn't to take and notes outside its range,
+    stamps each message with when it came in, and plays every note at full velocity if the
+    input says to. The adapter (`adapters/MidiIntakeHost.h`) is each input's intake through
+    a new patch, `tracktion_engine-host-takes-midi-in.patch`, which asks the host for one as
+    an input first brings something in, and sends what it takes in on as before. Test: two
+    test inputs of the device layer, one left to Tracktion's intake, sent the same bursts of
+    messages with pauses between and their settings changed alike now and then; what each
+    hands to the song is the same, in time to within a few milliseconds (`EngineTests.cpp`);
+    the tidying, holding on, filtering and stamping in `CoreTests.cpp`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

@@ -8,6 +8,7 @@
 #include "History.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
+#include "MidiIntake.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
@@ -2808,6 +2809,109 @@ namespace
     }
 
     //==============================================================================
+    void midiIntakeChecks (Checks& c)
+    {
+        using Bytes = std::vector<std::uint8_t>;
+        auto msg = [] (Bytes b, double t = 0.0) { MidiMessage m; m.bytes = std::move (b); m.time = t; return m; };
+        auto bytesOf = [] (const std::vector<MidiMessage>& list)
+        {
+            std::vector<Bytes> b;
+
+            for (auto& m : list)
+                b.push_back (m.bytes);
+
+            return b;
+        };
+
+        MidiIntake intake;
+        MidiIntake::Settings plain;
+        std::vector<MidiMessage> out;
+
+        intake.sort (msg ({ 0x80, 60, 0 }), 0.0, plain, out);
+        c.check ("MIDI intake: a note let go of that wasn't held is ignored", out.empty());
+
+        intake.sort (msg ({ 0x90, 60, 100 }, 1.5), 0.0, plain, out);
+        intake.sort (msg ({ 0x90, 60, 90 }, 1.6), 0.0, plain, out);
+        c.check ("MIDI intake: a note played again while held is let go of first",
+                 bytesOf (out) == std::vector<Bytes> { { 0x90, 60, 100 }, { 0x80, 60, 0 }, { 0x90, 60, 90 } }
+                   && out[1].time == 0.0 && out[2].time == 1.6);
+
+        out.clear();
+        intake.sort (msg ({ 0x91, 60, 0 }), 0.0, plain, out);
+        intake.sort (msg ({ 0x90, 60, 0 }), 0.0, plain, out);
+        intake.sort (msg ({ 0x80, 60, 0 }), 0.0, plain, out);
+        intake.sort (msg ({ 0xb0, 7, 100 }), 0.0, plain, out);
+        c.check ("MIDI intake: notes kept apart by channel, a note-on with no velocity lets go, and anything else goes straight on",
+                 bytesOf (out) == std::vector<Bytes> { { 0x90, 60, 0 }, { 0xb0, 7, 100 } });
+
+        // Held to the shortest length
+        MidiIntake held;
+        MidiIntake::Settings shortest;
+        shortest.minimumLengthMs = 30.0;
+        out.clear();
+        held.sort (msg ({ 0x90, 64, 100 }), 1000.0, shortest, out);
+        held.sort (msg ({ 0x80, 64, 0 }), 1010.0, shortest, out);
+        c.check ("MIDI intake: a note let go of too soon waits", out.size() == 1 && held.anyWaiting() && held.dueBy (1029.0).empty());
+        auto due = held.dueBy (1030.0);
+        c.check ("MIDI intake: until it's been held long enough", due.size() == 1 && due[0].bytes == Bytes { 0x80, 64, 0 } && ! held.anyWaiting());
+        out.clear();
+        held.sort (due[0], 1030.5, shortest, out);
+        c.check ("MIDI intake: and then goes on", bytesOf (out) == std::vector<Bytes> { { 0x80, 64, 0 } });
+
+        out.clear();
+        held.sort (msg ({ 0x90, 64, 100 }), 2000.0, shortest, out);
+        held.sort (msg ({ 0x80, 64, 0 }), 2005.0, shortest, out);
+        held.sort (msg ({ 0x90, 64, 80 }), 2010.0, shortest, out);
+        c.check ("MIDI intake: a waiting note played again isn't let go of after all, but is before it's played again",
+                 ! held.anyWaiting() && bytesOf (out) == std::vector<Bytes> { { 0x90, 64, 100 }, { 0x80, 64, 0 }, { 0x90, 64, 80 } });
+
+        // Times kept by channel and note added together: channel 2's note 63 shares channel 1's note 64
+        MidiIntake shared;
+        out.clear();
+        shared.sort (msg ({ 0x90, 64, 100 }), 0.0, shortest, out);
+        shared.sort (msg ({ 0x91, 63, 100 }), 100.0, shortest, out);
+        shared.sort (msg ({ 0x80, 64, 0 }), 110.0, shortest, out);
+        c.check ("MIDI intake: a note's time shared with another channel's note, as the input always kept them", shared.anyWaiting());
+
+        shortest.minimumLengthMs = 0.0;
+        shared.sort (msg ({ 0xb0, 1, 1 }), 120.0, shortest, out);
+        c.check ("MIDI intake: no shortest length any more, nothing waits", ! shared.anyWaiting());
+
+        // Filtering and stamping
+        MidiIntake::Settings s;
+        s.disallowedChannels[2] = true;
+        s.noteStart = 36;
+        s.noteEnd = 84;
+        auto m = msg ({ 0xfe });
+        c.check ("MIDI intake: active sensing is dropped", ! MidiIntake::accept (m, 5.0, 0.0, true, s));
+        m = msg ({ 0x92, 60, 100 });
+        c.check ("MIDI intake: a channel that's not allowed is dropped", ! MidiIntake::accept (m, 5.0, 0.0, true, s));
+        m = msg ({ 0x90, 35, 100 });
+        auto m2 = msg ({ 0x80, 84, 0 });
+        auto m3 = msg ({ 0xb0, 20, 1 });
+        c.check ("MIDI intake: notes outside the range are dropped, other messages aren't",
+                 ! MidiIntake::accept (m, 5.0, 0.0, true, s) && ! MidiIntake::accept (m2, 5.0, 0.0, true, s) && MidiIntake::accept (m3, 5.0, 0.0, true, s));
+        m = msg ({ 0xf0, 1, 0xf7 });
+        c.check ("MIDI intake: system messages have no channel to drop them by", MidiIntake::accept (m, 5.0, 0.0, true, s));
+
+        m = msg ({ 0x90, 60, 100 }, 2.0);
+        m2 = msg ({ 0x90, 60, 100 }, 0.0);
+        m3 = msg ({ 0x90, 60, 100 }, 2.0);
+        MidiIntake::accept (m, 5.0, 0.25, true, s);
+        MidiIntake::accept (m2, 5.0, 0.25, true, s);
+        MidiIntake::accept (m3, 5.0, 0.25, false, s);
+        c.check ("MIDI intake: stamped with the driver's time, or now if it has none or the driver's aren't used, then moved",
+                 m.time == 2.25 && m2.time == 5.25 && m3.time == 5.25);
+
+        s.fullVelocity = true;
+        m = msg ({ 0x90, 60, 3 });
+        m2 = msg ({ 0x90, 60, 0 });
+        MidiIntake::accept (m, 5.0, 0.0, true, s);
+        MidiIntake::accept (m2, 5.0, 0.0, true, s);
+        c.check ("MIDI intake: full velocity for every note played", m.bytes[2] == 127 && m2.bytes[2] == 0);
+    }
+
+    //==============================================================================
     void liveMidiInputChecks (Checks& c)
     {
         using Bytes = std::vector<std::uint8_t>;
@@ -3752,6 +3856,7 @@ int run (std::ostream& log)
     mackieChecks (c);
     mackieDeskChecks (c);
     liveMidiInputChecks (c);
+    midiIntakeChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
