@@ -40,9 +40,11 @@ bool rebase (Op& op, const Op& other);
 class History
 {
 public:
-    /** Keeps at least `minTransactions`, and drops older ones while there are more than
-        `maxSteps` steps in all. */
-    explicit History (size_t maxSteps = 625, size_t minTransactions = 30);
+    /** Keeps at least `minTransactions`, and drops older ones while its steps come to more
+        than `maxUnits` in all. Steps are weighed as the app's undo has always weighed them, by
+        the size of what it kept for each: a setting set or removed 72, something added or
+        taken out 32, something moved 24 (so it goes back as far as that did). */
+    explicit History (size_t maxUnits = 30000, size_t minTransactions = 30);
 
     //==============================================================================
     /** What's recorded next starts a transaction of its own, called `name`. */
@@ -107,7 +109,7 @@ private:
     };
 
     std::vector<Transaction> transactions, stashed;
-    size_t next = 0, maxSteps, minTransactions;
+    size_t next = 0, maxUnits, minTransactions;
     std::string newName;
     bool newTransaction = true, busy = false;
     size_t atTransaction = 0, atStep = 0;     ///< while undoing or redoing, where the tree is now

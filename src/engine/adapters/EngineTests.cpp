@@ -7095,6 +7095,179 @@ namespace
         x.history.reset();
     }
 
+    void drumsAgainstTheOldWay (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("drums");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("drums.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                if (auto t = edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr))
+                    for (int j = 0; j < 2; ++j)
+                        t->insertMIDIClip ("Section", { te::TimePosition::fromSeconds (j * 8.0), te::TimePosition::fromSeconds (j * 8.0 + 6.0) }, nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (6161);
+
+        auto clipOf = [] (te::Edit& e, int pick) -> te::MidiClip&
+        {
+            return *dynamic_cast<te::MidiClip*> (te::getAudioTracks (e)[pick / 2]->getClips()[pick % 2]);
+        };
+
+        auto randomNotes = [&random]
+        {
+            std::vector<engine::song::NewNote> notes ((size_t) random.nextInt (40));
+
+            for (auto& n : notes)
+                n = { 35 + random.nextInt (20), random.nextInt (64) * 0.125 + (random.nextInt (5) == 0 ? random.nextDouble() * 0.01 : 0.0),
+                      random.nextInt (6) == 0 ? -0.25 : random.nextDouble() * 2.0, 1 + random.nextInt (127), random.nextInt (8) == 0 ? 2 : 0 };
+
+            return notes;
+        };
+
+        // Notes as the app always wrote them, through the clip's MidiList
+        auto replaceTheOldWay = [] (te::MidiClip& clip, const std::vector<engine::song::NewNote>& notes, juce::UndoManager* um)
+        {
+            auto& seq = clip.getSequence();
+            seq.clear (um);
+
+            for (auto& n : notes)
+                seq.addNote (n.pitch, te::BeatPosition::fromBeats (n.beat), te::BeatDuration::fromBeats (n.length), n.velocity, n.colour, um);
+        };
+
+        // Made as a new section is: settings and notes that never undo
+        bool madeSame = true;
+
+        for (int pick = 0; pick < 6; ++pick)
+        {
+            const auto notes = randomNotes();
+            const int style = random.nextInt (6), seed = random.nextInt (1000000) + 1;
+
+            for (auto* e : x.edits)
+            {
+                auto& clip = clipOf (*e, pick);
+
+                if (e == x.reference.get())
+                {
+                    clip.state.setProperty ("section", true, nullptr);
+                    clip.state.setProperty ("label", "Verse", nullptr);
+                    clip.state.setProperty ("style", style, nullptr);
+                    clip.state.setProperty ("seed", seed, nullptr);
+                    replaceTheOldWay (clip, notes, nullptr);
+                }
+                else
+                {
+                    engine::edits::setProperty (*e, clip.state, "section", true, false);
+                    engine::edits::setProperty (*e, clip.state, "label", "Verse", false);
+                    engine::edits::setProperty (*e, clip.state, "style", style, false);
+                    engine::edits::setProperty (*e, clip.state, "seed", seed, false);
+                    engine::edits::replaceNotes (clip, notes, false);
+                }
+            }
+
+            madeSame = x.same ("section " + juce::String (pick) + " made") && madeSame;
+        }
+
+        c.check ("drums: sections made through the engine (settings and notes that don't undo) leave the edit as the app's own writes did",
+                 madeSame, x.firstDifferent);
+
+        constexpr int steps = 200;
+        int sameSteps = 0;
+        std::vector<int> stepKinds;
+        const char* kinds[] = { "notes regenerated", "a setting changed", "a setting set as it was", "a setting removed", "a track's kit notes" };
+        const char* settings[] = { "complexity", "loudness", "var0", "var1", "fills", "swing", "fillAtEnd", "part0" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (5);
+            stepKinds.push_back (what);
+            const int pick = random.nextInt (6);
+            const juce::Identifier setting (settings[random.nextInt (8)]);
+            const auto notes = randomNotes();
+            juce::var value;
+
+            if (what == 1)
+                value = setting == juce::Identifier ("fillAtEnd") || setting == juce::Identifier ("part0") ? juce::var (random.nextBool())
+                                                                                                         : juce::var (random.nextInt (101) / 100.0);
+            else if (what == 2)
+                value = clipOf (reference, pick).state.getProperty (setting, 0.5);
+            else if (what == 4)
+                value = random.nextBool() ? juce::String() : juce::String (36 + random.nextInt (4)) + ",38,42,46";
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* um = &e->getUndoManager();
+                auto& clip = clipOf (*e, pick);
+                auto& track = *clip.getTrack();
+
+                switch (what)
+                {
+                    case 0:
+                        if (before) replaceTheOldWay (clip, notes, um);
+                        else        engine::edits::replaceNotes (clip, notes);
+                        break;
+
+                    case 1:
+                    case 2:
+                        if (before) clip.state.setProperty (setting, value, um);
+                        else        engine::edits::setProperty (*e, clip.state, setting, value);
+                        break;
+
+                    case 3:
+                        if (before) clip.state.removeProperty (setting, um);
+                        else        engine::edits::removeProperty (*e, clip.state, setting);
+                        break;
+
+                    default:
+                        if (before) track.state.setProperty ("tdNoteMap", value, um);
+                        else        engine::edits::setProperty (*e, track.state, "tdNoteMap", value);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("drums: sections' notes regenerated and their settings (and tracks' kit notes) changed through the engine leave the edit as the app's own writes did, "
+                 + juce::String (steps) + " steps, with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step)) && redoneSame;
+        }
+
+        c.check ("drums: and undone and redone step by step the same, " + juce::String (undone) + " steps back", undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+        x.history.reset();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -7843,6 +8016,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipsSplitAgainstTracktion (c, engine, outDir);
     clipLevelsAgainstTracktion (c, engine, outDir);
     takesAgainstTheOldWay (c, engine, outDir);
+    drumsAgainstTheOldWay (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

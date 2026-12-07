@@ -1011,6 +1011,30 @@ namespace edits
             clip.disableLooping();
         }
     }
+    void setProperty (te::Edit& edit, const juce::ValueTree& state, const juce::Identifier& name, const juce::var& value, bool undoable)
+    {
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (state))
+            song::setProperty (w, *n, name.toString().toStdString(), toText (value),
+                               undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+    }
+
+    void removeProperty (te::Edit& edit, const juce::ValueTree& state, const juce::Identifier& name, bool undoable)
+    {
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (state))
+            song::removeProperty (w, *n, name.toString().toStdString(), undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+    }
+
+    void replaceNotes (te::MidiClip& clip, const std::vector<song::NewNote>& notes, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* n = w.nodeFor (clip.getSequence().state))
+            song::replaceNotes (w, *n, notes, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+    }
 }
 
 } // namespace elsewhere::engine

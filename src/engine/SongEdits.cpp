@@ -1257,4 +1257,47 @@ void removeTake (Writer& w, const Node& take)
         w.apply (Op::erase (list->path(), (size_t) list->indexOf (take)));
 }
 
+//==============================================================================
+void setProperty (Writer& w, const Node& n, std::string_view name, std::string_view value, Writer::Undo undo)
+{
+    if (auto* text = n.find (name); text == nullptr || *text != value)
+        w.apply (Op::set (n.path(), std::string (name), std::string (value)), undo);
+}
+
+void removeProperty (Writer& w, const Node& n, std::string_view name, Writer::Undo undo)
+{
+    if (n.has (name))
+        w.apply (Op::remove (n.path(), std::string (name)), undo);
+}
+
+//==============================================================================
+void clearSequence (Writer& w, const Node& sequence, Writer::Undo undo)
+{
+    const auto path = sequence.path();
+
+    for (auto i = sequence.numChildren(); i > 0; --i)
+        w.apply (Op::erase (path, i - 1), undo);
+}
+
+void addNote (Writer& w, const Node& sequence, const NewNote& note, Writer::Undo undo)
+{
+    auto n = std::make_shared<Node> ("NOTE");
+    n->set ("p", std::to_string (note.pitch));
+    n->set ("b", Values::fromDouble (note.beat));
+    n->set ("l", Values::fromDouble (larger (0.0, note.length)));
+    n->set ("v", std::to_string (note.velocity));
+    n->set ("c", std::to_string (note.colour));
+    w.apply (Op::insert (sequence.path(), sequence.numChildren(), std::move (n)), undo);
+}
+
+void replaceNotes (Writer& w, const Node& sequence, const std::vector<NewNote>& notes, Writer::Undo undo)
+{
+    const auto path = sequence.path();
+    clearSequence (w, sequence, undo);
+
+    for (auto& note : notes)
+        if (auto* s = now (w, path))
+            addNote (w, *s, note, undo);
+}
+
 } // namespace elsewhere::engine::song

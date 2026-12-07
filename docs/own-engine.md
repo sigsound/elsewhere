@@ -1032,6 +1032,24 @@ nothing that plays sound depends on Tracktion's objects.
     and 200 random takes added and removed through the engine with its history and with
     the engine off, leaving the edit as the app's own writes did at every step, then undone
     and redone step by step the same (`EngineTests.cpp`).
+
+    13d-12 is done: drums go through the engine. A drum section's notes were written through
+    Tracktion's MIDI list, and its settings (style, feel, parts, variation, fills, swing) and a
+    drum track's kit notes straight to the tree; now the engine replaces a sequence's notes
+    (`song::replaceNotes`: everything in it taken out, last first, and each note added on the
+    end as the app always wrote them) and sets or removes any one setting as its text in the
+    project file, only when it differs (`song::setProperty`, `song::removeProperty`). Making
+    a section, regenerating it as its settings, place or the tempo change, the section editor
+    and turning a section into an ordinary MIDI clip all go through them. Undo now weighs each
+    step as the app's undo always has (a setting 72, something added or taken out 32,
+    something moved 24, within 30,000), rather than counting steps, so with steps that add
+    many notes it still goes back as far. Test: settings set only when they differ, removed
+    only if there, and a sequence cleared and filled, case by case (`CoreTests.cpp`); and six
+    sections made with settings and notes that don't undo, then 200 random steps (notes
+    regenerated, settings changed, set as they were and removed, a track's kit notes)
+    through the engine with its history and with the engine off, leaving the edit as the
+    app's own writes did at every step, then undone and redone step by step the same
+    (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

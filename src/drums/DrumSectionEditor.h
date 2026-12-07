@@ -172,8 +172,8 @@ public:
         xy.onGestureStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum feel"); };
         xy.onChange = [this] (double cx, double ly)
         {
-            clip->state.setProperty (DrumTrack::Props::complexity, cx, &clip->edit.getUndoManager());
-            clip->state.setProperty (DrumTrack::Props::loudness, ly, &clip->edit.getUndoManager());
+            engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::complexity, cx);
+            engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::loudness, ly);
         };
         addAndMakeVisible (xy);
 
@@ -189,13 +189,13 @@ public:
 
             auto* s = variationSliders.add (makeSlider ("Variation"));
             s->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum variation"); };
-            s->onValueChange = [this, s, prop = varProps[i]] { clip->state.setProperty (prop, s->getValue() / 100.0, &clip->edit.getUndoManager()); };
+            s->onValueChange = [this, s, prop = varProps[i]] { engine::edits::setProperty (clip->edit, clip->state, prop, s->getValue() / 100.0); };
             addAndMakeVisible (s);
         }
 
         fills.reset (makeSlider ("Fills"));
         fills->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum fills"); };
-        fills->onValueChange = [this] { clip->state.setProperty (DrumTrack::Props::fills, fills->getValue() / 100.0, &clip->edit.getUndoManager()); };
+        fills->onValueChange = [this] { engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::fills, fills->getValue() / 100.0); };
         addAndMakeVisible (*fills);
 
         swing.reset (makeSlider ("Swing"));
@@ -204,7 +204,7 @@ public:
         swing->setRange (-1.0, 100.0, 1.0);
         swing->textFromValueFunction = [] (double v) { return v < 0.0 ? juce::String ("Swing: style") : "Swing: " + juce::String (juce::roundToInt (v)) + " %"; };
         swing->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum swing"); };
-        swing->onValueChange = [this] { clip->state.setProperty (DrumTrack::Props::swing, swing->getValue() < 0.0 ? -1.0 : swing->getValue() / 100.0, &clip->edit.getUndoManager()); };
+        swing->onValueChange = [this] { engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::swing, swing->getValue() < 0.0 ? -1.0 : swing->getValue() / 100.0); };
         addAndMakeVisible (*swing);
 
         fillAtEnd.setButtonText ("Fill at the end");
@@ -333,7 +333,7 @@ private:
         auto set = [tr = te::Track::Ptr (track)] (const juce::String& v)
         {
             tr->edit.getUndoManager().beginNewTransaction ("Kit notes");
-            tr->state.setProperty (DrumTrack::noteMapProp, v, &tr->edit.getUndoManager());
+            engine::edits::setProperty (tr->edit, tr->state, DrumTrack::noteMapProp, v);
         };
 
         juce::PopupMenu m;
@@ -385,7 +385,7 @@ private:
             juce::StringArray notes;
             for (auto* e : editors) notes.add (juce::String (juce::jlimit (0, 127, e->getText().getIntValue())));
             track->edit.getUndoManager().beginNewTransaction ("Kit notes");
-            track->state.setProperty (DrumTrack::noteMapProp, notes.joinIntoString (","), &track->edit.getUndoManager());
+            engine::edits::setProperty (track->edit, track->state, DrumTrack::noteMapProp, notes.joinIntoString (","));
         }
 
         te::Track::Ptr track;
@@ -405,7 +405,7 @@ private:
     void setProp (const juce::Identifier& id, const juce::var& value, const juce::String& undoName)
     {
         clip->edit.getUndoManager().beginNewTransaction (undoName);
-        clip->state.setProperty (id, value, &clip->edit.getUndoManager());
+        engine::edits::setProperty (clip->edit, clip->state, id, value);
     }
 
     void refresh()

@@ -1707,7 +1707,7 @@ namespace
             h.undoCurrentTransactionOnly (applyOp);
             c.check ("history: taking back only that one brings it back", tree.root().sameAs (*afterFirst) && h.canRedo() && h.getRedoDescription() == "second");
 
-            History small (4, 2);
+            History small (4 * 72, 2);
             Tree t2 (historyNode ("ROOT", "root"));
 
             for (int i = 0; i < 6; ++i)
@@ -2525,6 +2525,41 @@ namespace
         c.check ("audio loops: none", ! song::isLooping (audio()));
     }
 
+    void settingAndNoteChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><MIDICLIP id="2" section="1" swing="0.5">
+              <SEQUENCE><NOTE p="36" b="0.0" l="0.25" v="100" c="0"/><CONTROL b="1.0" type="7" val="64"/></SEQUENCE>
+            </MIDICLIP></TRACK></EDIT>)"));
+
+        struct Counting final : song::Writer
+        {
+            explicit Counting (Tree& t) : inner (t) {}
+            const Node& root() const override               { return inner.root(); }
+            void apply (const Op& op, Undo u) override      { ++ops; undone += u == Undo::yes ? 1 : 0; inner.apply (op, u); }
+            song::TreeWriter inner;
+            int ops = 0, undone = 0;
+        } w (tree);
+
+        const auto& clip = tree.root().child (0).child (0);
+        song::setProperty (w, clip, "swing", "0.5");
+        song::setProperty (w, clip, "fills", "0.25", song::Writer::Undo::no);
+        song::setProperty (w, clip, "swing", "0.75");
+        c.check ("settings: set only when they differ, added on the end, undoing as asked",
+                 w.ops == 2 && w.undone == 1 && clip.get ("swing") == "0.75" && clip.positionOf ("fills") == 3);
+
+        song::removeProperty (w, clip, "section");
+        song::removeProperty (w, clip, "section");
+        c.check ("settings: removed only if there", w.ops == 3 && ! clip.has ("section"));
+
+        const auto& seq = clip.child (0);
+        song::replaceNotes (w, seq, { { 38, 1.5, 0.5, 90 }, { 42, 2.0, -1.0, 127, 3 } });
+        c.check ("notes: a sequence cleared of everything (last first) and filled in order",
+                 seq.numChildren() == 2 && w.ops == 3 + 2 + 2
+                   && Xml::write (seq).find (R"(<NOTE p="38" b="1.5" l="0.5" v="90" c="0"/>)") < Xml::write (seq).find (R"(<NOTE p="42" b="2.0" l="0.0" v="127" c="3"/>)")
+                   && Xml::write (seq).find (R"(c="3"/>)") != std::string::npos,
+                 Xml::write (seq));
+    }
+
     void takeChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRACK id="1"><PLUGIN type="volume" id="2"/></TRACK></EDIT>)"));
@@ -3125,6 +3160,7 @@ int run (std::ostream& log)
     clipSplitChecks (c);
     clipLevelChecks (c);
     takeChecks (c);
+    settingAndNoteChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

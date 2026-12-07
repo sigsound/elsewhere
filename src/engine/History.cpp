@@ -281,7 +281,7 @@ bool rebase (Op& op, const Op& other)
 }
 
 //==============================================================================
-History::History (size_t steps, size_t minimum) : maxSteps (std::max<size_t> (1, steps)), minTransactions (std::max<size_t> (1, minimum))
+History::History (size_t units, size_t minimum) : maxUnits (std::max<size_t> (1, units)), minTransactions (std::max<size_t> (1, minimum))
 {
 }
 
@@ -620,14 +620,25 @@ void History::restoreStashed()
 
 void History::dropOldest()
 {
+    auto unitsOf = [] (const Transaction& t)
+    {
+        size_t units = 0;
+
+        for (auto& s : t.steps)
+            units += s.change.kind == Op::Kind::insert || s.change.kind == Op::Kind::erase ? 32
+                   : s.change.kind == Op::Kind::move ? 24 : 72;
+
+        return units;
+    };
+
     size_t total = 0;
 
     for (auto& t : transactions)
-        total += t.steps.size();
+        total += unitsOf (t);
 
-    while (next > 0 && total > maxSteps && transactions.size() > minTransactions)
+    while (next > 0 && total > maxUnits && transactions.size() > minTransactions)
     {
-        total -= transactions.front().steps.size();
+        total -= unitsOf (transactions.front());
         transactions.erase (transactions.begin());
         --next;
     }

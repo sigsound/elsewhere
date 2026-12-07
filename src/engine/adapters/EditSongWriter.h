@@ -180,6 +180,13 @@ namespace edits
         played the once (its end at the loop's end, what's in it from the loop's start), and
         an audio clip no longer than its file allows. */
     void disableLooping (te::Clip&);
+    /** One setting of anything in an edit (a clip's state or a track's, say), as its text in
+        the project file (see song::setProperty); a step that undoes unless told otherwise. */
+    void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable = true);
+    void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable = true);
+
+    /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
+    void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
 }
 
 } // namespace elsewhere::engine

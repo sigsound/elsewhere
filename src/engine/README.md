@@ -55,7 +55,8 @@ So far:
   order they've always had.
 - `History.h`: undo and redo as operations on the tree, in named transactions. Each change kept comes with
   the one that undoes it; changes it doesn't keep (someone else's, or bookkeeping) carry what it keeps
-  along with them, so undoing never lands on the wrong node.
+  along with them, so undoing never lands on the wrong node. Old transactions are dropped by the size of
+  what they keep, weighed as the app's undo has always weighed it.
 - `Collaboration.h`: how people working on the same song name its parts to each other (a path of steps by
   id, by Elsewhere's own cid, or by place among children of a type, and keys for each property), what
   isn't shared, and each collaborator's own range of item ids.
@@ -71,7 +72,8 @@ So far:
   tracks (a copy's ids given new ones, the way references among them follow), naming and colouring them, clips' places (moved, stretched, offset) and taking them out, making clips
   (a name, a place and an id, with what the app's settings for new clips fill in, on a track or in a clip slot),
   splitting them and clearing regions (a split's copy, how a region covers a clip, trimming one back), and clips'
-  gain, fades and loops, and takes (added, numbered on and removed).
+  gain, fades and loops, takes (added, numbered on and removed), any one setting set or removed as its text,
+  and a MIDI sequence's notes replaced (a drum section's, regenerated).
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and

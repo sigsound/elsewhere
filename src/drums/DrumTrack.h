@@ -173,12 +173,13 @@ namespace DrumTrack
         const auto hits = drums::generate (readSettings (clip.state), start, length, beatsPerBar);
         const auto map = noteMapFor (*clip.getTrack());
 
-        auto& seq = clip.getSequence();
-        seq.clear (um);
+        std::vector<engine::song::NewNote> notes;
+        notes.reserve (hits.size());
 
         for (auto& h : hits)
-            seq.addNote (map (h.piece), te::BeatPosition::fromBeats (h.beat), te::BeatDuration::fromBeats (h.length),
-                         juce::jlimit (1, 127, juce::roundToInt (h.velocity * 127.0f)), 0, um);
+            notes.push_back ({ map (h.piece), h.beat, h.length, juce::jlimit (1, 127, juce::roundToInt (h.velocity * 127.0f)) });
+
+        engine::edits::replaceNotes (clip, notes, um != nullptr);
     }
 
     /** Creates a section on a drum track. */
@@ -191,11 +192,12 @@ namespace DrumTrack
         if (clip == nullptr)
             return nullptr;
 
-        auto& v = clip->state;
-        v.setProperty (Props::section, true, nullptr);
-        v.setProperty (Props::label, label, nullptr);
-        v.setProperty (Props::style, (int) style, nullptr);
-        v.setProperty (Props::seed, juce::Random::getSystemRandom().nextInt (1000000) + 1, nullptr);
+        auto& edit = track.edit;
+        const auto& v = clip->state;
+        engine::edits::setProperty (edit, v, Props::section, true, false);
+        engine::edits::setProperty (edit, v, Props::label, label, false);
+        engine::edits::setProperty (edit, v, Props::style, (int) style, false);
+        engine::edits::setProperty (edit, v, Props::seed, juce::Random::getSystemRandom().nextInt (1000000) + 1, false);
         regenerate (*clip);
         return clip.get();
     }
@@ -203,16 +205,14 @@ namespace DrumTrack
     /** Turns a section into an ordinary MIDI clip (keeps its notes). */
     inline void convertToMidi (te::MidiClip& clip)
     {
-        auto* um = &clip.edit.getUndoManager();
-
         // The section flag goes first, so removing the rest doesn't regenerate anything
-        clip.state.removeProperty (Props::section, um);
+        engine::edits::removeProperty (clip.edit, clip.state, Props::section);
 
         for (int i = clip.state.getNumProperties(); --i >= 0;)
         {
             auto name = clip.state.getPropertyName (i);
             if (Props::isSettingsProperty (name))
-                clip.state.removeProperty (name, um);
+                engine::edits::removeProperty (clip.edit, clip.state, name);
         }
     }
 

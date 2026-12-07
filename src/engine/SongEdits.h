@@ -367,6 +367,35 @@ namespace song
 
     /** Takes a take off its track's list (its file is left alone: a comp may still use it). */
     void removeTake (Writer&, const Node& take);
+
+    //==============================================================================
+    /** Any one setting of anything in the song (a drum section's, say), as the text the
+        project file holds for it: set only if it isn't that already, as the app's own
+        settings always have been. */
+    void setProperty (Writer&, const Node&, std::string_view name, std::string_view value, Writer::Undo = Writer::Undo::yes);
+
+    /** Takes a setting away, if it's there. */
+    void removeProperty (Writer&, const Node&, std::string_view name, Writer::Undo = Writer::Undo::yes);
+
+    //==============================================================================
+    /** A note of a MIDI clip's SEQUENCE: its pitch, where it starts and how long it is in
+        beats, how hard it's played and its colour. */
+    struct NewNote
+    {
+        int pitch = 60;
+        double beat = 0.0, length = 1.0;
+        int velocity = 100;
+        int colour = 0;
+    };
+
+    /** Takes everything out of a SEQUENCE (notes, controllers, the lot), last first. */
+    void clearSequence (Writer&, const Node& sequence, Writer::Undo = Writer::Undo::yes);
+
+    /** Adds a note to the end of a SEQUENCE (a length below nothing becomes nothing). */
+    void addNote (Writer&, const Node& sequence, const NewNote&, Writer::Undo = Writer::Undo::yes);
+
+    /** Clears a SEQUENCE and fills it with notes, in their order. */
+    void replaceNotes (Writer&, const Node& sequence, const std::vector<NewNote>&, Writer::Undo = Writer::Undo::yes);
 }
 
 } // namespace elsewhere::engine
