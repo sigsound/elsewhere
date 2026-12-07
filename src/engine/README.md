@@ -68,8 +68,9 @@ So far:
   isolating tracks, clicks on solo, moving tracks (what of a drag can move, where it can go, where each
   lands), and sends (one for each return bus on every track heard on its own, made, taken off and
   switched before or after the fader), making tracks and folders with the devices they start with, and duplicating and deleting
-  tracks (a copy's ids given new ones, the way references among them follow), naming and colouring them, clips' places (moved, stretched, offset) and taking them out, and making clips
-  (a name, a place and an id, with what the app's settings for new clips fill in, on a track or in a clip slot).
+  tracks (a copy's ids given new ones, the way references among them follow), naming and colouring them, clips' places (moved, stretched, offset) and taking them out, making clips
+  (a name, a place and an id, with what the app's settings for new clips fill in, on a track or in a clip slot),
+  and splitting them and clearing regions (a split's copy, how a region covers a clip, trimming one back).
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and

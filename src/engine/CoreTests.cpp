@@ -2427,6 +2427,43 @@ namespace
                  namesOf (*copy));
     }
 
+    void clipSplitChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1">
+              <AUDIOCLIP id="2" start="2.0" length="4.0" offset="1.0">
+                <AUTOMATIONCURVE><AUTOMATIONCURVEMODIFIER id="3"/></AUTOMATIONCURVE>
+                <MODIFIERS><AUTOMATIONCURVEMODIFIER id="4"><X><AUTOMATIONCURVEMODIFIER id="5"/></X></AUTOMATIONCURVEMODIFIER></MODIFIERS>
+              </AUDIOCLIP>
+            </TRACK></EDIT>)"));
+
+        const auto& clip = tree.root().child (0).child (0);
+        uint64_t next = 10;
+        auto copy = song::splitCopy (clip, [&next] { return next++; });
+        const auto& modifiers = copy->child (1);
+        c.check ("splits: the second half the same but for ids of its own, the clip's first, then its modifiers' (inner first), not inside a curve",
+                 copy->get ("id") == "10" && copy->get ("start") == "2.0" && copy->child (0).child (0).get ("id") == "3"
+                   && modifiers.child (0).child (0).child (0).get ("id") == "11" && modifiers.child (0).get ("id") == "12"
+                   && clip.get ("id") == "2",
+                 std::string (modifiers.child (0).child (0).child (0).get ("id")) + " " + std::string (modifiers.child (0).get ("id")));
+
+        const song::ClipPlace p { 2.0, 6.0, 1.0 };
+        c.check ("regions: cover all of a clip, a part in the middle, an end, or none of it (touching isn't overlapping, even for a clip of no length)",
+                 song::covered (p, 1.0, 7.0) == song::Covered::all && song::covered (p, 2.0, 6.0) == song::Covered::all
+                   && song::covered (p, 3.0, 4.0) == song::Covered::middle && song::covered (p, 1.0, 3.0) == song::Covered::end
+                   && song::covered (p, 5.0, 8.0) == song::Covered::end && song::covered (p, 6.0, 8.0) == song::Covered::none
+                   && song::covered (p, 0.0, 2.0) == song::Covered::none && song::covered ({ 3.0, 3.0, 0.0 }, 2.0, 4.0) == song::Covered::all
+                   && song::covered ({ 2.0, 2.0, 0.0 }, 2.0, 4.0) == song::Covered::none);
+
+        song::TreeWriter w (tree);
+        song::trimAway (w, clip, 1.0, 3.0);
+        auto now = song::placeOf (clip);
+        const bool front = now.start == 3.0 && now.end == 6.0 && now.offset == 2.0;
+        song::trimAway (w, clip, 5.0, 9.0);
+        now = song::placeOf (clip);
+        c.check ("regions: a clip trimmed back from one at its front (what's in it staying put), then at its end",
+                 front && now.start == 3.0 && now.end == 5.0 && now.offset == 2.0);
+    }
+
     void clipPlaceChecks (Checks& c)
     {
         c.check ("numbers written: whole, fractions, tiny and huge, as projects always have",
@@ -2998,6 +3035,7 @@ int run (std::ostream& log)
     nameAndColourChecks (c);
     clipPlaceChecks (c);
     clipMakingChecks (c);
+    clipSplitChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

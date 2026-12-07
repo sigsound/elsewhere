@@ -975,6 +975,30 @@ nothing that plays sound depends on Tracktion's objects.
     what a clip works out from its place (a launcher clip's loop, its length before it was
     stretched) may differ from Tracktion's past its 15th digit, as Tracktion worked it out
     from the place it held in memory and the engine from the place written.
+
+    13d-9 is done: clips are split, duplicated and cleared from regions through the engine.
+    A split's second half is a copy of the clip with an id of its own, and its automation
+    curves' modifiers given ids of their own too (`song::splitCopy`); it goes in as a copy
+    keeping what the clip had, its front is moved to the split, what's in it staying put,
+    and the first half's end moved back to it, with the fades kept at the outer ends, a
+    marker's second half numbered as the next marker, and a looped clip's second half
+    starting within its loop. A duplicate is the clip with everything in it given ids of
+    its own (`song::giveNewIds`), on the clip's track. Clearing a region of a track
+    (`song::covered`, `song::trimAway`) takes out the clips it covers, splits one it falls
+    in the middle of and leaves the gap, and trims back one it overlaps at an end; clips
+    put in over what's there (Session recording into the arrangement, audio dropped on a
+    clip slot) clear their region first. Splitting at the playhead and from a clip's menu,
+    the audio editor's splits, duplicating (the menu, Alt-drag, a clip dragged from the
+    clip list), comping takes and the two inserts above go this way. One change from
+    Tracktion: a clip slot's clip isn't split, as a slot holds one clip; Tracktion put the
+    second half in the same slot, which took the first out, and went on changing the clip
+    it had taken out, which could crash. Test: a split's ids, how a region covers a clip
+    (touching isn't overlapping) and trimming, case by case (`CoreTests.cpp`); and 300
+    random steps (clips made, looped and faded, split, duplicated, regions cleared, audio
+    and copies put in over what's there, on tracks and in clip slots, and a clip slot's
+    clip left unsplit) through the engine with its history and with the engine off,
+    leaving the edit as Tracktion's calls did at every step, then undone and redone step by
+    step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

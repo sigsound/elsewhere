@@ -183,7 +183,7 @@ namespace Takes
         if (range.getLength() < 0.01s || ! take.file.existsAsFile())
             return nullptr;
 
-        track.deleteRegion (range, sm);
+        engine::edits::deleteRegion (track, range, sm);
 
         auto clip = engine::edits::insertWaveClip (track, "Take " + juce::String (take.number), take.file,
                                                   { range, take.offset + (range.getStart() - take.range.getStart()) });

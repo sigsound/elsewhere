@@ -818,9 +818,8 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
         if (! af.isValid())
             return;
 
-        if (auto wc = te::insertWaveClip (slot, f.getFileNameWithoutExtension(), local,
-                                          { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) } },
-                                          te::DeleteExistingClips::yes))
+        if (auto wc = engine::edits::insertWaveClip (slot, f.getFileNameWithoutExtension(), local,
+                                                      { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) } }, true))
         {
             // Loops follow the song tempo in Session view
             wc->setAutoTempo (true);
@@ -1366,7 +1365,7 @@ void MainComponent::duplicateSelected()
             if (c->getClipSlot() != nullptr)
                 continue;
 
-            if (auto dup = te::duplicateClip (*c))
+            if (auto dup = engine::edits::duplicateClip (*c))
             {
                 engine::edits::setClipStart (*dup, c->getPosition().getEnd(), false, true);
                 newSelection.add (dup.get());
@@ -1391,8 +1390,8 @@ void MainComponent::splitAtPlayhead()
 
     for (auto c : selectionManager.getItemsOfType<te::Clip>())
         if (c->getEditTimeRange().containsInclusive (pos))
-            if (auto ct = dynamic_cast<te::ClipTrack*> (c->getTrack()))
-                ct->splitClip (*c, pos);
+            if (dynamic_cast<te::ClipTrack*> (c->getTrack()) != nullptr)
+                engine::edits::splitClip (*c, pos);
 }
 
 //==============================================================================

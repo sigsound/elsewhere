@@ -294,6 +294,28 @@ namespace song
     /** Puts a new clip on the end of a track's clips (or into a clip slot, taking out the clip
         that was there), with what the writer's defaults fill in, and returns it. */
     const Node* insertClip (Writer&, const Node& owner, std::unique_ptr<Node> clip);
+
+    //==============================================================================
+    /*
+        Splitting clips and clearing regions. A clip is split into two that are the same but
+        for their places: the second a copy with an id of its own. Clearing a region of a
+        track takes out the clips it covers, splits one it falls in the middle of and trims
+        back one it overlaps at an end.
+    */
+
+    /** A copy of a clip to be the second half of a split: the same, but with an id of its
+        own, and its automation curves' modifiers given ids of their own too. */
+    std::unique_ptr<Node> splitCopy (const Node& clip, const std::function<uint64_t()>& newId);
+
+    /** How much of a clip a region (from, to) covers: none of it, all of it, a part in the
+        middle (the clip goes on either side), or one end of it. */
+    enum class Covered { none, all, middle, end };
+    Covered covered (ClipPlace, double from, double to) noexcept;
+
+    /** Trims a clip back from a region overlapping one of its ends, what's in it staying
+        where it is in the song: its front up to the region's end if the clip goes on past
+        that, otherwise its end back to the region's start. */
+    void trimAway (Writer&, const Node& clip, double from, double to);
 }
 
 } // namespace elsewhere::engine

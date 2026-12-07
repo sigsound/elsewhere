@@ -590,9 +590,14 @@ namespace edits
             return dynamic_cast<te::ClipSlot*> (owner.getClipOwnerSelectable()) != nullptr;
         }
 
+        // Whether a clip going in is new (it starts as new clips do and the app is told of
+        // it), a copy (it keeps what the clip it's a copy of had), or a copy from a clip slot
+        // (going into one, it's left as a launcher clip already is)
+        enum class Made { asNew, copy, copyFromSlot };
+
         // Puts a clip's state in (as song::insertClip does), then what Tracktion holds for the
         // new clip follows
-        te::Clip* insertState (te::ClipOwner& owner, std::unique_ptr<Node> state)
+        te::Clip* insertState (te::ClipOwner& owner, std::unique_ptr<Node> state, Made how = Made::asNew)
         {
             auto& edit = owner.getClipOwnerEdit();
 
@@ -631,6 +636,15 @@ namespace edits
 
             te::Clip::Ptr hold (clip);
             colourAfterTrack (owner, *clip);
+
+            if (how != Made::asNew)
+            {
+                if (isSlot (owner) && how == Made::copy)
+                    te::prepareClipForLauncher (*clip);
+
+                return clip;
+            }
+
             startAsNewClipsDo (owner, *clip, made);
 
             if (! edit.getUndoManager().isPerformingUndoRedo())
@@ -653,7 +667,7 @@ namespace edits
 
         // A new clip, or one from a state, given its name, place and an id of its own as it goes in
         te::Clip* insertNamed (te::ClipOwner& owner, std::unique_ptr<Node> state, std::string_view type,
-                               const juce::String& name, te::ClipPosition position)
+                               const juce::String& name, te::ClipPosition position, bool clearUnder)
         {
             auto& edit = owner.getClipOwnerEdit();
             song::ClipPlace place { position.getStart().inSeconds(), position.getEnd().inSeconds(), position.getOffset().inSeconds() };
@@ -665,6 +679,9 @@ namespace edits
 
             if (auto* track = dynamic_cast<te::Track*> (&owner))
                 track->setFrozen (false, te::Track::groupFreeze);
+
+            if (clearUnder)
+                edits::deleteRegion (owner, { position.getStart(), te::TimePosition::fromSeconds (place.end) });
 
             EditSongWriter w (edit);
             const auto id = w.newItemId();
@@ -680,12 +697,12 @@ namespace edits
     }
 
     te::Clip* insertClipWithState (te::ClipOwner& owner, const juce::ValueTree& state, const juce::String& name,
-                                   te::ClipPosition position)
+                                   te::ClipPosition position, bool clearUnder)
     {
         if (! state.isValid())
             return nullptr;
 
-        return insertNamed (owner, toNode (state), state.getType().toString().toStdString(), name, position);
+        return insertNamed (owner, toNode (state), state.getType().toString().toStdString(), name, position, clearUnder);
     }
 
     te::Clip* insertClipWithState (te::ClipOwner& owner, const juce::ValueTree& state)
@@ -694,7 +711,7 @@ namespace edits
     }
 
     te::WaveAudioClip::Ptr insertWaveClip (te::ClipOwner& owner, const juce::String& name, const juce::File& file,
-                                           te::ClipPosition position)
+                                           te::ClipPosition position, bool clearUnder)
     {
         auto& edit = owner.getClipOwnerEdit();
 
@@ -706,7 +723,7 @@ namespace edits
         song::setClipState (*state, name.toStdString(), w.newItemId(), place);
         state->set ("source", te::SourceFileReference::findPathFromFile (edit, file, true).toStdString());
 
-        return dynamic_cast<te::WaveAudioClip*> (insertNamed (owner, std::move (state), "AUDIOCLIP", name, position));
+        return dynamic_cast<te::WaveAudioClip*> (insertNamed (owner, std::move (state), "AUDIOCLIP", name, position, clearUnder));
     }
 
     te::MidiClip::Ptr insertMIDIClip (te::ClipOwner& owner, const juce::String& name, te::TimeRange range)
@@ -715,7 +732,189 @@ namespace edits
             if (! t->containsAnyMIDIClips())
                 t->setVerticalScaleToDefault();
 
-        return dynamic_cast<te::MidiClip*> (insertNamed (owner, nullptr, "MIDICLIP", name, { range, {} }));
+        return dynamic_cast<te::MidiClip*> (insertNamed (owner, nullptr, "MIDICLIP", name, { range, {} }, false));
+    }
+
+    te::Clip* insertClipCopy (te::ClipOwner& owner, const juce::ValueTree& state, bool fromClipSlot)
+    {
+        return state.isValid() ? insertState (owner, toNode (state), fromClipSlot ? Made::copyFromSlot : Made::copy) : nullptr;
+    }
+
+    te::Clip::Ptr duplicateClip (const te::Clip& clip)
+    {
+        // Onto the clip's track, even from a clip slot (the slot's track)
+        auto* track = clip.getClipTrack();
+        EditSongWriter w (clip.edit);
+        auto* n = w.nodeFor (clip.state);
+
+        if (track == nullptr || n == nullptr)
+            return {};
+
+        auto copy = n->clone();
+        song::giveNewIds (*copy, [&w] { return w.newItemId(); });
+        return insertState (*track, std::move (copy), Made::copy);
+    }
+
+    namespace
+    {
+        // A name one more than another: its last number up by one, or " 2" on the end
+        juce::String nextName (const juce::String& name)
+        {
+            int digits = 0;
+
+            for (int i = name.length(); --i >= 0 && juce::CharacterFunctions::isDigit (name[i]);)
+                ++digits;
+
+            if (digits == 0)
+                return name + " 2";
+
+            return name.dropLastCharacters (digits) + juce::String (name.getTrailingIntValue() + 1);
+        }
+    }
+
+    te::Clip* splitClip (te::Clip& clip, te::TimePosition time)
+    {
+        auto* parent = clip.getParent();
+
+        if (parent == nullptr)
+            return nullptr;
+
+        te::Clip::Ptr hold (&clip);
+        auto& edit = clip.edit;
+
+        if (auto* track = dynamic_cast<te::Track*> (parent))
+            track->setFrozen (false, te::Track::groupFreeze);
+
+        // A clip slot holds one clip, so its clip isn't split (Tracktion put the second half in
+        // the same slot, taking the first out)
+        if (! clip.getPosition().time.reduced (0.001s).contains (time) || clip.isGrouped() || clip.getClipSlot() != nullptr)
+            return nullptr;
+
+        te::Clip* second = nullptr;
+
+        {
+            EditSongWriter w (edit);
+            auto* n = w.nodeFor (clip.state);
+
+            if (n == nullptr)
+                return nullptr;
+
+            second = insertState (*parent, song::splitCopy (*n, [&w] { return w.newItemId(); }),
+                                  clip.getClipSlot() != nullptr ? Made::copyFromSlot : Made::copy);
+        }
+
+        if (second == nullptr)
+            return nullptr;
+
+        te::Clip::Ptr holdSecond (second);
+
+        // An audio clip's fades stay at the outer ends; set before the places, so moving them
+        // doesn't change the fades
+        if (auto* acb = dynamic_cast<te::AudioClipBase*> (second))
+            acb->setFadeIn ({});
+
+        if (auto* acb = dynamic_cast<te::AudioClipBase*> (&clip))
+            acb->setFadeOut ({});
+
+        const bool isChord = dynamic_cast<te::ChordClip*> (&clip) != nullptr;
+        setClipStart (*second, time, ! isChord, false);
+        setClipEnd (clip, time, true);
+
+        // A marker split in two numbers the second as the next marker
+        if (auto* first = dynamic_cast<te::MarkerClip*> (&clip))
+        {
+            if (auto* next = dynamic_cast<te::MarkerClip*> (second))
+            {
+                auto id = edit.getMarkerManager().getNextUniqueID (first->getMarkerID());
+                next->setMarkerID (id);
+
+                if (first->getName() == (TRANS("Marker") + " " + juce::String (first->getMarkerID())))
+                    next->setName (TRANS("Marker") + " " + juce::String (id));
+                else
+                    next->setName (nextName (first->getName()));
+            }
+        }
+
+        // A looped clip's second half starts within its loop
+        if (second->getLoopLengthBeats() > te::BeatDuration())
+        {
+            auto extra = juce::roundToInt (std::floor ((second->getOffsetInBeats() / second->getLoopLengthBeats()) + 0.00001));
+
+            if (extra != 0)
+            {
+                auto offsetBeats = second->getOffsetInBeats() - (second->getLoopLengthBeats() * extra);
+                setClipOffset (*second, te::TimeDuration::fromSeconds (offsetBeats.inBeats() / edit.tempoSequence.getBeatsPerSecondAt (second->getPosition().getStart())));
+            }
+        }
+
+        return second;
+    }
+
+    juce::Array<te::Clip*> deleteRegion (te::ClipOwner& owner, te::TimeRange range, te::SelectionManager* selection)
+    {
+        juce::Array<te::Clip*> made;
+
+        if (auto* track = dynamic_cast<te::Track*> (&owner))
+        {
+            track->setFrozen (false, te::Track::groupFreeze);
+            track->setFrozen (false, te::Track::individualFreeze);
+        }
+
+        // The clips it covers, listed first (they change order as they're cut), done last first
+        te::Clip::Array clips;
+
+        for (auto c : owner.getClips())
+            if (c->getPosition().time.overlaps (range))
+                clips.add (c);
+
+        const auto from = range.getStart().inSeconds(), to = range.getEnd().inSeconds();
+
+        for (int i = clips.size(); --i >= 0;)
+        {
+            auto& clip = *clips.getUnchecked (i);
+
+            if (auto* t = dynamic_cast<te::Track*> (clip.getParent()))
+            {
+                t->setFrozen (false, te::Track::groupFreeze);
+                t->setFrozen (false, te::Track::individualFreeze);
+            }
+
+            EditSongWriter w (clip.edit);
+            auto* n = w.nodeFor (clip.state);
+
+            if (n == nullptr)
+                continue;
+
+            switch (song::covered (song::placeOf (*n), from, to))
+            {
+                case song::Covered::all:
+                    removeClip (clip);
+                    break;
+
+                case song::Covered::middle:
+                    if (auto* second = splitClip (clip, range.getStart()))
+                    {
+                        setClipStart (*second, range.getEnd(), true, false);
+                        setClipEnd (clip, range.getStart(), true);
+                        clip.deselect();
+                        made.add (second);
+                    }
+                    break;
+
+                case song::Covered::end:
+                    song::trimAway (w, *n, from, to);
+                    break;
+
+                case song::Covered::none:
+                    break;
+            }
+        }
+
+        if (selection != nullptr)
+            for (auto* c : made)
+                selection->addToSelection (c);
+
+        return made;
     }
 }
 

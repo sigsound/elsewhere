@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "engine/SessionRecording.h"
+#include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/Launching.h"
 
 namespace elsewhere
@@ -58,8 +59,8 @@ public:
         const auto offset = ts.toTime (played.getStart() + te::BeatDuration::fromBeats (offsetBeats)) - ts.toTime (played.getStart());
 
         // A deep copy: the engine re-IDs and repositions the state it's given
-        return track.insertClipWithState (slotClip.state.createCopy(), slotClip.getName(), slotClip.type,
-                                          { time, offset }, true, false);
+        return engine::edits::insertClipWithState (track, slotClip.state.createCopy(), slotClip.getName(),
+                                                   { time, offset }, true);
     }
 
 private:

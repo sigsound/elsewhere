@@ -6119,11 +6119,12 @@ namespace
             return juce::ValueTree::fromXml (text (e));
         }
 
-        // A clip's place, and what a clip works out from it (a launcher clip's loop, its length
-        // before it was stretched)
+        // A clip's place, and what's worked out from it (a launcher clip's loop, its length
+        // before it was stretched, fades the tests set from its length)
         static bool placeOrFromIt (const juce::Identifier& name)
         {
-            for (auto* n : { "start", "length", "offset", "originalLength", "loopStart", "loopLength", "loopStartBeats", "loopLengthBeats" })
+            for (auto* n : { "start", "length", "offset", "originalLength", "loopStart", "loopLength", "loopStartBeats", "loopLengthBeats",
+                             "fadeIn", "fadeOut" })
                 if (name.toString() == n)
                     return true;
 
@@ -6556,6 +6557,220 @@ namespace
         }
 
         c.check ("clips made: and undone and redone step by step the same, " + juce::String (undone) + " steps back ("
+                   + juce::String (x.onlyOrder) + " compared with an audio clip's source elsewhere among its properties)",
+                 undone > 50 && undoneSame && redoneSame, x.firstDifferent);
+
+        x.history.reset();
+    }
+
+    void clipsSplitAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("clips-split");
+        folder.createDirectory();
+
+        const auto take = folder.getChildFile ("take.wav");
+
+        {
+            take.deleteFile();
+            juce::AudioBuffer<float> b (1, 44100 * 3);
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample (0, i, 0.25f * std::sin ((float) i * 0.03f));
+
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (take);
+            juce::WavAudioFormat wav;
+
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (44100.0).withNumChannels (1).withBitsPerSample (16)))
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("clips-split.tracktionedit"));
+            auto& e = *edit;
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            for (int i = 0; i < 3; ++i)
+                e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            e.getSceneList().ensureNumberOfScenes (2);
+
+            for (auto t : te::getAudioTracks (e))
+                t->getClipSlotList().ensureNumberOfSlots (2);
+
+            e.tempoSequence.getTempos()[0]->setBpm (111.0);
+            xml = e.state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+
+        // Every clip, on tracks and in slots, in the same order in each edit
+        auto clipsOf = [] (te::Edit& e)
+        {
+            juce::Array<te::Clip*> clips;
+
+            for (auto t : te::getAudioTracks (e))
+            {
+                for (auto clip : t->getClips())
+                    clips.add (clip);
+
+                for (auto slot : t->getClipSlotList().getClipSlots())
+                    if (auto clip = slot->getClip())
+                        clips.add (clip);
+            }
+
+            return clips;
+        };
+
+        juce::Random random (4747);
+        constexpr int steps = 300;
+        int sameSteps = 0, splits = 0, regions = 0, looped = 0, slotSplits = 0, slotSplitMade = 0;
+        const char* kinds[] = { "a clip made", "a clip looped and faded", "a split", "a duplicate", "a region cleared",
+                                "audio put in over what's there", "a copy put in over what's there", "a clip taken out" };
+        std::vector<int> stepKinds;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const auto refClips = clipsOf (reference);
+            int what = refClips.size() < 3 ? 0 : random.nextInt (8);
+            stepKinds.push_back (what);
+
+            const int pick = refClips.isEmpty() ? 0 : random.nextInt (refClips.size());
+            const int trackPick = random.nextInt (3), slotPick = random.nextInt (2);
+            const bool midi = random.nextBool(), inSlot = random.nextInt (5) == 0;
+
+            // (Tracktion's split of a clip slot's clip put the second half in the same slot,
+            // which took out the first, then went on changing the clip it had taken out; the
+            // engine splits no clip slot's clip, so the edit's left as it was)
+            const bool slotSplit = what == 2 && refClips[pick]->getClipSlot() != nullptr;
+            slotSplits += slotSplit ? 1 : 0;
+            const double start = random.nextInt (3) == 0 ? std::round (random.nextDouble() * 80.0) / 4.0 : random.nextDouble() * 20.0;
+            const double length = 0.5 + random.nextDouble() * 6.0;
+            const double fraction = random.nextDouble() * 1.2 - 0.1, fraction2 = random.nextDouble();
+            const te::TimeRange range (te::TimePosition::fromSeconds (start), te::TimeDuration::fromSeconds (length));
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                const bool before = e == x.reference.get();
+                auto* track = te::getAudioTracks (*e)[trackPick];
+                auto* slot = track->getClipSlotList().getClipSlots()[slotPick];
+                auto* clip = clipsOf (*e)[pick];
+                const auto place = clip != nullptr ? clip->getPosition().time : te::TimeRange();
+                const auto within = place.getStart() + place.getLength() * fraction;
+
+                switch (what)
+                {
+                    case 0:
+                    {
+                        const te::ClipPosition position { range, te::TimeDuration::fromSeconds (fraction2) };
+
+                        if (inSlot) { if (before) te::insertMIDIClip (*slot, "Slot", range); else engine::edits::insertMIDIClip (*slot, "Slot", range); }
+                        else if (midi) { if (before) track->insertMIDIClip ("Notes", range, nullptr); else engine::edits::insertMIDIClip (*track, "Notes", range); }
+                        else if (before) track->insertWaveClip ("Take", take, position, false);
+                        else engine::edits::insertWaveClip (*track, "Take", take, position);
+                        break;
+                    }
+
+                    case 1:
+                        // What the splits have to keep: loops, offsets into them, and fades
+                        {
+                            const auto beats = clip->getLengthInBeats();
+                            clip->setLoopRangeBeats ({ te::BeatPosition(), te::BeatDuration::fromBeats (std::max (0.5, std::round (beats.inBeats() * fraction2 * 2.0) / 2.0)) });
+                            looped += before ? 1 : 0;
+                        }
+
+                        if (auto* acb = dynamic_cast<te::AudioClipBase*> (clip))
+                        {
+                            acb->setFadeIn (place.getLength() * 0.2);
+                            acb->setFadeOut (place.getLength() * 0.3);
+                        }
+                        break;
+
+                    case 2:
+                        if (slotSplit) { if (! before) slotSplitMade += engine::edits::splitClip (*clip, within) != nullptr ? 1 : 0; }
+                        else if (before) te::split (*clip, within);
+                        else engine::edits::splitClip (*clip, within);
+                        splits += before && ! slotSplit ? 1 : 0;
+                        break;
+
+                    case 3:
+                        if (before) te::duplicateClip (*clip); else engine::edits::duplicateClip (*clip);
+                        break;
+
+                    case 4:
+                    {
+                        const te::TimeRange region (place.getStart() + place.getLength() * fraction, te::TimeDuration::fromSeconds (fraction2 * 4.0));
+                        if (before) track->deleteRegion (region, nullptr); else engine::edits::deleteRegion (*track, region);
+                        regions += before ? 1 : 0;
+                        break;
+                    }
+
+                    case 5:
+                        if (inSlot)
+                        {
+                            // From the start of the slot, as the app drops audio on one
+                            const te::TimeRange fromStart (te::TimePosition(), range.getLength());
+                            if (before) te::insertWaveClip (*slot, "Over", take, { fromStart, {} }, te::DeleteExistingClips::yes);
+                            else engine::edits::insertWaveClip (*slot, "Over", take, { fromStart, {} }, true);
+                        }
+                        else
+                        {
+                            if (before) track->insertWaveClip ("Over", take, { range, {} }, true);
+                            else engine::edits::insertWaveClip (*track, "Over", take, { range, {} }, true);
+                        }
+                        break;
+
+                    case 6:
+                    {
+                        auto copy = clip->state.createCopy();
+                        if (before) track->insertClipWithState (copy, "Recorded", clip->type, { range, {} }, true, false);
+                        else engine::edits::insertClipWithState (*track, copy, "Recorded", { range, {} }, true);
+                        break;
+                    }
+
+                    default:
+                        if (before) clip->removeFromParent(); else engine::edits::removeClip (*clip);
+                        break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+        }
+
+        c.check ("clips split: clips split, duplicated and cleared from regions through the engine, on tracks and in clip slots, looped and faded, leave the edit as Tracktion's calls did, "
+                 + juce::String (steps) + " steps (" + juce::String (clipsOf (reference).size()) + " clips left; " + juce::String (splits) + " splits, "
+                 + juce::String (regions) + " regions cleared, " + juce::String (looped) + " clips looped, " + juce::String (slotSplits)
+                 + " clip slots' clips left unsplit; " + juce::String (x.onlyLastDigit)
+                 + " compared with a place differing only past its 15th digit), with the engine's history and with the engine off",
+                 sameSteps == steps && slotSplits > 0 && slotSplitMade == 0, x.firstDifferent);
+
+        bool undoneSame = true, redoneSame = true;
+        int undone = 0;
+        x.anyOrder = true;
+
+        for (int step = 0; step < steps && reference.getUndoManager().canUndo(); ++step, ++undone)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().undo();
+
+            undoneSame = x.same ("undoing step " + juce::String (steps - 1 - step) + " (" + kinds[stepKinds[(size_t) (steps - 1 - step)]] + ")") && undoneSame;
+        }
+
+        for (int step = 0; step < undone; ++step)
+        {
+            for (auto* e : x.edits)
+                e->getUndoManager().redo();
+
+            redoneSame = x.same ("redoing step " + juce::String (steps - undone + step) + " (" + kinds[stepKinds[(size_t) (steps - undone + step)]] + ")") && redoneSame;
+        }
+
+        c.check ("clips split: and undone and redone step by step the same, " + juce::String (undone) + " steps back ("
                    + juce::String (x.onlyOrder) + " compared with an audio clip's source elsewhere among its properties)",
                  undone > 50 && undoneSame && redoneSame, x.firstDifferent);
 
@@ -7307,6 +7522,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     numbersWrittenAsJuceDoes (c);
     clipPlacesAgainstTracktion (c, engine, outDir);
     clipsMadeAgainstTracktion (c, engine, outDir);
+    clipsSplitAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

@@ -128,14 +128,39 @@ namespace edits
         frozen with its group is unfrozen; an audio clip is given what its file says (its loop
         info, whether it's stretched to the tempo); and once it's in, it's coloured after its
         track, given its edge fades and the rest of what new clips start with, the app is told
-        of it, and in a clip slot it's made ready to launch. Nothing is cleared from under it. */
+        of it, and in a clip slot it's made ready to launch. With `clearUnder`, the region it
+        goes in is cleared first (see deleteRegion). */
     te::Clip* insertClipWithState (te::ClipOwner&, const juce::ValueTree& state, const juce::String& name,
-                                   te::ClipPosition);
-    te::WaveAudioClip::Ptr insertWaveClip (te::ClipOwner&, const juce::String& name, const juce::File&, te::ClipPosition);
+                                   te::ClipPosition, bool clearUnder = false);
+    te::WaveAudioClip::Ptr insertWaveClip (te::ClipOwner&, const juce::String& name, const juce::File&, te::ClipPosition,
+                                           bool clearUnder = false);
     te::MidiClip::Ptr insertMIDIClip (te::ClipOwner&, const juce::String& name, te::TimeRange);
 
     /** A clip from a state that already has its name, place and id (a copy given ids of its own). */
     te::Clip* insertClipWithState (te::ClipOwner&, const juce::ValueTree& state);
+
+    /** A copy of a clip (its state with ids of its own) put in, keeping what the clip had:
+        given its track's hue if it had the default colour, and, going into a clip slot from
+        the arrangement, made ready to launch. */
+    te::Clip* insertClipCopy (te::ClipOwner&, const juce::ValueTree& state, bool fromClipSlot);
+
+    /** A copy of a clip, everything in it with ids of its own, put on its track (a clip
+        slot's clip, on the slot's track). */
+    te::Clip::Ptr duplicateClip (const te::Clip&);
+
+    /** Splits a clip in two at a time well within it (not a clip in a group, nor a clip slot's,
+        as a slot holds one clip), and returns the
+        second: a copy with an id of its own, its front moved to the time (what's in it
+        staying put), the first's end moved back to it, the fades kept at the outer ends; a
+        marker's second half numbered as the next marker, and a looped clip's starting within
+        its loop. */
+    te::Clip* splitClip (te::Clip&, te::TimePosition);
+
+    /** Clears a region of a track (or clip slot): unfreezes it, takes out the clips the
+        region covers, splits one it falls in the middle of (leaving the gap) and trims back
+        one it overlaps at an end. Returns the second halves of clips split, added to the
+        selection if one's given. */
+    juce::Array<te::Clip*> deleteRegion (te::ClipOwner&, te::TimeRange, te::SelectionManager* = nullptr);
 }
 
 } // namespace elsewhere::engine

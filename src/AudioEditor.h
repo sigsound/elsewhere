@@ -33,11 +33,11 @@ namespace AudioEdits
             te::Clip* piece = c;
 
             if (range.getStart() > piece->getPosition().getStart())
-                if (auto right = track.splitClip (*piece, range.getStart()))
+                if (auto right = engine::edits::splitClip (*piece, range.getStart()))
                     piece = right;
 
             if (range.getEnd() < piece->getPosition().getEnd())
-                track.splitClip (*piece, range.getEnd());
+                engine::edits::splitClip (*piece, range.getEnd());
 
             // A split within a millisecond of a clip's edge doesn't happen; that clip counts as inside
             auto r = piece->getEditTimeRange();

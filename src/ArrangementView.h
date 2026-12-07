@@ -332,7 +332,7 @@ public:
 
         // Alt-drag duplicates, leaving the original in place
         if (e.mods.isAltDown() && dragZone == DragZone::body)
-            if (auto dup = te::duplicateClip (*clip))
+            if (auto dup = engine::edits::duplicateClip (*clip))
                 dup->setPosition (dragStartPos);
     }
 
@@ -616,12 +616,12 @@ private:
 
         m.addItem ("Split at Playhead", [clipRef, &edit]
         {
-            if (auto ct = dynamic_cast<te::ClipTrack*> (clipRef->getTrack()))
-                ct->splitClip (*clipRef, Playback (edit).getPosition());
+            if (dynamic_cast<te::ClipTrack*> (clipRef->getTrack()) != nullptr)
+                engine::edits::splitClip (*clipRef, Playback (edit).getPosition());
         });
         m.addItem ("Duplicate", [clipRef]
         {
-            if (auto dup = te::duplicateClip (*clipRef))
+            if (auto dup = engine::edits::duplicateClip (*clipRef))
                 engine::edits::setClipStart (*dup, clipRef->getPosition().getEnd(), false, true);
         });
         m.addItem (clip->disabled ? "Unmute Clip" : "Mute Clip", [clipRef] { clipRef->disabled = ! clipRef->disabled.get(); });
@@ -1127,7 +1127,7 @@ public:
             auto& edit = track->edit;
             edit.getUndoManager().beginNewTransaction ("Place " + source->getName());
 
-            if (auto dup = te::duplicateClip (*source))
+            if (auto dup = engine::edits::duplicateClip (*source))
             {
                 engine::edits::setClipStart (*dup, t, false, true);
 

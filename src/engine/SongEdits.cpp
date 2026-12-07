@@ -1020,4 +1020,61 @@ const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip
     return o != nullptr && index < o->numChildren() ? &o->child (index) : nullptr;
 }
 
+//==============================================================================
+namespace
+{
+    // New ids for the modifiers of automation curves, children first (a curve itself
+    // and what's in it are left be)
+    void giveModifiersNewIds (Node& n, const std::function<uint64_t()>& newId)
+    {
+        if (n.hasType ("AUTOMATIONCURVE"))
+            return;
+
+        for (size_t i = 0; i < n.numChildren(); ++i)
+        {
+            auto& child = n.child (i);
+            giveModifiersNewIds (child, newId);
+
+            if (child.hasType ("AUTOMATIONCURVEMODIFIER"))
+                child.set ("id", std::to_string (newId()));
+        }
+    }
+}
+
+std::unique_ptr<Node> splitCopy (const Node& clip, const std::function<uint64_t()>& newId)
+{
+    auto copy = clip.clone();
+    copy->set ("id", std::to_string (newId()));
+    giveModifiersNewIds (*copy, newId);
+    return copy;
+}
+
+Covered covered (ClipPlace p, double from, double to) noexcept
+{
+    // (Touching isn't overlapping: a clip of no length at the region's start isn't covered)
+    if (! (from < p.end && p.start < to))
+        return Covered::none;
+
+    if (from <= p.start && p.end <= to)
+        return Covered::all;
+
+    if (p.start < from && p.end > to)
+        return Covered::middle;
+
+    return Covered::end;
+}
+
+void trimAway (Writer& w, const Node& clip, double from, double to)
+{
+    const auto p = placeOf (clip);
+
+    if (! (from < p.end && p.start < to))
+        return;
+
+    if (to < p.end)
+        setClipStart (w, clip, to, true, false);
+    else if (p.start < from)
+        setClipEnd (w, clip, from, true);
+}
+
 } // namespace elsewhere::engine::song
