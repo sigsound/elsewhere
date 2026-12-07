@@ -1199,6 +1199,22 @@ nothing that plays sound depends on Tracktion's objects.
     engine off, leaving the song as Tracktion's own mappings did once written out, and what
     the engine keeps is what Tracktion saves (`EngineTests.cpp`); the parser and the
     mappings in `CoreTests.cpp`.
+    14b-1 is done: the Mackie Control protocol is the engine's. `mackie::Surface`
+    (`engine/Mackie.h`) reads what a surface sends (faders, V-Pots, buttons, the jog wheel)
+    as actions for the app, and shows the app's state on it: motor faders, V-Pot rings,
+    button lights, the displays, the timecode and the meters, in each assignment mode (pan,
+    sends, a device's parameters, markers), flipped or not. Whoever holds it sends its bytes,
+    runs its timers and does what it asks (a `mackie::Host`). The adapter
+    (`adapters/MackieSurface.h`) makes it the control surface the surface manager drives,
+    under the name it's always had, so the ports chosen for it are kept, and does what it
+    asks through the surface manager as before; Tracktion's own surface is used only with
+    its engine. Extenders aren't offered (the app never set them up). Test: 800 random
+    steps, each either the app's state shown or a message from the surface, given to the
+    engine's surface and Tracktion's side by side, each sending to an output of its own (a
+    test output of the device layer), what they send the same byte for byte
+    (`EngineTests.cpp`); the protocol's details in `CoreTests.cpp`; and the control surface
+    suite on both engines. 14b-2 replaces the surface manager: the ports, following the
+    song, banking and what's shown.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

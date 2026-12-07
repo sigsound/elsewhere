@@ -34,6 +34,8 @@
 #include "EditSongWriter.h"
 #include "EditItemIds.h"
 #include "MidiLearn.h"
+#include "MackieSurface.h"
+#include "../../io/adapters/DeviceLayer.h"
 #include "../../PluginWindow.h"
 #include "../Collaboration.h"
 #include "../Song.h"
@@ -8435,6 +8437,221 @@ namespace
         c.check ("MIDI learn: the mappings kept are what's saved, and read alike", savedAlike && mapped);
     }
 
+    // Mackie Control: the engine's surface and Tracktion's, side by side, told the same and sent
+    // the same from a surface, each sending to an output of its own; what they send compared
+    // byte for byte
+    void mackieAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+        {
+            c.check ("Mackie Control: needs the device layer's test outputs (not with --juce-devices)", true);
+            return;
+        }
+
+        auto folder = outDir.getChildFile ("mackie");
+        folder.createDirectory();
+
+        struct Capture
+        {
+            std::mutex lock;
+            std::vector<std::vector<std::uint8_t>> messages;
+
+            std::vector<std::vector<std::uint8_t>> take()
+            {
+                std::lock_guard<std::mutex> sl (lock);
+                return messages;
+            }
+        };
+
+        Capture theirs, ours;
+        const juce::String names[] = { "Elsewhere Surface Test Tracktion", "Elsewhere Surface Test Engine" };
+        Capture* captures[] = { &theirs, &ours };
+
+        for (int i = 0; i < 2; ++i)
+            DeviceLayer::setTestOutput (names[i], [cap = captures[i]] (const std::uint8_t* d, std::size_t n)
+            {
+                std::lock_guard<std::mutex> sl (cap->lock);
+                cap->messages.emplace_back (d, d + n);
+            });
+
+        auto& dm = engine.getDeviceManager();
+        dm.rescanMidiDeviceList();
+        auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+        auto outputNamed = [&] (const juce::String& name) -> te::MidiOutputDevice*
+        {
+            for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+                if (auto d = dm.getMidiOutDevice (i); d != nullptr && d->getName() == name)
+                    return d;
+
+            return {};
+        };
+
+        for (int i = 0; i < 100 && (outputNamed (names[0]) == nullptr || outputNamed (names[1]) == nullptr); ++i)
+            pump (20);
+
+        bool listed = true;
+
+        for (auto& n : names)
+        {
+            if (auto d = outputNamed (n))
+                d->setEnabled (true);
+            else
+                listed = false;
+        }
+
+        if (! listed)
+        {
+            for (auto& n : names)
+                DeviceLayer::setTestOutput (n, {});
+
+            c.check ("Mackie Control: the test outputs are listed", false);
+            return;
+        }
+
+        auto& ecm = engine.getExternalControllerManager();
+        auto* tracktionSurface = new te::MackieMCU (ecm);
+        auto* engineSurface = engine::mackie::createSurface (ecm);
+        tracktionSurface->deviceDescription = "Mackie Test Tracktion";
+        engineSurface->deviceDescription = "Mackie Test Engine";
+
+        {
+            te::ExternalController a (engine, tracktionSurface), b (engine, engineSurface);
+            a.setBackChannelDevice (0, names[0]);
+            b.setBackChannelDevice (0, names[1]);
+            te::ControlSurface* both[] = { tracktionSurface, engineSurface };
+
+            juce::Random random (8282);
+            constexpr int steps = 800;
+            int sameSteps = 0, firstDifferent = -1;
+            juce::String firstWhat;
+
+            const char* bus[] = { "Reverb", "Delay", "Bus 1", "Longer Bus", "" };
+            const juce::String trackNames[] = { "Drums", "Bass", juce::String::fromUTF8 ("Gr\xc3\xbcn"), "A long track name", "", "Keys", "Vox", "Pad", "FX" };
+            // Buttons that only reach the app's windows or settings are left out
+            const int buttons[] = { 0x00, 0x03, 0x07, 0x08, 0x0b, 0x10, 0x14, 0x18, 0x1c, 0x20, 0x23, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
+                                    0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x35, 0x38, 0x39, 0x40, 0x41, 0x46, 0x46, 0x46, 0x48, 0x4e, 0x54, 0x55,
+                                    0x58, 0x5b, 0x5c, 0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62, 0x63, 0x64 };
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int what = random.nextInt (24);
+                const int ch = random.nextInt (9), n = random.nextInt (128);
+                const float v = random.nextInt (8) == 0 ? (float) random.nextInt (2) : random.nextFloat();
+                const float pan = random.nextFloat() * 2.0f - 1.0f;
+                const bool flag = random.nextBool(), flag2 = random.nextBool();
+                const int button = buttons[random.nextInt ((int) std::size (buttons))];
+                const int busPick = random.nextInt ((int) std::size (bus));
+                juce::StringArray namesShown;
+
+                for (int i = 0; i < 8; ++i)
+                    namesShown.add (trackNames[random.nextInt ((int) std::size (trackNames))]);
+
+                juce::MidiMessage message;
+                juce::String kind;
+
+                switch (random.nextInt (5))
+                {
+                    case 0:  message = juce::MidiMessage (0x90, button, flag ? 0x7f : 0); kind = "button " + juce::String::toHexString (button); break;
+                    case 1:  message = juce::MidiMessage (0xb0, 0x10 + random.nextInt (8), random.nextInt (16) | (flag ? 0x40 : 0)); kind = "V-Pot"; break;
+                    case 2:  message = juce::MidiMessage (0xe0 + random.nextInt (9), random.nextInt (128), random.nextInt (128)); kind = "fader"; break;
+                    case 3:  message = juce::MidiMessage (0xb0, 0x3c, flag ? 0x41 : 0x01); kind = "jog wheel"; break;
+                    default: message = juce::MidiMessage (0x90, button, 0x7f); kind = "button " + juce::String::toHexString (button); break;
+                }
+
+                if (random.nextInt (60) == 0)
+                {
+                    const juce::uint8 ready[] = { 0xf0, 0x00, 0x00, 0x66, 0x14, 0x01, 0x00, 0xf7 };
+                    message = juce::MidiMessage (ready, 8);
+                    kind = "device ready";
+                }
+
+                juce::String said;
+
+                for (auto* s : both)
+                {
+                    te::ParameterSetting setting;
+                    std::strncpy (setting.label, namesShown[0].toRawUTF8(), sizeof (setting.label) - 1);
+                    std::strncpy (setting.valueDescription, juce::String (v, 2).toRawUTF8(), sizeof (setting.valueDescription) - 1);
+                    setting.value = v;
+                    te::MarkerSetting markerSetting;
+                    markerSetting.number = n;
+                    std::strncpy (markerSetting.label, namesShown[1].toRawUTF8(), sizeof (markerSetting.label) - 1);
+                    const float levels[] = { v, v * 0.5f };
+
+                    switch (what)
+                    {
+                        case 0:  s->moveFader (ch % 8, v); said = "a fader"; break;
+                        case 1:  s->movePanPot (ch % 8, pan); said = "a pan"; break;
+                        case 2:  s->moveMasterLevelFader (v); said = "the master fader"; break;
+                        case 3:  s->moveAux (ch % 8, 0, bus[busPick], v); said = "a send"; break;
+                        case 4:  s->clearAux (ch % 8, 0); said = "a send cleared"; break;
+                        case 5:  s->updateSoloAndMute (ch % 8, (te::Track::MuteAndSoloLightState) n, flag); said = "solo and mute"; break;
+                        case 6:  s->soloCountChanged (flag); s->trackSelectionChanged (ch % 8, flag2); said = "solos and selection"; break;
+                        case 7:  s->playStateChanged (flag); s->recordStateChanged (flag2); said = "playing and recording"; break;
+                        case 8:  s->loopOnOffChanged (flag); s->punchOnOffChanged (flag2); s->clickOnOffChanged (! flag); s->snapOnOffChanged (flag2); s->slaveOnOffChanged (flag); said = "switches"; break;
+                        case 9:  s->undoStatusChanged (flag, flag2); s->automationReadModeChanged (! flag); s->automationWriteModeChanged (flag2); said = "undo and automation"; break;
+                        case 10: s->parameterChanged (ch % 8, setting); said = "a parameter"; break;
+                        case 11: s->clearParameter (ch % 8); said = "a parameter cleared"; break;
+                        case 12: s->faderBankChanged (n % 20, namesShown); said = "the fader bank"; break;
+                        case 13: s->channelLevelChanged (ch % 8, levels); said = "a level"; break;
+                        case 14: s->timecodeChanged (n, ch, n * 7 % 1000, n * 3, flag, flag2); said = "the timecode"; break;
+                        case 15: s->trackRecordEnabled (ch % 8, flag); said = "arming"; break;
+                        case 16: s->markerChanged (ch % 8, markerSetting); said = "a marker"; break;
+                        case 17: s->clearMarker (ch % 8); said = "a marker cleared"; break;
+                        case 18: s->auxBankChanged (n % 4 - 1); said = "the send bank"; break;
+                        case 19: s->updateMiscFeatures(); said = "misc features"; break;
+                        default: s->acceptMidiMessage (0, message); said = "from the surface: " + kind; break;
+                    }
+                }
+
+                // Let what's shown later be shown, by both
+                pump (15);
+
+                for (int i = 0; i < 400 && engine::mackie::isWaiting (*engineSurface); ++i)
+                    pump (10);
+
+                pump (40);
+
+                if (theirs.take() == ours.take())
+                {
+                    ++sameSteps;
+                }
+                else if (firstDifferent < 0)
+                {
+                    firstDifferent = step;
+                    firstWhat = said;
+
+                    auto dump = [] (const std::vector<std::vector<std::uint8_t>>& list)
+                    {
+                        juce::String text;
+                        for (auto& m : list)
+                            text << juce::String::toHexString (m.data(), (int) m.size()) << "\n";
+                        return text;
+                    };
+
+                    folder.getChildFile ("tracktion.txt").replaceWithText (dump (theirs.take()));
+                    folder.getChildFile ("engine.txt").replaceWithText (dump (ours.take()));
+                }
+            }
+
+            const auto sent = theirs.take().size();
+
+            c.check ("Mackie Control: " + juce::String (steps) + " steps told and sent alike (" + juce::String ((int) sent)
+                       + " messages) make the engine's surface send what Tracktion's did, byte for byte",
+                     sameSteps == steps && (int) sent > steps,
+                     firstDifferent < 0 ? juce::String() : "step " + juce::String (firstDifferent) + ": " + firstWhat + ", " + juce::String (steps - sameSteps) + " differ");
+
+            a.setBackChannelDevice (0, {});
+            b.setBackChannelDevice (0, {});
+        }
+
+        for (auto& n : names)
+            DeviceLayer::setTestOutput (n, {});
+
+        dm.rescanMidiDeviceList();
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -9192,6 +9409,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     parametersAgainstTracktion (c, engine, outDir);
     outputsAgainstTracktion (c, engine, outDir);
     midiLearnAgainstTracktion (c, engine, outDir);
+    mackieAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

@@ -46,6 +46,7 @@
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/MidiLearn.h"
+#include "engine/adapters/MackieSurface.h"
 
 namespace elsewhere
 {
@@ -301,6 +302,7 @@ public:
         elsewhere::engine::StretchedClips::install (*engine);   // stretched clips' sound made by the engine
         elsewhere::engine::RenderQueue::installForFiles();      // bounces and freezes rendered by the engine
         elsewhere::engine::LivePlayback::install (*engine);     // songs played live by the engine, where it can
+        elsewhere::engine::mackie::addSurface (*engine);        // Mackie Control surfaces driven by the engine
 
         // Test runs start from the default layout, but on the Session grid with its scenes
         // (the snapshot steps were written for that)

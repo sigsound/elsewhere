@@ -834,10 +834,12 @@ public:
 
     bool autoAddClipEdgeFades() override    { return true; }
 
-    /** Mackie Control, the protocol most fader surfaces speak (set up in Sync & Control Surfaces). */
+    /** Mackie Control, the protocol most fader surfaces speak (set up in Sync & Control Surfaces):
+        the engine's own surface (engine/adapters/MackieSurface.h), or Tracktion's with its engine. */
     ControlSurfaces getDesiredControlSurfaces() override
     {
         ControlSurfaces c;
+        c.mackieMCU = ! engine::isOwn();
         c.mackieC4 = c.iconProG2 = c.tranzport = c.alphaTrack = c.remoteSL = c.remoteSLCompact = c.automap = false;
         return c;
     }

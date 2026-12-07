@@ -5,6 +5,7 @@
 #include "Project.h"
 #include "ControlSurfaces.h"
 #include "PluginWindow.h"
+#include "engine/adapters/MackieSurface.h"
 
 namespace elsewhere::ControlSurfaceTests
 {
@@ -54,6 +55,10 @@ int run (te::Engine& engine, const juce::File& outDir)
     // Mackie Control
     auto mcu = ControlSurfaces::findMackie (engine);
     log.check (mcu != nullptr, "a Mackie Control surface to set up");
+
+    if (mcu != nullptr)
+        log.check ((dynamic_cast<te::MackieMCU*> (&mcu->getControlSurface()) == nullptr) == engine::mackie::isOwn(),
+                   juce::String ("it's ") + (engine::mackie::isOwn() ? "the engine's" : "Tracktion's"));
 
     if (mcu != nullptr)
     {

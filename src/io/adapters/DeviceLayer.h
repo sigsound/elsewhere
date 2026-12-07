@@ -29,6 +29,10 @@ namespace elsewhere::DeviceLayer
     /** MIDI ports from the device layer. Lives for the whole run. */
     te::EngineBehaviour::MidiPortProvider& midiPorts();
 
+    /** For tests: a MIDI output that's no port, listed among the device layer's, whose
+        messages go to a function (on the thread that sends them). Taken out with an empty one. */
+    void setTestOutput (const juce::String& name, std::function<void (const std::uint8_t*, std::size_t)>);
+
     /** Converts a device-layer time (HostTime, ns) to a juce::MidiMessage timestamp (seconds on
         juce::Time::getMillisecondCounterHiRes). */
     double toJuceSeconds (std::uint64_t hostTimeNs);

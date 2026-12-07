@@ -432,7 +432,26 @@ namespace
         }
 
         juce::Array<juce::MidiDeviceInfo> getMidiInputs() override    { return convert (backend != nullptr ? backend->inputs() : std::vector<io::MidiPortInfo>()); }
-        juce::Array<juce::MidiDeviceInfo> getMidiOutputs() override   { return convert (backend != nullptr ? backend->outputs() : std::vector<io::MidiPortInfo>()); }
+        juce::Array<juce::MidiDeviceInfo> getMidiOutputs() override
+        {
+            auto list = convert (backend != nullptr ? backend->outputs() : std::vector<io::MidiPortInfo>());
+            std::lock_guard<std::mutex> sl (testLock);
+
+            for (auto& t : testOutputs)
+                list.add ({ t.first, testPrefix + t.first });
+
+            return list;
+        }
+
+        void setTestOutput (const juce::String& name, std::function<void (const std::uint8_t*, std::size_t)> fn)
+        {
+            std::lock_guard<std::mutex> sl (testLock);
+
+            if (fn)
+                testOutputs[name] = std::make_shared<std::function<void (const std::uint8_t*, std::size_t)>> (std::move (fn));
+            else
+                testOutputs.erase (name);
+        }
 
         struct Input final : MidiPortProvider::Input
         {
@@ -487,15 +506,34 @@ namespace
         {
             void sendMessageNow (const juce::MidiMessage& m) override
             {
-                if (port != nullptr && ! m.isMetaEvent())
+                if (m.isMetaEvent())
+                    return;
+
+                if (port != nullptr)
                     port->send (m.getRawData(), (std::size_t) m.getRawDataSize());
+                else if (capture != nullptr && *capture)
+                    (*capture) (m.getRawData(), (std::size_t) m.getRawDataSize());
             }
 
             std::unique_ptr<io::MidiOutputPort> port;
+            std::shared_ptr<std::function<void (const std::uint8_t*, std::size_t)>> capture;
         };
 
         std::unique_ptr<MidiPortProvider::Output> openMidiOutput (const juce::String& identifier) override
         {
+            if (identifier.startsWith (testPrefix))
+            {
+                std::lock_guard<std::mutex> sl (testLock);
+                auto t = testOutputs.find (identifier.substring (testPrefix.length()));
+
+                if (t == testOutputs.end())
+                    return {};
+
+                auto out = std::make_unique<Output>();
+                out->capture = t->second;
+                return out;
+            }
+
             if (backend == nullptr)
                 return {};
 
@@ -522,6 +560,10 @@ namespace
         }
 
         std::unique_ptr<io::MidiBackend> backend;
+
+        const juce::String testPrefix { "elsewhere-test:" };
+        std::mutex testLock;
+        std::map<juce::String, std::shared_ptr<std::function<void (const std::uint8_t*, std::size_t)>>> testOutputs;
     };
 }
 
@@ -531,12 +573,22 @@ void addAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types)
         types.add (new OwnAudioIODeviceType (std::shared_ptr<io::AudioBackend> (std::move (b))));
 }
 
-te::EngineBehaviour::MidiPortProvider& midiPorts()
+static MidiPorts& ports()
 {
     // Never deleted: ports close with the engine's devices, and the system's MIDI client goes
     // with the process
-    static auto* ports = new MidiPorts();
-    return *ports;
+    static auto* p = new MidiPorts();
+    return *p;
+}
+
+void setTestOutput (const juce::String& name, std::function<void (const std::uint8_t*, std::size_t)> fn)
+{
+    ports().setTestOutput (name, std::move (fn));
+}
+
+te::EngineBehaviour::MidiPortProvider& midiPorts()
+{
+    return ports();
 }
 
 } // namespace elsewhere::DeviceLayer

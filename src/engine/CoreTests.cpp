@@ -15,6 +15,7 @@
 #include "Song.h"
 #include "SongEdits.h"
 #include "MidiControl.h"
+#include "Mackie.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
@@ -2656,6 +2657,92 @@ namespace
         c.check ("automation: a point taken out", curve.numChildren() == 1 && curve.child (0).get ("t") == "3.0");
     }
 
+    void mackieChecks (Checks& c)
+    {
+        struct FakeHost final : mackie::Host
+        {
+            std::vector<std::vector<std::uint8_t>> sent;
+            std::vector<mackie::Action> asked;
+            bool waitingDisplays = false;
+            std::uint32_t now = 1000;
+
+            void send (int, const std::uint8_t* d, std::size_t n) override   { sent.emplace_back (d, d + n); }
+            void perform (const mackie::Action& a) override                    { asked.push_back (a); }
+            bool canChangeSong() override               { return true; }
+            bool playsInStop() override                 { return false; }
+            bool isScrolling() override                 { return false; }
+            bool showsBigInputMeters() override         { return false; }
+            int cpuPercent() override                   { return 7; }
+            int firstParameter() override               { return 0; }
+            float zeroDbFaderPosition() override        { return 0.75f; }
+            std::string describeAuxLevel (float) override   { return "-6.0"; }
+            std::uint32_t nowMs() override              { return now; }
+            void pause (int) override                   {}
+            void startTimer (mackie::Timer, int) override   {}
+            void stopTimer (mackie::Timer) override     {}
+            void displaysChanged() override             { waitingDisplays = true; }
+        };
+
+        FakeHost host;
+        mackie::Surface surface (host);
+        auto receive = [&] (std::initializer_list<std::uint8_t> bytes) { std::vector<std::uint8_t> v (bytes); surface.receive (0, v.data(), v.size()); };
+        using mackie::Command;
+
+        receive ({ 0xe1, 0x70, 0x7e });
+        c.check ("Mackie: a fader moved is asked for, and sent back so its motor holds it",
+                 host.asked.size() == 1 && host.asked[0].command == Command::fader && host.asked[0].channel == 1 && host.asked[0].value == 1.0f
+                   && host.sent.size() == 1 && host.sent[0] == std::vector<std::uint8_t> { 0xe1, 0x70, 0x7e });
+
+        host.asked.clear();
+        receive ({ 0x90, 0x46, 0x7f });
+        receive ({ 0x90, 0x09, 0x7f });
+        receive ({ 0x90, 0x46, 0x00 });
+        receive ({ 0x90, 0x10, 0x7f });
+        receive ({ 0x90, 0x10, 0x00 });
+        c.check ("Mackie: with Shift a solo isolates; a mute on press only",
+                 host.asked.size() == 2 && host.asked[0].command == Command::soloIsolate && host.asked[0].channel == 1
+                   && host.asked[1].command == Command::mute && ! host.asked[1].flag);
+
+        host.asked.clear();
+        receive ({ 0x90, 0x5b, 0x7f });
+        host.now += 100;
+        receive ({ 0x90, 0x5b, 0x7f });
+        c.check ("Mackie: rewind pressed twice quickly goes back to the start",
+                 host.asked.size() == 2 && host.asked[0].command == Command::rewind && host.asked[0].flag && host.asked[1].command == Command::home);
+
+        host.asked.clear();
+        receive ({ 0xb0, 0x12, 0x45 });
+        c.check ("Mackie: a V-Pot turned left pans its channel", host.asked.size() == 1 && host.asked[0].command == Command::pan
+                   && host.asked[0].channel == 2 && std::abs (host.asked[0].value + 0.1f) < 1.0e-6f);
+
+        host.sent.clear();
+        surface.timecodeChanged (12, 3, 45, 0, true, false);
+        c.check ("Mackie: the timecode, a digit at a time, and its BEATS light",
+                 host.sent.size() == 11 && host.sent[0] == std::vector<std::uint8_t> { 0xb0, 0x49, 0x20 } && host.sent[1] == std::vector<std::uint8_t> { 0xb0, 0x48, 0x31 }
+                   && host.sent[9] == std::vector<std::uint8_t> { 0x90, 0x71, 0x00 } && host.sent[10] == std::vector<std::uint8_t> { 0x90, 0x72, 0x7f });
+
+        host.sent.clear();
+        host.waitingDisplays = false;
+        surface.faderBankChanged (0, { "Drums", "Bass" });
+        surface.showDisplays();
+        const bool shown = host.waitingDisplays && ! host.sent.empty() && host.sent.back()[0] == 0xf0 && host.sent.back()[5] == 0x12
+                             && std::string (host.sent.back().begin() + 7, host.sent.back().begin() + 13) == "Drums ";
+        host.sent.clear();
+        surface.showDisplays();
+        c.check ("Mackie: track names on the display, and only what changed is sent", shown && host.sent.empty());
+
+        host.sent.clear();
+        surface.movePan (3, 0.5f);
+        surface.moveFader (0, 0.5f);
+        surface.moveFader (0, 0.5001f);
+        c.check ("Mackie: a pan as its V-Pot's ring, a fader as its position, not sent again for the same place",
+                 host.sent.size() == 2 && host.sent[0] == std::vector<std::uint8_t> { 0xb0, 0x33, 0x08 }
+                   && host.sent[1] == std::vector<std::uint8_t> { 0xe0, 0x7f, 0x3f });
+
+        c.check ("Mackie: what the assignment display shows", mackie::displayCode ('a') == 1 && mackie::displayCode ('P') == 0x10
+                   && mackie::displayCode ('7') == 0x37 && mackie::displayCode ('-') == 0x20 && mackie::decode ("Gr\xc3\xbcn") == U"Grün");
+    }
+
     void midiControlChecks (Checks& c)
     {
         midi::ControlParser parser;
@@ -3362,6 +3449,7 @@ int run (std::ostream& log)
     automationPointChecks (c);
     routingEditChecks (c);
     midiControlChecks (c);
+    mackieChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 
