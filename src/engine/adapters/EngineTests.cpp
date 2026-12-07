@@ -33,6 +33,8 @@
 #include "EditHistory.h"
 #include "EditSongWriter.h"
 #include "EditItemIds.h"
+#include "MidiLearn.h"
+#include "../../PluginWindow.h"
 #include "../Collaboration.h"
 #include "../Song.h"
 #include "../Launcher.h"
@@ -8285,6 +8287,154 @@ namespace
         x.history.reset();
     }
 
+    // MIDI learn: controls mapped in MIDI Map mode, moving what's mapped, mappings taken out,
+    // by Tracktion's own mappings (written out as it saves the song) and through the engine
+    void midiLearnAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("midi-learn");
+        folder.createDirectory();
+        juce::String xml;
+
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("midi-learn.tracktionedit"));
+
+            for (auto t : te::getAudioTracks (*edit))
+                edit->deleteTrack (t);
+
+            for (int i = 0; i < 2; ++i)
+                edit->insertNewAudioTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr);
+
+            for (auto t : te::getAudioTracks (*edit))
+            {
+                t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), 0, nullptr);
+                t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereFilter", {}), 1, nullptr);
+            }
+
+            xml = edit->state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        juce::Random random (3131);
+        const bool wasOwn = engine::isOwn();
+        auto* wasFocused = ElsewhereUIBehaviour::currentEdit();
+
+        // The devices' parameters and the master volume, in the same order in every edit
+        auto paramsOf = [] (te::Edit& e)
+        {
+            juce::Array<te::AutomatableParameter*> params;
+
+            for (auto t : te::getAudioTracks (e))
+                for (auto p : t->pluginList)
+                    if (dynamic_cast<ElsewhereDevice*> (p) != nullptr)
+                        for (auto* ap : p->getAutomatableParameters())
+                            params.add (ap);
+
+            if (auto master = e.getMasterVolumePlugin())
+                params.add (master->volParam.get());
+
+            return params;
+        };
+
+        const int controls[] = { 0x10001, 0x10007, 0x1004a, 0x20081, 0x30000, 0x40000 };
+        constexpr int steps = 300;
+        int sameSteps = 0, learnt = 0, moves = 0;
+        const char* kinds[] = { "a control learnt", "a control moved", "a mapping taken out", "a control moved in MIDI Map mode with nothing picked" };
+        juce::String firstKind;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (4);
+            const int pick = random.nextInt (paramsOf (reference).size());
+            const int control = controls[random.nextInt (6)], channel = 1 + random.nextInt (2);
+            const float value = (float) random.nextInt (128) / 127.0f;
+            const engine::midi::ControlMove move { control, channel, value };
+
+            for (auto* e : x.edits)
+            {
+                auto& param = *paramsOf (*e)[pick];
+                ElsewhereUIBehaviour::currentEdit() = e;
+
+                if (e == x.reference.get())
+                {
+                    engine::setOwn (false);
+                    auto& mappings = e->getParameterControlMappings();
+                    const auto learn = [&] (bool picked)
+                    {
+                        engine.getMidiLearnState().setActive (true);
+
+                        if (picked)
+                            e->getParameterChangeHandler().parameterChanged (param, false);
+
+                        mappings.sendChange (control, value, channel);
+
+                        // Its mapping is made as the message loop comes round
+                        for (int i = 0; i < 40 && picked && e->getParameterChangeHandler().isParameterPending(); ++i)
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (5);
+                        engine.getMidiLearnState().setActive (false);
+                    };
+
+                    switch (what)
+                    {
+                        case 0:  learn (true); break;
+                        case 1:  mappings.sendChange (control, value, channel); break;
+                        case 2:  mappings.removeParameterMapping (param); break;
+                        default: learn (false); break;
+                    }
+
+                    mappings.saveToEdit();
+                }
+                else
+                {
+                    engine::setOwn (true);
+                    const auto learn = [&] (bool picked)
+                    {
+                        engine::midiLearn::setActive (engine, true);
+
+                        if (picked)
+                            engine::midiLearn::pick (param);
+
+                        engine::midiLearn::controlMoved (engine, move);
+                        engine::midiLearn::setActive (engine, false);
+                    };
+
+                    switch (what)
+                    {
+                        case 0:  learn (true); break;
+                        case 1:  engine::midiLearn::controlMoved (engine, move); break;
+                        case 2:  engine::midiLearn::removeMapping (param); break;
+                        default: learn (false); break;
+                    }
+                }
+            }
+
+            if (what == 0) ++learnt;
+            if (what == 1 && reference.getParameterControlMappings().isParameterMapped (*paramsOf (reference)[pick])) ++moves;
+
+            if (x.same ("step " + juce::String (step) + ": " + kinds[what]))
+                ++sameSteps;
+            else if (firstKind.isEmpty())
+                firstKind = kinds[what];
+        }
+
+        // What the engine keeps is what Tracktion writes out as the song's saved
+        const auto kept = ClipEdits::text (*x.viaEngine);
+        x.viaEngine->getParameterControlMappings().saveToEdit();
+        const bool savedAlike = ClipEdits::text (*x.viaEngine) == kept;
+
+        const bool mapped = engine::midiLearn::isMapped (*paramsOf (*x.viaEngine)[0]) == reference.getParameterControlMappings().isParameterMapped (*paramsOf (reference)[0]);
+
+        engine::setOwn (wasOwn);
+        ElsewhereUIBehaviour::currentEdit() = wasFocused;
+
+        c.check ("MIDI learn: " + juce::String (steps) + " steps (" + juce::String (learnt) + " learnt, " + juce::String (moves) + " moving what was mapped) make the same song through the engine as by Tracktion's own calls",
+                 sameSteps == steps && learnt > 40,
+                 sameSteps == steps ? juce::String() : x.firstDifferent + " (" + firstKind + "), " + juce::String (steps - sameSteps) + " differ");
+        c.check ("MIDI learn: the mappings kept are what's saved, and read alike", savedAlike && mapped);
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -9041,6 +9191,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     tempoAgainstTracktion (c, engine, outDir);
     parametersAgainstTracktion (c, engine, outDir);
     outputsAgainstTracktion (c, engine, outDir);
+    midiLearnAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

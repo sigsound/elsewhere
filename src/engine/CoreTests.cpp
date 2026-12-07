@@ -14,6 +14,7 @@
 #include "SessionRecording.h"
 #include "Song.h"
 #include "SongEdits.h"
+#include "MidiControl.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
 #include "Summary.h"
@@ -2655,6 +2656,52 @@ namespace
         c.check ("automation: a point taken out", curve.numChildren() == 1 && curve.child (0).get ("t") == "3.0");
     }
 
+    void midiControlChecks (Checks& c)
+    {
+        midi::ControlParser parser;
+        auto read = [&] (std::initializer_list<std::uint8_t> bytes) { std::vector<std::uint8_t> v (bytes); return parser.read (v.data(), v.size()); };
+
+        auto cc = read ({ 0xb2, 7, 127 });
+        auto pressure = read ({ 0xd0, 64 });
+        c.check ("MIDI controls: a controller by its number and channel, channel pressure as one control, notes as none",
+                 cc && cc->control == 0x10007 && cc->channel == 3 && cc->value == 1.0f
+                   && pressure && pressure->control == 0x40000 && std::abs (pressure->value - 64.0f / 127.0f) < 1.0e-6f
+                   && ! read ({ 0x90, 60, 100 }) && ! read ({ 0xb0, 7 }));
+
+        const bool selects = ! read ({ 0xb0, 99, 1 }) && ! read ({ 0xb0, 98, 2 });
+        auto nrpn = read ({ 0xb0, 6, 10 });
+        const bool fine = ! read ({ 0xb0, 0x26, 5 });
+        read ({ 0xb0, 101, 0 });
+        read ({ 0xb0, 100, 3 });
+        auto rpn = read ({ 0xb0, 6, 20 });
+        c.check ("MIDI controls: NRPN and RPN numbers picked, moved by data entry, its fine value let go by",
+                 selects && fine && nrpn && nrpn->control == 0x20000 + (1 << 7) + 2 && rpn && rpn->control == 0x30003);
+
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1"/></EDIT>)"));
+        song::TreeWriter w (tree);
+        const auto& edit = tree.root();
+
+        midi::edits::addMapping (w, edit, { 0x10007, 1, "Echo >> Mix", "5" });
+        midi::edits::addMapping (w, edit, { 0x10007, 1, "Master volume", "9" });
+        midi::edits::addMapping (w, edit, { 0x10008, 2, "Echo >> Mix", "5" });
+        auto maps = midi::mappingsOf (edit);
+        c.check ("MIDI mappings: kept on the end of the song; a mapped parameter moves to the new control",
+                 edit.child (1).hasType ("CONTROLLERMAPPINGS") && maps.size() == 2
+                   && maps[0].control == 0x10008 && maps[0].channel == 2 && maps[1].parameter == "Master volume"
+                   && edit.child (1).child (0).get ("pluginID") == "5");
+
+        c.check ("MIDI mappings: matched by name and owner, the master volume by name alone",
+                 midi::isFor (maps[0], "Echo >> Mix", "5") && ! midi::isFor (maps[0], "Echo >> Mix", "6")
+                   && midi::isFor (maps[1], "Master volume", "3") && midi::isFor ({ 1, 1, "x", "" }, "x", "6"));
+
+        const bool removed = midi::edits::removeMapping (w, edit, "Echo >> Mix", "5");
+        c.check ("MIDI mappings: one taken out, a missing one not", removed && midi::mappingsOf (edit).size() == 1
+                   && ! midi::edits::removeMapping (w, edit, "Echo >> Mix", "5"));
+
+        midi::edits::removeMapping (w, edit, "Master volume", "");
+        c.check ("MIDI mappings: the list goes with the last", edit.numChildren() == 1 && edit.firstChild ("CONTROLLERMAPPINGS") == nullptr);
+    }
+
     void routingEditChecks (Checks& c)
     {
         Tree tree (Xml::read (R"(<EDIT><TRANSPORT/><INPUTDEVICES><INPUTDEVICE name="in"/></INPUTDEVICES>
@@ -3314,6 +3361,7 @@ int run (std::ostream& log)
     tempoEditChecks (c);
     automationPointChecks (c);
     routingEditChecks (c);
+    midiControlChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

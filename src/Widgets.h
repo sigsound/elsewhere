@@ -6,6 +6,7 @@
 #include "Theme.h"
 #include "Accessibility.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/MidiLearn.h"
 
 namespace elsewhere
 {
@@ -441,7 +442,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (ModulationMap::isActive() || e.mods.isPopupMenu() || ! isEnabled()
-             || (getEdit() != nullptr && getEdit()->engine.getMidiLearnState().isActive()))
+             || (getEdit() != nullptr && engine::midiLearn::isActive (getEdit()->engine)))
             return;
 
         beginTyping();
@@ -467,14 +468,14 @@ public:
     bool isMidiMapped() const
     {
         if (auto e = getEdit())
-            return e->getParameterControlMappings().isParameterMapped (*param);
+            return engine::midiLearn::isMapped (*param);
 
         return false;
     }
 
     void paintOverChildren (juce::Graphics& g) override
     {
-        auto learning = getEdit() != nullptr && getEdit()->engine.getMidiLearnState().isActive();
+        auto learning = getEdit() != nullptr && engine::midiLearn::isActive (getEdit()->engine);
 
         if (learning)
         {
@@ -515,7 +516,7 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (auto ed = getEdit(); ed != nullptr && ed->engine.getMidiLearnState().isActive())
+        if (auto ed = getEdit(); ed != nullptr && engine::midiLearn::isActive (ed->engine))
             return;
 
         juce::Slider::mouseDrag (e);
@@ -532,9 +533,9 @@ public:
         }
 
         // In MIDI Map mode a click picks this control as the target, without changing it
-        if (auto ed = getEdit(); ed != nullptr && ed->engine.getMidiLearnState().isActive() && ! e.mods.isPopupMenu())
+        if (auto ed = getEdit(); ed != nullptr && engine::midiLearn::isActive (ed->engine) && ! e.mods.isPopupMenu())
         {
-            ed->getParameterChangeHandler().parameterChanged (*param, false);
+            engine::midiLearn::pick (*param);
             return;
         }
 
@@ -544,9 +545,9 @@ public:
             m.addItem ("Remove MIDI Mapping", [sp = SafePointer<ParameterSlider> (this)]
             {
                 if (sp != nullptr)
-                    if (auto ed = sp->getEdit())
+                    if (sp->getEdit() != nullptr)
                     {
-                        ed->getParameterControlMappings().removeParameterMapping (*sp->param);
+                        engine::midiLearn::removeMapping (*sp->param);
                         sp->repaint();
                     }
             });
@@ -661,7 +662,7 @@ private:
 
     void timerCallback() override
     {
-        auto learning = getEdit() != nullptr && getEdit()->engine.getMidiLearnState().isActive();
+        auto learning = getEdit() != nullptr && engine::midiLearn::isActive (getEdit()->engine);
         auto mapped = isMidiMapped();
         auto modMapping = ModulationMap::isActive();
         auto modulated = param->hasActiveModifierAssignments();

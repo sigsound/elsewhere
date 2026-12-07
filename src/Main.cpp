@@ -45,6 +45,7 @@
 #include "engine/adapters/StretchedClips.h"
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/RenderQueue.h"
+#include "engine/adapters/MidiLearn.h"
 
 namespace elsewhere
 {
@@ -575,6 +576,7 @@ public:
         // do it now, before any project is open.
         engine->getDeviceManager().rescanMidiDeviceList();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
+        engine::midiLearn::start (*engine);
 
         // Tracktion expects every channel of the interface to be open (tracks choose their own
         // inputs), so keep all channels enabled whenever the device changes
@@ -977,7 +979,10 @@ public:
         *appAlive = false;
 
         if (engine != nullptr)
+        {
             engine->getDeviceManager().deviceManager.removeChangeListener (this);
+            engine::midiLearn::stop (*engine);
+        }
 
        #if JUCE_MAC
         juce::MenuBarModel::setMacMainMenu (nullptr);

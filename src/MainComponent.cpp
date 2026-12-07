@@ -7,6 +7,7 @@
 #include "PluginWindow.h"
 #include "MasteringView.h"
 #include "SomewhereBeat.h"
+#include "engine/adapters/MidiLearn.h"
 
 namespace elsewhere
 {
@@ -329,7 +330,7 @@ MainComponent::~MainComponent()
         Playback::keepInputWhenOverloaded (engine, false);
         project->save();
     }
-    engine.getMidiLearnState().setActive (false);
+    engine::midiLearn::setActive (engine, false);
 
     if (ElsewhereUIBehaviour::currentEdit() == &project->getEdit())
         ElsewhereUIBehaviour::currentEdit() = nullptr;
@@ -1972,7 +1973,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             break;
         case cmdMidiLearn:
             info.setInfo ("MIDI Map Mode", "Map knobs on your MIDI controller: click a control, then move a knob", "Options", 0);
-            info.setTicked (engine.getMidiLearnState().isActive());
+            info.setTicked (engine::midiLearn::isActive (engine));
             info.addDefaultKeypress ('m', cmd);
             break;
         case cmdAudioSettings:  info.setInfo ("Audio / MIDI Settings...", "Choose your audio interface", "Options", 0); info.addDefaultKeypress (',', cmd); break;
@@ -2140,7 +2141,7 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdPointHere:      presence->point(); break;
         case cmdBringEveryoneHere: presence->bringEveryoneHere(); break;
         case cmdTalk:           toggleTalking(); break;
-        case cmdMidiLearn:      engine.getMidiLearnState().setActive (! engine.getMidiLearnState().isActive()); break;
+        case cmdMidiLearn:      engine::midiLearn::setActive (engine, ! engine::midiLearn::isActive (engine)); break;
         case cmdNewReturnTrack:
             edit.getUndoManager().beginNewTransaction ("Insert Return Track");
             if (auto rt = Mixing::createReturnTrack (edit))

@@ -77,6 +77,8 @@ So far:
   turned on and off, clips moved to another track, tempo and time signatures (set, and new ones put in), and
   automation points (put in, taken out and moved), tracks' outputs, sidechains, modulators, inputs' targets
   and arming, and the loop.
+- `MidiControl.h`: MIDI controls (`engine::midi`): which control a message moved, and the song's mappings of
+  controls to parameters, read, matched and changed.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and
@@ -109,6 +111,8 @@ So far:
 - `adapters/EditItemIds.h`: new items' ids handed out by the engine from its tree of the song, from a
   collaborator's range once they've claimed one. Collaboration (`src/Collab.h`) names the song's parts
   through `Collaboration.h` on the same tree.
+- `adapters/MidiLearn.h`: MIDI learn: listens to the MIDI inputs, maps controls in MIDI Map mode and moves
+  what's mapped, through `MidiControl.h`.
 
 `--engine-test <outDir> [--projects <dir>] [--device-baseline <file>]` runs the engine's own tests (`CoreTests.cpp`, `GraphTests.cpp` and `SongTests.cpp`, no frameworks),
 then checks it against JUCE and Tracktion (`adapters/EngineTests.cpp`): random trees and every project file

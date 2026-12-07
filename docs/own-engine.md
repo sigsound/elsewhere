@@ -1178,6 +1178,27 @@ nothing that plays sound depends on Tracktion's objects.
     recording and device suites.
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
+
+    14a is done: MIDI learn and parameter mappings go through the engine.
+    `midi::ControlParser` reads which control a message moved, numbered as songs have always
+    kept them (0x10000 and up for controllers, 0x20000 for NRPN, 0x30000 for RPN, 0x40000
+    for channel pressure), one for each MIDI input. `midi::mappingsOf` reads a song's
+    mappings (EDIT's CONTROLLERMAPPINGS), `isFor` matches one to a parameter by its full name
+    and what it belongs to (the master volume and pan by name alone), and
+    `midi::edits::addMapping` and `removeMapping` change them, not undone, as they never were:
+    a parameter mapped already moves to the new control, and the list goes with its last
+    mapping. `engine::midiLearn` (`adapters/MidiLearn.h`) listens to every MIDI input that
+    isn't driving a control surface, and on the message thread maps the control moved to the
+    parameter picked last in MIDI Map mode (a click on one in the app, or a turn of one in a
+    plug-in's own window), or otherwise moves what's mapped to it in the song in front.
+    Tracktion's own reading of controls is turned off on each input, without being saved,
+    and its list of mappings is kept in step with the song's for as long as it writes them
+    out as the song's saved. MIDI Map mode, the knobs and sliders, and Remove MIDI Mapping
+    use it. Test: 300 random steps (controls learnt, moved, moved in MIDI Map mode with
+    nothing picked, and mappings taken out) through the engine with its history and with the
+    engine off, leaving the song as Tracktion's own mappings did once written out, and what
+    the engine keeps is what Tracktion saves (`EngineTests.cpp`); the parser and the
+    mappings in `CoreTests.cpp`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
