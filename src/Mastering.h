@@ -249,7 +249,7 @@ namespace Mastering
         for (int i = 0; i < songs.size(); ++i)
             if (auto c = clipOf (*songs[i]))
                 if (std::abs (c->getPosition().getStart().inSeconds() - starts[(size_t) i]) > 1.0e-6)
-                    c->setStart (te::TimePosition::fromSeconds (starts[(size_t) i]), false, true);
+                    engine::edits::setClipStart (*c, te::TimePosition::fromSeconds (starts[(size_t) i]), false, true);
     }
 
     inline te::TimeRange rangeOf (te::AudioTrack& t)
@@ -869,8 +869,8 @@ namespace Mastering
             if (auto clip = clipOf (t))
             {
                 clip->getSourceFileReference().setToFile (render, te::SourceFileReference::PathStyle::alwaysRelative, false);
-                clip->setOffset ({});
-                clip->setLength (length, true);
+                engine::edits::setClipOffset (*clip, {});
+                engine::edits::setClipLength (*clip, length, true);
             }
             else if (auto c = t.insertWaveClip (songNameOf (t), render, { { te::TimePosition(), length }, {} }, false))
             {

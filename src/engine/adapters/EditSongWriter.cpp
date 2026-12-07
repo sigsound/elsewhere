@@ -415,6 +415,52 @@ namespace edits
         if (auto* n = w.nodeFor (track))
             song::setColour (w, *n, colour.getARGB());
     }
+
+    namespace
+    {
+        template <typename Fn>
+        void onClip (te::Clip& clip, Fn&& fn)
+        {
+            EditSongWriter w (clip.edit);
+
+            if (auto* n = w.nodeFor (clip.state))
+                fn (w, *n);
+        }
+    }
+
+    void setClipStart (te::Clip& clip, te::TimePosition t, bool preserveSync, bool keepLength)
+    {
+        onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setClipStart (w, n, t.inSeconds(), preserveSync, keepLength); });
+    }
+
+    void setClipEnd (te::Clip& clip, te::TimePosition t, bool preserveSync)
+    {
+        onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setClipEnd (w, n, t.inSeconds(), preserveSync); });
+    }
+
+    void setClipLength (te::Clip& clip, te::TimeDuration d, bool preserveSync)
+    {
+        onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setClipLength (w, n, d.inSeconds(), preserveSync); });
+    }
+
+    void setClipOffset (te::Clip& clip, te::TimeDuration d)
+    {
+        onClip (clip, [&] (EditSongWriter& w, const Node& n) { song::setClipOffset (w, n, d.inSeconds()); });
+    }
+
+    void removeClip (te::Clip& clip)
+    {
+        te::Clip::Ptr hold (&clip);
+
+        if (! clip.state.getParent().isValid())
+            return;
+
+        if (auto automation = clip.getAutomationCurveList (false))
+            for (auto curve : automation->getItems())
+                curve->remove();
+
+        onClip (clip, [] (EditSongWriter& w, const Node& n) { song::removeClip (w, n); });
+    }
 }
 
 } // namespace elsewhere::engine

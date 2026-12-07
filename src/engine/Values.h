@@ -32,6 +32,13 @@ namespace Values
     double getDouble (const Node&, std::string_view name, double otherwise);
     int getInt (const Node&, std::string_view name, int otherwise);
     bool getBool (const Node&, std::string_view name, bool otherwise);
+
+    /** A decimal number as text, the way projects have always written them: whole numbers
+        with ".0" ("3.0"), others with as many digits as it takes and no trailing zeros
+        ("0.25", "1.0000000000000002"), and very large or small ones with an exponent ("1.5e7",
+        "2.0e-6"). Up to 16 or 17 significant digits, so a number read back is the same or
+        within a hair of it, as it always has been. */
+    std::string fromDouble (double);
 }
 
 } // namespace elsewhere::engine

@@ -105,6 +105,17 @@ namespace edits
 
     /** Colours a track, as a step that undoes. */
     void setColour (te::Track&, juce::Colour);
+
+    /** A clip's start, end, length and offset, as Clip's own setters move them (see
+        song::setClipStart and the rest). */
+    void setClipStart (te::Clip&, te::TimePosition, bool preserveSync, bool keepLength);
+    void setClipEnd (te::Clip&, te::TimePosition, bool preserveSync);
+    void setClipLength (te::Clip&, te::TimeDuration, bool preserveSync);
+    void setClipOffset (te::Clip&, te::TimeDuration);
+
+    /** Takes a clip out: its automation lets go first, as it always has, then the engine takes
+        it out of the song. */
+    void removeClip (te::Clip&);
 }
 
 } // namespace elsewhere::engine

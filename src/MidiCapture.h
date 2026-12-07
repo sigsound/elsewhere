@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -75,8 +76,8 @@ namespace MidiCapture
                 end = tempo.toTime (te::tempo::BarsAndBeats { bb.bars + 1, {} });
             }
 
-            midi->setStart (start, true, false);
-            midi->setEnd (end, true);
+            engine::edits::setClipStart (*midi, start, true, false);
+            engine::edits::setClipEnd (*midi, end, true);
             midi->setName ("Captured");
         }
 

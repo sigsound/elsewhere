@@ -853,4 +853,90 @@ void setColour (Writer& w, const Node& track, uint32_t argb)
         w.apply (Op::set (track.path(), "colour", hexOf (argb)));
 }
 
+//==============================================================================
+namespace
+{
+    // As Tracktion limited them, so the same numbers come out
+    double limit (double lo, double hi, double v) noexcept      { return v < lo ? lo : (hi < v ? hi : v); }
+    double larger (double a, double b) noexcept                 { return a < b ? b : a; }
+
+    void setSeconds (Writer& w, const Node& n, const char* name, double v)
+    {
+        if (auto* text = n.find (name); text == nullptr || Values::toDouble (*text) != v)
+            w.apply (Op::set (n.path(), name, Values::fromDouble (v)));
+    }
+}
+
+ClipPlace placeOf (const Node& clip) noexcept
+{
+    const auto start = Values::getDouble (clip, "start", 0.0);
+    return { start, start + Values::getDouble (clip, "length", 0.0), Values::getDouble (clip, "offset", 0.0) };
+}
+
+void place (Writer& w, const Node& clip, ClipPlace p)
+{
+    const auto start = limit (0.0, longestSong, p.start);
+    const auto end = limit (start, longestSong, p.end);
+    const auto offset = larger (0.0, p.offset);
+    const auto path = clip.path();
+
+    // Each found again, as whoever holds the song may change it as each is set
+    for (auto [name, value] : { std::pair { "start", start }, { "length", end - start }, { "offset", offset } })
+        if (auto* c = w.root().at (path))
+            setSeconds (w, *c, name, value);
+}
+
+void setClipStart (Writer& w, const Node& clip, double newStart, bool keepContent, bool keepLength)
+{
+    auto p = placeOf (clip);
+    const auto delta = limit (0.0, longestSong, newStart) - p.start;
+
+    if (keepLength)
+    {
+        p.start = p.start + delta;
+        p.end = p.end + delta;
+    }
+    else
+    {
+        p.start = p.start + delta;
+        p.end = p.end < p.start ? p.start : p.end;
+    }
+
+    if (keepContent)
+        p.offset = larger (0.0, p.offset + delta);
+
+    place (w, clip, p);
+}
+
+void setClipEnd (Writer& w, const Node& clip, double newEnd, bool keepContent)
+{
+    auto p = placeOf (clip);
+    const auto delta = limit (p.start, longestSong, newEnd) - p.end;
+
+    if (! keepContent)
+        p.offset = p.offset - delta;
+
+    p.end = p.end + delta;
+    p.start = p.end < p.start ? p.end : p.start;
+    place (w, clip, p);
+}
+
+void setClipLength (Writer& w, const Node& clip, double length, bool keepContent)
+{
+    setClipEnd (w, clip, placeOf (clip).start + length, keepContent);
+}
+
+void setClipOffset (Writer& w, const Node& clip, double offset)
+{
+    auto p = placeOf (clip);
+    p.offset = larger (0.0, offset);
+    place (w, clip, p);
+}
+
+void removeClip (Writer& w, const Node& clip)
+{
+    if (auto* parent = clip.parent())
+        w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (clip)));
+}
+
 } // namespace elsewhere::engine::song

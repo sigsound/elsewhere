@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Theme.h"
+#include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/Waveform.h"
 
 namespace elsewhere
@@ -239,7 +240,7 @@ namespace Takes
         if (! newest.state.isValid())
             return 0;
 
-        clip.removeFromParent();
+        engine::edits::removeClip (clip);
         useWholeTake (track, newest);
         return (int) files.size();
     }

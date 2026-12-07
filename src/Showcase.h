@@ -292,7 +292,7 @@ namespace Showcase
             EngineHelpers::clearInputsFromTrack (*tr.drums);
 
             for (auto c : tr.drums->getClips())
-                c->removeFromParent();
+                engine::edits::removeClip (*c);
 
             if (auto intro = DrumTrack::createSection (*tr.drums, 0.0, 16.0, "Intro", drums::Style::halfTime))
             {

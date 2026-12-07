@@ -213,6 +213,48 @@ namespace song
 
     /** A track's colour, or 0 (none) if it hasn't one. */
     uint32_t colourOf (const Node& track) noexcept;
+
+    //==============================================================================
+    /*
+        Clips' places. A clip keeps where it starts and how long it is in the song, in
+        seconds ("start", "length"), and how far into its content it starts ("offset"). A clip
+        stays within the longest a song can be (48 hours), never ends before it starts, and
+        never starts before its content does.
+    */
+
+    /** Where a clip is: when it starts and ends in the song, and how far into its content it
+        starts, in seconds. */
+    struct ClipPlace
+    {
+        double start = 0, end = 0, offset = 0;
+    };
+
+    /** The longest a song can be, in seconds. */
+    inline constexpr double longestSong = 48.0 * 60.0 * 60.0;
+
+    ClipPlace placeOf (const Node& clip) noexcept;
+
+    /** Puts a clip there (kept within the song, its end no earlier than its start, its offset
+        no less than 0). Each of start, length and offset is a step that undoes, and only if it
+        changes. */
+    void place (Writer&, const Node& clip, ClipPlace);
+
+    /** Moves a clip's start: keeping its length (the whole clip moves), or keeping its end (it
+        gets longer or shorter at the front). With `keepContent`, what's in it stays where it
+        was in the song (the offset moves with the start). */
+    void setClipStart (Writer&, const Node& clip, double start, bool keepContent, bool keepLength);
+
+    /** Moves a clip's end. Without `keepContent`, what's in it moves with the end. */
+    void setClipEnd (Writer&, const Node& clip, double end, bool keepContent);
+
+    /** setClipEnd, to its start plus a length. */
+    void setClipLength (Writer&, const Node& clip, double length, bool keepContent);
+
+    /** How far into its content a clip starts (no less than 0). */
+    void setClipOffset (Writer&, const Node& clip, double offset);
+
+    /** Takes a clip out of its track (or clip slot), whatever's in it with it. */
+    void removeClip (Writer&, const Node& clip);
 }
 
 } // namespace elsewhere::engine

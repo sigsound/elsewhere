@@ -519,7 +519,7 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
     {
         if (auto clip = te::createClipFromFile (f, *at, te::MidiList::looksLikeMPEData (f)))
         {
-            clip->setStart (time, false, true);
+            engine::edits::setClipStart (*clip, time, false, true);
             selectionManager.selectOnly (clip.get());
         }
     }
@@ -735,7 +735,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
             EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
 
             if (auto clip = te::createClipFromFile (f, *track, te::MidiList::looksLikeMPEData (f)))
-                clip->setStart (start, false, true);
+                engine::edits::setClipStart (*clip, start, false, true);
 
             continue;
         }
@@ -808,7 +808,7 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
     edit.getUndoManager().beginNewTransaction ("Import " + f.getFileName());
 
     if (auto existing = slot.getClip())
-        existing->removeFromParent();
+        engine::edits::removeClip (*existing);
 
     if (f.hasFileExtension (te::soundFileExtensions))
     {
@@ -1368,7 +1368,7 @@ void MainComponent::duplicateSelected()
 
             if (auto dup = te::duplicateClip (*c))
             {
-                dup->setStart (c->getPosition().getEnd(), false, true);
+                engine::edits::setClipStart (*dup, c->getPosition().getEnd(), false, true);
                 newSelection.add (dup.get());
             }
         }

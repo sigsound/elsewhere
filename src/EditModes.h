@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Theme.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -38,7 +39,7 @@ namespace EditModes
 
         for (auto c : clips)
             if (c->getPosition().getStart() >= from - te::TimeDuration::fromSeconds (1.0e-6))
-                c->setStart (juce::jmax (te::TimePosition(), c->getPosition().getStart() + delta), false, true);
+                engine::edits::setClipStart (*c, juce::jmax (te::TimePosition(), c->getPosition().getStart() + delta), false, true);
     }
 
     /** Closes the gap a clip leaves behind (after it's deleted or moved away). */
@@ -77,7 +78,7 @@ namespace EditModes
                     best = b;
 
         shiftClipsFrom (*track, best, len, &clip);
-        clip.setStart (best, false, true);
+        engine::edits::setClipStart (clip, best, false, true);
     }
 
     /** Deletes clips; in Shuffle the clips after each one close up. */
@@ -92,7 +93,7 @@ namespace EditModes
                 if (auto ct = dynamic_cast<te::ClipTrack*> (c->getTrack()))
                     removed.push_back ({ ct, c->getPosition().time });
 
-            c->removeFromParent();
+            engine::edits::removeClip (*c);
         }
 
         // Latest first, so each gap closes with the earlier ones still in place
@@ -186,7 +187,7 @@ namespace EditModes
             }
 
             ref->edit.getUndoManager().beginNewTransaction ("Spot clip");
-            ref->setStart (*newStart, false, true);
+            engine::edits::setClipStart (*ref, *newStart, false, true);
         }), true);
     }
 }

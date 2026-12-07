@@ -91,6 +91,13 @@ private:
     {
         Op change, undo;
         bool gone = false;      ///< what it changes has since been removed by something else
+
+        /** For something added: properties set (or removed) in it later in the same
+            transaction, which are part of `change` and are made again, in it, each time it's
+            redone (paths from what's added). Put back as the very one, it may hold something
+            else by then (what the tree's listeners set as it went back, say), and redoing
+            leaves these as the transaction did. */
+        std::vector<Op> remade;
     };
 
     struct Transaction

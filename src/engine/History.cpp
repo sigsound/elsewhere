@@ -351,7 +351,19 @@ void History::record (Op change, Op undo)
                     inside.path = std::move (*path);
 
                     if (added.apply (inside))
+                    {
                         step.change.node = std::shared_ptr<const Node> (added.root().clone());
+
+                        if (inside.kind == Op::Kind::set || inside.kind == Op::Kind::remove)
+                        {
+                            step.remade.push_back (inside);
+                        }
+                        else
+                        {
+                            // What's to be set again moves with what's added in it, or goes with what's taken out
+                            std::erase_if (step.remade, [&inside] (Op& r) { return ! engine::rebase (r, inside); });
+                        }
+                    }
 
                     stashFuture();
                     return;
@@ -530,8 +542,22 @@ bool History::redo (const Apply& fn)
     {
         atStep = s + 1;
 
-        if (! transactions[next].steps[s].gone)
-            apply (fn, Op (transactions[next].steps[s].change));
+        auto& step = transactions[next].steps[s];
+
+        if (! step.gone)
+        {
+            apply (fn, Op (step.change));
+
+            for (auto& r : step.remade)
+            {
+                auto op = r;
+                auto path = step.change.path;
+                path.push_back (step.change.index);
+                path.insert (path.end(), r.path.begin(), r.path.end());
+                op.path = std::move (path);
+                apply (fn, op);
+            }
+        }
     }
 
     busy = false;

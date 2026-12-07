@@ -618,17 +618,17 @@ private:
 
                     if (auto newClip = at->insertClipWithState (state))
                     {
-                        newClip->setStart (pos, false, true);
+                        engine::edits::setClipStart (*newClip, pos, false, true);
 
                         // Session clips loop forever; in the arrangement give it one loop's length
                         if (newClip->isLooping())
-                            newClip->setLength (edit.tempoSequence.toTime (newClip->getStartBeat() + newClip->getLoopLengthBeats()) - pos, false);
+                            engine::edits::setClipLength (*newClip, edit.tempoSequence.toTime (newClip->getStartBeat() + newClip->getLoopLengthBeats()) - pos, false);
                     }
                 }
             });
 
             m.addSeparator();
-            m.addItem ("Delete", [clipRef, evs] { evs->selectionManager.deselectAll(); clipRef->removeFromParent(); });
+            m.addItem ("Delete", [clipRef, evs] { evs->selectionManager.deselectAll(); engine::edits::removeClip (*clipRef); });
         }
         else
         {

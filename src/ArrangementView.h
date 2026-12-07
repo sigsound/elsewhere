@@ -355,7 +355,7 @@ public:
             case DragZone::body:
             {
                 auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
-                clip->setStart (ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), false, true);
+                engine::edits::setClipStart (*clip, ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), false, true);
 
                 // Show vertical drag to another track by nudging the component; applied on mouse up
                 setTopLeftPosition (getX(), e.getDistanceFromDragStartY());
@@ -365,7 +365,7 @@ public:
             {
                 auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
                 newStartBeat = juce::jmin (newStartBeat, dragStartEndBeat - 1.0 / 16.0);
-                clip->setStart (ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), true, false);
+                engine::edits::setClipStart (*clip, ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), true, false);
                 break;
             }
             case DragZone::rightEdge:
@@ -373,7 +373,7 @@ public:
                 auto newEndBeat = viewState.snapBeat (dragStartEndBeat + deltaBeats, bypassSnap);
                 newEndBeat = juce::jmax (newEndBeat, clip->getStartBeat().inBeats() + 1.0 / 16.0);
                 auto newEnd = ts.toTime (te::BeatPosition::fromBeats (newEndBeat));
-                clip->setLength (newEnd - clip->getPosition().getStart(), true);
+                engine::edits::setClipLength (*clip, newEnd - clip->getPosition().getStart(), true);
                 break;
             }
             case DragZone::loopEnd:
@@ -506,7 +506,7 @@ private:
         {
             // The clip keeps its start; what was trimmed off comes out of the clips after it
             auto trimmed = clip->getPosition().getStart() - from.getStart();
-            clip->setStart (from.getStart(), false, true);
+            engine::edits::setClipStart (*clip, from.getStart(), false, true);
             EditModes::shiftClipsFrom (*dragStartTrack, from.getEnd(), te::TimeDuration() - trimmed, clip.get());
         }
     }
@@ -622,7 +622,7 @@ private:
         m.addItem ("Duplicate", [clipRef]
         {
             if (auto dup = te::duplicateClip (*clipRef))
-                dup->setStart (clipRef->getPosition().getEnd(), false, true);
+                engine::edits::setClipStart (*dup, clipRef->getPosition().getEnd(), false, true);
         });
         m.addItem (clip->disabled ? "Unmute Clip" : "Mute Clip", [clipRef] { clipRef->disabled = ! clipRef->disabled.get(); });
 
@@ -1129,7 +1129,7 @@ public:
 
             if (auto dup = te::duplicateClip (*source))
             {
-                dup->setStart (t, false, true);
+                engine::edits::setClipStart (*dup, t, false, true);
 
                 if (auto target = dynamic_cast<te::ClipTrack*> (track.get()); target != nullptr && target != source->getTrack())
                     dup->moveTo (*target);

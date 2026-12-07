@@ -13,7 +13,7 @@ So far:
 - `TreeXml.h`: reads and writes the tree as XML, character for character as Elsewhere has always saved
   projects, so a project read and written back comes out the same.
 - `Values.h`: reads numbers, whole numbers and switches from a property's text, the way projects have
-  always been read.
+  always been read, and writes numbers as text the way they've always been written.
 - `TempoMap.h`: the song's tempo and time signatures, turning seconds into beats, beats into seconds, and
   both into bars and beats, to the last bit the same as Elsewhere always has. It's read from the song and
   never changes; a new one is made when the tempo does.
@@ -68,7 +68,7 @@ So far:
   isolating tracks, clicks on solo, moving tracks (what of a drag can move, where it can go, where each
   lands), and sends (one for each return bus on every track heard on its own, made, taken off and
   switched before or after the fader), making tracks and folders with the devices they start with, and duplicating and deleting
-  tracks (a copy's ids given new ones, the way references among them follow), and naming and colouring them.
+  tracks (a copy's ids given new ones, the way references among them follow), naming and colouring them, and clips' places (moved, stretched, offset) and taking them out.
 - `adapters/EditSongWriter.h`: the song's `Writer` while Tracktion's edit holds the song, making each change to
   the edit's tree through its UndoManager (or without it, for one that has never undone), so the engine's
   history keeps it and its tree hears of it (a track moved is the very one taken out and put back); and

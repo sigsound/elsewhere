@@ -5,6 +5,8 @@
 #include "Tree.h"
 
 #include <clocale>
+#include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -205,6 +207,113 @@ bool getBool (const Node& n, std::string_view name, bool otherwise)
 {
     auto* v = n.find (name);
     return v != nullptr ? toBool (*v) : otherwise;
+}
+
+//==============================================================================
+namespace
+{
+    /** Fixed or scientific with a number of decimal places, in the C locale (a full stop,
+        whatever the machine's language). */
+    std::string printed (double v, int places, bool scientific)
+    {
+        char text[400];
+        std::snprintf (text, sizeof (text), scientific ? "%.*e" : "%.*f", places, v);
+
+       #if ! defined (_WIN32)
+        // snprintf follows LC_NUMERIC; put back a full stop wherever a comma went
+        for (auto* c = text; *c != 0; ++c)
+            if (*c == ',')
+                *c = '.';
+       #endif
+
+        return text;
+    }
+
+    /** Trailing zeros after the point (keeping one), and a zero exponent or the exponent's
+        leading zeros, taken off, as they always have been. */
+    std::string shortened (const std::string& s)
+    {
+        const size_t start = 0, end = s.size();
+        size_t trimStart = end, trimEnd = end, exponentStart = end, exponentEnd = end;
+        char current = '\0';
+
+        for (size_t c = end - 1; c > start; --c)
+        {
+            current = s[c];
+
+            if (current == '0' && c + 1 == trimStart)
+            {
+                --trimStart;
+            }
+            else if (current == '.')
+            {
+                if (trimStart == c + 1 && trimStart != end && s[trimStart] == '0')
+                    ++trimStart;
+
+                break;
+            }
+            else if (current == 'e' || current == 'E')
+            {
+                auto next = c + 1;
+
+                if (next != end)
+                {
+                    if (s[next] == '-')
+                        ++next;
+
+                    exponentStart = next;
+
+                    if (next != end && s[next] == '+')
+                        ++next;
+
+                    exponentEnd = next;
+                }
+
+                while (next != end && s[next++] == '0')
+                    exponentEnd = next;
+
+                if (exponentEnd == end)
+                    exponentStart = c;
+
+                trimStart = c;
+                trimEnd = trimStart;
+            }
+        }
+
+        auto part = [&s] (size_t from, size_t to) { return s.substr (from, to - from); };
+
+        if ((trimStart != trimEnd && current == '.') || exponentStart != exponentEnd)
+        {
+            if (trimStart == trimEnd)
+                return part (start, exponentStart) + part (exponentEnd, end);
+
+            if (exponentStart == exponentEnd)
+                return part (start, trimStart) + part (trimEnd, end);
+
+            if (trimEnd == exponentStart)
+                return part (start, trimStart) + part (exponentEnd, end);
+
+            return part (start, trimStart) + part (trimEnd, exponentStart) + part (exponentEnd, end);
+        }
+
+        return s;
+    }
+}
+
+std::string fromDouble (double v)
+{
+    const auto a = std::abs (v);
+
+    if (! (a < 1.0e6) || a <= 1.0e-5)       // (infinities and nan here too)
+        return shortened (printed (v, 15, true));
+
+    if ((double) (int) v == v)
+        return printed (v, 1, false);
+
+    const int places = a < 1.0 ? (a >= 1.0e-1 ? 16 : a >= 1.0e-2 ? 17 : a >= 1.0e-3 ? 18 : a >= 1.0e-4 ? 19 : 20)
+                     : a < 1.0e1 ? 15 : a < 1.0e2 ? 14 : a < 1.0e3 ? 13 : a < 1.0e4 ? 12 : a < 1.0e5 ? 11 : 10;
+
+    return shortened (printed (v, places, false));
 }
 
 } // namespace elsewhere::engine::Values

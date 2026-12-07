@@ -1625,6 +1625,43 @@ namespace
             c.check ("rebase: a property change elsewhere leaves it", rebase (op, Op::set ({ 0 }, "y", "2")) && op.path == std::vector<size_t> { 1 });
         }
 
+        // Something added and set in the same transaction, put back holding something else
+        {
+            auto root = historyNode ("ROOT", "root");
+            Tree tree (std::move (root));
+            History h;
+            auto mine = [&] (const Op& op) { if (auto undo = tree.apply (op)) h.record (op, *undo); };
+
+            h.beginNewTransaction ("made");
+            mine (Op::insert ({}, 0, historyNode ("CLIP", "d")));
+            mine (Op::set ({ 0 }, "fade", "0.005"));
+            mine (Op::insert ({ 0 }, 0, historyNode ("CURVE", "e")));
+            mine (Op::set ({ 0, 0 }, "v", "1"));
+            mine (Op::insert ({ 0 }, 0, historyNode ("CURVE", "f")));
+            h.undo ([&] (const Op& op) { tree.apply (op); });
+
+            // Put back as the very one, which (as listeners left it) holds another fade and value
+            h.redo ([&] (const Op& op)
+            {
+                auto o = op;
+
+                if (o.kind == Op::Kind::insert && o.node != nullptr && o.node->hasType ("CLIP"))
+                {
+                    auto held = o.node->clone();
+                    held->set ("fade", "0");
+                    held->child (1).set ("v", "9");
+                    o.node = std::move (held);
+                }
+
+                tree.apply (o);
+            });
+
+            const auto& made = tree.root().child (0);
+            c.check ("history: what's set in something just added is set again as it's redone, wherever it's moved to in it",
+                     made.get ("fade") == "0.005" && made.child (1).get ("v") == "1" && made.child (0).get ("v").empty(),
+                     std::string (made.get ("fade")) + " " + std::string (made.child (1).get ("v")));
+        }
+
         // Transactions, as the app's undo has them
         {
             auto root = historyNode ("ROOT", "root");
@@ -2317,6 +2354,53 @@ namespace
                  a.get ("colour") == "0" && b.get ("colour") == "a0b0c0d" && song::colourOf (b) == 0x0a0b0c0d, std::string (a.get ("colour")) + " " + std::string (b.get ("colour")));
     }
 
+    void clipPlaceChecks (Checks& c)
+    {
+        c.check ("numbers written: whole, fractions, tiny and huge, as projects always have",
+                 Values::fromDouble (3.0) == "3.0" && Values::fromDouble (0.25) == "0.25" && Values::fromDouble (-1.5) == "-1.5"
+                   && Values::fromDouble (1.5e7) == "1.5e7" && Values::fromDouble (2.0e-6) == "2.0e-6" && Values::fromDouble (0.0) == "0.0"
+                   && Values::fromDouble (0.1) == "0.1" && Values::fromDouble (1.0 / 3.0) == "0.3333333333333333",
+                 Values::fromDouble (1.5e7) + " " + Values::fromDouble (2.0e-6) + " " + Values::fromDouble (0.0) + " " + Values::fromDouble (1.0 / 3.0));
+
+        Tree tree (Xml::read (R"(<EDIT><TRACK id="1">
+              <MIDICLIP id="2" start="1.0" length="2.0" offset="0.5"/>
+              <AUDIOCLIP id="3" start="4.0" length="1.0"/>
+            </TRACK></EDIT>)"));
+
+        song::TreeWriter w (tree);
+        auto clip = [&tree] (size_t i) -> const Node& { return tree.root().child (0).child (i); };
+        auto placed = [&] (size_t i, double s, double e, double o)
+        {
+            auto p = song::placeOf (clip (i));
+            return p.start == s && p.end == e && p.offset == o;
+        };
+
+        song::setClipStart (w, clip (0), 2.0, false, true);
+        c.check ("clips: moved whole, its content with it", placed (0, 2.0, 4.0, 0.5) && clip (0).get ("start") == "2.0");
+
+        song::setClipStart (w, clip (0), 3.0, true, false);
+        c.check ("clips: its front moved in, what's in it staying put", placed (0, 3.0, 4.0, 1.5));
+
+        song::setClipStart (w, clip (0), 5.0, false, false);
+        c.check ("clips: a front moved past the end takes the end with it", placed (0, 5.0, 5.0, 1.5));
+
+        song::setClipEnd (w, clip (0), 7.0, false);
+        c.check ("clips: an end moved without keeping content moves what's in it (its offset never below 0)", placed (0, 5.0, 7.0, 0.0));
+
+        song::setClipLength (w, clip (0), 1.0, true);
+        song::setClipOffset (w, clip (0), -3.0);
+        c.check ("clips: a length from its start; an offset never below 0", placed (0, 5.0, 6.0, 0.0));
+
+        song::setClipStart (w, clip (0), -10.0, false, true);
+        c.check ("clips: never before the song starts", placed (0, 0.0, 1.0, 0.0));
+
+        song::setClipEnd (w, clip (0), song::longestSong + 100.0, true);
+        c.check ("clips: never past the longest a song can be", song::placeOf (clip (0)).end == song::longestSong);
+
+        song::removeClip (w, clip (1));
+        c.check ("clips: taken out", tree.root().child (0).numChildren() == 1 && clip (0).get ("id") == "2");
+    }
+
     void songChecks (Checks& c)
     {
         auto parse = [] (const std::string& xml) { return Xml::read (xml); };
@@ -2839,6 +2923,7 @@ int run (std::ostream& log)
     newTrackChecks (c);
     duplicateAndDeleteChecks (c);
     nameAndColourChecks (c);
+    clipPlaceChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

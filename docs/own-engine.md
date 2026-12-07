@@ -912,6 +912,37 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`); and 300 random renames and colours through the engine with its history
     and with the engine off, leaving the edit as Tracktion's calls did at every step, and
     undone and redone step by step the same (`EngineTests.cpp`).
+
+    13d-7 is done: clips are moved, stretched and taken out through the engine. It starts with
+    writing numbers: the engine now writes a number as text exactly as projects always have
+    (`Values::fromDouble`: "3.0", "0.25", "1.5e7", up to 16 or 17 significant digits), checked
+    against JUCE's own writing over 60,000 numbers. A clip's place (its start and length in
+    the song, and how far into its content it starts) is worked out as Tracktion's setters did,
+    to the same arithmetic: moved whole or by its front or end, keeping what's in it where it
+    was or moving it along, kept within the song and its 48 hours, never ending before it
+    starts or starting before its content does, each of start, length and offset a step that
+    undoes only if it changes. Taking a clip out lets its automation go first, as it always
+    has. Dragging, trimming, spotting, shuffling, duplicates placed after
+    their originals, mastering's order, captured MIDI, Somewhere's patterns, markers and drum
+    sections all place clips this way, and every clip deleted goes through the engine.
+    One difference, by design: Tracktion kept a clip's place in memory to more digits than it
+    wrote, and the engine works from what's written, as a reopened project always has, so a
+    place can differ in its 16th or 17th significant digit from what Tracktion would have
+    reached in the same session (a hundred-trillionth of a second). Making this, two things
+    turned up in the engine's history from 13a. Something made in a step and given properties
+    in the same step, then put back by redo as the very one, came back holding whatever had
+    been set in it since without being a step (an audio clip's fades cut short while it was
+    very short, say), where Tracktion's redo set those properties again; the history now
+    sets them again too. And making an audio clip, Tracktion set its source as a step and
+    other properties after it that aren't, so its own undo and redo moved the source after
+    them; the engine puts the clip back as it was made, so after undoing and redoing the
+    source can sit earlier among its properties. Test: numbers written (`CoreTests.cpp`, and
+    against JUCE in `EngineTests.cpp`); clips moved, stretched, offset, kept in bounds and
+    taken out case by case, and the history case; and 400 random steps (clips made, moved,
+    stretched, offset and taken out, at times on a grid, from a tempo and anywhere) through
+    the engine with its history and with the engine off, leaving the edit as Tracktion's
+    calls did at every step (places to their 15th digit), then undone and redone step by
+    step the same (`EngineTests.cpp`).
 14. **What's left of Tracktion.** MIDI learn and parameter mappings, Mackie Control (the surface protocol,
     which the engine handles today), MIDI input and output straight through `src/io`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's

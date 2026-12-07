@@ -5,6 +5,7 @@
 
 #include "EditViewState.h"
 #include "Theme.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -64,7 +65,7 @@ namespace Markers
     inline void remove (te::MarkerClip& m)
     {
         m.edit.getUndoManager().beginNewTransaction ("Delete marker");
-        m.removeFromParent();
+        engine::edits::removeClip (m);
     }
 
     inline void rename (te::MarkerClip& m)
@@ -170,7 +171,7 @@ public:
         dragMoved = true;
         auto beat = viewState.snapBeat (viewState.timeToBeat (dragStart) + e.getDistanceFromDragStartX() / viewState.pixelsPerBeat,
                                         e.mods.isCommandDown());
-        dragging->setStart (viewState.beatToTime (beat), false, true);
+        engine::edits::setClipStart (*dragging, viewState.beatToTime (beat), false, true);
         repaint();
     }
 

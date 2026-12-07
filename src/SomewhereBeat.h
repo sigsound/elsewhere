@@ -386,7 +386,7 @@ namespace SomewhereBeat
             auto* mc = dynamic_cast<te::MidiClip*> (clip.get());
 
             if (mc != nullptr)
-                mc->setStart (start, false, true);
+                engine::edits::setClipStart (*mc, start, false, true);
 
             return mc;
         }
@@ -401,7 +401,7 @@ namespace SomewhereBeat
             auto end = ts.toTime (ts.toBeats (clip.getPosition().getStart()) + te::BeatDuration::fromBeats (steps / 4.0));
 
             if (end > clip.getPosition().getEnd())
-                clip.setEnd (end, true);
+                engine::edits::setClipEnd (clip, end, true);
         }
 
         /** A path the edit can find again when the project moves (relative inside the project). */

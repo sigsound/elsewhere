@@ -5,6 +5,7 @@
 
 #include "../Theme.h"
 #include "DrumPatterns.h"
+#include "../engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -164,7 +165,7 @@ namespace DrumTrack
             if (clip.isLooping())
                 clip.disableLooping();
             if (clip.getPosition().getOffset() != te::TimeDuration())
-                clip.setOffset ({});
+                engine::edits::setClipOffset (clip, {});
         }
 
         const auto start = clip.getStartBeat().inBeats();
