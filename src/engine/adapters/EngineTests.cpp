@@ -27,6 +27,7 @@
 #include "LiveMidiInputNode.h"
 #include "MidiIntakeHost.h"
 #include "RecordedMidiPlacement.h"
+#include "MidiSendingHost.h"
 #include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
 #include "Recording.h"
 #include "Launching.h"
@@ -9688,6 +9689,264 @@ namespace
         dm.rescanMidiDeviceList();
     }
 
+    //==============================================================================
+    /** Step 14c-3: what goes out of MIDI outputs, sent by the engine and by Tracktion side by
+        side. Two test outputs of the device layer, one left to Tracktion's sending, each fed by
+        a dispatcher of its own (one left to Tracktion's timing) with the same blocks of random
+        messages as a song plays them, some sent straight away and now and then everything let
+        go of; what each output sends is the same, in time to within a few milliseconds. */
+    void midiSendingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! engine::isOwn())
+        {
+            c.check ("MIDI sending: Tracktion's is used here (with its engine)", true);
+            return;
+        }
+
+        struct Capture
+        {
+            std::mutex lock;
+            std::vector<std::pair<std::vector<std::uint8_t>, double>> messages;
+
+            std::vector<std::pair<std::vector<std::uint8_t>, double>> take()
+            {
+                const std::lock_guard<std::mutex> sl (lock);
+                return std::exchange (messages, {});
+            }
+        };
+
+        Capture captures[2];
+        const juce::String names[] = { "Elsewhere Sending Test Tracktion", "Elsewhere Sending Test Engine" };
+        engine::MidiSendingHost::leaveToTracktion (names[0], true);
+
+        for (int i = 0; i < 2; ++i)
+            DeviceLayer::setTestOutput (names[i], [cap = &captures[i]] (const std::uint8_t* d, std::size_t n)
+            {
+                const std::lock_guard<std::mutex> sl (cap->lock);
+                cap->messages.push_back ({ std::vector<std::uint8_t> (d, d + n), juce::Time::getMillisecondCounterHiRes() });
+            });
+
+        auto& dm = engine.getDeviceManager();
+        dm.rescanMidiDeviceList();
+        auto pump = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+
+        auto outputNamed = [&] (const juce::String& name) -> te::MidiOutputDevice*
+        {
+            for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+                if (auto d = dm.getMidiOutDevice (i); d != nullptr && d->getName() == name)
+                    return d;
+
+            return {};
+        };
+
+        auto cleanUp = [&]
+        {
+            for (auto& n : names)
+            {
+                if (auto d = outputNamed (n))
+                    d->setEnabled (false);
+
+                DeviceLayer::setTestOutput (n, {});
+                engine::MidiSendingHost::leaveToTracktion (n, false);
+            }
+
+            dm.rescanMidiDeviceList();
+            pump (50);
+        };
+
+        for (int i = 0; i < 100 && (outputNamed (names[0]) == nullptr || outputNamed (names[1]) == nullptr); ++i)
+            pump (20);
+
+        for (auto& n : names)
+            if (auto d = outputNamed (n))
+                d->setEnabled (true);
+
+        // Enabling opens the ports on the next scan: send until both are there
+        bool open = false;
+
+        for (int i = 0; i < 100 && ! open; ++i)
+        {
+            pump (30);
+            open = true;
+
+            for (int o = 0; o < 2; ++o)
+            {
+                if (auto d = outputNamed (names[o]))
+                {
+                    d->fireMessage (juce::MidiMessage (0xfe));
+                    open = ! captures[o].take().empty() && open;
+                }
+                else
+                {
+                    open = false;
+                }
+            }
+        }
+
+        te::MidiOutputDevice* outputs[] = { outputNamed (names[0]), outputNamed (names[1]) };
+
+        if (! open || outputs[0] == nullptr || outputs[1] == nullptr)
+        {
+            cleanUp();
+            c.check ("MIDI sending: the test outputs are listed and open", false);
+            return;
+        }
+
+        c.check ("MIDI sending: the engine sends for its output, Tracktion for the other",
+                 outputs[0]->getHostSending() == nullptr && outputs[1]->getHostSending() != nullptr);
+
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("midi-sending.tracktionedit"));
+        edit->getTransport().ensureContextAllocated();
+        auto* context = edit->getCurrentPlaybackContext();
+
+        if (context == nullptr)
+        {
+            cleanUp();
+            c.check ("MIDI sending: a playback context to send from", false);
+            return;
+        }
+
+        engine::MidiSendingHost::leaveTimingToTracktion (true);
+        auto theirs = std::make_unique<te::MidiNoteDispatcher>();
+        engine::MidiSendingHost::leaveTimingToTracktion (false);
+        auto ours = std::make_unique<te::MidiNoteDispatcher>();
+        te::MidiNoteDispatcher* dispatchers[] = { theirs.get(), ours.get() };
+
+        std::unique_ptr<te::MidiOutputDeviceInstance> instances[] = { std::unique_ptr<te::MidiOutputDeviceInstance> (outputs[0]->createInstance (*context)),
+                                                                     std::unique_ptr<te::MidiOutputDeviceInstance> (outputs[1]->createInstance (*context)) };
+
+        for (int i = 0; i < 2; ++i)
+        {
+            juce::OwnedArray<te::MidiOutputDeviceInstance> list;
+            list.add (instances[i].get());
+            dispatchers[i]->setMidiDeviceList (list);
+            list.clear (false);
+        }
+
+        juce::Random random (1403);
+        const double block = 0.01;
+        auto editTime = te::TimePosition::fromSeconds (3.0);
+        int sent = 0, straight = 0, letGo = 0, dropped = 0;
+
+        auto randomMessage = [&]() -> juce::MidiMessage
+        {
+            const int channel = 1 + random.nextInt (3);
+
+            switch (random.nextInt (9))
+            {
+                case 0: case 1: case 2: return juce::MidiMessage::noteOn (channel, 36 + random.nextInt (24), (juce::uint8) (1 + random.nextInt (127)));
+                case 3: case 4:         return juce::MidiMessage::noteOff (channel, 36 + random.nextInt (24), (juce::uint8) random.nextInt (128));
+                case 5:                 return juce::MidiMessage::controllerEvent (channel, 64, random.nextInt (128));
+                case 6:                 return juce::MidiMessage::controllerEvent (channel, 1 + random.nextInt (30), random.nextInt (128));
+                case 7:                 { const juce::uint8 data[] = { 0x7d, (juce::uint8) random.nextInt (128) }; return juce::MidiMessage::createSysExMessage (data, 2); }
+                default:                return juce::MidiMessage::textMetaEvent (1, "a meta event");
+            }
+        };
+
+        for (int round = 0; round < 400; ++round)
+        {
+            te::MidiMessageArray messages;
+            const int count = random.nextInt (4);
+
+            for (int i = 0; i < count; ++i)
+            {
+                auto m = randomMessage();
+                const bool ahead = random.nextInt (30) == 0;
+                dropped += ahead ? 1 : 0;
+                sent += ahead || m.isMetaEvent() ? 0 : 1;
+                messages.addMidiMessage (m, ahead ? 0.6 + random.nextDouble() : random.nextDouble() * block, {});
+            }
+
+            messages.sortByTimestamp();
+
+            for (int i = 0; i < 2; ++i)
+            {
+                dispatchers[i]->masterTimeUpdate (editTime);
+                instances[i]->mergeInMidiMessages (messages, editTime);
+                dispatchers[i]->dispatchPendingMessagesForDevices (editTime);
+            }
+
+            juce::Thread::sleep (10);
+            editTime = editTime + te::TimeDuration::fromSeconds (block);
+
+            // Now and then something sent straight away, or everything let go of (as playback
+            // stops), once what was waiting has gone out
+            if (random.nextInt (25) == 0)
+            {
+                juce::Thread::sleep (30);
+                auto m = randomMessage();
+                straight += m.isMetaEvent() ? 0 : 1;
+
+                for (auto* o : outputs)
+                    o->fireMessage (m);
+            }
+            else if (random.nextInt (40) == 0)
+            {
+                juce::Thread::sleep (30);
+                ++letGo;
+
+                for (auto* o : outputs)
+                    o->sendNoteOffMessages();
+            }
+        }
+
+        juce::Thread::sleep (300);
+
+        for (auto* d : dispatchers)
+            d->setMidiDeviceList ({});
+
+        theirs.reset();
+        ours.reset();
+
+        for (auto& i : instances)
+            i.reset();
+
+        const auto tracktionSent = captures[0].take(), engineSent = captures[1].take();
+        bool sameBytes = tracktionSent.size() == engineSent.size();
+        double worst = 0.0;
+        juce::String firstDifferent;
+
+        for (size_t i = 0; i < std::min (tracktionSent.size(), engineSent.size()); ++i)
+        {
+            if (tracktionSent[i].first != engineSent[i].first)
+            {
+                if (firstDifferent.isEmpty())
+                    firstDifferent = "message " + juce::String ((int) i) + " differs";
+
+                sameBytes = false;
+            }
+
+            worst = std::max (worst, std::abs (tracktionSent[i].second - engineSent[i].second));
+        }
+
+        juce::String log;
+
+        for (int i = 0; i < 2; ++i)
+        {
+            log << (i == 0 ? "Tracktion" : "Engine") << "\n";
+
+            for (auto& [bytes, t] : (i == 0 ? tracktionSent : engineSent))
+            {
+                for (auto b : bytes)
+                    log << juce::String::toHexString ((int) b).paddedLeft ('0', 2) << " ";
+
+                log << juce::String (t, 1) << "\n";
+            }
+        }
+
+        outDir.getChildFile ("midi-sending.txt").replaceWithText (log);
+        cleanUp();
+
+        c.check ("MIDI sending: " + juce::String (sent) + " messages from 400 blocks (" + juce::String (dropped) + " too far ahead, dropped), "
+                   + juce::String (straight) + " sent straight away and everything let go of " + juce::String (letGo)
+                   + " times, sent by the engine as by Tracktion, byte for byte",
+                 sameBytes && tracktionSent.size() >= (size_t) sent && sent > 300 && letGo > 3,
+                 firstDifferent + " (" + juce::String ((int) tracktionSent.size()) + " sent by Tracktion, "
+                   + juce::String ((int) engineSent.size()) + " by the engine)");
+        c.check ("MIDI sending: and in time with Tracktion's to within a few milliseconds", sameBytes && worst < 5.0,
+                 "up to " + juce::String (worst, 2) + " ms apart");
+    }
+
     void numbersWrittenAsJuceDoes (Checks& c)
     {
         juce::Random random (7373);
@@ -10450,6 +10709,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     liveMidiInputAgainstTracktion (c, engine, outDir);
     midiIntakeAgainstTracktion (c, engine, outDir);
     recordedMidiAgainstTracktion (c, engine, outDir);
+    midiSendingAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);

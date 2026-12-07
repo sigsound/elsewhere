@@ -73,9 +73,10 @@ detection.
 `modifier-negative-time` (LFOs during count-in), `no-soundtouch` (builds without SoundTouch),
 `proxy-stretch-latency` and `warp-render-source-info` (warped clips line up and render),
 `render-job-lifetime` (an exit crash), `volume-factory` (the engine's volume and pan in place of
-Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records`, `host-launches` and `host-takes-midi-in`
-(the engine plays songs live, keeps their time, records their inputs, keeps clips' launch handles
-and takes in what MIDI inputs bring in and puts what they record in the song),
+Tracktion's), `host-plays-tracks`, `host-keeps-time`, `host-records`, `host-launches`, `host-takes-midi-in` and
+`host-sends-midi-out` (the engine plays songs live, keeps their time, records their inputs, keeps
+clips' launch handles, takes in what MIDI inputs bring in and puts what they record in the song,
+and sends what goes out of MIDI outputs),
 `session-clips-timing` (three timing bugs in how Tracktion plays Session clips, fixed the same way
 in the engine, so the two can be compared). Each one goes away with the piece of Tracktion it
 patches.
@@ -1299,6 +1300,24 @@ nothing that plays sound depends on Tracktion's objects.
     last digit), and undone and redone the same as far back as every song's history goes
     (`EngineTests.cpp`); merging, takes,
     channels and programs in `CoreTests.cpp`.
+    14c-3 is done: the engine sends what goes out of MIDI outputs. `engine/MidiSending.h` keeps
+    what the song plays to an output waiting until it's due (in the order it was handed over,
+    dropping what's more than a quarter of a second ahead, left from before the song jumped),
+    keeps the song's clock between blocks, and keeps track of the notes and sustain pedal an
+    output leaves on so it can let go of them as playback stops (a note-off for each note on
+    each channel used, the pedal let go of and put back, all notes off and, if set, all
+    controllers off). The adapter (`adapters/MidiSendingHost.h`) does the timing on a 1 ms timer
+    in place of Tracktion's dispatcher, and the sending for each output in place of Tracktion's
+    output device, through a new patch, `tracktion_engine-host-sends-midi-out.patch`. One fix:
+    a block that lets go of everything does so once, where Tracktion's dispatcher kept the flag
+    and went on letting go of notes as they were played. The app never sends clock or timecode,
+    and a track sent to a MIDI output is still played by Tracktion's graph (with the engine's
+    timing and sending) until step 15. Test: two test outputs of the device layer, one left to
+    Tracktion, each fed by a dispatcher of its own (one left to Tracktion's timing) with the
+    same 400 blocks of random messages, some far enough ahead to be dropped, some sent straight
+    away and everything let go of now and then; what each sends is the same byte for byte and
+    in time to within a few milliseconds (`EngineTests.cpp`); the queue, letting go and the
+    clock in `CoreTests.cpp`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time

@@ -10,6 +10,7 @@
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
 #include "RecordedMidi.h"
+#include "MidiSending.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
 #include "Recorder.h"
@@ -2973,6 +2974,76 @@ namespace
     }
 
     //==============================================================================
+    void midiSendingChecks (Checks& c)
+    {
+        using Bytes = std::vector<uint8_t>;
+        MidiSentNotes notes;
+        auto send = [&] (Bytes b) { notes.sent (b.data(), b.size()); };
+
+        send ({ 0x90, 60, 100 });        // channel 1
+        send ({ 0x92, 64, 90 });         // channel 3
+        send ({ 0x92, 67, 90 });
+        send ({ 0x92, 67, 0 });          // a note-on with no velocity lets go
+        send ({ 0x80, 72, 0 });          // let go of, never on: its channel's still used
+        send ({ 0xb0, 64, 100 });        // the pedal down
+        send ({ 0xf0, 1, 0xf7 });
+
+        const auto off = notes.letGo (true);
+        const std::vector<Bytes> want {
+            { 0x82, 64, 0 }, { 0x82, 60, 0 }, { 0xb2, 64, 0 }, { 0xb2, 64, 100 }, { 0xb2, 123, 0 }, { 0xb2, 121, 0 },
+            { 0x80, 64, 0 }, { 0x80, 60, 0 }, { 0xb0, 64, 0 }, { 0xb0, 64, 100 }, { 0xb0, 123, 0 }, { 0xb0, 121, 0 } };
+        c.check ("MIDI sending: letting go sends a note-off for every note left on, on each channel used, highest first, "
+                 "then the pedal let go of and put back, all notes off and all controllers off", off == want);
+
+        c.check ("MIDI sending: once let go of, nothing's left to let go of", notes.letGo (true).empty() && ! notes.anyOn());
+
+        send ({ 0x95, 40, 1 });
+        const auto offNoControllers = notes.letGo (false);
+        c.check ("MIDI sending: all controllers off left out when not asked for, and the pedal kept where it was",
+                 offNoControllers == std::vector<Bytes> { { 0x85, 40, 0 }, { 0xb5, 64, 0 }, { 0xb5, 64, 100 }, { 0xb5, 123, 0 } });
+
+        // The queue: in the order handed over, the first waiting sent once it's due
+        auto msg = [] (double t, uint8_t n) { uint8_t b[] = { 0x90, n, 100 }; return MidiMessage (t, b, 3); };
+        MidiSendQueue q;
+        MidiSendQueue::Due due;
+        q.add ({ msg (1.0, 1), msg (1.1, 2), msg (1.05, 3) }, false);
+        q.takeDue (0.99, due);
+        c.check ("MIDI sending: nothing goes out before it's due", due.messages.empty() && ! due.letGo && q.size() == 3);
+        q.takeDue (1.06, due);
+        c.check ("MIDI sending: what's due goes out in the order it was handed over, up to the first not yet due",
+                 due.messages.size() == 1 && due.messages[0].bytes[1] == 1 && q.size() == 2);
+        q.takeDue (1.1, due);
+        c.check ("MIDI sending: one due behind one due earlier goes out with it",
+                 due.messages.size() == 2 && due.messages[0].bytes[1] == 2 && due.messages[1].bytes[1] == 3 && q.size() == 0);
+
+        q.add ({ msg (5.0, 4), msg (2.2, 5), msg (2.4, 6) }, true);
+        q.takeDue (2.2, due);
+        c.check ("MIDI sending: one more than a quarter second ahead is dropped (left from before a jump), and letting go comes first, once",
+                 due.letGo && due.messages.size() == 1 && due.messages[0].bytes[1] == 5 && q.size() == 1);
+        q.takeDue (2.5, due);
+        c.check ("MIDI sending: letting go isn't repeated", ! due.letGo && due.messages.size() == 1 && q.size() == 0);
+
+        // Many blocks: what's gone out is cleared away without losing what waits
+        std::vector<int> got, want2;
+        for (int block = 0; block < 200; ++block)
+        {
+            q.add ({ msg (block * 0.01, (uint8_t) (block % 64)), msg (block * 0.01 + 0.005, (uint8_t) (64 + block % 64)) }, false);
+            want2.push_back (block % 64);
+            want2.push_back (64 + block % 64);
+            q.takeDue (block * 0.01 + 0.002, due);
+            for (auto& m : due.messages)
+                got.push_back (m.bytes[1]);
+        }
+        want2.pop_back();
+        c.check ("MIDI sending: block after block, everything goes out once, in order", got == want2 && q.size() == 1);
+
+        SongClock clock;
+        clock.update (10.0, 5000.0);
+        c.check ("MIDI sending: the song's clock moves on with the computer's between blocks",
+                 std::abs (clock.at (5250.0) - 10.25) < 1e-12 && std::abs (clock.at (5000.0) - 10.0) < 1e-12);
+    }
+
+    //==============================================================================
     void liveMidiInputChecks (Checks& c)
     {
         using Bytes = std::vector<std::uint8_t>;
@@ -3919,6 +3990,7 @@ int run (std::ostream& log)
     liveMidiInputChecks (c);
     midiIntakeChecks (c);
     recordedMidiChecks (c);
+    midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
 

@@ -7,6 +7,7 @@
 #include "Launching.h"
 #include "LiveMidiInputNode.h"
 #include "MidiIntakeHost.h"
+#include "MidiSendingHost.h"
 #include "RecordedMidiPlacement.h"
 #include "SongFromEdit.h"
 #include "../Click.h"
@@ -863,6 +864,7 @@ void LivePlayback::install (te::Engine& engine)
     Launching::install();            // and keeps launch handles
     MidiIntakeHost::install (engine);    // and takes in what MIDI inputs bring in
     RecordedMidiPlacement::install (engine);   // and puts what MIDI recordings made in the song
+    MidiSendingHost::install (engine);   // and sends what goes out of MIDI outputs
 
     // While the engine plays a song, its own workers do the work: Tracktion's graph has only
     // the few things around it left, played on the audio thread

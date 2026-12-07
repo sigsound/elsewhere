@@ -1,0 +1,164 @@
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
+index 466cf7bc4d0..5d0d5ac6d61 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.h
+@@ -84,6 +84,37 @@ public:
+     /** Measures MIDI activity for outgoing messages so the UI can show a meter. */
+     LevelMeasurer levelMeasurer;
+ 
++    //==============================================================================
++    /** The host's own sending of what goes out of the output, in place of the device's. */
++    struct HostMidiSending
++    {
++        virtual ~HostMidiSending() = default;
++
++        /** Sends a message now, keeping track of what it leaves sounding. */
++        virtual void fire (const juce::MidiMessage&) = 0;
++
++        /** Lets go of everything left sounding, and of the controllers too if asked. */
++        virtual void letGo (bool allControllersOff) = 0;
++    };
++
++    /** If set and it returns one when it's first asked (as the output first sends something),
++        the host sends what goes out of the output, in place of the device; send() sends a
++        message to the port straight away. */
++    static inline std::function<std::unique_ptr<HostMidiSending> (MidiOutputDevice&,
++                                                                  std::function<void (const juce::MidiMessage&)> send)> hostSendsMidiOut;
++
++    /** The host's sending for this output, if it has one. */
++    HostMidiSending* getHostSending()
++    {
++        std::call_once (hostSendingAsked, [this]
++        {
++            if (hostSendsMidiOut)
++                hostSending = hostSendsMidiOut (*this, [this] (const juce::MidiMessage& m) { sendMessageNow (m); });
++        });
++
++        return hostSending.get();
++    }
++
+ protected:
+     //==============================================================================
+     friend class MidiOutputDeviceInstance;
+@@ -118,6 +149,9 @@ protected:
+     MidiMessageArray midiMessages;
+ 
+     juce::CriticalSection noteOnLock;
++
++    std::unique_ptr<HostMidiSending> hostSending;
++    std::once_flag hostSendingAsked;
+ };
+ 
+ //==============================================================================
+diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
+index 788dc5ea33c..7635024fe8a 100644
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiOutputDevice.cpp
+@@ -473,6 +473,14 @@ void MidiOutputDevice::closeDevice()
+ 
+ void MidiOutputDevice::sendNoteOffMessages()
+ {
++    if (auto host = getHostSending(); host != nullptr && ! isConnectedToExternalController())
++    {
++        if (isPortOpen())
++            host->letGo (shouldSendAllControllersOffMessages);
++
++        return;
++    }
++
+     if (isConnectedToExternalController())
+         return;
+ 
+@@ -523,6 +531,16 @@ void MidiOutputDevice::fireMessage (const juce::MidiMessage& message)
+ {
+     if (! message.isMetaEvent())
+     {
++        if (auto host = getHostSending())
++        {
++            host->fire (message);
++
++            if (message.isNoteOn())
++                levelMeasurer.processMidiLevel (message.getFloatVelocity());
++
++            return;
++        }
++
+         sendMessageNow (message);
+ 
+         if (message.isNoteOn())
+diff --git a/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.h b/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.h
+index 69b1ed4b381..a8d1e7cc48f 100644
+--- a/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.h
++++ b/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.h
+@@ -26,6 +26,20 @@ public:
+ 
+     void hiResTimerCallback() override;
+ 
++    //==============================================================================
++    /** The host's own timing of what goes out of the outputs, in place of the dispatcher's. */
++    struct HostMidiDispatch
++    {
++        virtual ~HostMidiDispatch() = default;
++
++        virtual void setDevices (const juce::OwnedArray<MidiOutputDeviceInstance>&) = 0;
++        virtual void dispatch (TimePosition editTime) = 0;
++        virtual void masterTimeUpdate (TimePosition editTime) = 0;
++    };
++
++    /** If set and it returns one as a dispatcher is made, the host times what goes out. */
++    static inline std::function<std::unique_ptr<HostMidiDispatch>()> hostDispatchesMidiOut;
++
+ private:
+     //==============================================================================
+     struct DeviceState
+@@ -43,6 +57,7 @@ private:
+     std::shared_mutex deviceMutex;
+     TimePosition masterTime;
+     double hiResClockOfMasterTime = 0;
++    std::unique_ptr<HostMidiDispatch> host;
+ 
+     TimePosition getCurrentTime() const;
+     void dispatchPendingMessages (DeviceState&, TimePosition editTime);
+diff --git a/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.cpp b/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.cpp
+index b9cc5669898..b235a7f3d88 100644
+--- a/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.cpp
++++ b/modules/tracktion_engine/playback/tracktion_MidiNoteDispatcher.cpp
+@@ -12,6 +12,8 @@ namespace tracktion::inline engine {
+ 
+ MidiNoteDispatcher::MidiNoteDispatcher()
+ {
++    if (hostDispatchesMidiOut)
++        host = hostDispatchesMidiOut();
+ }
+ 
+ MidiNoteDispatcher::~MidiNoteDispatcher()
+@@ -21,6 +23,9 @@ MidiNoteDispatcher::~MidiNoteDispatcher()
+ 
+ void MidiNoteDispatcher::dispatchPendingMessagesForDevices (TimePosition editTime)
+ {
++    if (host != nullptr)
++        return host->dispatch (editTime);
++
+     const std::shared_lock sl (deviceMutex);
+ 
+     for (auto state : devices)
+@@ -29,6 +34,9 @@ void MidiNoteDispatcher::dispatchPendingMessagesForDevices (TimePosition editTim
+ 
+ void MidiNoteDispatcher::masterTimeUpdate (TimePosition editTime)
+ {
++    if (host != nullptr)
++        return host->masterTimeUpdate (editTime);
++
+     const std::scoped_lock s (timeLock);
+     masterTime = editTime;
+     hiResClockOfMasterTime = juce::Time::getMillisecondCounterHiRes();
+@@ -62,6 +70,9 @@ void MidiNoteDispatcher::dispatchPendingMessages (DeviceState& state, TimePositi
+ void MidiNoteDispatcher::setMidiDeviceList (const juce::OwnedArray<MidiOutputDeviceInstance>& newList)
+ {
+     CRASH_TRACER
++
++    if (host != nullptr)
++        return host->setDevices (newList);
+     juce::OwnedArray<DeviceState> newDevices;
+ 
+     for (auto d : newList)
