@@ -1776,8 +1776,8 @@ namespace
             }
         };
 
-        LiveRig (double sampleRate, int block, int inputChannels = 0)
-            : rate (sampleRate), blockSize (block),
+        LiveRig (double sampleRate, int block, int inputChannels = 0, int outputChannels = 2)
+            : rate (sampleRate), blockSize (block), outputs (std::max (2, outputChannels)),
               engine ("Elsewhere Live Test", std::make_unique<Interface>(), std::make_unique<Behaviour>()),
               hosted (engine.getDeviceManager().getHostedAudioDeviceInterface())
         {
@@ -1785,7 +1785,7 @@ namespace
             params.sampleRate = rate;
             params.blockSize = blockSize;
             params.inputChannels = inputChannels;
-            params.outputChannels = 2;
+            params.outputChannels = outputs;
             hosted.initialise (params);
             hosted.prepareToPlay (rate, blockSize);
             engine.getDeviceManager().dispatchPendingUpdates();
@@ -1869,7 +1869,7 @@ namespace
             const bool wasOwn = engine::isOwn();
             engine::setOwn (onEngine);
 
-            std::vector<std::vector<float>> out (2);
+            std::vector<std::vector<float>> out ((size_t) outputs);
             file.getParentDirectory().createDirectory();
             const auto startedAt = juce::Time::getCurrentTime() - juce::RelativeTime::seconds (1.0);
             {
@@ -1931,7 +1931,7 @@ namespace
 
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
 
-            juce::AudioBuffer<float> buffer (2, blockSize);
+            juce::AudioBuffer<float> buffer (outputs, blockSize);
             juce::MidiBuffer midi;
             const auto numBlocks = (int) std::ceil (seconds * rate / blockSize);
 
@@ -1945,7 +1945,7 @@ namespace
 
                 hosted.processBlock (buffer, midi);
 
-                for (int ch = 0; ch < 2; ++ch)
+                for (int ch = 0; ch < outputs; ++ch)
                     out[(size_t) ch].insert (out[(size_t) ch].end(), buffer.getReadPointer (ch), buffer.getReadPointer (ch) + blockSize);
             }
 
@@ -2027,6 +2027,7 @@ namespace
 
         double rate;
         int blockSize;
+        int outputs;
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
@@ -2822,6 +2823,75 @@ namespace
                      firstDifference < 0 && peak > 0.001f,
                      firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference)
                                                               + ", by up to " + juce::String (largest, 9));
+        }
+
+        // Tracks sent to another output, played live through a pretend interface with two pairs
+        // of outputs: a late track on the main output through the song's chain, and two tracks
+        // on the other, each output the same to the bit as Tracktion plays it
+        {
+            const juce::String label = "live tracks sent to another output";
+            LiveRig rig (48000.0, 512, 0, 4);
+            auto& dm = rig.engine.getDeviceManager();
+
+            if (c.check (label + ": the pretend interface has two outputs", dm.getNumWaveOutDevices() >= 2,
+                         juce::String (dm.getNumWaveOutDevices()) + " outputs"))
+            {
+                const auto otherID = dm.getWaveOutDevice (0)->getDeviceID() == dm.getDefaultWaveOutDeviceID()
+                                       ? dm.getWaveOutDevice (1)->getDeviceID() : dm.getWaveOutDevice (0)->getDeviceID();
+
+                auto make = [&] (te::Edit& e)
+                {
+                    auto t = tracks (e, 3);
+                    notes (*t[0], 0.0, 3.0, 45, 40);
+                    addAtStart (*t[0], "elsewhereMono");
+                    add (*t[0], "elsewhereAmp");
+                    notes (*t[1], 0.0, 3.0, 60, 41);
+                    addAtStart (*t[1], "elsewherePoly");
+                    add (*t[1], "elsewhereReverb");
+                    notes (*t[2], 0.5, 3.0, 52, 42);
+                    addAtStart (*t[2], "elsewhereHaze");
+                    e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereMaster", {}), -1, nullptr);
+
+                    if (auto master = e.getMasterVolumePlugin())
+                        master->setVolumeDb (-3.0f);
+
+                    t[1]->getOutput().setOutputToDeviceID (otherID);
+                    t[2]->getOutput().setOutputToDeviceID (otherID);
+                };
+
+                bool tracktionUsedEngine = false, engineUsedEngine = false;
+                juce::String ignored, whyNot;
+                auto expected = rig.play (make, folder.getChildFile ("live-outputs-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                          0.0, 4.0, false, tracktionUsedEngine, ignored);
+                auto got = rig.play (make, folder.getChildFile ("live-outputs-engine.tracktionedit"), folder.getChildFile ("audio"),
+                                     0.0, 4.0, true, engineUsedEngine, whyNot);
+
+                c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
+
+                if (c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+                {
+                    int firstDifference = -1, differingChannel = -1;
+                    float peaks[4] = {};
+
+                    for (size_t ch = 0; ch < 4 && ch < expected.size() && ch < got.size(); ++ch)
+                        for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                        {
+                            peaks[ch] = std::max (peaks[ch], std::abs (expected[ch][i]));
+
+                            if (std::memcmp (&expected[ch][i], &got[ch][i], sizeof (float)) != 0 && (firstDifference < 0 || (int) i < firstDifference))
+                            {
+                                firstDifference = (int) i;
+                                differingChannel = (int) ch;
+                            }
+                        }
+
+                    c.check (label + ": each output the same to the bit as Tracktion's (peaks " + juce::String (peaks[0], 3) + ", "
+                               + juce::String (peaks[2], 3) + ")",
+                             expected.size() == 4 && got.size() == 4 && firstDifference < 0 && peaks[0] > 0.001f && peaks[2] > 0.001f,
+                             firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference)
+                                                                      + " on channel " + juce::String (differingChannel + 1));
+                }
+            }
         }
     }
 

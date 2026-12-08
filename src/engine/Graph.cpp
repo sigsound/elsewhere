@@ -201,6 +201,15 @@ struct Plan::NodeState
 Plan::Plan() = default;
 Plan::~Plan() = default;
 
+int Plan::getTapLatencySamples (int key) const noexcept
+{
+    for (auto& t : taps)
+        if (t.key == key)
+            return t.latency;
+
+    return -1;
+}
+
 //==============================================================================
 void Plan::prepare (const std::shared_ptr<Processor>& processor, const ProcessSpec& spec, Prepared& prepared)
 {
@@ -247,6 +256,10 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
 
     if (indexOf (graph.getOutput()) < 0)
         return error = "the graph has no output", nullptr;
+
+    for (auto& [key, id] : graph.getTaps())
+        if (indexOf (id) < 0)
+            return error = "a tap on a node it doesn't have (" + std::to_string (id) + ")", nullptr;
 
     for (auto& c : graph.getConnections())
     {
@@ -422,6 +435,15 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
     }
 
     plan->latency = plan->order[(size_t) plan->outputIndex]->latency;
+
+    for (auto& [key, id] : graph.getTaps())
+    {
+        Plan::TapIndex tap;
+        tap.key = key;
+        tap.index = positionOf[(size_t) indexOf (id)];
+        tap.latency = plan->order[(size_t) tap.index]->latency;
+        plan->taps.push_back (tap);
+    }
     plan->slots.reset (new std::atomic<uint64_t>[(size_t) std::max (1, n)]);
     plan->pending.reset (new std::atomic<int>[(size_t) std::max (1, n)]);
 
@@ -741,7 +763,7 @@ void Player::collectGarbage()
 }
 
 //==============================================================================
-void Player::process (ProcessContext& ctx) noexcept
+void Player::process (ProcessContext& ctx, Tap* taps, int numTaps) noexcept
 {
     // Take a new plan if there is one and somewhere to put the old
     if (next.load (std::memory_order_acquire) != nullptr)
@@ -771,10 +793,22 @@ void Player::process (ProcessContext& ctx) noexcept
 
     auto* plan = active.load (std::memory_order_relaxed);
 
+    auto silence = [&ctx] (AudioBlock& audio, int from)
+    {
+        for (int c = 0; c < audio.numChannels && audio; ++c)
+            std::fill (audio.channel (c) + from, audio.channel (c) + ctx.numSamples, 0.0f);
+    };
+
+    for (int t = 0; t < numTaps; ++t)
+        if (taps[t].midi != nullptr)
+            taps[t].midi->clear();
+
     if (plan == nullptr || plan->outputIndex < 0)
     {
-        for (int c = 0; c < ctx.audio.numChannels && ctx.audio; ++c)
-            std::fill (ctx.audio.channel (c), ctx.audio.channel (c) + ctx.numSamples, 0.0f);
+        silence (ctx.audio, 0);
+
+        for (int t = 0; t < numTaps; ++t)
+            silence (taps[t].audio, 0);
 
         if (ctx.midi != nullptr)
             ctx.midi->clear();
@@ -784,6 +818,24 @@ void Player::process (ProcessContext& ctx) noexcept
 
     if (ctx.midi != nullptr)
         ctx.midi->clear();
+
+    // Each tap asked for, as the plan has it (or none)
+    constexpr int mostTaps = 32;
+    int tapIndex[mostTaps];
+
+    for (int t = 0; t < numTaps && t < mostTaps; ++t)
+    {
+        tapIndex[t] = -1;
+
+        for (auto& pt : plan->taps)
+            if (pt.key == taps[t].key)
+                tapIndex[t] = pt.index;
+
+        if (tapIndex[t] < 0)
+            silence (taps[t].audio, 0);
+    }
+
+    numTaps = std::min (numTaps, mostTaps);
 
     const auto maxBlock = std::max (1, plan->spec.maxBlockSize);
     const auto rate = plan->spec.sampleRate;
@@ -815,21 +867,28 @@ void Player::process (ProcessContext& ctx) noexcept
         piece.midi = nullptr;
         processPiece (*plan, piece);
 
-        // The output node's sound and MIDI
-        auto& out = *plan->order[(size_t) plan->outputIndex];
-
-        for (int c = 0; c < ctx.audio.numChannels && ctx.audio; ++c)
+        // The output node's sound and MIDI, and each tap's
+        auto copyOut = [&] (const Plan::NodeState& from, AudioBlock& audio, MidiBuffer* midi)
         {
-            auto* d = ctx.audio.channel (c) + done;
+            for (int c = 0; c < audio.numChannels && audio; ++c)
+            {
+                auto* d = audio.channel (c) + done;
 
-            if (c < out.numChannels)
-                std::copy (out.audio.pointers[(size_t) c], out.audio.pointers[(size_t) c] + numSamples, d);
-            else
-                std::fill (d, d + numSamples, 0.0f);
-        }
+                if (c < from.numChannels)
+                    std::copy (from.audio.pointers[(size_t) c], from.audio.pointers[(size_t) c] + numSamples, d);
+                else
+                    std::fill (d, d + numSamples, 0.0f);
+            }
 
-        if (ctx.midi != nullptr)
-            ctx.midi->append (out.midi, done / rate);
+            if (midi != nullptr)
+                midi->append (from.midi, done / rate);
+        };
+
+        copyOut (*plan->order[(size_t) plan->outputIndex], ctx.audio, ctx.midi);
+
+        for (int t = 0; t < numTaps; ++t)
+            if (tapIndex[t] >= 0)
+                copyOut (*plan->order[(size_t) tapIndex[t]], taps[t].audio, taps[t].midi);
 
         done += numSamples;
     }

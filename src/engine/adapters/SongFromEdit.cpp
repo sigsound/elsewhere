@@ -1151,6 +1151,22 @@ namespace
                 return routing ? mirror->nodeFor (t->state) : nullptr;
             };
 
+            // A track sent to an audio output other than the main one goes there on its own; one
+            // sent to an output that's switched off isn't played at all, as Tracktion leaves it out
+            auto otherOutputFor = [&] (te::TrackOutput* output, Song::Track& track)
+            {
+                if (output == nullptr || track.output != 0 || output->getDestinationTrack() != nullptr)
+                    return;
+
+                if (auto* device = output->getOutputDevice (false))
+                {
+                    if (! device->isEnabled())
+                        track.plays = false;
+                    else if (! device->isMidi())
+                        track.otherOutput = otherOutputOf (edit.engine, *device);
+                }
+            };
+
             auto outputOf = [&] (const Node& n) -> int
             {
                 auto* dest = routing->destination (n);
@@ -1189,6 +1205,7 @@ namespace
 
                     track.kind = Song::Track::Kind::audio;
                     track.output = node != nullptr ? outputOf (*node) : idOf (at->getOutput().getDestinationTrack());
+                    otherOutputFor (&at->getOutput(), track);
 
                     if (playsFrozen)
                     {
@@ -1221,6 +1238,8 @@ namespace
                         if (auto* output = ft->getOutput())
                             track.output = idOf (output->getDestinationTrack());
                     }
+
+                    otherOutputFor (ft->getOutput(), track);
                 }
 
                 // Its modulators before and after its devices, as Tracktion plays them
@@ -1277,9 +1296,24 @@ namespace
     }
 }
 
+int otherOutputOf (te::Engine& engine, const te::OutputDevice& device)
+{
+    auto& dm = engine.getDeviceManager();
+
+    if (device.getDeviceID() == dm.getDefaultWaveOutDeviceID())
+        return 0;
+
+    for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
+        if (dm.getWaveOutDevice (i) == &device)
+            return i + 1;
+
+    return 0;
+}
+
 bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot, const SongChoices& choices)
 {
     song = {};
+    song.otherOutputsJoin = ! choices.otherOutputsTapped;
     tempo = tempoMapOf (edit);
 
     Describer d { edit, song, choices, {}, {} };

@@ -73,14 +73,20 @@ public:
     /** The node whose output is the graph's. */
     void setOutput (int id)                         { output = id; }
 
+    /** Another of the graph's outputs (a tap): a node whose sound and MIDI are handed out too,
+        under a number of the graph's choosing (see Player::process). */
+    void addTap (int key, int id)                   { taps.push_back ({ key, id }); }
+
     const std::vector<Node>& getNodes() const noexcept              { return nodes; }
     const std::vector<Connection>& getConnections() const noexcept  { return connections; }
     int getOutput() const noexcept                  { return output; }
+    const std::vector<std::pair<int, int>>& getTaps() const noexcept    { return taps; }
 
 private:
     std::vector<Node> nodes;
     std::vector<Connection> connections;
     int output = 0;
+    std::vector<std::pair<int, int>> taps;      // key, node
 };
 
 //==============================================================================
@@ -124,6 +130,9 @@ public:
 
     /** How late the graph's output is, in samples. */
     int getLatencySamples() const noexcept      { return latency; }
+
+    /** How late a tap is, in samples, or -1 if the graph has none by that number. */
+    int getTapLatencySamples (int key) const noexcept;
     int getNumNodes() const noexcept            { return (int) order.size(); }
     const ProcessSpec& getSpec() const noexcept { return spec; }
 
@@ -152,6 +161,13 @@ private:
     int latency = 0;
     std::vector<std::unique_ptr<NodeState>> order;
     int outputIndex = -1;
+
+    struct TapIndex
+    {
+        int key = 0, index = -1, latency = 0;
+    };
+
+    std::vector<TapIndex> taps;
 
     // Scheduling, per block
     std::unique_ptr<std::atomic<uint64_t>[]> slots;
@@ -213,10 +229,19 @@ public:
     /** The latest plan handed over (main thread). */
     const Plan* getLatestPlan() const noexcept  { return latest; }
 
+    /** Where a tap's sound and MIDI go as a block plays. */
+    struct Tap
+    {
+        int key = 0;
+        AudioBlock audio;               ///< silence for channels the tap doesn't have
+        MidiBuffer* midi = nullptr;     ///< cleared first; null for none
+    };
+
     /** Plays a block: the graph's output into ctx.audio (silence for channels it doesn't
-        have) and its MIDI into ctx.midi, if given. With no plan, silence. Blocks longer than
-        the plan's largest are played in pieces. */
-    void process (ProcessContext& ctx) noexcept;
+        have) and its MIDI into ctx.midi, if given, and each tap asked for into its own (silence
+        for one the graph doesn't have). With no plan, silence. Blocks longer than the plan's
+        largest are played in pieces. */
+    void process (ProcessContext& ctx, Tap* taps = nullptr, int numTaps = 0) noexcept;
 
     /** How many plans have been swapped in and deleted, for tests. */
     int getSwapCount() const noexcept           { return swaps.load(); }

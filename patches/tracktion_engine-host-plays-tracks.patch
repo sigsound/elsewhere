@@ -1,8 +1,8 @@
 diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
-index e37d1e41c10..feab21cffa0 100644
+index e37d1e41c10..6d9a452dbc0 100644
 --- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
 +++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.cpp
-@@ -1966,8 +1966,19 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+@@ -1966,8 +1966,31 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
      std::map<OutputDevice*, TrackNodeVector> deviceNodes;
      std::vector<OutputDevice*> devicesWithFrozenNodes;
  
@@ -14,6 +14,18 @@ index e37d1e41c10..feab21cffa0 100644
 +            if ((hostNode = EditNodeBuilder::nodeForTracksAndMaster (edit, params)))
 +                deviceNodes[defaultDevice];
 +
++    // ...and what it sends to the other audio outputs, each into its own
++    if (hostNode != nullptr && EditNodeBuilder::nodeForOtherOutput)
++    {
++        auto& dm = edit.engine.getDeviceManager();
++
++        for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
++            if (auto device = dm.getWaveOutDevice (i); device != nullptr && device->isEnabled()
++                                                        && device->getDeviceID() != dm.getDefaultWaveOutDeviceID())
++                if (auto node = EditNodeBuilder::nodeForOtherOutput (edit, params, *device))
++                    deviceNodes[device].push_back (std::move (node));
++    }
++
      for (auto t : getAllTracks (edit))
      {
 +        if (hostNode != nullptr)
@@ -22,7 +34,7 @@ index e37d1e41c10..feab21cffa0 100644
          if (params.allowedTracks != nullptr && ! params.allowedTracks->contains (t))
              continue;
  
-@@ -2004,6 +2015,9 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+@@ -2004,6 +2027,9 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
      {
          for (auto t : getAllTracks (edit))
          {
@@ -32,7 +44,7 @@ index e37d1e41c10..feab21cffa0 100644
              if (params.allowedTracks != nullptr && ! params.allowedTracks->contains (t))
                  continue;
  
-@@ -2104,7 +2118,10 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+@@ -2104,7 +2130,10 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
          {
              if (edit.engine.getDeviceManager().getDefaultWaveOutDeviceID() == device->getDeviceID())
              {
@@ -44,7 +56,7 @@ index e37d1e41c10..feab21cffa0 100644
  
                  if (auto waveDevice = dynamic_cast<WaveOutputDevice*> (device))
                  {
-@@ -2143,9 +2160,16 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
+@@ -2143,9 +2172,16 @@ std::unique_ptr<tracktion::graph::Node> createNodeForEdit (EditPlaybackContext&
  
          if (edit.isClickTrackDevice (*device))
          {
@@ -64,7 +76,7 @@ index e37d1e41c10..feab21cffa0 100644
              node = std::move (clickAndTracksNode);
          }
  
-@@ -2214,6 +2238,22 @@ std::unique_ptr<tracktion::graph::Node> createGeneratorPluginNode (const Plugin:
+@@ -2214,6 +2250,22 @@ std::unique_ptr<tracktion::graph::Node> createGeneratorPluginNode (const Plugin:
      return makeSummingNode ({ output.release(), generator.release() });
  }
  
@@ -88,10 +100,10 @@ index e37d1e41c10..feab21cffa0 100644
      = [] (std::unique_ptr<tracktion::graph::Node> input) { return input; };
  
 diff --git a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
-index ebd27f6045a..78f6cc4875c 100644
+index ebd27f6045a..c0356bf461e 100644
 --- a/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
 +++ b/modules/tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h
-@@ -54,8 +54,26 @@ struct EditNodeBuilder
+@@ -54,8 +54,32 @@ struct EditNodeBuilder
          node which could be used to add copy-protection noise or similar.
      */
      static std::function<std::unique_ptr<graph::Node> (std::unique_ptr<tracktion::graph::Node>)> insertOptionalLastStageNode;
@@ -102,6 +114,12 @@ index ebd27f6045a..78f6cc4875c 100644
 +        the play head, the master level meter, the master fade, the click and the devices.
 +    */
 +    static inline std::function<std::unique_ptr<graph::Node> (Edit&, const CreateNodeParams&)> nodeForTracksAndMaster;
++
++    /** If set, and the host plays the tracks (nodeForTracksAndMaster gave a Node), this is
++        asked for each other audio output that's switched on for a Node that plays what the
++        host sends there, asked for just after that. It returns null for nothing there.
++    */
++    static inline std::function<std::unique_ptr<graph::Node> (Edit&, const CreateNodeParams&, OutputDevice&)> nodeForOtherOutput;
 +
 +    /** If set, this is asked, each time an Edit's live playback graph is built with the click
 +        playing on an audio device, for a Node that plays the click (in that many channels) in

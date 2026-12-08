@@ -65,7 +65,8 @@ namespace
             sum,        // its inputs added together, in order
             gain,       // a send's sound on its way to a return, at the send's level
             delay,      // its input, late by a number of samples
-            widen       // a mono input copied to both channels, for a stereo device
+            widen,      // a mono input copied to both channels, for a stereo device
+            outputs     // every output the graph has, its inputs (never a node of its own)
         };
 
         Kind kind = Kind::pass;
@@ -88,7 +89,7 @@ namespace
 
         std::vector<Step*> directInputs() const
         {
-            if (kind == Kind::sum)      return inputs;
+            if (kind == Kind::sum || kind == Kind::outputs)     return inputs;
             if (kind == Kind::clips || kind == Kind::source)    return {};
             if (input != nullptr)       return { input };
             return {};
@@ -121,6 +122,7 @@ namespace
         case Step::Kind::send:
         case Step::Kind::gain:
         case Step::Kind::delay:     return channelsOf (*s.input);
+        case Step::Kind::outputs:   return 0;
         }
 
         return 0;
@@ -435,7 +437,7 @@ namespace
 
             for (auto& t : song.tracks)
             {
-                if (! hasOutput (t) || trackWithId (t.output) != nullptr)
+                if (! hasOutput (t) || trackWithId (t.output) != nullptr || t.otherOutput != 0)
                     continue;
 
                 if (auto* n = nodeForTrack (t))
@@ -443,6 +445,34 @@ namespace
             }
 
             return devicesOf (song.output, true, sum);
+        }
+
+        /** The other outputs the song's tracks go to, in order, each with what's sent there. */
+        std::vector<std::pair<int, Step*>> nodesForOtherOutputs()
+        {
+            std::vector<std::pair<int, Step*>> outputs;
+
+            for (auto& t : song.tracks)
+            {
+                if (! hasOutput (t) || trackWithId (t.output) != nullptr || t.otherOutput == 0)
+                    continue;
+
+                auto* n = nodeForTrack (t);
+
+                if (n == nullptr)
+                    continue;
+
+                auto o = std::find_if (outputs.begin(), outputs.end(), [&] (auto& p) { return p.first == t.otherOutput; });
+
+                if (o == outputs.end())
+                    o = outputs.insert (std::upper_bound (outputs.begin(), outputs.end(), t.otherOutput,
+                                                          [] (int k, auto& p) { return k < p.first; }),
+                                        { t.otherOutput, make (Step::Kind::sum) });
+
+                o->second->inputs.push_back (n);
+            }
+
+            return outputs;
         }
 
         //==============================================================================
@@ -746,7 +776,33 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
     Builder b (song);
     b.spec = spec;
     b.prepared = &prepared;
-    auto* root = b.nodeForSong();
+    auto* main = b.nodeForSong();
+    const auto others = b.nodesForOtherOutputs();
+
+    // Everything is worked on together (a track going to another output can still send to a
+    // return on the song's), from one step above every output
+    auto* root = main;
+
+    if (! others.empty())
+    {
+        if (song.otherOutputsJoin)
+        {
+            root = b.make (Step::Kind::sum);
+            root->inputs.push_back (main);
+
+            for (auto& o : others)
+                root->inputs.push_back (o.second);
+        }
+        else
+        {
+            root = b.make (Step::Kind::outputs);
+            root->inputs.push_back (main);
+
+            for (auto& o : others)
+                root->inputs.push_back (o.second);
+        }
+    }
+
     b.workOn (*root);
 
     if (! b.linesUp (*root))
@@ -755,7 +811,20 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
         return {};
     }
 
-    b.graph.setOutput (b.idOf (*root));
+    if (root->kind == Step::Kind::outputs)
+    {
+        // (the sums may have been taken into each other or delayed: the root's inputs are what
+        // each output is now)
+        b.graph.setOutput (b.idOf (*root->inputs[0]));
+
+        for (size_t i = 0; i < others.size(); ++i)
+            b.graph.addTap (others[i].first, b.idOf (*root->inputs[i + 1]));
+    }
+    else
+    {
+        b.graph.setOutput (b.idOf (*root));
+    }
+
     return std::make_unique<Graph> (std::move (b.graph));
 }
 

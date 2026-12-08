@@ -1320,6 +1320,62 @@ nothing that plays sound depends on Tracktion's objects.
     clock in `CoreTests.cpp`.
 15. **Removing Tracktion.** The fallback, the mirror, the patches and the submodule go. The About window's
     credit and `docs/LICENSING.md` are updated.
+    With 14 done, Tracktion still holds the song (its edit's tree, which the engine mirrors and
+    writes back to), drives the transport and the audio callback the engine plays inside, owns the
+    devices' list and the inputs' arming and monitoring, makes plug-ins (every device is a
+    `te::Plugin`, hosted ones through `te::ExternalPlugin`) and works out their automation and
+    modulators, plans renders, and plays the songs the engine hands back to it. The app reads all
+    of it as `te::` objects. Step 15 takes these away in turn, each part keeping the fallback and
+    the comparisons with Tracktion until the last:
+    - **15a, every song played by the engine.** The cases still handed to Tracktion that the app
+      can make: warped and transposed clips stretched as they play, MPE clips, sidechains,
+      automation on sends and returns, frozen tracks, tracks sent to other outputs or to MIDI
+      outputs, and tracks playing other tracks. What the app can't make (racks, inserts, clip
+      effects, grooves, container clips) is converted as a project opens, or played as silence
+      with a note, as the old effects are.
+    - **15b, automation and modulators.** Curves, their evaluation and the modulators (LFOs,
+      envelope followers) as the engine's, read from the song, in place of
+      `te::AutomatableParameter`.
+    - **15c, plug-ins.** The engine's own list of devices on a track, their parameters and state,
+      and hosted plug-ins driven through `src/host` directly, with their windows and the plug-in
+      list; Elsewhere's devices become plain processors.
+    - **15d, devices and the transport.** The engine's own audio callback on the device layer,
+      its transport (play, stop, record, loop, position) behind `Playback`, inputs and their
+      targets, arming and monitoring, what each MIDI input takes in routed to the tracks it feeds,
+      recordings started and stopped, files named and clips put in by the engine, and Session
+      slots and scenes as the engine's.
+    - **15e, rendering.** Render jobs, formats and the stretch segments planned by the engine,
+      and the audio file cache, in place of `te::RenderSpecification`, `te::RenderFormat` and
+      `te::AudioFile`.
+    - **15f, the song.** The engine's tree owns the song: projects opened and saved through
+      `TreeXml`, the selection and the views' state, and the app's views, importers, exporters
+      and collaboration reading the song through the engine (`engine::song`) and writing it
+      through `song::Writer`, in place of `te::Edit`, tracks and clips. Done a view at a time,
+      with the edit as the mirror while it lasts.
+    - **15g, the rest.** Settings, timers, file operations and time values as the engine's or
+      plain JUCE, and the `te::Engine` itself.
+    - **15g-2, crashes and checks that fail now and then.** A crash on quit during macOS's
+      window-closing animation (seen in the device suite); the live "input monitored … same to
+      the bit" check; the network collaboration check "recording didn't come over the
+      connection"; the project-audio check that beats line up with the stems; and a block
+      dropped now and then in a live run in real time. Each found and fixed, before Tracktion
+      goes, so the reference tests that replace the comparisons start out passing every time.
+    - **15h, Tracktion gone.** The fallback (`--tracktion-engine`, `ELSEWHERE_TRACKTION_ENGINE`,
+      `ELSEWHERE_OWN_ENGINE`), the mirror, the `tracktion_engine-*` patches and the submodule go;
+      the comparison tests become the engine's own reference tests, the About window's credit and
+      `docs/LICENSING.md` are updated.
+    15a-1 is done: a track sent to another audio output plays through the engine. The engine's
+    graph has taps (`Graph::addTap`, `Player::Tap`): other outputs, each as late as what's on it,
+    handed out as a block plays. A song's track sent to another output (`Song::Track::otherOutput`)
+    is summed there with the others sent there, in the song's order, and kept out of the song's
+    output and its chain; played live each output is a tap, played by the engine where Tracktion
+    plays that output (a new hook in `tracktion_engine-host-plays-tracks.patch`), and in a render
+    they're added after the song's output chain, lined up with it, as Tracktion renders them
+    (until now a render put them through the song's chain). A track sent to an output that's
+    switched off doesn't play. Test: a pretend interface with two pairs of outputs, a late track
+    on the main output through the song's chain and two tracks on the other, played live by
+    each; every output the same to the bit (`EngineTests.cpp`); the taps, their lateness and the
+    joining in a render in `SongTests.cpp`.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

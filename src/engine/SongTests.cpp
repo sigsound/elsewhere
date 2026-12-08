@@ -397,6 +397,83 @@ namespace
             Plan::Prepared prepared;
             c.check ("song: a track without an id is refused", SongGraph::build (song, {}, prepared, error) == nullptr && ! error.empty(), error);
         }
+        {
+            // Tracks sent to another output: on their own, past the song's chain; joined after
+            // the chain in a render, lined up with what's late on the song's output
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)) }));
+            auto b = track (2, { device (std::make_shared<Source> (0.0f, 300)) });
+            b.otherOutput = 2;
+            song.tracks.push_back (b);
+            auto d = track (3, { device (std::make_shared<Source> (0.0f, 300)) });
+            d.otherOutput = 2;
+            song.tracks.push_back (d);
+            song.output.push_back (device (std::make_shared<Times> (4.0f)));
+
+            song.otherOutputsJoin = true;
+            auto joined = render (song, 1.0);
+            c.check ("song: what goes to another output joins a render after the song's chain, lined up",
+                     joined.size() == 1000 && joined[300] == 4.0f + 2.0f && std::count (joined.begin(), joined.end(), 0.0f) == 999,
+                     joined.size() > 300 ? std::to_string (joined[300]) : "");
+
+            // Live: a tap of its own, numbered as the output is, late as its own tracks are
+            song.otherOutputsJoin = false;
+            std::string error;
+            Plan::Prepared prepared;
+            const ProcessSpec spec { 1000.0, 64, 0.0 };
+            auto graph = SongGraph::build (song, spec, prepared, error);
+            Player player;
+            const bool built = graph != nullptr && player.setGraph (*graph, spec, error);
+            c.check ("song: another output is a tap of the graph, numbered as the output is",
+                     built && graph->getTaps().size() == 1 && graph->getTaps()[0].first == 2, error);
+
+            if (built)
+            {
+                c.check ("song: the song's output and the tap each as late as what's on them",
+                         player.getLatestPlan()->getLatencySamples() == 20 && player.getLatestPlan()->getTapLatencySamples (2) == 0
+                           && player.getLatestPlan()->getTapLatencySamples (1) == -1);
+
+                std::vector<float> main[2], other[2], none[2];
+                std::vector<float> mainBlock[2], otherBlock[2], noneBlock[2];
+
+                for (auto* b2 : { mainBlock, otherBlock, noneBlock })
+                    for (int ch = 0; ch < 2; ++ch)
+                        b2[ch].assign (64, 9.0f);
+
+                float* mainPointers[] = { mainBlock[0].data(), mainBlock[1].data() };
+                float* otherPointers[] = { otherBlock[0].data(), otherBlock[1].data() };
+                float* nonePointers[] = { noneBlock[0].data(), noneBlock[1].data() };
+                MidiBuffer otherMidi;
+
+                for (int block = 0; block < 10; ++block)
+                {
+                    ProcessContext ctx;
+                    ctx.audio = { mainPointers, 2, 64 };
+                    ctx.numSamples = 64;
+                    ctx.playing = true;
+                    ctx.startSample = block * 64;
+                    ctx.startSeconds = block * 0.064;
+                    ctx.endSeconds = ctx.startSeconds + 0.064;
+                    Player::Tap taps[2];
+                    taps[0].key = 2;
+                    taps[0].audio = { otherPointers, 2, 64 };
+                    taps[0].midi = &otherMidi;
+                    taps[1].key = 7;
+                    taps[1].audio = { nonePointers, 2, 64 };
+                    player.process (ctx, taps, 2);
+
+                    main[0].insert (main[0].end(), mainBlock[0].begin(), mainBlock[0].end());
+                    other[0].insert (other[0].end(), otherBlock[0].begin(), otherBlock[0].end());
+                    none[0].insert (none[0].end(), noneBlock[0].begin(), noneBlock[0].end());
+                }
+
+                const auto clicks = [] (const std::vector<float>& v) { return std::count_if (v.begin(), v.end(), [] (float x) { return x != 0.0f; }); };
+                c.check ("song: the song's output has only its own tracks through its chain, the tap only what's sent there",
+                         main[0].size() == 640 && main[0][320] == 4.0f && clicks (main[0]) == 1
+                           && other[0][300] == 2.0f && clicks (other[0]) == 1);
+                c.check ("song: a tap the graph doesn't have is silent", clicks (none[0]) == 0);
+            }
+        }
     }
 }
 

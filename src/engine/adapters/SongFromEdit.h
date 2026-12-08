@@ -54,7 +54,17 @@ namespace elsewhere::engine
             what carries on between its graphs kept here. Null for a render, which plays the
             Arrangement alone (refusing a song with Session clips playing or about to). */
         Session::Memory* session = nullptr;
+
+        /** Whether tracks sent to another audio output are the graph's taps (as the song plays
+            live, each output played on its own), rather than added in after the song's output
+            chain (as a render takes them). */
+        bool otherOutputsTapped = false;
     };
+
+    /** Which of the song's other outputs an audio output device is, numbered from 1 as
+        Song::Track::otherOutput numbers them: 0 for the main output, or for a device that isn't
+        one of the audio outputs. */
+    int otherOutputOf (te::Engine&, const te::OutputDevice&);
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});
 

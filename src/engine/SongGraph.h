@@ -58,6 +58,11 @@ struct Song
             output. A folder that isn't a submix has no sound of its own to send anywhere. */
         int output = 0;
 
+        /** With output 0: another of the song's outputs (numbered from 1) that its sound goes
+            to, summed with the other tracks going there and nothing else, kept out of the
+            song's output and its chain; 0 for the song's output. */
+        int otherOutput = 0;
+
         bool plays = true;          ///< false for a track switched out of playing altogether
         bool heard = true;          ///< false while it's muted, or another track is soloed
 
@@ -95,6 +100,11 @@ struct Song
     std::vector<Track> tracks;      ///< in the song's order, each folder before what's in it
     std::vector<Device> output;     ///< the song's output's chain, ending with its fader
 
+    /** Whether what goes to the other outputs is added to the song's output after its chain,
+        lined up with it (as a render takes everything), rather than each being one of the
+        graph's taps, numbered as the output is. */
+    bool otherOutputsJoin = false;
+
     /** Called before every block (or the part of one a render plays) with where in the song
         it starts and how many samples it holds, before anything in it plays: for whatever
         moves along with the song outside its devices (modulation that keeps its own time,
@@ -112,8 +122,10 @@ struct Song
     - a submix folder sums the tracks in it (folders first) and plays the result through
       its own devices;
     - every aux return gets what's sent to its bus, the latest send first;
-    - and the song's output sums every track that isn't sent anywhere else, then plays its
-      own chain.
+    - the song's output sums every track that isn't sent anywhere else, then plays its
+      own chain;
+    - and each of the other outputs sums the tracks sent to it, in the song's order: a tap of
+      the graph, numbered as the output is, or added in after the song's output's chain.
 
     A device that takes two channels gets a mono sound in both. A track that isn't heard
     plays silence, and its devices are passed by; its sends send nothing (unless it keeps playing,

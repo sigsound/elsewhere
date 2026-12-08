@@ -49,9 +49,10 @@ namespace
             else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
                 output = ft->getOutput();
 
+            // (one sent to another audio output plays there through the engine)
             if (output != nullptr && output->getDestinationTrack() == nullptr)
-                if (auto* device = output->getOutputDevice (false); device != nullptr && device != main)
-                    return "a track sent to another output (" + device->getName() + ")";
+                if (auto* device = output->getOutputDevice (false); device != nullptr && device != main && device->isMidi())
+                    return "a track sent to a MIDI output (" + device->getName() + ")";
         }
 
         for (auto* input : edit.getAllInputDevices())
@@ -198,6 +199,7 @@ namespace
                     newSessionTracks.push_back ({ &t, track.session });
             };
             choices.session = &sessionMemory;
+            choices.otherOutputsTapped = true;
 
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return false;
@@ -235,6 +237,14 @@ namespace
 
         int getLatencySamples() const noexcept      { return latency; }
 
+        /** How late what the song sends to another output is (numbered as Song::Track::otherOutput
+            numbers them), or -1 if it sends nothing there. */
+        int getTapLatencySamples (int key) const noexcept
+        {
+            auto* plan = player.getLatestPlan();
+            return plan != nullptr ? plan->getTapLatencySamples (key) : -1;
+        }
+
         /** Notes the live inputs of the graph Tracktion is building, before build(). */
         void setInputs (Inputs i)                   { inputs = std::move (i); }
 
@@ -267,7 +277,7 @@ namespace
         /** Plays a block on the audio thread. */
         void process (float* const* channels, int numChannels, int numSamples, int64_t startSample,
                       te::TimeRange editTime, bool playing, bool jumped, bool firstOfLoop, bool lastOfLoop,
-                      double monotonicBeat) noexcept
+                      double monotonicBeat, Player::Tap* taps, int numTaps) noexcept
         {
             ProcessContext ctx;
             ctx.audio = { channels, numChannels, numSamples };
@@ -282,7 +292,7 @@ namespace
             ctx.monotonicBeat = monotonicBeat;
             ctx.transport = transportStateOf (edit);
             ctx.tempo = getTempo();
-            player.process (ctx);
+            player.process (ctx, taps, numTaps);
             blocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
 
@@ -447,6 +457,16 @@ namespace
     };
 
     /** Each edit's live song, while one of Tracktion's graphs holds it. Main thread. */
+    class LiveSongNode;
+
+    /** The song's node in the graph being built for each edit, for the other outputs' nodes
+        made just after it (main thread). */
+    std::map<te::Edit*, LiveSongNode*>& songNodes()
+    {
+        static std::map<te::Edit*, LiveSongNode*> nodes;
+        return nodes;
+    }
+
     std::map<te::Edit*, std::weak_ptr<LiveSong>>& liveSongs()
     {
         static std::map<te::Edit*, std::weak_ptr<LiveSong>> songs;
@@ -460,6 +480,25 @@ namespace
         if (! juce::MessageManager::getInstance()->isThisTheMessageThread())
             juce::MessageManager::callAsync ([s = std::move (song)] {});
     }
+
+    //==============================================================================
+    /** What the song sends to another output in one block, handed from the song's node to the
+        node playing that output. Written and read on the audio thread. */
+    struct TapBuffer
+    {
+        TapBuffer (int k, int channels, int blockSize)
+            : key (k), capacity (std::max (1, blockSize)), audio ((size_t) channels, std::vector<float> ((size_t) capacity))
+        {
+            for (auto& c : audio)
+                pointers.push_back (c.data());
+        }
+
+        int key;
+        int capacity;
+        std::vector<std::vector<float>> audio;
+        std::vector<float*> pointers;
+        int numSamples = 0;
+    };
 
     //==============================================================================
     /** Where the engine's song sits in Tracktion's graph: every track and the song's output
@@ -547,16 +586,85 @@ namespace
 
             auto buffer = tracktion::graph::toAudioBuffer (pc.buffers.audio);
             auto& playHead = getPlayHead();
-            song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), buffer.getNumSamples(),
+            const auto numSamples = buffer.getNumSamples();
+
+            for (size_t t = 0; t < taps.size(); ++t)
+            {
+                taps[t]->numSamples = std::min (numSamples, taps[t]->capacity);
+                tapArgs[t].audio.numSamples = taps[t]->numSamples;
+            }
+
+            song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), numSamples,
                            getTimelineSampleRange().getStart(), getEditTimeRange(),
                            playHead.isPlaying(), getPlayHeadState().didPlayheadJump(),
                            getPlayHeadState().isFirstBlockOfLoop(), getPlayHeadState().isLastBlockOfLoop(),
-                           getProcessState().getSyncRange().start.monotonicBeat.v.inBeats());
+                           getProcessState().getSyncRange().start.monotonicBeat.v.inBeats(),
+                           tapArgs.data(), (int) tapArgs.size());
+        }
+
+        /** Plays what the song sends to another output into a buffer each block, for the node
+            that plays it there. Only while the graph is being built. */
+        void addTap (std::shared_ptr<TapBuffer> tap)
+        {
+            Player::Tap t;
+            t.key = tap->key;
+            t.audio = { tap->pointers.data(), (int) tap->pointers.size(), 0 };
+            tapArgs.push_back (t);
+            taps.push_back (std::move (tap));
         }
 
     private:
         std::shared_ptr<LiveSong> song;
         std::vector<Input> inputs;
+        size_t nodeID;
+        std::vector<std::shared_ptr<TapBuffer>> taps;
+        std::vector<Player::Tap> tapArgs;
+    };
+
+    //==============================================================================
+    /** What the engine's song sends to another audio output, where Tracktion plays that
+        output: taken from the song's node each block, as late as the engine says it is. */
+    class LiveTapNode final : public tracktion::graph::Node
+    {
+    public:
+        LiveTapNode (tracktion::graph::Node& songNode, std::shared_ptr<TapBuffer> t, int latencySamples, size_t id)
+            : source (songNode), tap (std::move (t)), latency (latencySamples), nodeID (id)
+        {
+        }
+
+        tracktion::graph::NodeProperties getNodeProperties() override
+        {
+            tracktion::graph::NodeProperties props;
+            props.hasAudio = true;
+            props.numberOfChannels = (int) tap->pointers.size();
+            props.latencyNumSamples = latency;
+            props.nodeID = nodeID;
+            return props;
+        }
+
+        std::vector<tracktion::graph::Node*> getDirectInputNodes() override     { return { &source }; }
+        bool isReadyToProcess() override                                        { return source.hasProcessed(); }
+        void prepareToPlay (const tracktion::graph::PlaybackInitialisationInfo&) override {}
+
+        void process (ProcessContext& pc) override
+        {
+            auto buffer = tracktion::graph::toAudioBuffer (pc.buffers.audio);
+            const auto n = std::min (buffer.getNumSamples(), tap->numSamples);
+
+            for (int c = 0; c < buffer.getNumChannels(); ++c)
+            {
+                if (c < (int) tap->pointers.size() && n > 0)
+                    std::copy (tap->pointers[(size_t) c], tap->pointers[(size_t) c] + n, buffer.getWritePointer (c));
+
+                if (n < buffer.getNumSamples())
+                    std::fill (buffer.getWritePointer (c) + std::max (0, n), buffer.getWritePointer (c) + buffer.getNumSamples(), 0.0f);
+            }
+        }
+
+    private:
+        tracktion::graph::Node& source;
+        std::shared_ptr<TapBuffer> tap;
+        int latency;
         size_t nodeID;
     };
 
@@ -760,8 +868,36 @@ namespace
         for (auto& [id, index, n] : made)
             inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index], params.blockSize) });
 
-        return std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
-                                               (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);
+        auto node = std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
+                                                    (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);
+        songNodes()[&edit] = node.get();
+        return node;
+    }
+
+    std::unique_ptr<tracktion::graph::Node> otherOutputNodeFor (te::Edit& edit, const te::CreateNodeParams& params, te::OutputDevice& device)
+    {
+        // Only alongside the engine playing the song (its node was made just before)
+        auto existing = liveSongs().find (&edit);
+        auto songNode = songNodes().find (&edit);
+
+        if (existing == liveSongs().end() || songNode == songNodes().end())
+            return {};
+
+        auto song = existing->second.lock();
+        const auto key = otherOutputOf (edit.engine, device);
+
+        if (song == nullptr || ! song->isLive() || key == 0)
+            return {};
+
+        const auto latency = song->getTapLatencySamples (key);
+
+        if (latency < 0)
+            return {};
+
+        auto tap = std::make_shared<TapBuffer> (key, 2, params.blockSize);
+        songNode->second->addTap (tap);
+        return std::make_unique<LiveTapNode> (*songNode->second, std::move (tap), latency,
+                                              ((size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df) + (size_t) key);
     }
 
     std::unique_ptr<tracktion::graph::Node> clickNodeFor (te::Edit& edit, const te::CreateNodeParams& params, int numChannels)
@@ -890,6 +1026,11 @@ void LivePlayback::install (te::Engine& engine)
         return nodeFor (edit, params);
     };
 
+    te::EditNodeBuilder::nodeForOtherOutput = [] (te::Edit& edit, const te::CreateNodeParams& params, te::OutputDevice& device)
+    {
+        return otherOutputNodeFor (edit, params, device);
+    };
+
     te::EditNodeBuilder::nodeForClick = [] (te::Edit& edit, const te::CreateNodeParams& params, int numChannels)
     {
         return clickNodeFor (edit, params, numChannels);
@@ -909,6 +1050,7 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
         choices.meters = true;
         choices.frozen = true;
         choices.session = &memory;
+        choices.otherOutputsTapped = true;
         songFromEdit (edit, song, tempo, reason, choices);
     }
 
