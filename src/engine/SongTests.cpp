@@ -431,6 +431,49 @@ namespace
                      out.size() > 300 ? std::to_string (out[300]) : "");
         }
         {
+            // A key later than the device's own input: the input waits for it
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)) }));
+            auto d = device (std::make_shared<Keyed>());
+            d.keyFrom = 1;
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.0f, 300)), d }));
+            auto out = render (song, 1.0);
+            c.check ("song: a key later than the device's own input is lined up with it",
+                     out.size() == 1000 && out[300] == 1.0f + 1.0f + 10.0f && std::count (out.begin(), out.end(), 0.0f) == 999,
+                     out.size() > 300 ? std::to_string (out[300]) : "");
+        }
+        {
+            // Late sends into a return inside a submix folder, beside a track with nothing late
+            Song song;
+            auto folder = track (1, { device (std::make_shared<Times> (4.0f)) });
+            folder.kind = Song::Track::Kind::folder;
+            folder.submix = true;
+            song.tracks.push_back (folder);
+
+            Song::Device send;
+            send.kind = Song::Device::Kind::send;
+            send.bus = 3;
+            send.level = [] { return 0.5f; };
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)), send }));
+            song.tracks.push_back (track (5, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (7)), send }));
+
+            Song::Device receive;
+            receive.kind = Song::Device::Kind::receive;
+            receive.bus = 3;
+            auto r = track (4, { receive, device (std::make_shared<Times> (2.0f)) });
+            r.folder = 1;
+            song.tracks.push_back (r);
+            auto dry = track (6, { device (std::make_shared<Source> (0.0f, 300)) });
+            dry.folder = 1;
+            song.tracks.push_back (dry);
+
+            auto out = render (song, 1.0);
+            c.check ("song: late sends into a return, wherever the return is, line up with everything else",
+                     out.size() == 1000 && out[300] == 1.0f + 1.0f + (0.5f + 0.5f) * 2.0f * 4.0f + 4.0f
+                       && std::count (out.begin(), out.end(), 0.0f) == 999,
+                     out.size() > 300 ? std::to_string (out[300]) + ", " + std::to_string (1000 - std::count (out.begin(), out.end(), 0.0f)) + " not silent" : "");
+        }
+        {
             // A send whose level moves with the song: moved each block to where its sound
             // belongs (earlier by however late it is) just before its level is read
             Song song;
@@ -605,8 +648,8 @@ namespace
                 c.check ("song: a track played into a late one lines up", graph != nullptr, error);
             }
 
-            // Late itself, its lateness isn't known yet when the other track's devices are set
-            // up, so what plays there wouldn't line up: refused, as other songs like it are
+            // Late itself, before the devices of the track it's played into: lined up there and
+            // in the song's sum alike
             {
                 Song song;
                 song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)) }));
@@ -615,10 +658,10 @@ namespace
                 in.fromTrack = 1;
                 b.liveInputs.push_back (in);
                 song.tracks.push_back (b);
-                std::string error;
-                Plan::Prepared prepared;
-                auto graph = SongGraph::build (song, { 1000.0, 64, 0.0 }, prepared, error);
-                c.check ("song: a late track played into another, through its devices, is refused", graph == nullptr && ! error.empty(), error);
+                auto out = render (song, 1.0);
+                c.check ("song: a late track played into another lines up, through the other's devices and in the song",
+                         out.size() == 1000 && out[300] == 1.0f + 2.0f && std::count (out.begin(), out.end(), 0.0f) == 999,
+                         out.size() > 300 ? std::to_string (out[300]) : std::to_string (out.size()));
             }
         }
     }

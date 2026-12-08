@@ -91,7 +91,7 @@ namespace
         bool receiveWired = false;
         int delay = 0;
 
-        std::optional<int> knownLatency;        // a sum remembers its lateness once asked
+        std::optional<int> knownLatency;        // a sum's lateness, kept until the wiring changes
 
         std::vector<Step*> directInputs() const
         {
@@ -175,8 +175,8 @@ namespace
         }
 
         //==============================================================================
-        /** How late a step's output is. A sum works it out once and remembers it, even if
-            what feeds it changes later (as it always has). */
+        /** How late a step's output is. A sum keeps what it works out until the wiring
+            changes (see forgetLatencies), so it's always right for the wiring as it stands. */
         static int latencyOf (Step& s)
         {
             switch (s.kind)
@@ -210,34 +210,11 @@ namespace
             return 0;
         }
 
-        /** The same, worked out afresh all the way through. */
-        static int freshLatencyOf (const Step& s)
+        /** Forgets every sum's lateness, as the wiring has changed. */
+        void forgetLatencies()
         {
-            switch (s.kind)
-            {
-                case Step::Kind::sum:
-                {
-                    int l = s.inputs.empty() ? 0 : INT_MIN;
-
-                    for (auto* in : s.inputs)
-                        l = std::max (l, freshLatencyOf (*in));
-
-                    return l;
-                }
-                case Step::Kind::clips:
-                case Step::Kind::source:    return 0;
-                case Step::Kind::device:    return std::max (0, freshLatencyOf (*s.input) + s.ownLatency);
-                case Step::Kind::delay:     return freshLatencyOf (*s.input) + s.delay;
-                case Step::Kind::receive:   return s.input != nullptr ? std::max (0, freshLatencyOf (*s.input)) : 0;
-                case Step::Kind::pass:
-                case Step::Kind::gate:
-                case Step::Kind::silence:
-                case Step::Kind::send:
-                case Step::Kind::gain:
-                case Step::Kind::widen:     return freshLatencyOf (*s.input);
-            }
-
-            return 0;
+            for (auto& st : steps)
+                st->knownLatency.reset();
         }
 
         //==============================================================================
@@ -632,7 +609,6 @@ namespace
                 d->key = in->key;
                 delayed.push_back (d);
                 in = nullptr;
-                sum.knownLatency.reset();
             }
 
             if (delayed.empty())
@@ -657,8 +633,6 @@ namespace
 
             if (! sends.empty())
             {
-                latencyOf (r);
-
                 auto* sum = make (Step::Kind::sum);
 
                 if (r.input != nullptr)
@@ -704,6 +678,8 @@ namespace
                     if (changed == Changed::nothing)
                         continue;
 
+                    // What feeds a sum may now be later, so everything downstream lines up again
+                    forgetLatencies();
                     again = true;
 
                     if (changed == Changed::stepsRemoved)
@@ -713,16 +689,6 @@ namespace
                 if (! again)
                     return;
             }
-        }
-
-        /** Whether every sum's remembered lateness is still right, so everything lines up. */
-        bool linesUp (Step& root)
-        {
-            for (auto* s : postOrder (root))
-                if (s->kind == Step::Kind::sum && s->knownLatency && *s->knownLatency != freshLatencyOf (*s))
-                    return false;
-
-            return true;
         }
 
         //==============================================================================
@@ -890,12 +856,6 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
     }
 
     b.workOn (*root);
-
-    if (! b.linesUp (*root))
-    {
-        error = "what's late in this song doesn't line up the way it always has";
-        return {};
-    }
 
     if (root->kind == Step::Kind::outputs)
     {

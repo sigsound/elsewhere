@@ -1388,10 +1388,8 @@ nothing that plays sound depends on Tracktion's objects.
     as they leave it, after its devices and its muting, wherever else they go, joining in the
     order Tracktion lists the inputs; silent there, in as many channels, while it isn't
     monitored. The graph wires it as a send and a return of its own, so it lines up as a
-    return does. Two cases stay with Tracktion: a track recorded on another, and a track played
-    into another while something on it is late, where Tracktion's sum takes its lateness before
-    the input is wired and what plays doesn't line up (the engine refuses songs like that, as it
-    does for returns). Test: a synth's sound into a track with its own notes and devices, notes
+    return does. A track recorded on another stays with Tracktion. (A track played into another
+    while something on it is late was refused here; it lines up from 15a-7.) Test: a synth's sound into a track with its own notes and devices, notes
     into a track with only an instrument, and a track played in unmonitored; the same to the bit
     as Tracktion (`EngineTests.cpp`); the wiring, monitoring, muting and lateness in
     `SongTests.cpp`.
@@ -1404,9 +1402,8 @@ nothing that plays sound depends on Tracktion's objects.
     15a-5 is done: sidechains play through the engine. A device can be keyed by a track
     (`Song::Device::keyFrom`): that track's sound and MIDI as they leave its devices, before it's
     muted, join what comes into the device, the sound in its sidechain channels after its own
-    (and the MIDI with its own, as Tracktion sums them). The join works out how late it is as the
-    device is set up, as Tracktion's does, so a key later than what it joins is refused, as other
-    songs like it are. A track keying a device keeps playing while it's muted, as Tracktion
+    (and the MIDI with its own, as Tracktion sums them). A key later than what it joins was refused
+    here; it lines up from 15a-7. A track keying a device keeps playing while it's muted, as Tracktion
     keeps it. Wired any way but Elsewhere's own (the track to the device's first two channels,
     the key to the next two) a sidechain stays with Tracktion. Test: compressors keyed by a track
     and by a muted one, rendered and played live, the same to the bit as Tracktion
@@ -1415,6 +1412,15 @@ nothing that plays sound depends on Tracktion's objects.
     its pitch set on the stretcher just before each read. A clip that follows the song's key as
     it plays still goes to Tracktion. Test: two clips in beats transposed up and down while the
     tempo changes, rendered and played live, the same to the bit as Tracktion (`EngineTests.cpp`).
+    15a-7 is done: whatever is late in a song lines up, wherever it's routed. Tracktion works out
+    how late each sum is once, as its devices are set up, before returns, tracks played into
+    others and sidechain keys are wired, so something late arriving there plays early; until
+    now the engine refused those songs. The graph now works out lateness afresh each time its
+    wiring changes, so a late send into a return (even one inside a submix folder), a late track
+    played into another and a key later than what it joins all line up to the sample. Songs
+    where nothing like that happens play exactly as before, the same to the bit as Tracktion;
+    the ones that change now play in time, where Tracktion would put them out of time, so
+    they're tested against the right answer instead (`SongTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
