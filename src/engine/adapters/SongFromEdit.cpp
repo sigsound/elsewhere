@@ -1151,18 +1151,19 @@ namespace
                 return routing ? mirror->nodeFor (t->state) : nullptr;
             };
 
-            // A track sent to an audio output other than the main one goes there on its own; one
-            // sent to an output that's switched off isn't played at all, as Tracktion leaves it out
+            // Played live, a track sent to an audio output other than the main one goes there on its
+            // own, and one sent to an output that's switched off isn't played at all, as Tracktion
+            // leaves it out (a render takes every track through the song's output)
             auto otherOutputFor = [&] (te::TrackOutput* output, Song::Track& track)
             {
-                if (output == nullptr || track.output != 0 || output->getDestinationTrack() != nullptr)
+                if (! choices.otherOutputsTapped || output == nullptr || track.output != 0 || output->getDestinationTrack() != nullptr)
                     return;
 
                 if (auto* device = output->getOutputDevice (false))
                 {
                     if (! device->isEnabled())
                         track.plays = false;
-                    else if (! device->isMidi())
+                    else
                         track.otherOutput = otherOutputOf (edit.engine, *device);
                 }
             };
@@ -1307,13 +1308,16 @@ int otherOutputOf (te::Engine& engine, const te::OutputDevice& device)
         if (dm.getWaveOutDevice (i) == &device)
             return i + 1;
 
+    for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+        if (static_cast<const te::OutputDevice*> (dm.getMidiOutDevice (i)) == &device)
+            return 1001 + i;
+
     return 0;
 }
 
 bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot, const SongChoices& choices)
 {
     song = {};
-    song.otherOutputsJoin = ! choices.otherOutputsTapped;
     tempo = tempoMapOf (edit);
 
     Describer d { edit, song, choices, {}, {} };

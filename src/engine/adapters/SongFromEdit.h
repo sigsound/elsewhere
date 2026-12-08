@@ -55,15 +55,16 @@ namespace elsewhere::engine
             Arrangement alone (refusing a song with Session clips playing or about to). */
         Session::Memory* session = nullptr;
 
-        /** Whether tracks sent to another audio output are the graph's taps (as the song plays
-            live, each output played on its own), rather than added in after the song's output
-            chain (as a render takes them). */
+        /** Whether tracks sent to another output go there, each output one of the graph's taps
+            (as the song plays live, each output played on its own; one switched off is left
+            out), rather than through the song's output with every other track (as a render
+            takes them, wherever they're sent). */
         bool otherOutputsTapped = false;
     };
 
-    /** Which of the song's other outputs an audio output device is, numbered from 1 as
-        Song::Track::otherOutput numbers them: 0 for the main output, or for a device that isn't
-        one of the audio outputs. */
+    /** Which of the song's other outputs a device is, as Song::Track::otherOutput numbers them:
+        the audio outputs from 1, the MIDI outputs from 1001 (a MIDI output's tap carries the
+        MIDI sent there); 0 for the main output, or for a device that's neither. */
     int otherOutputOf (te::Engine&, const te::OutputDevice&);
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});

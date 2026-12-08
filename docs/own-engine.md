@@ -1369,13 +1369,19 @@ nothing that plays sound depends on Tracktion's objects.
     handed out as a block plays. A song's track sent to another output (`Song::Track::otherOutput`)
     is summed there with the others sent there, in the song's order, and kept out of the song's
     output and its chain; played live each output is a tap, played by the engine where Tracktion
-    plays that output (a new hook in `tracktion_engine-host-plays-tracks.patch`), and in a render
-    they're added after the song's output chain, lined up with it, as Tracktion renders them
-    (until now a render put them through the song's chain). A track sent to an output that's
-    switched off doesn't play. Test: a pretend interface with two pairs of outputs, a late track
-    on the main output through the song's chain and two tracks on the other, played live by
-    each; every output the same to the bit (`EngineTests.cpp`); the taps, their lateness and the
-    joining in a render in `SongTests.cpp`.
+    plays that output (a new hook in `tracktion_engine-host-plays-tracks.patch`); a track sent
+    to an output that's switched off doesn't play. A render takes every track through the
+    song's output and its chain, wherever it's sent, as Tracktion renders them. Test: a pretend
+    interface with two pairs of outputs, a late track on the main output through the song's
+    chain and two tracks on the other, played live by each; every output the same to the bit
+    (`EngineTests.cpp`); the taps and their lateness in `SongTests.cpp`; and a render of that
+    song the same to the bit as Tracktion's.
+    15a-2 is done: a track sent to a MIDI output plays through the engine. A MIDI output is one of
+    the song's other outputs too (numbered from 1001), and its tap carries the MIDI sent there as
+    well as sound: played live, the engine hands that MIDI to the output where Tracktion would,
+    so it goes out as Tracktion sends it. Test: a track sent to the pretend interface's MIDI output
+    while another plays on the main output; the main output the same to the bit and the same MIDI
+    at the same samples as Tracktion's (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

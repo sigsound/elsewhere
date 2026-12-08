@@ -100,11 +100,6 @@ struct Song
     std::vector<Track> tracks;      ///< in the song's order, each folder before what's in it
     std::vector<Device> output;     ///< the song's output's chain, ending with its fader
 
-    /** Whether what goes to the other outputs is added to the song's output after its chain,
-        lined up with it (as a render takes everything), rather than each being one of the
-        graph's taps, numbered as the output is. */
-    bool otherOutputsJoin = false;
-
     /** Called before every block (or the part of one a render plays) with where in the song
         it starts and how many samples it holds, before anything in it plays: for whatever
         moves along with the song outside its devices (modulation that keeps its own time,
@@ -125,7 +120,7 @@ struct Song
     - the song's output sums every track that isn't sent anywhere else, then plays its
       own chain;
     - and each of the other outputs sums the tracks sent to it, in the song's order: a tap of
-      the graph, numbered as the output is, or added in after the song's output's chain.
+      the graph, numbered as the output is.
 
     A device that takes two channels gets a mono sound in both. A track that isn't heard
     plays silence, and its devices are passed by; its sends send nothing (unless it keeps playing,

@@ -38,23 +38,7 @@ namespace
         if (edit.getIsPreviewEdit())
             return "a preview";
 
-        auto* main = edit.engine.getDeviceManager().getDefaultWaveOutDevice();
-
-        for (auto t : te::getAllTracks (edit))
-        {
-            te::TrackOutput* output = nullptr;
-
-            if (auto at = dynamic_cast<te::AudioTrack*> (t))
-                output = &at->getOutput();
-            else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
-                output = ft->getOutput();
-
-            // (one sent to another audio output plays there through the engine)
-            if (output != nullptr && output->getDestinationTrack() == nullptr)
-                if (auto* device = output->getOutputDevice (false); device != nullptr && device != main && device->isMidi())
-                    return "a track sent to a MIDI output (" + device->getName() + ")";
-        }
-
+        // (a track sent to another output, audio or MIDI, plays there through the engine)
         for (auto* input : edit.getAllInputDevices())
             if (input->getInputDevice().isTrackDevice() && ! input->getTargets().isEmpty())
                 return "a track playing another track (" + input->getInputDevice().getName() + ")";
@@ -491,12 +475,15 @@ namespace
         {
             for (auto& c : audio)
                 pointers.push_back (c.data());
+
+            midi.reserve (512, 8192);
         }
 
         int key;
         int capacity;
         std::vector<std::vector<float>> audio;
         std::vector<float*> pointers;
+        MidiBuffer midi;    // a MIDI output's MIDI, timed from the block's start
         int numSamples = 0;
     };
 
@@ -609,6 +596,7 @@ namespace
             Player::Tap t;
             t.key = tap->key;
             t.audio = { tap->pointers.data(), (int) tap->pointers.size(), 0 };
+            t.midi = &tap->midi;
             tapArgs.push_back (t);
             taps.push_back (std::move (tap));
         }
@@ -636,6 +624,7 @@ namespace
         {
             tracktion::graph::NodeProperties props;
             props.hasAudio = true;
+            props.hasMidi = true;
             props.numberOfChannels = (int) tap->pointers.size();
             props.latencyNumSamples = latency;
             props.nodeID = nodeID;
@@ -659,6 +648,13 @@ namespace
                 if (n < buffer.getNumSamples())
                     std::fill (buffer.getWritePointer (c) + std::max (0, n), buffer.getWritePointer (c) + buffer.getNumSamples(), 0.0f);
             }
+
+            auto& midi = pc.buffers.midi;
+            midi.clear();
+            midi.isAllNotesOff = tap->midi.allNotesOff;
+
+            for (auto m : tap->midi)
+                midi.addMidiMessage (juce::MidiMessage (m.data, (int) m.size, m.time), m.time, (te::MPESourceID) m.source);
         }
 
     private:

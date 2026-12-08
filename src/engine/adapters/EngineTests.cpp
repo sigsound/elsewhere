@@ -1870,6 +1870,7 @@ namespace
             engine::setOwn (onEngine);
 
             std::vector<std::vector<float>> out ((size_t) outputs);
+            sentMidi.clear();
             file.getParentDirectory().createDirectory();
             const auto startedAt = juce::Time::getCurrentTime() - juce::RelativeTime::seconds (1.0);
             {
@@ -1944,6 +1945,10 @@ namespace
                     extras.feed (b, buffer, midi);
 
                 hosted.processBlock (buffer, midi);
+
+                for (auto m : midi)
+                    sentMidi.push_back ({ b * blockSize + m.samplePosition,
+                                          std::vector<std::uint8_t> (m.data, m.data + m.numBytes) });
 
                 for (int ch = 0; ch < outputs; ++ch)
                     out[(size_t) ch].insert (out[(size_t) ch].end(), buffer.getReadPointer (ch), buffer.getReadPointer (ch) + blockSize);
@@ -2029,6 +2034,7 @@ namespace
         int blockSize;
         int outputs;
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
+        std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
@@ -2891,8 +2897,164 @@ namespace
                              firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference)
                                                                       + " on channel " + juce::String (differingChannel + 1));
                 }
+
+                // Rendered, every track goes through the song's output, wherever it's sent
+                juce::AudioBuffer<float> theirs;
+                std::vector<std::vector<float>> ours (2);
+                {
+                    auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("render-outputs-tracktion.tracktionedit"));
+                    make (*edit);
+                    makeCurvesReady (*edit);
+                    auto file = folder.getChildFile ("render-outputs-tracktion.wav");
+                    te::Renderer::Parameters p (*edit);
+                    p.destFile = file;
+                    p.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
+                    p.audioFormat = &wav;
+                    p.bitDepth = 32;
+                    p.blockSizeForAudio = 512;
+                    p.sampleRateForAudio = 48000.0;
+                    p.time = { te::TimePosition(), te::TimePosition::fromSeconds (4.0) };
+                    p.useMasterPlugins = true;
+                    p.canRenderInMono = false;
+                    p.ditheringEnabled = false;
+                    p.checkNodesForAudio = false;
+                    file.deleteFile();
+                    te::Renderer::renderToFile ("Test", p);
+
+                    juce::AudioFormatManager fm;
+                    fm.registerBasicFormats();
+
+                    if (std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (file)); reader != nullptr)
+                    {
+                        theirs.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+                        reader->read (&theirs, 0, theirs.getNumSamples(), 0, true, true);
+                    }
+                }
+                {
+                    auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("render-outputs-engine.tracktionedit"));
+                    make (*edit);
+                    makeCurvesReady (*edit);
+                    engine::Song song;
+                    engine::TempoMap tempo;
+                    juce::String why;
+                    std::string error;
+
+                    if (engine::songFromEdit (*edit, song, tempo, why))
+                    {
+                        engine::Render::Options o;
+                        o.sampleRate = 48000.0;
+                        o.blockSize = 512;
+                        o.endSeconds = 4.0;
+                        engine::Render::render (song, tempo, o, [&] (const float* const* ch, int numChannels, int n)
+                        {
+                            for (int i = 0; i < numChannels && i < 2; ++i)
+                                ours[(size_t) i].insert (ours[(size_t) i].end(), ch[i], ch[i] + n);
+                            return true;
+                        }, error);
+                    }
+                }
+
+                bool sameRender = theirs.getNumChannels() == 2 && (int) ours[0].size() == theirs.getNumSamples() && ! ours[0].empty();
+
+                for (int ch = 0; ch < 2 && sameRender; ++ch)
+                    sameRender = std::memcmp (theirs.getReadPointer (ch), ours[(size_t) ch].data(), sizeof (float) * ours[0].size()) == 0;
+
+                c.check ("render tracks sent to another output: every track through the song's output, the same to the bit as Tracktion's",
+                         sameRender, juce::String ((int) ours[0].size()) + " vs " + juce::String (theirs.getNumSamples()) + " samples");
             }
         }
+
+        // A track sent to a MIDI output, played live: the notes go out of the pretend interface's
+        // MIDI output as Tracktion sends them, while another track plays on the main output
+        [&]
+        {
+            const juce::String label = "live track sent to a MIDI output";
+            LiveRig rig (48000.0, 512);
+            auto& dm = rig.engine.getDeviceManager();
+            dm.rescanMidiDeviceList();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            te::MidiOutputDevice* midiOut = nullptr;
+
+            // (the pretend interface's own, never a real one plugged in)
+            for (int i = 0; i < dm.getNumMidiOutDevices() && midiOut == nullptr; ++i)
+                if (auto d = dm.getMidiOutDevice (i); d != nullptr && d->getName() == TRANS("MIDI Output"))
+                    midiOut = d;
+
+            if (midiOut != nullptr && ! midiOut->isEnabled())
+                midiOut->setEnabled (true);
+
+            if (! c.check (label + ": the pretend interface has a MIDI output", midiOut != nullptr,
+                           juce::String (dm.getNumMidiOutDevices()) + " MIDI outputs"))
+                return;
+
+            const auto outID = midiOut->getDeviceID();
+
+            auto make = [&] (te::Edit& e)
+            {
+                auto t = tracks (e, 2);
+                notes (*t[0], 0.0, 3.0, 45, 40);
+                addAtStart (*t[0], "elsewhereMono");
+                notes (*t[1], 0.25, 3.0, 60, 41);
+                notes (*t[1], 1.0, 2.5, 67, 42);
+                t[1]->getOutput().setOutputToDeviceID (outID);
+            };
+
+            bool tracktionUsedEngine = false, engineUsedEngine = false;
+            juce::String ignored, whyNot;
+            auto expected = rig.play (make, folder.getChildFile ("live-midi-out-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                      0.0, 4.0, false, tracktionUsedEngine, ignored);
+            const auto expectedMidi = rig.sentMidi;
+            auto got = rig.play (make, folder.getChildFile ("live-midi-out-engine.tracktionedit"), folder.getChildFile ("audio"),
+                                 0.0, 4.0, true, engineUsedEngine, whyNot);
+            const auto gotMidi = rig.sentMidi;
+
+            c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
+
+            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+                return;
+
+            int firstDifference = -1;
+            float peak = 0.0f;
+
+            for (size_t ch = 0; ch < 2 && ch < expected.size() && ch < got.size(); ++ch)
+                for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                {
+                    peak = std::max (peak, std::abs (expected[ch][i]));
+
+                    if (std::memcmp (&expected[ch][i], &got[ch][i], sizeof (float)) != 0 && (firstDifference < 0 || (int) i < firstDifference))
+                        firstDifference = (int) i;
+                }
+
+            c.check (label + ": the main output the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                     firstDifference < 0 && peak > 0.001f,
+                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference));
+
+            int noteOns = 0;
+
+            for (auto& m : expectedMidi)
+                if (m.second.size() == 3 && (m.second[0] & 0xf0) == 0x90 && m.second[2] > 0)
+                    ++noteOns;
+
+            juce::String apart;
+
+            for (size_t i = 0; i < std::max (expectedMidi.size(), gotMidi.size()) && apart.isEmpty(); ++i)
+                if (i >= expectedMidi.size() || i >= gotMidi.size() || expectedMidi[i] != gotMidi[i])
+                {
+                    auto show = [] (const std::vector<std::pair<int, std::vector<std::uint8_t>>>& v, size_t at)
+                    {
+                        if (at >= v.size())
+                            return juce::String ("nothing");
+
+                        return juce::String::toHexString (v[at].second.data(), (int) v[at].second.size()) + " at " + juce::String (v[at].first);
+                    };
+
+                    apart = "message " + juce::String ((int) i + 1) + ": Tracktion sent " + show (expectedMidi, i) + ", the engine " + show (gotMidi, i);
+                }
+
+            c.check (label + ": the same MIDI at the same samples as Tracktion sends (" + juce::String ((int) expectedMidi.size())
+                       + " messages, " + juce::String (noteOns) + " notes on)",
+                     apart.isEmpty() && noteOns >= 2, apart);
+        }();
     }
 
     //==============================================================================

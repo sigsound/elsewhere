@@ -785,22 +785,11 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
 
     if (! others.empty())
     {
-        if (song.otherOutputsJoin)
-        {
-            root = b.make (Step::Kind::sum);
-            root->inputs.push_back (main);
+        root = b.make (Step::Kind::outputs);
+        root->inputs.push_back (main);
 
-            for (auto& o : others)
-                root->inputs.push_back (o.second);
-        }
-        else
-        {
-            root = b.make (Step::Kind::outputs);
-            root->inputs.push_back (main);
-
-            for (auto& o : others)
-                root->inputs.push_back (o.second);
-        }
+        for (auto& o : others)
+            root->inputs.push_back (o.second);
     }
 
     b.workOn (*root);
@@ -813,8 +802,6 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
 
     if (root->kind == Step::Kind::outputs)
     {
-        // (the sums may have been taken into each other or delayed: the root's inputs are what
-        // each output is now)
         b.graph.setOutput (b.idOf (*root->inputs[0]));
 
         for (size_t i = 0; i < others.size(); ++i)

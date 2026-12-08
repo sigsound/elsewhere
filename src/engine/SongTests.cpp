@@ -398,8 +398,7 @@ namespace
             c.check ("song: a track without an id is refused", SongGraph::build (song, {}, prepared, error) == nullptr && ! error.empty(), error);
         }
         {
-            // Tracks sent to another output: on their own, past the song's chain; joined after
-            // the chain in a render, lined up with what's late on the song's output
+            // Tracks sent to another output: on their own, past the song's chain
             Song song;
             song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)) }));
             auto b = track (2, { device (std::make_shared<Source> (0.0f, 300)) });
@@ -410,14 +409,7 @@ namespace
             song.tracks.push_back (d);
             song.output.push_back (device (std::make_shared<Times> (4.0f)));
 
-            song.otherOutputsJoin = true;
-            auto joined = render (song, 1.0);
-            c.check ("song: what goes to another output joins a render after the song's chain, lined up",
-                     joined.size() == 1000 && joined[300] == 4.0f + 2.0f && std::count (joined.begin(), joined.end(), 0.0f) == 999,
-                     joined.size() > 300 ? std::to_string (joined[300]) : "");
-
-            // Live: a tap of its own, numbered as the output is, late as its own tracks are
-            song.otherOutputsJoin = false;
+            // A tap of its own, numbered as the output is, late as its own tracks are
             std::string error;
             Plan::Prepared prepared;
             const ProcessSpec spec { 1000.0, 64, 0.0 };
