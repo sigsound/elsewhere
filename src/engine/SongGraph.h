@@ -85,11 +85,17 @@ struct Song
         /** What's played live into it as the song plays (an instrument played on it, an input
             it monitors): each makes its own sound, in as many channels as it says (0 for MIDI
             alone), and MIDI, given silence. They join its clips in this order, as the tracks
-            sent to it do. They play even while the track isn't heard. */
+            sent to it do. They play even while the track isn't heard.
+
+            Or another track played into it (fromTrack): that track's sound and MIDI as they
+            leave it, after its devices and its muting, wherever else they go; silent, in as
+            many channels, while it isn't monitored. */
         struct LiveInput
         {
             std::shared_ptr<Processor> processor;
             int channels = 0;
+            int fromTrack = 0;          ///< the track played into it; 0 for the processor
+            bool monitored = true;      ///< with fromTrack: whether it's heard on this track
         };
 
         std::vector<LiveInput> liveInputs;

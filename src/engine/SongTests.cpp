@@ -466,6 +466,65 @@ namespace
                 c.check ("song: a tap the graph doesn't have is silent", clicks (none[0]) == 0);
             }
         }
+        {
+            // A track played into another: as it leaves it, wherever else it goes; heard there
+            // only while monitored, and silent there while it's muted
+            auto played = [] (bool monitored, bool heard)
+            {
+                Song song;
+                auto a = track (1, { device (std::make_shared<Source> (0.25f)) });
+                a.heard = heard;
+                song.tracks.push_back (a);
+                auto b = track (2, { device (std::make_shared<Times> (2.0f)) });
+                Song::Track::LiveInput in;
+                in.fromTrack = 1;
+                in.monitored = monitored;
+                b.liveInputs.push_back (in);
+                song.tracks.push_back (b);
+                return render (song, 0.5);
+            };
+
+            auto monitored = played (true, true), unmonitored = played (false, true), muted = played (true, false);
+            c.check ("song: a track played into another goes on to its own output too, and through the other's devices",
+                     monitored.size() == 500 && monitored[200] == 0.25f + 0.25f * 2.0f, monitored.empty() ? "" : std::to_string (monitored[200]));
+            c.check ("song: a track played into another that isn't monitored isn't heard there",
+                     unmonitored.size() == 500 && unmonitored[200] == 0.25f, unmonitored.empty() ? "" : std::to_string (unmonitored[200]));
+            c.check ("song: a muted track played into another is silent there too",
+                     muted.size() == 500 && muted[200] == 0.0f, muted.empty() ? "" : std::to_string (muted[200]));
+
+            // Late after it, on the track it's played into: everything still lines up
+            {
+                Song song;
+                song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)) }));
+                auto b = track (2, { device (std::make_shared<Times> (2.0f)), device (std::make_shared<Delay> (64)) });
+                Song::Track::LiveInput in;
+                in.fromTrack = 1;
+                b.liveInputs.push_back (in);
+                in.monitored = false;
+                b.liveInputs.push_back (in);
+                song.tracks.push_back (b);
+                std::string error;
+                Plan::Prepared prepared;
+                auto graph = SongGraph::build (song, { 1000.0, 64, 0.0 }, prepared, error);
+                c.check ("song: a track played into a late one lines up", graph != nullptr, error);
+            }
+
+            // Late itself, its lateness isn't known yet when the other track's devices are set
+            // up, so what plays there wouldn't line up: refused, as other songs like it are
+            {
+                Song song;
+                song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)) }));
+                auto b = track (2, { device (std::make_shared<Times> (2.0f)) });
+                Song::Track::LiveInput in;
+                in.fromTrack = 1;
+                b.liveInputs.push_back (in);
+                song.tracks.push_back (b);
+                std::string error;
+                Plan::Prepared prepared;
+                auto graph = SongGraph::build (song, { 1000.0, 64, 0.0 }, prepared, error);
+                c.check ("song: a late track played into another, through its devices, is refused", graph == nullptr && ! error.empty(), error);
+            }
+        }
     }
 }
 

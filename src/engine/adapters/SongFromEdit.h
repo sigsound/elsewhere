@@ -42,8 +42,10 @@ namespace elsewhere::engine
         bool meters = false;
 
         /** Called for each track that plays clips as the song is made, to give it what's
-            played live into it (Song::Track::input); empty for nothing live. */
-        std::function<void (te::AudioTrack&, Song::Track&)> liveInputs;
+            played live into it (Song::Track::liveInputs); empty for nothing live. It's given
+            the song's id for any track, for one track played into another (0 for a track
+            that isn't in the song). */
+        std::function<void (te::AudioTrack&, Song::Track&, const std::function<int (te::Track&)>& songIdOf)> liveInputs;
 
         /** Whether frozen tracks play their frozen sound (with the devices after their freeze
             point), as a song played live does, rather than all they're made of, as a render

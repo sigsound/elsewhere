@@ -1358,7 +1358,8 @@ nothing that plays sound depends on Tracktion's objects.
       window-closing animation (seen in the device suite); the live "input monitored … same to
       the bit" check; the network collaboration check "recording didn't come over the
       connection"; the project-audio check that beats line up with the stems; and a block
-      dropped now and then in a live run in real time. Each found and fixed, before Tracktion
+      dropped now and then in a live run in real time; and the live "with workers helping, all
+      run as real-time audio work" check, seen once at 0 of 7. Each found and fixed, before Tracktion
       goes, so the reference tests that replace the comparisons start out passing every time.
     - **15h, Tracktion gone.** The fallback (`--tracktion-engine`, `ELSEWHERE_TRACKTION_ENGINE`,
       `ELSEWHERE_OWN_ENGINE`), the mirror, the `tracktion_engine-*` patches and the submodule go;
@@ -1382,6 +1383,18 @@ nothing that plays sound depends on Tracktion's objects.
     so it goes out as Tracktion sends it. Test: a track sent to the pretend interface's MIDI output
     while another plays on the main output; the main output the same to the bit and the same MIDI
     at the same samples as Tracktion's (`EngineTests.cpp`).
+    15a-3 is done: a track played into another plays through the engine. One of a track's live
+    inputs can be another track (`Song::Track::LiveInput::fromTrack`): that track's sound and MIDI
+    as they leave it, after its devices and its muting, wherever else they go, joining in the
+    order Tracktion lists the inputs; silent there, in as many channels, while it isn't
+    monitored. The graph wires it as a send and a return of its own, so it lines up as a
+    return does. Two cases stay with Tracktion: a track recorded on another, and a track played
+    into another while something on it is late, where Tracktion's sum takes its lateness before
+    the input is wired and what plays doesn't line up (the engine refuses songs like that, as it
+    does for returns). Test: a synth's sound into a track with its own notes and devices, notes
+    into a track with only an instrument, and a track played in unmonitored; the same to the bit
+    as Tracktion (`EngineTests.cpp`); the wiring, monitoring, muting and lateness in
+    `SongTests.cpp`.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

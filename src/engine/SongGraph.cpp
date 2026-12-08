@@ -7,6 +7,7 @@
 #include <climits>
 #include <map>
 #include <optional>
+#include <set>
 #include <unordered_set>
 
 namespace elsewhere::engine
@@ -81,6 +82,7 @@ namespace
         std::shared_ptr<Processor> processor;   // a gate's or source's
         int sourceChannels = 0;                 // a source's
         int bus = 0;
+        bool trackBus = false;                  // a send or return of one track played into another: bus is the track's id
         std::function<float()> level;
         bool receiveWired = false;
         int delay = 0;
@@ -137,10 +139,18 @@ namespace
         std::map<int, const Song::Track*> tracks;
         std::string error;
 
+        std::set<int> playedIntoOthers;         // tracks another plays live
+
         explicit Builder (const Song& s) : song (s)
         {
             for (auto& t : song.tracks)
+            {
                 tracks[t.id] = &t;
+
+                for (auto& in : t.liveInputs)
+                    if (in.fromTrack != 0)
+                        playedIntoOthers.insert (in.fromTrack);
+            }
         }
 
         Step* make (Step::Kind k, Step* input = nullptr)
@@ -347,6 +357,16 @@ namespace
 
                 for (auto& in : t.liveInputs)
                 {
+                    if (in.fromTrack != 0)
+                    {
+                        // Another track: what it sends, as a return gets it
+                        auto* r = make (Step::Kind::receive);
+                        r->bus = in.fromTrack;
+                        r->trackBus = true;
+                        sum->inputs.push_back (in.monitored ? r : make (Step::Kind::silence, r));
+                        continue;
+                    }
+
                     auto* source = make (Step::Kind::source);
                     source->processor = in.processor;
                     source->sourceChannels = in.channels;
@@ -380,7 +400,17 @@ namespace
             }
 
             node = devicesOf (t.devices, plays, node);
-            return silencedUnless (t.heard, node);
+            node = silencedUnless (t.heard, node);
+
+            // Sent on, as it is, to the tracks it's played into
+            if (playedIntoOthers.count (t.id) != 0)
+            {
+                node = make (Step::Kind::send, node);
+                node->bus = t.id;
+                node->trackBus = true;
+            }
+
+            return node;
         }
 
         Step* nodeForSubmix (const Song::Track& folder)
@@ -579,7 +609,7 @@ namespace
             std::vector<Step*> sends;
 
             for (auto* s : all)
-                if (s->kind == Step::Kind::send && s->bus == r.bus)
+                if (s->kind == Step::Kind::send && s->bus == r.bus && s->trackBus == r.trackBus)
                     sends.push_back (s);
 
             sends.erase (std::remove_if (sends.begin(), sends.end(), [&] (Step* s) { return reaches (*s, r); }), sends.end());

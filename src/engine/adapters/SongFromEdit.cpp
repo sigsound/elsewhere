@@ -1221,7 +1221,7 @@ namespace
                             return false;
 
                         if (choices.liveInputs)
-                            choices.liveInputs (*at, track);
+                            choices.liveInputs (*at, track, [this] (te::Track& other) { return idOf (&other); });
                     }
                 }
                 else if (auto ft = dynamic_cast<te::FolderTrack*> (t))

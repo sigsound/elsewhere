@@ -38,10 +38,22 @@ namespace
         if (edit.getIsPreviewEdit())
             return "a preview";
 
-        // (a track sent to another output, audio or MIDI, plays there through the engine)
+        // (a track sent to another output, audio or MIDI, plays there through the engine, and
+        // so does a track played into another, unless it's recorded there)
         for (auto* input : edit.getAllInputDevices())
-            if (input->getInputDevice().isTrackDevice() && ! input->getTargets().isEmpty())
-                return "a track playing another track (" + input->getInputDevice().getName() + ")";
+        {
+            auto& device = input->getInputDevice();
+
+            if (! device.isTrackDevice())
+                continue;
+
+            for (auto target : input->getTargets())
+                if (input->isRecordingEnabled (target))
+                    return "a track recorded on another (" + device.getName() + ")";
+
+            if (! input->getTargets().isEmpty() && ! device.isEnabled())
+                return "a track played into another that isn't sending (" + device.getName() + ")";
+        }
 
         return {};
     }
@@ -155,9 +167,17 @@ namespace
             stopTimer();
         }
 
-        /** Each track's live inputs, as they come from the graph Tracktion is building: how
-            many channels of sound each brings (0 for MIDI alone). */
-        using Inputs = std::map<te::EditItemID, std::vector<int>>;
+        /** One of a track's live inputs, as it comes from the graph Tracktion is building: how
+            many channels of sound it brings (0 for MIDI alone), or the track it plays into this
+            one, and whether that's monitored. */
+        struct Input
+        {
+            int channels = 0;
+            te::AudioTrack* fromTrack = nullptr;
+            bool monitored = false;
+        };
+
+        using Inputs = std::map<te::EditItemID, std::vector<Input>>;
 
         /** Describes the song and hands its graph over; false, with the reason, if the
             engine can't play it. */
@@ -175,9 +195,10 @@ namespace
             choices.meters = true;
             choices.frozen = true;
             std::vector<SessionTrack> newSessionTracks;
-            choices.liveInputs = [this, blockSize, &newSessionTracks] (te::AudioTrack& t, Song::Track& track)
+            choices.liveInputs = [this, blockSize, &newSessionTracks] (te::AudioTrack& t, Song::Track& track,
+                                                                       const std::function<int (te::Track&)>& songIdOf)
             {
-                addLiveInput (t, track, blockSize);
+                addLiveInput (t, track, blockSize, songIdOf);
 
                 if (track.session != nullptr)
                     newSessionTracks.push_back ({ &t, track.session });
@@ -391,7 +412,7 @@ namespace
             tempo.store (currentTempo.get(), std::memory_order_release);
         }
 
-        void addLiveInput (te::AudioTrack& t, Song::Track& track, int blockSize)
+        void addLiveInput (te::AudioTrack& t, Song::Track& track, int blockSize, const std::function<int (te::Track&)>& songIdOf)
         {
             // Its inputs that record over its clips, as they were when Tracktion built its graph
             juce::Array<te::InputDeviceInstance*> recording;
@@ -405,8 +426,24 @@ namespace
 
             if (auto i = inputs.find (t.itemID); i != inputs.end())
                 for (size_t n = 0; n < i->second.size(); ++n)
-                    track.liveInputs.push_back ({ std::make_shared<LiveSource> (slotFor (t.itemID, n, i->second[n], blockSize), block),
-                                                  i->second[n] });
+                {
+                    auto& in = i->second[n];
+
+                    if (in.fromTrack != nullptr)
+                    {
+                        Song::Track::LiveInput fromTrack;
+                        fromTrack.fromTrack = songIdOf (*in.fromTrack);
+                        fromTrack.monitored = in.monitored;
+
+                        if (fromTrack.fromTrack != 0)
+                            track.liveInputs.push_back (fromTrack);
+
+                        continue;
+                    }
+
+                    track.liveInputs.push_back ({ std::make_shared<LiveSource> (slotFor (t.itemID, n, in.channels, blockSize), block),
+                                                  in.channels });
+                }
         }
 
         // Muting, soloing and switching tracks or devices on and off don't make Tracktion
@@ -799,6 +836,30 @@ namespace
     };
 
     //==============================================================================
+    /** The track whose sound or MIDI a track's input device plays into other tracks. */
+    te::AudioTrack* trackPlaying (te::Edit& edit, te::InputDevice& device)
+    {
+        for (auto t : te::getAudioTracks (edit))
+            if (static_cast<te::InputDevice*> (&t->getWaveInputDevice()) == &device
+                 || static_cast<te::InputDevice*> (&t->getMidiInputDevice()) == &device)
+                return t;
+
+        return nullptr;
+    }
+
+    /** Whether another track played into a track is heard there, as Tracktion decides. */
+    bool monitorsTrack (te::InputDeviceInstance& in)
+    {
+        switch (in.owner.getMonitorMode())
+        {
+            case te::InputDevice::MonitorMode::on:          return true;
+            case te::InputDevice::MonitorMode::automatic:   return in.isRecordingActive();
+            case te::InputDevice::MonitorMode::off:         return false;
+        }
+
+        return false;
+    }
+
     std::shared_ptr<LiveSong> liveSongFor (te::Edit& edit)
     {
         auto& songs = liveSongs();
@@ -844,11 +905,22 @@ namespace
                             if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&ins[(int) i]->getInputDevice()))
                                 nodes[i] = makeLiveMidiInputNode (*ins[(int) i], *midiIn, params.processState.playHeadState, t->itemID);
 
-                for (auto& n : nodes)
+                for (size_t i = 0; i < nodes.size(); ++i)
                 {
                     auto& list = channels[t->itemID];
-                    made.emplace_back (t->itemID, list.size(), std::move (n));
-                    list.push_back (std::get<2> (made.back())->getNodeProperties().numberOfChannels);
+
+                    // Another track played into it is played by the engine, from that track
+                    if ((int) nodes.size() == ins.size() && ins[(int) i]->getInputDevice().isTrackDevice())
+                    {
+                        LiveSong::Input in;
+                        in.fromTrack = trackPlaying (edit, ins[(int) i]->getInputDevice());
+                        in.monitored = monitorsTrack (*ins[(int) i]);
+                        list.push_back (in);
+                        continue;
+                    }
+
+                    made.emplace_back (t->itemID, list.size(), std::move (nodes[i]));
+                    list.push_back ({ std::get<2> (made.back())->getNodeProperties().numberOfChannels });
                 }
             }
         }
@@ -862,7 +934,7 @@ namespace
         std::vector<LiveSongNode::Input> inputs;
 
         for (auto& [id, index, n] : made)
-            inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index], params.blockSize) });
+            inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index].channels, params.blockSize) });
 
         auto node = std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
                                                     (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);

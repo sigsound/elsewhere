@@ -3055,6 +3055,79 @@ namespace
                        + " messages, " + juce::String (noteOns) + " notes on)",
                      apart.isEmpty() && noteOns >= 2, apart);
         }();
+
+        // Tracks played into other tracks, live: a synth's sound into a track with its own
+        // notes and devices, notes into a track with only an instrument, and a track played
+        // in but not monitored; the same to the bit as Tracktion plays them
+        [&]
+        {
+            const juce::String label = "live tracks played into other tracks";
+            LiveRig rig (48000.0, 512);
+
+            auto make = [&] (te::Edit& e)
+            {
+                auto t = tracks (e, 5);
+                notes (*t[0], 0.0, 3.0, 45, 50);
+                addAtStart (*t[0], "elsewhereHaze");    // (a source that isn't late: see the docs)
+                add (*t[0], "elsewhereReverb");
+                notes (*t[1], 0.0, 3.0, 60, 51);
+                addAtStart (*t[1], "elsewherePoly");
+                add (*t[1], "elsewhereAmp");
+                notes (*t[2], 0.25, 3.0, 64, 52);
+                addAtStart (*t[3], "elsewhereHaze");
+                notes (*t[4], 0.5, 3.0, 52, 53);
+                addAtStart (*t[4], "elsewhereHaze");
+            };
+
+            LiveRig::Extras extras;
+            extras.capture = false;
+            extras.connected = [] (te::Edit& e)
+            {
+                auto t = te::getAudioTracks (e);
+
+                auto playInto = [] (te::AudioTrack& from, te::AudioTrack& to, te::InputDevice::DeviceType type, te::InputDevice::MonitorMode mode)
+                {
+                    auto& device = type == te::InputDevice::trackMidiDevice ? static_cast<te::InputDevice&> (from.getMidiInputDevice())
+                                                                            : static_cast<te::InputDevice&> (from.getWaveInputDevice());
+                    device.setEnabled (true);
+                    device.setMonitorMode (mode);
+                    te::assignTrackAsInput (to, from, type);
+                };
+
+                playInto (*t[0], *t[1], te::InputDevice::trackWaveDevice, te::InputDevice::MonitorMode::on);
+                playInto (*t[2], *t[3], te::InputDevice::trackMidiDevice, te::InputDevice::MonitorMode::on);
+                playInto (*t[4], *t[1], te::InputDevice::trackWaveDevice, te::InputDevice::MonitorMode::off);
+                e.restartPlayback();
+            };
+
+            bool tracktionUsedEngine = false, engineUsedEngine = false;
+            juce::String ignored, whyNot;
+            auto expected = rig.play (make, folder.getChildFile ("live-track-inputs-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                      0.0, 4.0, false, tracktionUsedEngine, ignored, extras);
+            auto got = rig.play (make, folder.getChildFile ("live-track-inputs-engine.tracktionedit"), folder.getChildFile ("audio"),
+                                 0.0, 4.0, true, engineUsedEngine, whyNot, extras);
+
+            c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
+
+            if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
+                return;
+
+            int firstDifference = -1;
+            float peak = 0.0f;
+
+            for (size_t ch = 0; ch < 2 && ch < expected.size() && ch < got.size(); ++ch)
+                for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                {
+                    peak = std::max (peak, std::abs (expected[ch][i]));
+
+                    if (std::memcmp (&expected[ch][i], &got[ch][i], sizeof (float)) != 0 && (firstDifference < 0 || (int) i < firstDifference))
+                        firstDifference = (int) i;
+                }
+
+            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                     firstDifference < 0 && peak > 0.001f,
+                     firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference));
+        }();
     }
 
     //==============================================================================
