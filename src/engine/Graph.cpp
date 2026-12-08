@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Graph.h"
+#include "NoDenormals.h"
 #include "RealtimeThread.h"
 #include "TempoMap.h"
 #include "VolumeAndPan.h"
@@ -789,6 +790,8 @@ void Player::collectGarbage()
 //==============================================================================
 void Player::process (ProcessContext& ctx, Tap* taps, int numTaps) noexcept
 {
+    const NoDenormals noDenormals;
+
     // Take a new plan if there is one and somewhere to put the old
     if (next.load (std::memory_order_acquire) != nullptr)
     {
@@ -993,6 +996,7 @@ Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
 
 void Player::workerLoop (int index)
 {
+    const NoDenormals noDenormals;
     uint64_t seen = 0;
     int realtimeBlockSize = 0;
     double realtimeRate = 0.0;

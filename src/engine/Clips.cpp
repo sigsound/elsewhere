@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Clips.h"
+#include "MpeScene.h"
 #include "BeatAudio.h"
 #include "Lagrange.h"
 #include "Session.h"
@@ -493,6 +494,7 @@ Clips::Clips (TempoMap t)
     : tempo (std::move (t))
 {
     scratch.reserve (16 * 140);
+    mpeScratch.reserve (16 * 7);
 }
 
 void Clips::insert (std::unique_ptr<Playing> p)
@@ -946,6 +948,28 @@ void Clips::setTheScene (Playing& p, MidiBuffer& midi, double localTime)
     // Then the notes already held there
     if (clip.mute)
         return;
+
+    if (clip.mpe)
+    {
+        mpeScratch.clear();
+        mpe::sceneAt (clip.events.size(),
+                      [&clip] (size_t i)
+                      {
+                          const auto& e = clip.events[i];
+                          return std::tuple<const uint8_t*, uint32_t, double> { clip.data (e), e.size, e.time };
+                      },
+                      localTime, mpeScratch);
+
+        for (auto& m : mpeScratch)
+        {
+            if (isNoteOn (m.bytes.data(), m.size))
+                scaleVelocity (m.bytes.data(), m.size, clip.gain);
+
+            midi.add (m.bytes.data(), m.size, 0.0001, clip.source);
+        }
+
+        return;
+    }
 
     for (auto& e : clip.events)
     {

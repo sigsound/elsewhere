@@ -4,6 +4,7 @@
 #pragma once
 
 #include "AudioReader.h"
+#include "MpeScene.h"
 #include "Processor.h"
 #include "TempoMap.h"
 
@@ -56,6 +57,12 @@ public:
 
         /** Its MIDI channels (1 to 16), from the first up to but not including the last. */
         int firstChannel = 1, endChannel = 2;
+
+        /** Whether its notes have expression of their own (MPE), each on a member channel
+            (2 to 16) besides its own: a note already held where it starts playing afresh is
+            started again with the expression it started with, then the expression it has
+            reached. */
+        bool mpe = false;
 
         /** Its level, as a gain for velocities, and whether it's silenced. */
         float gain = 1.0f;
@@ -157,6 +164,7 @@ private:
     int numChannels = 0;
     uint32_t nextSource = 0x4d430000;
     std::vector<std::array<uint8_t, 3>> scratch;
+    std::vector<mpe::Message> mpeScratch;
     std::vector<std::vector<float>> temp;           // one clip's sound, before it's added
     std::vector<float*> tempChannels;
 

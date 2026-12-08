@@ -368,6 +368,7 @@ LoopingMidi::LoopingMidi (Clip c, std::shared_ptr<Kept> k)
     contentHash = hashIn (contentHash, clip.quantise.fraction);
     contentHash = hashIn (contentHash, clip.quantise.proportion);
     contentHash = hashIn (contentHash, clip.groove.notesPerBeat);
+    contentHash = hashIn (contentHash, clip.mpe);
 
     for (auto l : clip.groove.latenesses)
         contentHash = hashIn (contentHash, l);
@@ -412,6 +413,8 @@ LoopingMidi::LoopingMidi (Clip c, std::shared_ptr<Kept> k)
     noteOffMap.reserve (messages.events.size());
     scratch.reserve (16 * 140);
     cleaned.reserve (16 * 140 + messages.events.size());
+    mpeScratch.reserve (16 * 7);
+    unmoved.reserve (messages.events.size());
 
     cacheSequence (0.0, std::nullopt);
 }
@@ -481,6 +484,17 @@ void LoopingMidi::cacheSequence (double offset, std::optional<Beats> clipTo)
 
     makeNoteOffMap();
 
+    // Where everything was before its notes are moved (for each note's expression to move with it)
+    const bool movesNotes = clip.quantise.enabled || clip.groove.isActive();
+
+    if (clip.mpe && movesNotes)
+    {
+        unmoved.clear();
+
+        for (auto& e : current)
+            unmoved.push_back (e.time);
+    }
+
     // Quantised: each note starts on the grid, keeping its length
     if (clip.quantise.enabled)
     {
@@ -506,6 +520,32 @@ void LoopingMidi::cacheSequence (double offset, std::optional<Beats> clipTo)
             if (noteOn (e) || noteOff (e))
                 e.time = clip.groove.apply (e.time);
 
+    // A note with expression of its own takes it along: what's on its channel from its start
+    // up to its end moves as its start did (and goes no later than its end)
+    if (clip.mpe && movesNotes)
+    {
+        for (auto& [on, off] : noteOffMap)
+        {
+            const auto* d = bytes.data (current[on]);
+            const auto channel = d[0] & 0x0f;
+            const auto from = unmoved[on], to = unmoved[off];
+            const auto moved = current[on].time - from;
+
+            for (size_t i = 0; i < current.size(); ++i)
+            {
+                auto& e = current[i];
+                const auto* m = bytes.data (e);
+
+                if (i == on || i == off || e.size == 0 || e.size > 3 || m[0] >= 0xf0 || (m[0] & 0x0f) != channel
+                     || noteOn (e) || noteOff (e))
+                    continue;
+
+                if (unmoved[i] >= from && unmoved[i] < to)
+                    e.time = std::min (unmoved[i] + moved, current[off].time);
+            }
+        }
+    }
+
     std::stable_sort (current.begin(), current.end(), [] (auto& a, auto& b) { return a.time < b.time; });
 
     // Cut to the pass round the loop: notes moved outside it pulled back in, and dropped if
@@ -515,8 +555,16 @@ void LoopingMidi::cacheSequence (double offset, std::optional<Beats> clipTo)
         makeNoteOffMap();
         constexpr auto drop = std::numeric_limits<double>::lowest();
 
+        auto expression = [&] (const Sequence::Event& e)
+        {
+            const auto* m = bytes.data (e);
+            const auto channel = (m[0] & 0x0f) + 1;
+            return clip.mpe && e.size > 0 && e.size <= 3 && m[0] < 0xf0
+                    && channel >= mpe::firstChannel && channel < mpe::endChannel;
+        };
+
         for (auto& e : current)
-            if (noteOn (e) || noteOff (e))
+            if (noteOn (e) || noteOff (e) || expression (e))
                 e.time = std::clamp (e.time, clipTo->start, clipTo->end);
 
         for (size_t index = current.size(); index-- > 0;)
@@ -648,7 +696,9 @@ ActiveNotes LoopingMidi::notesOnAt (double editBeat) const
 
         const auto channel = (d[0] & 0x0f) + 1;
 
-        if (channel < clip.firstChannel || channel >= clip.endChannel)
+        const bool member = clip.mpe && channel >= mpe::firstChannel && channel < mpe::endChannel;
+
+        if (! member && (channel < clip.firstChannel || channel >= clip.endChannel))
             continue;
 
         for (auto& m : noteOffMap)
@@ -761,8 +811,30 @@ void LoopingMidi::setScene (MidiBuffer& out, double editBeat)
         scene.sendParameterNumber (time, add);
     }
 
-    // Then the notes already held there, just after the controllers
-    if (! level.mute)
+    // Then the notes already held there, just after the controllers (those with expression
+    // of their own started again as they started, then brought to where they are)
+    if (! level.mute && clip.mpe)
+    {
+        mpeScratch.clear();
+        mpe::sceneAt (current.size(),
+                      [this] (size_t i)
+                      {
+                          const auto& e = current[i];
+                          return std::tuple<const uint8_t*, uint32_t, double> { messages.data (e), e.size, e.time };
+                      },
+                      time, mpeScratch);
+
+        for (auto& m : mpeScratch)
+        {
+            Short s { { m.bytes[0], m.bytes[1], m.bytes[2] }, m.size, 0.0001 };
+
+            if (isNoteOn (s.data, s.size))
+                scaleVelocity (s.data, 3, level.gain);
+
+            scratch.push_back (s);
+        }
+    }
+    else if (! level.mute)
     {
         for (size_t i = 0; i < current.size(); ++i)
         {

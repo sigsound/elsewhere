@@ -633,10 +633,8 @@ namespace
 
         bool beatMidi (te::MidiClip& mc, std::optional<Session::Beats> range, std::unique_ptr<Session::LoopingMidi>& player)
         {
-            if (mc.getMPEMode())
-                return fail ("an MPE clip");
-
             Session::LoopingMidi::Clip clip;
+            clip.mpe = mc.getMPEMode();
 
             if (auto* groove = edit.engine.getGrooveTemplateManager().getTemplateByName (mc.getGrooveTemplate());
                 groove != nullptr && ! groove->isEmpty())
@@ -652,6 +650,10 @@ namespace
 
             if (! beatMidiFromTree (mc, clip))
             {
+                // Tracktion times an MPE clip's notes in seconds even when it's played in beats
+                if (clip.mpe)
+                    return fail ("a comped MPE clip played in beats");
+
                 const auto sequence = mc.getSequence().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::beatsRaw, false);
 
                 for (auto* e : sequence)
@@ -918,7 +920,7 @@ namespace
                 }
             }
 
-            const auto sequence = mc.getSequenceLooped().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::seconds, false);
+            const auto sequence = mc.getSequenceLooped().exportToPlaybackMidiSequence (mc, te::MidiList::TimeBase::seconds, mc.getMPEMode());
 
             for (auto* e : sequence)
                 c.add (e->message.getRawData(), (size_t) e->message.getRawDataSize(), e->message.getTimeStamp());
@@ -926,9 +928,6 @@ namespace
 
         bool midiClip (te::MidiClip& mc, Clips& clips, const TempoMap& tempo)
         {
-            if (mc.getMPEMode())
-                return fail ("an MPE clip");
-
             const auto position = mc.getPosition();
 
             // Played in beats as the song plays
@@ -961,6 +960,7 @@ namespace
             c.endChannel = channel + 1;
             c.gain = level.getGain();
             c.mute = level.isMute();
+            c.mpe = mc.getMPEMode();
 
             playbackOf (mc, tempo, c);
             clips.add (std::move (c));

@@ -56,6 +56,17 @@ namespace elsewhere::EngineTests
 {
 namespace
 {
+    /** The same sample: the same value (0 and -0 alike, as they are in any file and to the
+        ear; which a sum gives depends on whether it was summed into silence or copied), or
+        both not numbers. */
+    bool sameSample (float a, float b) noexcept
+    {
+        return a == b || (std::isnan (a) && std::isnan (b));
+    }
+}
+
+namespace
+{
     struct Checks
     {
         std::ostream& log;
@@ -2371,6 +2382,7 @@ namespace
             bool alike = false;   // only alike: the same loudness, starting at the same time
             bool glides = false;  // its sends' levels move: the engine glides them where Tracktion's step, so it's close, not the same
             bool stretches = false;   // audio stretched as it plays: the engine's on the beat where Tracktion's isn't, so it's the same sound, not the same to the bit
+            bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -2960,6 +2972,73 @@ namespace
                     master->panParam->addModifier (*lfo, 0.5f);
         }, 4.0, 1.0 });
 
+        // An MPE clip: each note on a channel of its own, bending, pressing and changing its
+        // timbre as it plays; overlapping notes, and the same note again once the first ends.
+        // Played from its start and from partway through two held notes (each started again as
+        // it started, then brought to where its expression has got to)
+        auto mpeNotes = [] (te::AudioTrack& t)
+        {
+            auto clip = t.insertMIDIClip ("mpe", { te::TimePosition(), te::TimePosition::fromSeconds (4.0) }, nullptr);
+
+            if (clip == nullptr)
+                return;
+
+            clip->setMPEMode (true);
+            auto& seq = clip->getSequence();
+
+            struct Change { const juce::Identifier* type; double beat; float value; };
+
+            auto note = [&] (int pitch, double beat, double length, int velocity, std::initializer_list<std::pair<juce::Identifier, float>> starts,
+                             std::initializer_list<Change> changes)
+            {
+                auto* n = seq.addNote (pitch, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (length), velocity, 0, nullptr);
+
+                if (n == nullptr)
+                    return;
+
+                auto state = n->state;
+
+                for (auto& [id, v] : starts)
+                    state.setProperty (id, v, nullptr);
+
+                for (auto& c : changes)
+                    te::MidiExpression::createAndAddExpressionToNote (state, *c.type, te::BeatPosition::fromBeats (c.beat), c.value, nullptr);
+            };
+
+            note (60, 0.0, 3.0, 100, { { te::IDs::bend, 0.5f }, { te::IDs::timb, 0.3f } },
+                  { { &te::IDs::PRESSURE, 0.0, 0.2f }, { &te::IDs::PITCHBEND, 0.5, 2.0f }, { &te::IDs::PRESSURE, 1.0, 0.8f },
+                    { &te::IDs::PITCHBEND, 1.5, -3.0f }, { &te::IDs::TIMBRE, 2.0, 0.9f } });
+            note (64, 0.5, 2.5, 90, {}, { { &te::IDs::PRESSURE, 0.25, 0.6f }, { &te::IDs::PITCHBEND, 1.0, 12.0f } });
+            note (67, 1.0, 1.0, 80, { { te::IDs::pres, 0.4f } }, {});
+            note (60, 3.5, 2.0, 70, {}, { { &te::IDs::PITCHBEND, 0.75, 1.0f } });
+            note (72, 4.0, 1.0, 110, { { te::IDs::lift, 40.0f }, { te::IDs::bend, -1.0f } }, { { &te::IDs::TIMBRE, 0.5, 0.1f } });
+        };
+
+        cases.push_back ({ "an MPE clip, each note bending and pressing on a channel of its own", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1);
+            mpeNotes (*t[0]);
+            addAtStart (*t[0], "elsewherePoly");
+        }, 4.0, 1.0 });
+        cases.back().mirrored = true;
+
+        cases.push_back ({ "an MPE clip played from partway through its held notes", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1);
+            mpeNotes (*t[0]);
+            addAtStart (*t[0], "elsewherePoly");
+        }, 4.0, 1.0, 1.1 });
+        cases.back().mirrored = true;
+
+        // And both again from Tracktion's own clips, played on the engine's players (which is
+        // what the engine falls back to where it can't read a clip itself)
+        cases.push_back ({ "an MPE clip, read by Tracktion", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1);
+            mpeNotes (*t[0]);
+            addAtStart (*t[0], "elsewherePoly");
+        }, 4.0, 1.0 });
+
         // Hosted plug-ins, in each format. Surge XT Effects after a device on a track and on the
         // song's output, with the tempo changing partway (they're told where the song is), which
         // should come out the same to the bit. And Surge XT playing notes with its controllers:
@@ -3057,6 +3136,11 @@ namespace
             };
             k.make (*edit);
             makeCurvesReady (*edit);
+            std::unique_ptr<engine::EditHistory> history;
+
+            if (k.mirrored)
+                history = std::make_unique<engine::EditHistory> (*edit);
+
             engine::Song song;
             engine::TempoMap tempo;
 
@@ -3113,7 +3197,7 @@ namespace
                     const auto b = got[(size_t) ch][(size_t) i];
                     peak = std::max (peak, std::abs (a));
 
-                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    if (! sameSample (a, b))
                     {
                         if (firstDifference < 0 || i < firstDifference)
                             firstDifference = i;
@@ -3222,6 +3306,70 @@ namespace
                      whyWhole + whyPieces + (whole == pieces ? "" : " they differ"));
         }
 
+        // An MPE clip played in beats (as a Session clip is) lands where it does played in
+        // seconds, at a tempo where a beat isn't a second (Tracktion times its notes in seconds
+        // there, so this is checked against the engine's own render in seconds, itself the same
+        // to the bit as Tracktion's)
+        {
+            auto renderMpe = [&] (bool inBeats, const juce::String& stem, juce::String& why)
+            {
+                std::vector<std::vector<float>> got (2);
+                auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + ".tracktionedit"));
+                edit->tempoSequence.getTempo (0)->setBpm (93.0);
+                auto t = tracks (*edit, 1)[0];
+                mpeNotes (*t);
+                addAtStart (*t, "elsewherePoly");
+
+                for (auto* clip : t->getClips())
+                    if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
+                        mc->setUsesProxy (! inBeats);
+
+                const auto history = std::make_unique<engine::EditHistory> (*edit);
+                engine::Song song;
+                engine::TempoMap tempo;
+                std::string error;
+
+                if (engine::songFromEdit (*edit, song, tempo, why))
+                {
+                    engine::Render::Options o;
+                    o.sampleRate = 48000.0;
+                    o.blockSize = 512;
+                    o.endSeconds = 4.0;
+                    o.tailSeconds = 1.0;
+                    engine::Render::Session session;
+
+                    if (! session.prepare (song, tempo, o, error)
+                         || ! session.run ([&] (const float* const* ch, int numChannels, int n)
+                                           {
+                                               for (int i = 0; i < numChannels && i < 2; ++i)
+                                                   got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
+                                               return true;
+                                           }, error))
+                        why = error;
+                }
+
+                return got;
+            };
+
+            juce::String whySeconds, whyBeats;
+            const auto inSeconds = renderMpe (false, "mpe-seconds", whySeconds);
+            const auto inBeats = renderMpe (true, "mpe-beats", whyBeats);
+            double energy = 0.0, difference = 0.0;
+
+            for (size_t ch = 0; ch < 2; ++ch)
+                for (size_t i = 0; i < std::min (inSeconds[ch].size(), inBeats[ch].size()); ++i)
+                {
+                    energy += (double) inSeconds[ch][i] * inSeconds[ch][i];
+                    difference += ((double) inSeconds[ch][i] - inBeats[ch][i]) * ((double) inSeconds[ch][i] - inBeats[ch][i]);
+                }
+
+            const auto ratio = energy > 0.0 ? difference / energy : 1.0;
+            c.check ("an MPE clip played in beats lands where it does in seconds, at 93 BPM (difference "
+                       + juce::String (ratio, 4) + " of its energy, from note-offs a tenth of a millisecond apart)",
+                     whySeconds.isEmpty() && whyBeats.isEmpty() && energy > 0.0 && ratio < 0.02,
+                     whySeconds + whyBeats);
+        }
+
         // And each played live, through a pretend interface, on Tracktion and on the engine
         for (size_t index = 0; index < cases.size(); ++index)
         {
@@ -3258,7 +3406,7 @@ namespace
                     const auto a = expected[ch][i], b = got[ch][i];
                     peak = std::max (peak, std::abs (a));
 
-                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    if (! sameSample (a, b))
                     {
                         if (firstDifference < 0 || (int) i < firstDifference)
                             firstDifference = (int) i;
@@ -4363,7 +4511,7 @@ namespace
                     const auto a = expected[ch][i], b = got[ch][i];
                     peak = std::max (peak, std::abs (a));
 
-                    if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                    if (! sameSample (a, b))
                     {
                         if (firstDifference < 0 || (int) i < firstDifference)
                             firstDifference = (int) i;
@@ -11504,7 +11652,7 @@ namespace
                         const auto a = expected.getSample (ch, i), b = got.getSample (ch, i);
                         peak = std::max (peak, std::abs (a));
 
-                        if (std::memcmp (&a, &b, sizeof (float)) != 0)
+                        if (! sameSample (a, b))
                         {
                             if (firstDiffer < 0 || i < firstDiffer)
                                 firstDiffer = i;

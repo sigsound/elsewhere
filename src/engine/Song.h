@@ -211,6 +211,11 @@ namespace song
 
         /** The channel it plays on, 1 to 16. */
         int channel() const noexcept;
+
+        /** Whether it plays its notes with expression of their own (MPE): each note on a
+            channel of its own (2 to 16), sent its pitch bend, pressure and timbre (CC 74) as
+            it starts and as they change. Its controllers and system exclusive stay on its
+            channel. */
         bool mpe() const noexcept;
 
         /** Whether its current take is a comp, put together from parts of the others. */
@@ -238,8 +243,10 @@ namespace song
 
         /** What it plays in beats from the start of what it plays, as a clip played in beats
             (from a slot, say) plays it: everything it has, each at its own beat, a note cut
-            short by the next of the same pitch, not quantised (whoever plays it quantises
-            it). `seconds` holds the beat. False, with the reason, as for playback(). */
+            short by the next of the same pitch (unless it plays with expression of its own,
+            when each note has a channel to itself), not quantised and without its groove
+            (whoever plays it does those). `seconds` holds the beat. False, with the reason,
+            for a comp. */
         bool playbackInBeats (const std::function<int (int bank)>& bankFor,
                               std::vector<MidiEvent>& events, std::string& whyNot) const;
 

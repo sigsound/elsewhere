@@ -9,6 +9,7 @@
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
+#include "NoDenormals.h"
 #include "RecordedMidi.h"
 #include "MidiSending.h"
 #include "MidiRecorder.h"
@@ -433,6 +434,20 @@ namespace
     //==============================================================================
     void processorChecks (Checks& c)
     {
+        {
+            // A sound dying away reaches silence, not numbers too small to be normal (slow, and
+            // unheard); and the thread is as it was afterwards
+            volatile float tiny = 1.0e-37f, factor = 0.01f;
+            volatile float inside = 1.0f, after = 0.0f;
+            {
+                const NoDenormals noDenormals;
+                inside = tiny * factor;
+            }
+            after = tiny * factor;
+            c.check ("processing: numbers too small to be normal are 0 while blocks are processed, and only then",
+                     inside == 0.0f && after != 0.0f);
+        }
+
         MidiBuffer b;
         const uint8_t on60[] = { 0x90, 60, 100 }, off60[] = { 0x80, 60, 0 }, on62[] = { 0x90, 62, 90 },
                       zeroOn[] = { 0x91, 64, 0 }, cc[] = { 0xb0, 1, 64 }, sysex[] = { 0xf0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0xf7 };
@@ -1252,6 +1267,71 @@ namespace
                      near (ons (got, 60), { 0.0 }) && near (ons (got, 62), { 0.665 }) && near (ons (got, 64), { 1.0 }),
                      list (ons (got, 60)) + " / " + list (ons (got, 62)) + " / " + list (ons (got, 64)));
             c.check ("session: a groove of nothing changes nothing", ! Groove { 2, { 0.0, 0.0 } }.isActive() && ! Groove {}.isActive());
+        }
+
+        {
+            // MPE, quantised: a note's expression moves with it (its starting bend still before
+            // its note-on, its pressure as far after it as it was)
+            LoopingMidi::Clip clip;
+            clip.mpe = true;
+            const uint8_t wheel[] = { 0xe1, 0, 70 }, on[] = { 0x91, 60, 100 }, pressure[] = { 0xd1, 90 }, off[] = { 0x81, 60, 0 };
+            clip.sequence.add (wheel, 3, 0.3);
+            clip.sequence.add (on, 3, 0.3);
+            clip.sequence.add (pressure, 2, 0.4);
+            clip.sequence.add (off, 3, 0.5);
+            clip.quantise = { true, 0.5, 1.0f };
+            LoopingMidi m (std::move (clip), kept());
+
+            std::vector<std::pair<int, double>> got;
+            MidiBuffer out;
+
+            for (double b = 0.0; b < 2.0 - 1.0e-9; b += 0.25)
+            {
+                out.clear();
+                m.process (out, { 6000, { b, b + 0.25 }, b * 0.5, (b + 0.25) * 0.5, true, b > 0.0 });
+
+                for (auto msg : out)
+                    got.push_back ({ msg.byte (0), b + msg.time / 0.5 });
+            }
+
+            auto when = [&got] (int status) { for (auto& [s, t] : got) if (s == status) return t; return -1.0; };
+            const auto wheelAt = when (0xe1), onAt = when (0x91), pressureAt = when (0xd1);
+            bool wheelFirst = false;
+
+            for (auto& [st, t] : got)
+                if (st == 0xe1 || st == 0x91) { wheelFirst = st == 0xe1; break; }
+
+            c.check ("session: an MPE note quantised takes its expression with it",
+                     std::abs (wheelAt - 0.5) < 1.0e-6 && std::abs (onAt - 0.5) < 1.0e-6 && std::abs (pressureAt - 0.6) < 1.0e-6 && wheelFirst,
+                     std::to_string (wheelAt) + " " + std::to_string (onAt) + " " + std::to_string (pressureAt));
+        }
+
+        {
+            // Played from partway through MPE notes: each held one starts as it did, then
+            // finds where its expression is; on every member channel, 16 included
+            std::vector<std::tuple<std::vector<uint8_t>, double>> events {
+                { { 0xb1, 74, 10 }, 0.0 }, { { 0xd1, 5 }, 0.0 }, { { 0xe1, 100, 0 }, 0.0 }, { { 0x91, 60, 90 }, 0.0 },
+                { { 0x92, 62, 90 }, 0.0 }, { { 0x9f, 70, 80 }, 0.5 }, { { 0xd1, 50 }, 1.0 }, { { 0x82, 62, 0 }, 1.0 },
+                { { 0xe1, 40, 70 }, 2.0 }, { { 0x81, 60, 0 }, 5.0 }, { { 0x8f, 70, 0 }, 9.0 } };
+
+            std::vector<mpe::Message> scene;
+            mpe::sceneAt (events.size(),
+                          [&] (size_t i)
+                          {
+                              auto& [bytes, t] = events[i];
+                              return std::tuple<const uint8_t*, uint32_t, double> { bytes.data(), (uint32_t) bytes.size(), t };
+                          },
+                          3.0, scene);
+
+            std::vector<std::vector<uint8_t>> want { { 0xb1, 74, 10 }, { 0xd1, 5 }, { 0xe1, 100, 0 }, { 0x91, 60, 90 }, { 0xd1, 50 }, { 0xe1, 40, 70 },
+                                                     { 0xbf, 74, 64 }, { 0xdf, 0 }, { 0xef, 0, 64 }, { 0x9f, 70, 80 } };
+            bool same = scene.size() == want.size();
+
+            for (size_t i = 0; same && i < want.size(); ++i)
+                same = scene[i].size == want[i].size() && std::equal (want[i].begin(), want[i].end(), scene[i].bytes.begin());
+
+            c.check ("session: played from partway through MPE notes, each held one starts as it did, then finds its expression",
+                     same, std::to_string (scene.size()) + " messages");
         }
 
         {
@@ -3751,6 +3831,62 @@ namespace
                                              { 1.0, { 0xf0, 0xf7 } }, { 1.5, { 0x82, 60, 0 } }, { 2.0, { 0xb2, 7, 10 } } }, detail)
                        && q.enabled && q.fraction == 0.125 && q.proportion == 0.75f && view.offsetInBeats (tempo) == 0.75,
                      detail);
+        }
+
+        {
+            // Notes with expression of their own: each on a channel of its own (from 2), sent
+            // what it starts with (bend over 48 semitones, pressure, timbre as CC 74) before its
+            // note-on, then how it changes (none past its end). A muted note takes no channel.
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            const bool played = playback (R"(<MIDICLIP start="0" length="4" mpeMode="1"><SEQUENCE channelNumber="1">
+                  <NOTE p="60" b="0" l="2" v="100" bend="1" timb="0.25" lift="20">
+                    <PITCHBEND b="0.5" v="2"/><PRESSURE b="1" v="0.5"/><TIMBRE b="3" v="1"/>
+                  </NOTE>
+                  <NOTE p="67" b="0.5" l="1" v="90" m="1"/>
+                  <NOTE p="64" b="1" l="1" v="0"/>
+                </SEQUENCE></MIDICLIP>)", events, whyNot);
+
+            c.check ("song: an MPE clip plays each note on a channel of its own, with what it starts with, then how it changes",
+                     played && matches (events, { { 0.0, { 0xe1, 42, 65 } }, { 0.0, { 0xd1, 0 } }, { 0.0, { 0xb1, 74, 32 } }, { 0.0, { 0x91, 60, 100 } },
+                                                  { 0.25, { 0xe1, 85, 66 } },
+                                                  { 0.5, { 0xd1, 64 } },
+                                                  { 0.5, { 0xe2, 0, 64 } }, { 0.5, { 0xd2, 0 } }, { 0.5, { 0xb2, 74, 64 } }, { 0.5, { 0x92, 64, 1 } },
+                                                  { 0.9999, { 0x81, 60, 20 } }, { 0.9999, { 0x82, 64, 0 } } }, detail),
+                     whyNot + detail);
+        }
+
+        {
+            // Looped so its note is cut by the loop's start: what it had reached by then is what
+            // it starts with, and the rest of its expression keeps its place. The same note
+            // again takes the channel it had.
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            const bool played = playback (R"(<MIDICLIP start="0" length="2" mpeMode="1" loopStartBeats="1" loopLengthBeats="2"><SEQUENCE>
+                  <NOTE p="60" b="0" l="2" v="100"><PITCHBEND b="0.5" v="3"/><PITCHBEND b="1.5" v="4"/></NOTE>
+                </SEQUENCE></MIDICLIP>)", events, whyNot);
+
+            c.check ("song: an MPE note cut by its loop starts with the expression it had reached, the rest kept in place",
+                     played && matches (events, { { 0.0, { 0xe1, 127, 67 } }, { 0.0, { 0xd1, 0 } }, { 0.0, { 0xb1, 74, 64 } }, { 0.0, { 0x91, 60, 100 } },
+                                                  { 0.25, { 0xe1, 42, 69 } }, { 0.4999, { 0x81, 60, 0 } },
+                                                  { 1.0, { 0xe1, 127, 67 } }, { 1.0, { 0xd1, 0 } }, { 1.0, { 0xb1, 74, 64 } }, { 1.0, { 0x91, 60, 100 } },
+                                                  { 1.25, { 0xe1, 42, 69 } }, { 1.4999, { 0x81, 60, 0 } } }, detail),
+                     whyNot + detail);
+        }
+
+        {
+            // In beats, notes of the same pitch overlap (each has a channel of its own) and its
+            // expression is at its own beats
+            auto clip = parse (R"(<MIDICLIP mpeMode="1"><SEQUENCE><NOTE p="60" b="0" l="2" v="100"><PRESSURE b="1.5" v="1"/></NOTE>
+                                   <NOTE p="60" b="1" l="2" v="80"/></SEQUENCE></MIDICLIP>)");
+            std::vector<song::MidiEvent> events;
+            std::string whyNot, detail;
+            const bool played = song::MidiClip { { *clip } }.playbackInBeats ({}, events, whyNot);
+            c.check ("song: an MPE clip played in beats keeps overlapping notes of a pitch apart, its expression at its own beats",
+                     played && matches (events, { { 0.0, { 0xe1, 0, 64 } }, { 0.0, { 0xd1, 0 } }, { 0.0, { 0xb1, 74, 64 } }, { 0.0, { 0x91, 60, 100 } },
+                                                  { 1.0, { 0xe2, 0, 64 } }, { 1.0, { 0xd2, 0 } }, { 1.0, { 0xb2, 74, 64 } }, { 1.0, { 0x92, 60, 80 } },
+                                                  { 1.5, { 0xd1, 127 } }, { 2.0, { 0x81, 60, 0 } }, { 3.0, { 0x82, 60, 0 } } }, detail),
+                     whyNot + detail);
         }
 
         {

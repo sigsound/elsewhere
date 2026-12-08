@@ -1328,7 +1328,7 @@ nothing that plays sound depends on Tracktion's objects.
     of it as `te::` objects. Step 15 takes these away in turn, each part keeping the fallback and
     the comparisons with Tracktion until the last:
     - **15a, every song played by the engine.** The cases still handed to Tracktion that the app
-      can make: warped and transposed clips stretched as they play, MPE clips, sidechains,
+      can make: warped and transposed clips stretched as they play, MPE clips (done), sidechains,
       automation on sends and returns, frozen tracks, tracks sent to other outputs or to MIDI
       outputs, and tracks playing other tracks. What the app can't make (racks, inserts, clip
       effects, container clips and the rest in `src/ImportedFeatures.h`) is converted as a
@@ -1470,13 +1470,40 @@ nothing that plays sound depends on Tracktion's objects.
     the musician as the project opens; what sounds the same isn't. Grooves aren't converted: a
     Session clip with one now plays on the engine with it, applied after quantising as in the
     Arrangement. MPE clips aren't converted either, since the app makes them from MPE MIDI files;
-    they're the next part of 15a. The engine's refusals for what's converted stay as guards for
+    15a-12 plays them. The engine's refusals for what's converted stay as guards for
     edits made some other way (tests build edits directly) until 15h. Tests: a project with two
     uses of a chain rack, a rack wired in parallel, an insert, clip effects, a clip of clips, a
     key-following clip, a slowing fade, other resampling and stretching, fades on the output, a
     comp group and a group freeze, opened, checked piece by piece, the notes checked, played on
     the engine, and opened again with nothing more to change; a swung, quantised Session clip the
     same to the bit as Tracktion (`EngineTests.cpp`).
+    15a-12 is done: MPE clips play on the engine, in the Arrangement and in the Session. The
+    song reader (`song::MidiClip`) gives each note a member channel of its own (2 to 16, given
+    as they always have been: a free one that last played the note, else the next free one
+    round, else the one playing the nearest other note), sends what it starts with (pitch bend
+    over 48 semitones, pressure, timbre as CC 74) just before its note-on, how it changes as it
+    plays (none past its end), then its note-off with its release velocity. Where Tracktion is
+    wrong it's fixed, and tested against the right result: a note played from partway through
+    (a jump, a loop's start, a launch) is started again with the expression it started with,
+    then brought to where its expression has got to, on every member channel (Tracktion stopped
+    at 14 and, played in beats, read the same message over and over looking back); an MPE clip
+    played in beats is timed in beats (Tracktion timed its notes in seconds there, so a Session
+    MPE clip drifted from the beat at any tempo but 60); a quantised or grooved MPE note takes
+    its expression with it, its starting values still before its note-on; a note cut by a loop's
+    start starts with the expression it had reached, the rest kept in place (Tracktion slid it
+    all earlier by the cut); a muted note takes no channel; and a bend past 48 semitones is held
+    at the end of the range rather than wrapping round. Tests: each of those in `CoreTests.cpp`;
+    an MPE clip from its start and from partway through two held notes, the same to the bit as
+    Tracktion, and one played in beats landing where it does in seconds at 93 BPM
+    (`EngineTests.cpp`). Along the way: the engine now treats numbers too small to be normal as 0
+    while it processes a block and on its workers (`NoDenormals.h`), so a sound dying away gets
+    to silence rather than to a crawl of tiny numbers that are slow to work with; until now only
+    exports did. The MPE song, whose notes end early, was the first to show it: its tail had five
+    such numbers where Tracktion's had 0. Flushed, a sample can come out as -0 where Tracktion's
+    is 0 (which depends on whether it was summed into silence or copied), so the comparisons now
+    take samples as the same when their values are, as they are in any file and to the ear. The
+    MPE songs are read from the engine's own copy of the song, as in the app; the same song read
+    by Tracktion and played on the engine's players is checked too.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

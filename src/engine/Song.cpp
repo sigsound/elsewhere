@@ -519,6 +519,11 @@ namespace
         double beat = 0.0, length = 0.0;
         int pitch = 0, velocity = 0, lift = 0;
         bool muted = false;
+
+        /** Where its expression is (MPE), and how many beats of its start a loop cut off. */
+        const Node* node = nullptr;
+        double cut = 0.0;
+
         double end() const noexcept     { return beat + length; }
     };
 
@@ -593,7 +598,7 @@ namespace
             if (c.hasType ("NOTE"))
             {
                 const Note n { c };
-                s.notes.push_back ({ n.startBeat(), n.lengthBeats(), n.pitch(), n.velocity(), n.releaseVelocity(), n.muted() });
+                s.notes.push_back ({ n.startBeat(), n.lengthBeats(), n.pitch(), n.velocity(), n.releaseVelocity(), n.muted(), &c });
             }
             else if (c.hasType ("CONTROL"))
             {
@@ -637,12 +642,14 @@ namespace
             {
                 auto start = (n.beat - loopStart) + loopPos;
                 auto length = n.length;
+                auto cutHere = 0.0;
 
                 if (start < loopPos)
                 {
                     const auto cut = loopPos - start;
                     length = length - cut;
                     start = start + cut;
+                    cutHere = cut;
                 }
 
                 if (start + length > nextLoopPos)
@@ -653,6 +660,7 @@ namespace
                     auto copy = n;
                     copy.beat = start;
                     copy.length = length;
+                    copy.cut = n.cut + cutHere;
                     out.notes.push_back (copy);
                 }
             }
@@ -737,6 +745,176 @@ namespace
                 return types[i].second;
 
         return 0.0;
+    }
+}
+
+namespace
+{
+    //==============================================================================
+    // Notes with expression of their own (MPE): each on a member channel of the lower zone
+
+    constexpr int mpeFirstChannel = 2, mpeEndChannel = 17;
+
+    /** 0 to 1 as a 7-bit value, worked out as a float and rounded to the nearest (to even on
+        a tie), as it always has been. */
+    uint8_t unitToByte (double v) noexcept
+    {
+        const auto f = (float) v * 127.0f;
+        return std::isfinite (f) ? (uint8_t) std::clamp ((int) std::lrint (f), 0, 127) : 0;
+    }
+
+    /** A bend in semitones as a pitch wheel position, over a range of 48 semitones either
+        way (held at its ends rather than wrapping round past them). */
+    int bendToWheel (double semitones) noexcept
+    {
+        auto b = (float) semitones;
+
+        if (! std::isfinite (b))
+            b = 0.0f;
+
+        b = std::clamp (b, -48.0f, 48.0f);
+        const auto pos = b > 0.0f ? 8192.0f + ((16383.0f - 8192.0f) * b) / 48.0f
+                                  : ((8192.0f - 0.0f) * (b + 48.0f)) / 48.0f;
+        return std::clamp ((int) pos, 0, 16383);
+    }
+
+    std::vector<uint8_t> bendMessage (int channel, double semitones)
+    {
+        const auto pos = bendToWheel (semitones);
+        return { (uint8_t) (0xe0 | (channel - 1)), (uint8_t) (pos & 127), (uint8_t) ((pos >> 7) & 127) };
+    }
+
+    std::vector<uint8_t> pressureMessage (int channel, double v)   { return { (uint8_t) (0xd0 | (channel - 1)), unitToByte (v) }; }
+    std::vector<uint8_t> timbreMessage (int channel, double v)     { return { (uint8_t) (0xb0 | (channel - 1)), 74, unitToByte (v) }; }
+
+    /** A note's expression: what it starts with, and how it changes, in beats from its start
+        (what a loop cut off its start is folded into what it starts with). */
+    struct Expression
+    {
+        enum class Kind { bend, pressure, timbre };
+        struct Change { double beat = 0.0; Kind kind = Kind::bend; double value = 0.0; };
+
+        double bend = 0.0, pressure = 0.0, timbre = 0.5;
+        std::vector<Change> changes;
+
+        explicit Expression (const NoteEvent& n)
+        {
+            if (n.node == nullptr)
+                return;
+
+            const auto& node = *n.node;
+            bend = Values::getDouble (node, "bend", 0.0);
+            pressure = Values::getDouble (node, "pres", 0.0);
+            timbre = Values::getDouble (node, "timb", 0.5);
+
+            for (size_t i = 0; i < node.numChildren(); ++i)
+            {
+                auto& c = node.child (i);
+                Kind kind;
+
+                if (c.hasType ("PITCHBEND"))        kind = Kind::bend;
+                else if (c.hasType ("PRESSURE"))    kind = Kind::pressure;
+                else if (c.hasType ("TIMBRE"))      kind = Kind::timbre;
+                else                                continue;
+
+                const auto beat = Values::getDouble (c, "b", 0.0) - n.cut;
+                const auto value = Values::getDouble (c, "v", 0.0);
+
+                if (n.cut > 0.0 && beat <= 0.0)
+                    (kind == Kind::bend ? bend : kind == Kind::pressure ? pressure : timbre) = value;
+                else
+                    changes.push_back ({ beat, kind, value });
+            }
+        }
+    };
+
+    /** Which member channel each note plays on: a free one that last played the same note,
+        else the next free one round from the last given, else the one playing the nearest
+        other note (as notes have always been given channels). */
+    class MpeChannels
+    {
+    public:
+        int channelFor (int pitch, double down, double up)
+        {
+            for (int i = first; i < end; ++i)
+                held[i].erase (std::remove_if (held[i].begin(), held[i].end(), [down] (auto& h) { return h.second < down; }),
+                               held[i].end());
+
+            const auto i = pick (pitch);
+            held[i].push_back ({ pitch, up });
+            lastPitch[i] = pitch;
+            return i + 1;
+        }
+
+    private:
+        static constexpr int first = mpeFirstChannel - 1, end = mpeEndChannel - 1;
+        std::vector<std::pair<int, double>> held[16];
+        int lastPitch[16] { -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 };
+        int lastGiven = end - 1;
+
+        int pick (int pitch)
+        {
+            for (int i = first; i < end; ++i)
+                if (held[i].empty() && lastPitch[i] == pitch)
+                    return i;
+
+            for (int i = lastGiven + 1; ; ++i)
+            {
+                if (i == end)
+                    i = first;
+
+                if (held[i].empty())
+                    return lastGiven = i;
+
+                if (i == lastGiven)
+                    break;
+            }
+
+            int nearest = first, nearestDistance = 127;
+
+            for (int i = first; i < end; ++i)
+                for (auto& h : held[i])
+                    if (const auto d = std::abs (h.first - pitch); d > 0 && d < nearestDistance)
+                    {
+                        nearestDistance = d;
+                        nearest = i;
+                    }
+
+            return lastGiven = nearest;
+        }
+    };
+
+    /** A note with its expression on its channel: what it starts with, the note-on, how its
+        expression changes (none past its end) and the note-off. `at` gives the time of a beat
+        from the note's start. */
+    template <typename Add, typename At>
+    void addExpressive (const NoteEvent& n, int channel, double down, double up, double lengthInBeats, At&& at, Add&& add)
+    {
+        const Expression x { n };
+        const auto status = (uint8_t) (channel - 1);
+        const auto lift = n.node != nullptr ? std::clamp (Values::getInt (*n.node, "lift", 0), 0, 127) : 0;
+
+        add (down, bendMessage (channel, x.bend));
+        add (down, pressureMessage (channel, x.pressure));
+        add (down, timbreMessage (channel, x.timbre));
+        add (down, { (uint8_t) (0x90 | status), (uint8_t) n.pitch, (uint8_t) std::max (1, n.velocity) });
+
+        for (auto& c : x.changes)
+        {
+            if (c.beat > lengthInBeats)
+                continue;
+
+            const auto t = std::max (down, at (c.beat));
+
+            switch (c.kind)
+            {
+                case Expression::Kind::bend:      add (t, bendMessage (channel, c.value)); break;
+                case Expression::Kind::pressure:  add (t, pressureMessage (channel, c.value)); break;
+                case Expression::Kind::timbre:    add (t, timbreMessage (channel, c.value)); break;
+            }
+        }
+
+        add (up, { (uint8_t) (0x80 | status), (uint8_t) n.pitch, (uint8_t) lift });
     }
 }
 
@@ -839,7 +1017,32 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
     auto noteOn = [&] (const NoteEvent& n)    { return tempo.toSeconds (quantised (n.beat + contentStart)) - start; };
     auto noteOff = [&] (const NoteEvent& n)   { return std::min (tempo.toSeconds (quantised (n.beat + contentStart) + n.length), end) - 0.0001 - start; };
 
-    for (size_t i = 0; i < source.notes.size(); ++i)
+    if (mpe())
+    {
+        // Each on a channel of its own with its expression, timed by beats from where it starts
+        MpeChannels channels;
+
+        for (auto& n : source.notes)
+        {
+            if (n.muted || n.length <= 0.00001)
+                continue;
+
+            const auto down = noteOn (n), up = noteOff (n);
+
+            if (up < down || up <= 0.0)
+                continue;
+
+            const auto startBeat = tempo.toBeats (down + start);
+            const auto lengthInBeats = tempo.toBeats (up + start) - startBeat;
+            const auto channel = channels.channelFor (n.pitch, down, up);
+
+            addExpressive (n, channel, std::max (0.0, down), up, lengthInBeats,
+                           [&] (double beat) { return tempo.toSeconds (startBeat + beat) - start; },
+                           add);
+        }
+    }
+
+    for (size_t i = 0; i < source.notes.size() && ! mpe(); ++i)
     {
         auto& n = source.notes[i];
 
@@ -923,12 +1126,6 @@ bool MidiClip::playbackInBeats (const std::function<int (int bank)>& bankFor, st
         return false;
     }
 
-    if (! groove().empty())
-    {
-        whyNot = "a MIDI clip played with a groove";
-        return false;
-    }
-
     const auto* seq = sequence();
     const Sequence source = seq != nullptr ? read (*seq) : Sequence();
     const auto status = (uint8_t) (channel() - 1);
@@ -941,7 +1138,24 @@ bool MidiClip::playbackInBeats (const std::function<int (int bank)>& bankFor, st
         for (auto& m : messagesFor (e, status, sendBank, bankFor))
             timed.push_back ({ e.beat, std::move (m) });
 
-    for (size_t i = 0; i < source.notes.size(); ++i)
+    if (mpe())
+    {
+        MpeChannels channels;
+
+        for (auto& n : source.notes)
+        {
+            if (n.muted || n.length <= 0.00001 || n.end() <= 0.0)
+                continue;
+
+            const auto channel = channels.channelFor (n.pitch, n.beat, n.end());
+
+            addExpressive (n, channel, std::max (0.0, n.beat), n.end(), n.length,
+                           [&] (double beat) { return n.beat + beat; },
+                           [&timed] (double beat, std::vector<uint8_t> bytes) { timed.push_back ({ beat, std::move (bytes) }); });
+        }
+    }
+
+    for (size_t i = 0; i < source.notes.size() && ! mpe(); ++i)
     {
         auto& n = source.notes[i];
         const NoteEvent* next = nullptr;

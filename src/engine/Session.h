@@ -122,6 +122,12 @@ namespace Session
             /** Its MIDI channels, from the first up to but not including the last. */
             int firstChannel = 1, endChannel = 2;
 
+            /** Whether its notes have expression of their own (MPE), each on a member channel
+                (2 to 16) besides its own: each note's expression moves with it as it's
+                quantised or grooved, and a note already held where it starts playing afresh
+                is started again with the expression it started with, then what it's reached. */
+            bool mpe = false;
+
             /** Where it sits in the song, in beats: from 0 for ever, for a Session clip. */
             Beats range { 0.0, std::numeric_limits<double>::max() };
 
@@ -194,6 +200,8 @@ namespace Session
 
         struct Short { uint8_t data[3]; uint32_t size; double time; };
         std::vector<Short> scratch, cleaned;
+        std::vector<mpe::Message> mpeScratch;
+        std::vector<double> unmoved;
 
         void cacheSequence (double offset, std::optional<Beats> clipTo);
         void setSequenceTime (double sequenceBeat);
