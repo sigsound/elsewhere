@@ -374,6 +374,45 @@ namespace
                      out.size() == 500 && out[200] == 0.25f + 0.25f * 0.5f * 2.0f, out.empty() ? "" : std::to_string (out[200]));
         }
         {
+            // A send whose level moves with the song: moved each block to where its sound
+            // belongs (earlier by however late it is) just before its level is read
+            Song song;
+            auto a = track (1, { device (std::make_shared<Source> (0.25f)), device (std::make_shared<Delay> (10)) });
+            auto level = std::make_shared<float> (0.0f);
+            auto times = std::make_shared<std::vector<double>>();
+            Song::Device send;
+            send.kind = Song::Device::Kind::send;
+            send.bus = 3;
+            send.level = [level] { return *level; };
+            send.moveTo = [level, times] (const ProcessContext&, double seconds)
+            {
+                times->push_back (seconds);
+                *level = seconds >= 0.2 ? 0.5f : 0.0f;
+            };
+            a.devices.push_back (send);
+            song.tracks.push_back (a);
+
+            Song::Device receive;
+            receive.kind = Song::Device::Kind::receive;
+            receive.bus = 3;
+            song.tracks.push_back (track (2, { receive }));
+            auto out = render (song, 0.5);
+
+            // Blocks of 64 at 1000 a second (with the render's run-up before the start): each
+            // moved to its start less the 10 late, so the block from 0.192 is at 0.182
+            bool movedEachBlock = times->size() >= 2;
+
+            for (size_t i = 1; i < times->size(); ++i)
+                movedEachBlock = movedEachBlock && std::abs ((*times)[i] - (*times)[i - 1] - 0.064) < 1e-9;
+
+            movedEachBlock = movedEachBlock && std::any_of (times->begin(), times->end(), [] (double t) { return std::abs (t - 0.182) < 1e-9; });
+            c.check ("song: a send moved with the song is moved each block to where its sound belongs",
+                     movedEachBlock, times->empty() ? "never moved" : std::to_string ((*times)[0]) + ", " + std::to_string (times->size()) + " times");
+            c.check ("song: what it moves to is the level read for that block",
+                     out.size() == 500 && out[100] == 0.25f && out[300] == 0.25f + 0.25f * 0.5f,
+                     out.empty() ? "" : std::to_string (out[100]) + " " + std::to_string (out[300]));
+        }
+        {
             // A click on two tracks, one of them late: they line up, and the render lines up with the song
             Song song;
             song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)) }));

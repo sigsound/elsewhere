@@ -171,6 +171,7 @@ struct Plan::Input
     int fromId = 0, ordinal = 0;    // which connection it is, to find it again in the next plan
     bool sidechain = false;
     std::function<float()> level;
+    std::function<void (const ProcessContext&, double)> moveTo;
     std::shared_ptr<SendState> send;
     int delay = 0;
     std::shared_ptr<DelayLine> delayLine;
@@ -385,6 +386,7 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
             input->fromId = c.from;
             input->sidechain = c.sidechain;
             input->level = c.level;
+            input->moveTo = c.moveTo;
 
             for (auto& other : state->inputs)
                 if (other->fromId == c.from && other->sidechain == c.sidechain)
@@ -569,7 +571,10 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
             if (input->level)
             {
                 // A send's level changes at the start of a block (as it always has: the glide
-                // Tracktion set up for it never ran)
+                // Tracktion set up for it never ran), once it's moved to where its sound belongs
+                if (input->moveTo)
+                    input->moveTo (block, block.startSeconds + (source.latency > 0 ? (double) -source.latency / spec.sampleRate : 0.0));
+
                 const auto gain = input->level();
                 auto& last = input->send->lastGain;
                 float apply = gain;

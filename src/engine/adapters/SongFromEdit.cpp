@@ -427,10 +427,6 @@ namespace
                     continue;
                 }
 
-                if (p->isAutomationNeeded() && (dynamic_cast<te::AuxSendPlugin*> (p) != nullptr
-                                                 || dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr))
-                    return fail ("automation on " + p->getName());
-
                 if (p->getSidechainSourceID().isValid())
                     return fail ("a sidechain into " + p->getName());
 
@@ -446,6 +442,20 @@ namespace
                     {
                         return SendLevel::gain (send->gain->getCurrentValue(), send->invertPhase.get(), heard);
                     };
+
+                    // Its level moved along with the song, where its sound belongs, as Tracktion
+                    // moves an automated send's before playing it (a return's controls change
+                    // nothing it plays)
+                    if (send->isAutomationNeeded())
+                        d.moveTo = [ptr = te::Plugin::Ptr (send), send] (const ProcessContext& ctx, double seconds)
+                        {
+                            if (! send->isAutomationNeeded() || ! send->edit.getAutomationRecordManager().isReadingAutomation())
+                                return;
+
+                            auto& transport = send->edit.getTransport();
+                            const auto useTransport = ! ctx.playing && transport.isPlayContextActive() && ! ctx.rendering;
+                            send->updateParameterStreams (useTransport ? transport.getPosition() : te::TimePosition::fromSeconds (seconds));
+                        };
                     devices.push_back (std::move (d));
                     continue;
                 }

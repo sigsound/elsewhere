@@ -1395,6 +1395,12 @@ nothing that plays sound depends on Tracktion's objects.
     into a track with only an instrument, and a track played in unmonitored; the same to the bit
     as Tracktion (`EngineTests.cpp`); the wiring, monitoring, muting and lateness in
     `SongTests.cpp`.
+    15a-4 is done: automation on sends and returns plays through the engine. A send's level can
+    move with the song (`Graph::Connection::moveTo`): just before its level is read each block,
+    it's moved to where the sound it carries belongs, the block's start less however late that
+    sound is, as Tracktion moves an automated send; a return's controls change nothing it plays.
+    Test: two automated sends, one after a late device, into a return, rendered and played live,
+    each the same to the bit as Tracktion (`EngineTests.cpp`); the timing in `SongTests.cpp`.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

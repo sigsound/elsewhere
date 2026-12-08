@@ -40,6 +40,7 @@ struct Song
 
         int bus = 0;                            ///< for a send or return
         std::function<float()> level;           ///< a send's level (see SendLevel)
+        std::function<void (const ProcessContext&, double)> moveTo;    ///< what moves a send's level along with the song (see Graph::Connection)
     };
 
     struct Track

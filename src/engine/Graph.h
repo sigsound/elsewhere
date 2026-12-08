@@ -64,6 +64,11 @@ public:
         /** A send's level, read once a block on the audio thread; empty for none. A change
             takes effect at the start of a block, as it always has (see SendLevel). */
         std::function<float()> level;
+
+        /** Called on the audio thread just before the level is read, with the block and the
+            place in the song the sound along it belongs at (earlier by however late it is):
+            for a level that moves with the song (an automated send). Empty for nothing. */
+        std::function<void (const ProcessContext&, double seconds)> moveTo;
     };
 
     Node& add (Node);

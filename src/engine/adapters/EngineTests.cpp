@@ -2556,6 +2556,24 @@ namespace
                 curve (master->volParam, { { 0.5f, 0.8f, 0.0f }, { 2.5f, 0.4f, 0.6f } });
         }, 3.5, 0.5, 0.7, 44100.0, 300 });
 
+        cases.push_back ({ "automation on sends: one after a late device, one on a track with no lateness, into a return", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+            notes (*t[0], 0.0, 4.0, 45, 83);
+            addAtStart (*t[0], "elsewhereMono");
+            add (*t[0], "elsewhereAmp");
+            notes (*t[1], 0.25, 3.5, 60, 84);
+            addAtStart (*t[1], "elsewhereHaze");
+            addAtStart (*t[2], te::AuxReturnPlugin::xmlTypeName);
+            add (*t[2], "elsewhereReverb");
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[0], te::AuxSendPlugin::xmlTypeName).get()))
+                curve (s->gain, { { 0.0f, 0.2f, 0.0f }, { 1.5f, 0.9f, 0.5f }, { 3.0f, 0.1f, -0.4f } });
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[1], te::AuxSendPlugin::xmlTypeName).get()))
+                curve (s->gain, { { 0.3f, 0.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { 2.0f, 0.5f, 0.0f }, { 3.2f, 0.95f, 0.0f } });
+        }, 4.0, 1.0 });
+
         cases.push_back ({ "modulators: LFOs on effects' controls, an envelope follower after the devices, restarted by notes, on the song's output", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);

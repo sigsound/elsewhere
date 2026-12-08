@@ -84,6 +84,7 @@ namespace
         int bus = 0;
         bool trackBus = false;                  // a send or return of one track played into another: bus is the track's id
         std::function<float()> level;
+        std::function<void (const ProcessContext&, double)> moveTo;     // a send's
         bool receiveWired = false;
         int delay = 0;
 
@@ -279,6 +280,7 @@ namespace
                     auto* s = make (Step::Kind::send, node);
                     s->bus = d.bus;
                     s->level = d.level;
+                    s->moveTo = d.moveTo;
                     node = s;
                 }
                 else if (d.kind == Song::Device::Kind::receive)
@@ -627,6 +629,7 @@ namespace
                 {
                     auto* g = make (Step::Kind::gain, sends[i]);
                     g->level = sends[i]->level;
+                    g->moveTo = sends[i]->moveTo;
                     sum->inputs.push_back (g);
                 }
 
@@ -700,7 +703,7 @@ namespace
         void connectInto (Step& s, int target)
         {
             if (s.kind == Step::Kind::gain)
-                graph.connect (Graph::Connection { idOf (*s.input), target, false, s.level });
+                graph.connect (Graph::Connection { idOf (*s.input), target, false, s.level, s.moveTo });
             else
                 graph.connect (idOf (s), target);
         }
