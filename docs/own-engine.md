@@ -1504,6 +1504,20 @@ nothing that plays sound depends on Tracktion's objects.
     take samples as the same when their values are, as they are in any file and to the ear. The
     MPE songs are read from the engine's own copy of the song, as in the app; the same song read
     by Tracktion and played on the engine's players is checked too.
+    15a-13 is done: an audio clip with "Follow tempo" switched off plays on the engine wherever
+    it's played in beats: in the Session, and in the Arrangement once it's come from a slot.
+    It plays its file at its own speed from wherever it starts (where it sits, or where it's
+    launched), however the song's tempo goes, round its loop in the file's seconds; resampled
+    plainly, not stretched, unless it plays at another speed with its pitch kept
+    (`BeatAudio::Clip::followsTempo`). Tracktion gets the Session clip wrong: it times it from
+    where the song started rather than where it was launched, and in the test it played nothing
+    at all. So that case is checked against what it should play (the file, from its loop's start
+    where it's launched, sample for sample, at the track's level, with the 10-sample declick it
+    gets for starting partway into its file) rather than against Tracktion. Tests: launched a
+    beat in at 90 BPM, the file plays sample for sample from there, and at twice its speed its
+    beats come twice as often (`CoreTests.cpp`); in the Arrangement, looped, at another rate,
+    the tempo changing, the same to the bit as Tracktion rendered and live; the Session clip
+    live, what it should play to the bit (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

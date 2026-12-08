@@ -683,11 +683,12 @@ namespace
             return true;
         }
 
-        /** An audio clip played in beats, stretched to the song's tempo as it plays: a Session
-            clip (with no range, from where it's launched), or one in the Arrangement whose
-            stretched file is switched off. `nothingToPlay` if it has no file to play. */
-        bool beatAudio (te::AudioClipBase& ac, std::optional<BeatAudio::Beats> range, std::unique_ptr<BeatAudio>& player,
-                        bool& nothingToPlay)
+        /** An audio clip played in beats, stretched to the song's tempo as it plays (or at its
+            own speed, if it doesn't follow the tempo): a Session clip (with no range, from where
+            it's launched), or one in the Arrangement whose stretched file is switched off.
+            `nothingToPlay` if it has no file to play. */
+        bool beatAudio (te::AudioClipBase& ac, std::optional<BeatAudio::Beats> range, const TempoMap& tempo,
+                        std::unique_ptr<BeatAudio>& player, bool& nothingToPlay)
         {
             nothingToPlay = false;
 
@@ -712,7 +713,9 @@ namespace
 
             const auto mode = ac.getActualTimeStretchMode();
 
-            if (mode != te::TimeStretcher::signalsmithDefault && mode != te::TimeStretcher::signalsmithCheaper)
+            // (One that doesn't follow the tempo can be resampled instead)
+            if (mode != te::TimeStretcher::signalsmithDefault && mode != te::TimeStretcher::signalsmithCheaper
+                 && ! (mode == te::TimeStretcher::disabled && ! ac.getAutoTempo()))
                 return fail ("an audio clip stretched another way");
 
             const te::AudioFile file (ac.getPlaybackFile());
@@ -726,8 +729,9 @@ namespace
             auto wi = ac.getWaveInfo();
             auto& li = ac.getLoopInfo();
 
-            if (! ac.getAutoTempo() || li.getNumBeats() <= 0 || wi.hashCode == 0)
-                return fail ("an audio clip in beats that doesn't follow the tempo");
+            // One that doesn't follow the tempo (or has no tempo of its own to follow) plays at
+            // its own speed from wherever it starts
+            const bool followsTempo = ac.getAutoTempo() && li.getNumBeats() > 0 && wi.hashCode != 0;
 
             auto reader = FileReader::open (edit.engine, file.getFile());
 
@@ -744,16 +748,32 @@ namespace
 
             const auto beatLength = edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
                                         ? BeatLength::followsTimeSignature : BeatLength::alwaysQuarterNote;
-            clip.fileTempo = TempoMap ({ TempoChange { 0.0, li.getBpm (wi), 1.0f } },
-                                       { TimeSigChange { 0.0, li.getNumerator(), li.getDenominator(), false } },
-                                       {}, beatLength);
-
             if (range)
                 clip.range = *range;
 
-            const auto loop = ac.getLoopRangeBeats();
-            clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
-            clip.offset = ac.getOffsetInBeats().inBeats();
+            if (followsTempo)
+            {
+                clip.fileTempo = TempoMap ({ TempoChange { 0.0, li.getBpm (wi), 1.0f } },
+                                           { TimeSigChange { 0.0, li.getNumerator(), li.getDenominator(), false } },
+                                           {}, beatLength);
+
+                const auto loop = ac.getLoopRangeBeats();
+                clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
+                clip.offset = ac.getOffsetInBeats().inBeats();
+            }
+            else
+            {
+                // Its file's seconds, as beats at 60 BPM
+                clip.fileTempo = TempoMap ({ TempoChange { 0.0, 60.0, 1.0f } }, { TimeSigChange { 0.0, 4, 4, false } }, {}, beatLength);
+                clip.followsTempo = false;
+                clip.songTempo = tempo;
+                clip.speed = ac.getSpeedRatio() > 0.0 ? ac.getSpeedRatio() : 1.0;
+                clip.keepsPitch = mode != te::TimeStretcher::disabled;
+
+                const auto loop = ac.getLoopRange();
+                clip.loop = { loop.getStart().inSeconds(), loop.getEnd().inSeconds() };
+                clip.offset = ac.getPosition().getOffset().inSeconds() * clip.speed;
+            }
             clip.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
             clip.semitones = ac.getPitchChange();
 
@@ -782,6 +802,9 @@ namespace
             combine (li.getBpm (wi));
             combine (li.getNumerator());
             combine (li.getDenominator());
+            combine (clip.followsTempo);
+            combine (clip.speed);
+            combine (clip.keepsPitch);
 
             for (auto& m : clip.warp)
             {
@@ -845,7 +868,7 @@ namespace
                 {
                     bool nothingToPlay = false;
 
-                    if (! beatAudio (*acb, std::nullopt, audioPlayer, nothingToPlay))
+                    if (! beatAudio (*acb, std::nullopt, tempo, audioPlayer, nothingToPlay))
                         return false;
 
                     if (nothingToPlay)
@@ -1124,14 +1147,11 @@ namespace
             moved there from a slot is): stretched to the song's tempo as it plays. */
         bool audioClipInBeats (te::AudioClipBase& ac, Clips& clips, const TempoMap& tempo)
         {
-            if (! ac.getAutoTempo() && ! ac.getAutoPitch())
-                return fail ("an audio clip stretched as it plays that doesn't follow the tempo");
-
             const auto timing = timingOf (ac, tempo);
             std::unique_ptr<BeatAudio> player;
             bool nothingToPlay = false;
 
-            if (! beatAudio (ac, BeatAudio::Beats { timing.startBeat, timing.endBeat }, player, nothingToPlay))
+            if (! beatAudio (ac, BeatAudio::Beats { timing.startBeat, timing.endBeat }, tempo, player, nothingToPlay))
                 return false;
 
             if (nothingToPlay)

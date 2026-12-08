@@ -97,6 +97,7 @@ namespace
     {
         FileStage source;
         double destRate = 48000.0, sourceRate = 48000.0, sampleRatio = 1.0;
+        double speed = 1.0;     // how fast it plays the file (1 for its own speed)
         std::vector<Lagrange> resamplers;
         float gains[2] = { 1.0f, 1.0f };
         double latencySeconds = 0.0;
@@ -112,7 +113,7 @@ namespace
 
             // Room enough for most stretches without growing as it plays
             const auto most = std::max (maxBlockSize, 4096);
-            fileData.setSize (source.getNumChannels(), (int) (most * std::max (1.0, sampleRatio)) + 64);
+            fileData.setSize (source.getNumChannels(), (int) (most * std::max (1.0, sampleRatio * speed)) + 64);
             scratch.setSize (source.getNumChannels(), most + 64);
             source.dest.reserve ((size_t) source.getNumChannels());
         }
@@ -149,7 +150,7 @@ namespace
         bool read (float* const* dest, int num)
         {
             const auto numChannels = getNumChannels();
-            const auto ratio = sampleRatio;
+            const auto ratio = sampleRatio * speed;
             const int numSourceFrames = (int) ((num * ratio) + 0.5);
 
             if (std::exchange (hasBeenReset, false))
@@ -491,10 +492,23 @@ struct BeatAudio::State
         return ok;
     }
 
+    /** A stretch of the file's seconds at the clip's own speed, resampled (its pitch going
+        with its speed), not stretched. */
+    bool readPlain (double start, float* const* dest, int num)
+    {
+        auto& resampler = stretcher.source;
+        resampler.setPositionSeconds (start);
+        return resampler.read (dest, num);
+    }
+
     bool readBeats (const Clip& played, Beats b, float* const* dest, int numChannels, int num, double songSeconds)
     {
         const auto start = played.fileTempo.toSeconds (b.start);
         const auto end = played.fileTempo.toSeconds (b.end);
+
+        if (! played.followsTempo && ! (played.keepsPitch && played.speed != 1.0))
+            return readPlain (start, dest, num);
+
         return readWarped (played, start, end, dest, numChannels, num, songSeconds);
     }
 
@@ -581,6 +595,9 @@ void BeatAudio::prepare (double sampleRate, int maxBlockSize)
     file.reader = clip.reader;
     file.channels = clip.channels;
     file.rate = clip.reader->getSampleRate();
+    // Played plainly (at its own speed, its pitch going with it), the resampler goes at its speed
+    const bool plain = ! clip.followsTempo && ! (clip.keepsPitch && clip.speed != 1.0);
+    state->stretcher.source.speed = plain ? clip.speed : 1.0;
 
     state->part.reserve (clip.channels.size());
     state->warpPart.reserve (clip.channels.size());
@@ -638,9 +655,18 @@ void BeatAudio::process (const Section& s)
     auto fadeLength = (isFirstBlock && ! sectionContainsStart) ? std::min (numFrames, 10) : 0;
     isFirstBlock = false;
 
-    // The song's beats to the clip's, then the file's
+    // The song's beats to the clip's, then the file's (for one that doesn't follow the tempo,
+    // the song's seconds since it started, at its speed, which are the file's seconds)
     const Beats clipBeats { s.beats.start - clip.range.start, s.beats.end - clip.range.start };
-    const Beats toRead { (clipBeats.start + clip.offset) - offset, (clipBeats.end + clip.offset) - offset };
+    Beats toRead { (clipBeats.start + clip.offset) - offset, (clipBeats.end + clip.offset) - offset };
+
+    if (! clip.followsTempo)
+    {
+        const auto startedAt = clip.songTempo.toSeconds (clipStart);
+        toRead = { clip.offset + (clip.songTempo.toSeconds (s.beats.start) - startedAt) * clip.speed,
+                   clip.offset + (clip.songTempo.toSeconds (s.beats.end) - startedAt) * clip.speed };
+    }
+
     const auto songSeconds = s.endSeconds - s.startSeconds;
 
     const auto ok = state->readLooped (clip, toRead, s.channels, numChannels, numFrames, songSeconds);

@@ -1488,6 +1488,80 @@ namespace
         };
 
         {
+            // Not following the tempo: launched a beat in at 90 BPM, it plays its file at its own
+            // speed from there, sample for sample, whatever the song's tempo; at twice its speed
+            // (resampled, its pitch going with it) its beats come twice as often
+            auto fileAt = [] (int64_t at)
+            {
+                const auto inBeat = at % 24000;
+                return at < 0 || at >= 48000 * 8 || inBeat >= 480 ? 0.0f : 0.8f * (float) std::sin (2.0 * 3.14159265358979 * 1000.0 * (double) inBeat / 48000.0);
+            };
+
+            auto ownSpeed = [&] (double speed)
+            {
+                auto clip = clipOf (1);
+                clip.fileTempo = TempoMap ({ TempoChange { 0.0, 60.0, 1.0f } }, { TimeSigChange {} });
+                clip.followsTempo = false;
+                clip.songTempo = TempoMap ({ TempoChange { 0.0, 90.0, 0.0f } }, { TimeSigChange {} });
+                clip.speed = speed;
+                return clip;
+            };
+
+            BeatAudio a (ownSpeed (1.0), nullptr);
+            a.setDynamicOffset (1.0);
+            const auto out = play (a, 90.0, 3.0);
+            float worst = 0.0f;
+
+            for (int i = 0; i < 48000 * 2; ++i)
+                worst = std::max (worst, std::abs (out[0][(size_t) (32000 + i)] - fileAt (i)));
+
+            c.check ("beat audio: not following the tempo, it plays its file at its own speed from where it's launched",
+                     worst < 1.0e-4f && peak (out[0], 0, 32000) == 0.0f && peak (out[0]) > 0.5f, std::to_string (worst));
+
+            {
+                // Played in uneven pieces, one a single sample just as it's launched (as a
+                // Session splits a block where a clip starts): still sample for sample, no dip
+                BeatAudio pieces (ownSpeed (1.0), nullptr);
+                pieces.setDynamicOffset (1.0);
+                pieces.prepare (48000.0, 512);
+                const TempoMap song ({ TempoChange { 0.0, 90.0, 0.0f } }, { TimeSigChange {} });
+                std::vector<float> got (48000 * 2, 0.0f);
+                const int sizes[] = { 512, 300, 1, 7, 512, 129 };
+                int from = 0;
+
+                for (size_t n = 0; from < (int) got.size(); ++n)
+                {
+                    const auto size = from < 32000 ? std::min (32000 - from, 512) : std::min ((int) got.size() - from, sizes[n % 6]);
+                    float* channels[] = { got.data() + from };
+                    BeatAudio::Section sec;
+                    sec.channels = channels;
+                    sec.numSamples = size;
+                    sec.startSeconds = from / 48000.0;
+                    sec.endSeconds = (from + size) / 48000.0;
+                    sec.beats = { song.toBeats (sec.startSeconds), song.toBeats (sec.endSeconds) };
+                    sec.contiguous = from > 0;
+                    sec.firstOfLoop = from == 0;
+                    pieces.process (sec);
+                    from += size;
+                }
+
+                float worstPieces = 0.0f;
+
+                for (int i = 32000; i < (int) got.size(); ++i)
+                    worstPieces = std::max (worstPieces, std::abs (got[(size_t) i] - fileAt (i - 32000)));
+
+                c.check ("beat audio: not following the tempo, played in uneven pieces from its launch, still sample for sample",
+                         worstPieces < 1.0e-4f, std::to_string (worstPieces));
+            }
+
+            BeatAudio twice (ownSpeed (2.0), nullptr);
+            const auto faster = play (twice, 90.0, 2.0);
+            const auto off = landsOn (faster[0], 12000, 6);   // each burst now half as long, so within it
+            c.check ("beat audio: not following the tempo at twice its speed, its beats come twice as often",
+                     off <= 240 && peak (faster[0]) > 0.5f, std::to_string (off) + " samples out");
+        }
+
+        {
             BeatAudio a (clipOf (1), nullptr);
             const auto out = play (a, 120.0, 2.0);
             const auto off = landsOn (out[0], 24000, 4);

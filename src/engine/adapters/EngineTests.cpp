@@ -2822,6 +2822,32 @@ namespace
             }
         }, 4.5, 0.0, 0.0, 48000.0, 512, false, false, true });
 
+        cases.push_back ({ "in beats: audio that doesn't follow the tempo plays at its own speed, looped, at another rate, the tempo changing", [&] (te::Edit& e)
+        {
+            e.tempoSequence.getTempos()[0]->setBpm (93.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (3.0), 141.0, 0.0f);
+            auto t = tracks (e, 2);
+
+            auto ownSpeed = [] (te::WaveAudioClip& c)
+            {
+                const auto position = c.getPosition();
+                c.setUsesProxy (false);
+                c.setAutoTempo (false);
+                c.setTimeStretchMode (te::TimeStretcher::disabled);
+                c.setPosition (position);
+            };
+
+            if (auto c = wave (*t[0], stereo48, 0.3, 3.4, 0.25))
+            {
+                ownSpeed (*c);
+                c->setLoopRange ({ te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.7) });
+                c->setPan (0.4f);
+            }
+
+            if (auto c = wave (*t[1], mono44, 0.9, 3.8))
+                ownSpeed (*c);
+        }, 4.0 });
+
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);
@@ -3852,6 +3878,10 @@ namespace
             bool mergesIn = false;      ///< what it records is merged into the clips already there
             bool session = false;       ///< it plays Session clips, launched as it plays
             bool stretches = false;     ///< audio stretched as it plays: the same sound as Tracktion's, on the beat where Tracktion's isn't
+
+            /** What it should play, for one Tracktion plays wrongly: checked against this
+                instead of against Tracktion (given what the engine played). */
+            std::function<std::vector<std::vector<float>> (const std::vector<std::vector<float>>&)> shouldBe;
         };
 
         std::vector<Case> cases;
@@ -4234,6 +4264,77 @@ namespace
             t->playSlotClips = true;
         }, true);
 
+        // One that doesn't follow the tempo plays its file at its own speed from where it's
+        // launched. Tracktion plays it from where the song started instead, so it's launched
+        // at the start here, where the two agree (CoreTests.cpp checks one launched later)
+        sessionCase ("a Session audio clip that doesn't follow the tempo, at its own speed", { { 40, 0.5, true } },
+                     [&, loopStereo] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            e.tempoSequence.getTempo (0)->setBpm (87.0);
+            auto t = te::getAudioTracks (e)[0];
+            s.clips.push_back (sessionAudio (*t, 0, loopStereo, 100.0, [] (te::WaveAudioClip& c)
+            {
+                c.setAutoTempo (false);
+                c.setTimeStretchMode (te::TimeStretcher::disabled);
+                c.setLoopRange ({ te::TimePosition::fromSeconds (0.25), te::TimePosition::fromSeconds (1.5) });
+            }));
+            t->playSlotClips = true;
+        });
+
+        // Tracktion plays it from where the song started (or not at all): what it should play
+        // is the file, from its loop's start where it's launched, round its loop, sample for
+        // sample, at any tempo
+        cases.back().shouldBe = [loopStereo] (const std::vector<std::vector<float>>& got)
+        {
+            const auto length = got[0].size();
+            std::vector<std::vector<float>> want (2, std::vector<float> (length, 0.0f));
+            juce::AudioFormatManager fm;
+            fm.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (loopStereo));
+
+            if (reader == nullptr)
+                return want;
+
+            juce::AudioBuffer<float> file (2, (int) reader->lengthInSamples);
+            reader->read (&file, 0, file.getNumSamples(), 0, true, true);
+
+            // From where it was launched (that it's launched on time is checked in CoreTests.cpp),
+            // the file from its loop's start, round its loop, at the track's level (-3 dB in the
+            // middle), declicked over its first 10 samples as it starts partway into its file.
+            // The declick's first sample is silent, so it was launched a sample before the first
+            // sound. The level's taken from what's played well after the declick (and each
+            // sample's allowed the rounding of a different order of multiplying by it)
+            size_t launched = 0;
+
+            while (launched < length && got[0][launched] == 0.0f && got[1][launched] == 0.0f)
+                ++launched;
+
+            if (launched == 0 || launched + 100 >= length)
+                return want;
+
+            --launched;
+            const int loopStart = 12000, loopLength = 60000;
+            const auto fileAt = [&] (int ch, size_t i) { return file.getSample (ch, loopStart + (int) ((i - launched) % (size_t) loopLength)); };
+            float level[2] {};
+
+            for (int ch = 0; ch < 2; ++ch)
+                for (size_t i = launched + 50; i < launched + 100 && level[ch] == 0.0f; ++i)
+                    if (std::abs (fileAt (ch, i)) > 0.05f)
+                        level[ch] = got[(size_t) ch][i] / fileAt (ch, i);
+
+            for (size_t i = launched; i < length; ++i)
+                for (int ch = 0; ch < 2; ++ch)
+                {
+                    const auto declick = std::min (1.0f, (float) (i - launched) / 10.0f);
+                    const auto should = fileAt (ch, i) * level[ch] * declick;
+                    const auto g = got[(size_t) ch][i];
+                    want[(size_t) ch][i] = std::abs (g - should) <= 1.0e-6f ? g : should;
+                }
+
+            return want;
+        };
+
         sessionCase ("a mono Session audio clip at another rate, launched again round its loop",
                      { { 5, 0.0, true }, { 150, 0.25, true }, { 320, 0.5, false } }, [&, loopMono] (te::Edit& e, Launches& s)
         {
@@ -4485,6 +4586,9 @@ namespace
             const auto timedBlocks = rig.timedBlocks;
             const auto workers = rig.workers;
 
+            if (k.shouldBe)
+                expected = k.shouldBe (got);
+
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
 
@@ -4530,7 +4634,8 @@ namespace
             if (k.stretches)
                 checkSameSound (c, label, expected, got, 48000.0);
             else
-                c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+                c.check (label + (k.shouldBe ? ": what it should play, to the bit, where Tracktion goes wrong (peak " : ": the same to the bit as Tracktion's (peak ")
+                           + juce::String (peak, 3) + ")",
                      firstDifference < 0 && peak > 0.001f,
                      firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9)
                                                               + "; from there:" + around);

@@ -17,7 +17,8 @@ namespace elsewhere::engine
 //==============================================================================
 /**
     An audio clip played in beats: its file's sound stretched as it plays, so the file's beats
-    fall on the song's whatever the song's tempo.
+    fall on the song's whatever the song's tempo (or, for a clip that doesn't follow the tempo,
+    its file played at its own speed from wherever it starts; see Clip::followsTempo).
 
     The file has a tempo of its own (`Clip::fileTempo`). Each part of a block is a stretch of
     the song's beats; the clip plays the same stretch of the file's beats (from its offset,
@@ -72,6 +73,16 @@ public:
         /** How far it's transposed as it plays, in semitones (its pitch kept wherever its
             tempo goes); 0 for not at all. */
         float semitones = 0.0f;
+
+        /** Whether it follows the song's tempo. One that doesn't plays its file at its own
+            speed from wherever it starts (where it sits, or where it's launched), however
+            the song's tempo goes: `fileTempo` is then 60 BPM, so its offset and loop are in
+            the file's seconds, `songTempo` times what it plays, and `speed` is how fast it
+            plays the file (resampled, its pitch going with it, unless `keepsPitch`). */
+        bool followsTempo = true;
+        TempoMap songTempo;
+        double speed = 1.0;
+        bool keepsPitch = false;
 
         /** Its level, read each block: a gain (0 while it's muted) and a pan (-1 to 1, used
             by a stereo clip only). */
