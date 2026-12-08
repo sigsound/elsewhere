@@ -322,6 +322,34 @@ double Quantise::roundToNearest (double beat) const noexcept
     return proportion == 1.0 ? beats : beat + proportion * (beats - beat);
 }
 
+bool Groove::isActive() const noexcept
+{
+    if (notesPerBeat <= 0)
+        return false;
+
+    for (auto l : latenesses)
+        if (l != 0.0)
+            return true;
+
+    return false;
+}
+
+double Groove::apply (double beat) const noexcept
+{
+    const auto numNotes = (int) latenesses.size();
+    const double step = std::floor (beat * notesPerBeat);
+    const double into = beat * notesPerBeat - step;
+    auto index = (long long) step % numNotes;
+
+    if (index < 0)
+        index += numNotes;
+
+    const double lateness = latenesses[(size_t) index];
+    const double next = latenesses[(size_t) ((index + 1) % numNotes)];
+    const double start = step + 0.5 * lateness;
+    return (start + into * (1.0 + 0.5 * (next - lateness))) / notesPerBeat;
+}
+
 //==============================================================================
 LoopingMidi::LoopingMidi (Clip c, std::shared_ptr<Kept> k)
     : clip (std::move (c))
@@ -339,6 +367,10 @@ LoopingMidi::LoopingMidi (Clip c, std::shared_ptr<Kept> k)
     contentHash = hashIn (contentHash, clip.quantise.enabled);
     contentHash = hashIn (contentHash, clip.quantise.fraction);
     contentHash = hashIn (contentHash, clip.quantise.proportion);
+    contentHash = hashIn (contentHash, clip.groove.notesPerBeat);
+
+    for (auto l : clip.groove.latenesses)
+        contentHash = hashIn (contentHash, l);
 
     auto sequenceHash = hashStart;
 
@@ -467,6 +499,12 @@ void LoopingMidi::cacheSequence (double offset, std::optional<Beats> clipTo)
             e.time = onTime;
         }
     }
+
+    // With a groove: its notes' starts and ends moved to its feel
+    if (clip.groove.isActive())
+        for (auto& e : current)
+            if (noteOn (e) || noteOff (e))
+                e.time = clip.groove.apply (e.time);
 
     std::stable_sort (current.begin(), current.end(), [] (auto& a, auto& b) { return a.time < b.time; });
 

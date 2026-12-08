@@ -1241,6 +1241,20 @@ namespace
         }
 
         {
+            // Swung eighths: the off-beat plays a third of an eighth late; quantised first, so a
+            // note at 0.45 lands on 0.5 and is swung from there
+            auto clip = clipOf ({ { 60, 0.0, 0.2 }, { 62, 0.45, 0.2 }, { 64, 1.0, 0.2 } });
+            clip.quantise = { true, 0.5, 1.0f };
+            clip.groove = { 2, { 0.0, 0.66 } };
+            LoopingMidi m (std::move (clip), kept());
+            const auto got = play (m, 0.0, 2.0);
+            c.check ("session: with a groove, notes take its feel after they're quantised",
+                     near (ons (got, 60), { 0.0 }) && near (ons (got, 62), { 0.665 }) && near (ons (got, 64), { 1.0 }),
+                     list (ons (got, 60)) + " / " + list (ons (got, 62)) + " / " + list (ons (got, 64)));
+            c.check ("session: a groove of nothing changes nothing", ! Groove { 2, { 0.0, 0.0 } }.isActive() && ! Groove {}.isActive());
+        }
+
+        {
             // Muted: nothing plays, and what was held stops
             auto clip = clipOf ({ { 60, 0.0, 3.0 } });
             bool mute = false;

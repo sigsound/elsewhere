@@ -1489,6 +1489,9 @@ void MainComponent::checkProjectAudio()
     if (auto quiet = OldEffects::describeQuietTracks (project->getQuietTracks()); quiet.isNotEmpty())
         intro << quiet << "\n\n";
 
+    if (auto imported = ImportedFeatures::describe ({ project->getImportedNotes() }); imported.isNotEmpty())
+        intro << imported << "\n";
+
     if (copied > 0)
         intro << "Copied " << copied << (copied == 1 ? " audio file" : " audio files")
               << " this project uses from other folders into its Samples folder, so it keeps working if the project is moved.\n\n";
@@ -1496,7 +1499,10 @@ void MainComponent::checkProjectAudio()
     if (ProjectAudio::findMissing (*project).isEmpty())
     {
         if (intro.isNotEmpty())
-            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, copied > 0 ? "Project Audio" : "Sampler Removed", intro.trim());
+            juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon,
+                                                    copied > 0 ? "Project Audio"
+                                                               : project->getQuietTracks().isEmpty() ? "Opened From Another App" : "Sampler Removed",
+                                                    intro.trim());
 
         return;
     }

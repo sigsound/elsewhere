@@ -636,11 +636,16 @@ namespace
             if (mc.getMPEMode())
                 return fail ("an MPE clip");
 
+            Session::LoopingMidi::Clip clip;
+
             if (auto* groove = edit.engine.getGrooveTemplateManager().getTemplateByName (mc.getGrooveTemplate());
                 groove != nullptr && ! groove->isEmpty())
-                return fail ("a MIDI clip with a groove");
+            {
+                clip.groove.notesPerBeat = groove->getNotesPerBeat();
 
-            Session::LoopingMidi::Clip clip;
+                for (int i = 0; i < groove->getNumberOfNotes(); ++i)
+                    clip.groove.latenesses.push_back ((double) groove->getLatenessProportion (i, mc.getGrooveStrength()));
+            }
 
             if (range)
                 clip.range = *range;

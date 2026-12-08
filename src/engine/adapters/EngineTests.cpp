@@ -1655,6 +1655,190 @@ namespace
         c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
     }
     //==============================================================================
+    /** A project saved by another app, using what Elsewhere can't make, opens as what it can,
+        says what sounds different, and plays on the engine. */
+    void importedFeaturesConvertOnOpen (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("imported");
+        folder.createDirectory();
+        auto file = folder.getChildFile ("imported.tracktionedit");
+        auto tone = writeTone (folder.getChildFile ("tone.wav"), 48000.0, 2, 24, 4.0, 7);
+        juce::String polyID, echoID;
+
+        {
+        auto edit = te::createEmptyEdit (engine, file);
+        edit->ensureNumberOfAudioTracks (3);
+        auto tracks = te::getAudioTracks (*edit);
+
+        for (auto* t : tracks)
+            if (auto clip = t->insertMIDIClip ("notes", { te::TimePosition(), te::TimePosition::fromSeconds (2.0) }, nullptr))
+                for (int beat = 0; beat < 4; ++beat)
+                    clip->getSequence().addNote (60 + beat, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+
+        // A rack that's a plain chain, an instrument into an echo, used on two tracks
+        auto poly = edit->getPluginCache().createNewPlugin ("elsewherePoly", {});
+        auto echo = edit->getPluginCache().createNewPlugin ("elsewhereEcho", {});
+        polyID = poly->itemID.toString();
+        echoID = echo->itemID.toString();
+        auto arrayOf = [] (te::Plugin::Ptr a, te::Plugin::Ptr b) { te::Plugin::Array list; list.add (a); list.add (b); return list; };
+        auto chain = te::RackType::createTypeToWrapPlugins (arrayOf (poly, echo), *edit);
+
+        for (auto* t : { tracks[0], tracks[1] })
+            t->pluginList.insertPlugin (edit->getPluginCache().getOrCreatePluginFor (te::RackInstance::create (*chain)), 0, nullptr);
+
+        // One whose filter also hears the rack's input straight
+        auto polyToo = edit->getPluginCache().createNewPlugin ("elsewherePoly", {});
+        auto filter = edit->getPluginCache().createNewPlugin ("elsewhereFilter", {});
+        auto parallel = te::RackType::createTypeToWrapPlugins (arrayOf (polyToo, filter), *edit);
+        parallel->state.appendChild (juce::ValueTree (te::IDs::CONNECTION, { { te::IDs::src, "0" }, { te::IDs::srcPin, 1 },
+                                                                             { te::IDs::dst, filter->itemID.toString() }, { te::IDs::dstPin, 1 } }), nullptr);
+        tracks[2]->pluginList.insertPlugin (edit->getPluginCache().getOrCreatePluginFor (te::RackInstance::create (*parallel)), 0, nullptr);
+
+        // Audio that follows the song's key: D, from a loop in C
+        edit->pitchSequence.getPitch (0)->setPitch (62);
+
+        if (auto audio = tracks[0]->insertWaveClip ("tone", tone, { { te::TimePosition(), te::TimePosition::fromSeconds (2.0) }, te::TimeDuration() }, false))
+        {
+            audio->getLoopInfo().setRootNote (60);
+            audio->setAutoPitch (true);
+        }
+
+        te::EditFileOperations (*edit).save (true, true, false);
+        }
+
+        // What another app could add that Elsewhere has no controls for
+        {
+        auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
+        auto trackTrees = [&]
+        {
+            juce::Array<juce::ValueTree> found;
+
+            for (auto t : state)
+                if (t.hasType (te::IDs::TRACK))
+                    found.add (t);
+
+            return found;
+        }();
+
+        auto midi = trackTrees[1].getChildWithName (te::IDs::MIDICLIP);
+        midi.appendChild (juce::ValueTree (te::IDs::PLUGIN, { { te::IDs::type, "elsewhereEcho" }, { te::IDs::id, "990001" } }), nullptr);
+        midi.appendChild (juce::ValueTree (te::IDs::EFFECTS), nullptr);
+
+        auto audio = trackTrees[0].getChildWithName (te::IDs::AUDIOCLIP);
+        audio.setProperty (te::IDs::source, tone.getFullPathName(), nullptr);
+        audio.setProperty (te::IDs::fadeIn, 0.2, nullptr);
+        audio.setProperty (te::IDs::fadeInBehaviour, 1, nullptr);
+        audio.setProperty (te::IDs::resamplingQuality, "sincBest", nullptr);
+        audio.setProperty (te::IDs::elastiqueMode, (int) te::TimeStretcher::elastiquePro, nullptr);
+
+        trackTrees[1].appendChild (juce::ValueTree (te::IDs::CONTAINERCLIP, { { te::IDs::id, "990002" } }), nullptr);
+        trackTrees[1].appendChild (juce::ValueTree (te::IDs::PLUGIN, { { te::IDs::type, "insert" }, { te::IDs::id, "990003" } }), nullptr);
+        trackTrees[1].setProperty (te::IDs::compGroup, 0, nullptr);
+        trackTrees[2].setProperty (te::IDs::frozen, true, nullptr);
+
+        auto master = state.getOrCreateChildWithName (te::IDs::MASTERVOLUME, nullptr);
+        master.setProperty (te::IDs::fadeIn, 1.0, nullptr);
+
+        if (auto xml = state.createXml())
+            xml->writeTo (file);
+        }
+
+        juce::StringArray quiet, notes;
+        auto opened = Project::loadEdit (engine, file, &quiet, &notes);
+
+        if (! c.check ("imported: the project opens", opened != nullptr))
+            return;
+
+        auto tracks = te::getAudioTracks (*opened);
+        auto typesOn = [] (te::AudioTrack* t)
+        {
+            juce::StringArray types;
+
+            for (auto* p : t->pluginList.getPlugins())
+                if (p->getPluginType() != "volume" && p->getPluginType() != "level" && p->getPluginType() != "elsewhereMeter")
+                    types.add (p->getPluginType());
+
+            return types;
+        };
+
+        c.check ("imported: a plain chain rack becomes its devices in its place, keeping their ids",
+                 typesOn (tracks[0]).joinIntoString (",").startsWith ("elsewherePoly,elsewhereEcho")
+                   && tracks[0]->pluginList.getPlugins()[0]->itemID.toString() == polyID
+                   && tracks[0]->pluginList.getPlugins()[1]->itemID.toString() == echoID,
+                 typesOn (tracks[0]).joinIntoString (","));
+
+        c.check ("imported: used again, its devices are copied with ids of their own",
+                 typesOn (tracks[1]).joinIntoString (",").startsWith ("elsewherePoly,elsewhereEcho")
+                   && tracks[1]->pluginList.getPlugins()[0]->itemID.toString() != polyID
+                   && tracks[1]->pluginList.getPlugins()[1]->itemID.toString() != echoID
+                   && tracks[1]->pluginList.getPlugins()[0]->itemID != tracks[1]->pluginList.getPlugins()[1]->itemID,
+                 typesOn (tracks[1]).joinIntoString (","));
+
+        c.check ("imported: a rack wired another way is removed, and racks are gone",
+                 ! typesOn (tracks[2]).contains ("rack") && ! typesOn (tracks[2]).contains ("elsewhereFilter")
+                   && opened->getRackList().size() == 0,
+                 typesOn (tracks[2]).joinIntoString (","));
+
+        c.check ("imported: the insert is removed", ! typesOn (tracks[1]).contains ("insert"));
+
+        auto* audio = dynamic_cast<te::AudioClipBase*> (tracks[0]->getClips().size() > 1 ? tracks[0]->getClips()[1] : nullptr);
+
+        if (audio == nullptr)
+            for (auto* clip : tracks[0]->getClips())
+                if (auto* a = dynamic_cast<te::AudioClipBase*> (clip))
+                    audio = a;
+
+        c.check ("imported: audio that followed the song's key keeps the same transpose, fixed",
+                 audio != nullptr && ! audio->getAutoPitch() && audio->getTransposeSemiTones (false) == 2,
+                 audio != nullptr ? juce::String (audio->getTransposeSemiTones (false)) : juce::String ("no clip"));
+
+        c.check ("imported: its fade fades its level, resampled and stretched Elsewhere's way",
+                 audio != nullptr && audio->getFadeInBehaviour() == te::AudioClipBase::gainFade
+                   && audio->getResamplingQuality() == te::ResamplingQuality::lagrange
+                   && audio->getTimeStretchMode() == te::TimeStretcher::signalsmithDefault);
+
+        auto* midi = dynamic_cast<te::MidiClip*> (tracks[1]->getClips()[0]);
+        c.check ("imported: effects off the clip, the clip of clips gone",
+                 midi != nullptr && (midi->getPluginList() == nullptr || midi->getPluginList()->getPlugins().isEmpty())
+                   && ! midi->state.getChildWithName (te::IDs::EFFECTS).isValid()
+                   && tracks[1]->getClips().size() == 1);
+
+        c.check ("imported: no comp group, nothing frozen together, no fades on the output",
+                 tracks[1]->getCompGroup() == -1 && ! tracks[2]->isFrozen (te::Track::groupFreeze)
+                   && opened->masterFadeIn.get() == te::TimeDuration());
+
+        const juce::StringArray expected { "Racks wired other than one device into the next were removed.",
+                                           "Inserts sending to outboard gear were removed.",
+                                           "Clips holding other clips were removed.",
+                                           "Effects on clips were removed; the clips play as recorded.",
+                                           "Fades that slowed a clip down now fade its level.",
+                                           "Comped tracks each play on their own now.",
+                                           "The fades on the song's output were removed." };
+        bool allNoted = notes.size() == expected.size();
+
+        for (auto& e : expected)
+            allNoted = allNoted && notes.contains (e);
+
+        c.check ("imported: what sounds different is noted, once each, and nothing that sounds the same",
+                 allNoted, notes.joinIntoString (" | "));
+
+        {
+            // The song holds the project's devices, so it goes before the project does
+            engine::Song song;
+            engine::TempoMap tempo;
+            juce::String whyNot;
+            c.check ("imported: the converted project plays on the engine", engine::songFromEdit (*opened, song, tempo, whyNot), whyNot);
+        }
+
+        // Saved and opened again, there's nothing left to convert
+        te::EditFileOperations (*opened).save (true, true, false);
+        opened.reset();
+        juce::StringArray again;
+        auto reopened = Project::loadEdit (engine, file, nullptr, &again);
+        c.check ("imported: saved and opened again, nothing more changes", reopened != nullptr && again.isEmpty(), again.joinIntoString (" | "));
+    }
+
+    //==============================================================================
     /** Surge XT and Surge XT Effects in each of Elsewhere's plug-in formats, where they're
         installed. */
     struct Surge
@@ -3828,6 +4012,22 @@ namespace
                 c.getSequence().addNote (70, te::BeatPosition::fromBeats (1.13), te::BeatDuration::fromBeats (0.2), 80, 0, nullptr);
                 c.getQuantisation().setType ("1/8 beat");
                 c.setOffset (te::TimeDuration::fromSeconds (0.3));
+            }));
+        });
+
+        sessionCase ("a Session clip played with a swing, quantised first", { { 20, 0.1, true }, { 260, 0.9, false } }, [&] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t, 0, 60, 0.4, 4.0, [] (te::MidiClip& c)
+            {
+                for (int i = 0; i < 16; ++i)
+                    c.getSequence().addNote (60 + (i % 5), te::BeatPosition::fromBeats (i * 0.25 + 0.02), te::BeatDuration::fromBeats (0.2), 90, 0, nullptr);
+
+                c.getQuantisation().setType ("1/16 beat");
+                c.setGrooveTemplate ("Basic 8th Swing");
+                c.setGrooveStrength (0.7f);
             }));
         });
 
@@ -11362,6 +11562,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
+    importedFeaturesConvertOnOpen (c, engine, outDir);
     // Every block a hosted plug-in plays on the engine from here on, rendered or live, is told
     // where the song is by the engine, and checked against what Tracktion would have told it
     HostedTransport::setChecking (true);

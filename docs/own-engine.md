@@ -1331,8 +1331,8 @@ nothing that plays sound depends on Tracktion's objects.
       can make: warped and transposed clips stretched as they play, MPE clips, sidechains,
       automation on sends and returns, frozen tracks, tracks sent to other outputs or to MIDI
       outputs, and tracks playing other tracks. What the app can't make (racks, inserts, clip
-      effects, grooves, container clips) is converted as a project opens, or played as silence
-      with a note, as the old effects are.
+      effects, container clips and the rest in `src/ImportedFeatures.h`) is converted as a
+      project opens, with a note where it sounds different, as the old effects are.
     - **15b, automation and modulators.** Curves, their evaluation and the modulators (LFOs,
       envelope followers) as the engine's, read from the song, in place of
       `te::AutomatableParameter`.
@@ -1455,6 +1455,28 @@ nothing that plays sound depends on Tracktion's objects.
     stretched as it plays, slowed and sped up, lands where its stretched file does
     (`EngineTests.cpp`). Against Tracktion, every song with audio stretched as it plays is
     checked for being as loud, its likeness and how far Tracktion's is off noted.
+    15a-11 is done: what the app can't make is converted as a project opens
+    (`src/ImportedFeatures.h`), after the old effects are, so a project saved by another app
+    plays on the engine and everything in it can be seen and changed. Decisions, made for
+    musicians: a rack that's a plain chain (its input into one device, that into the next, the
+    last into its output, fully wet with no gain of its own) becomes its devices in its place,
+    keeping their ids the first time it's used and getting new ones after; any other rack, and
+    any insert, is removed. Effects on a clip and clips holding other clips are removed; a fade
+    that slowed a clip down fades its level; audio resampled or stretched another way uses
+    Elsewhere's resampling and stretching; fades on the song's output are removed; tracks frozen
+    together into another play live (sounding the same); comped tracks each play on their own.
+    An audio clip that follows the song's key only ever followed the key where it starts, so it
+    becomes that transpose, fixed, sounding exactly the same. What sounds different is listed for
+    the musician as the project opens; what sounds the same isn't. Grooves aren't converted: a
+    Session clip with one now plays on the engine with it, applied after quantising as in the
+    Arrangement. MPE clips aren't converted either, since the app makes them from MPE MIDI files;
+    they're the next part of 15a. The engine's refusals for what's converted stay as guards for
+    edits made some other way (tests build edits directly) until 15h. Tests: a project with two
+    uses of a chain rack, a rack wired in parallel, an insert, clip effects, a clip of clips, a
+    key-following clip, a slowing fade, other resampling and stretching, fades on the output, a
+    comp group and a group freeze, opened, checked piece by piece, the notes checked, played on
+    the engine, and opened again with nothing more to change; a swung, quantised Session clip the
+    same to the bit as Tracktion (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

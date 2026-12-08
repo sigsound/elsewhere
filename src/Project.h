@@ -6,6 +6,7 @@
 #include "Common.h"
 #include "LegacyNames.h"
 #include "OldEffects.h"
+#include "ImportedFeatures.h"
 #include "History.h"
 #include "HiddenFiles.h"
 #include "engine/adapters/EditHistory.h"
@@ -93,7 +94,7 @@ public:
         }
 
         if (source.existsAsFile())
-            edit = loadEdit (engine, source, &quietTracks);
+            edit = loadEdit (engine, source, &quietTracks, &importedNotes);
 
         if (edit == nullptr)
         {
@@ -200,6 +201,7 @@ public:
 
     /** Tracks that played through a Sampler, which was removed as the project opened. */
     const juce::StringArray& getQuietTracks() const     { return quietTracks; }
+    const juce::StringArray& getImportedNotes() const   { return importedNotes; }
 
     /** The answer was "open the last saved one": the unsaved changes go into the history, where
         Version History finds them, and this session keeps its own recovery copy from now on. */
@@ -422,9 +424,12 @@ public:
     }
 
     /** Loads an edit file, translating names saved before the rename (see LegacyNames.h) and
-        effects from before Elsewhere had its own (see OldEffects.h). Tracks that went quiet
-        because their Sampler was removed are added to quietTracks if given. */
-    static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file, juce::StringArray* quietTracks = nullptr)
+        effects from before Elsewhere had its own (see OldEffects.h), and what another app could
+        make that Elsewhere can't (see ImportedFeatures.h). Tracks that went quiet because their
+        Sampler was removed are added to quietTracks, and what plays differently now to
+        importedNotes, if given. */
+    static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file, juce::StringArray* quietTracks = nullptr,
+                                               juce::StringArray* importedNotes = nullptr)
     {
         auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
 
@@ -437,9 +442,20 @@ public:
         if (quietTracks != nullptr)
             quietTracks->addArray (report.quietTracks);
 
-        return te::Edit::createEdit ({ engine, state, te::ProjectItemID::createNewID (te::ProjectID{}),
-                                       te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(),
-                                       [file] { return file; }, {} });
+        ImportedFeatures::Report imported;
+        ImportedFeatures::upgrade (state, imported);
+
+        auto edit = te::Edit::createEdit ({ engine, state, te::ProjectItemID::createNewID (te::ProjectID{}),
+                                            te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(),
+                                            [file] { return file; }, {} });
+
+        if (edit != nullptr)
+            ImportedFeatures::upgrade (*edit, imported);
+
+        if (importedNotes != nullptr)
+            importedNotes->addArray (imported.notes);
+
+        return edit;
     }
 
     /** Who saved, recorded in the file for Version History. */
@@ -726,7 +742,7 @@ private:
     std::unique_ptr<engine::EditItemIds> itemIds;   // (goes before the history)
     juce::Time lastSaveTime;
     bool recoveryPending = false, openedFromRecovery = false, unreadable = false;
-    juce::StringArray quietTracks;
+    juce::StringArray quietTracks, importedNotes;
     juce::Time backedUpModTime;     // the project file as it was when it last went into the history
 
     /** Notes that something in the project changed, so the recovery copy is only rewritten

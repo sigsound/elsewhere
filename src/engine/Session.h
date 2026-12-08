@@ -85,6 +85,18 @@ namespace Session
         double roundToNearest (double beat) const noexcept;
     };
 
+    /** A feel a MIDI clip's notes are played with: each beat split into notesPerBeat steps,
+        step n played late (or early) by latenesses[n % size] of a step, those in between
+        stretched to fit. The clip's strength is already in the latenesses. */
+    struct Groove
+    {
+        int notesPerBeat = 0;
+        std::vector<double> latenesses;
+
+        bool isActive() const noexcept;
+        double apply (double beat) const noexcept;
+    };
+
     //==============================================================================
     /**
         A MIDI clip played in beats: its messages round its loop (if it has one), from its
@@ -120,6 +132,9 @@ namespace Session
             double offset = 0.0;
 
             Quantise quantise;
+
+            /** The feel its notes are played with, after they're quantised; inactive for none. */
+            Groove groove;
 
             /** Its level, read each block. */
             std::function<Level()> level;
