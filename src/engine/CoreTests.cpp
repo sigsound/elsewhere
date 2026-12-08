@@ -28,6 +28,7 @@
 #include "TakeLayout.h"
 #include "Summary.h"
 #include "Transients.h"
+#include "Modulation.h"
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
@@ -4421,6 +4422,163 @@ namespace
             c.check ("automation: a control takes its automation's value, then its own again", own == 0.25f && automated == 0.75f && p.get() == 0.25f);
         }
     }
+
+    void modulationChecks (Checks& c)
+    {
+        auto near = [] (float a, float b, float tolerance = 1.0e-5f) { return std::abs (a - b) < tolerance; };
+
+        // A control's travel, straight and skewed, there and back
+        {
+            const Parameter::Range straight { 0.0f, 10.0f }, skewed { 20.0f, 20000.0f, 0.0f, 0.3f }, middle { -1.0f, 1.0f, 0.0f, 0.5f, true };
+            c.check ("modulation: a control's travel, straight, skewed and skewed from the middle, there and back",
+                     near (toProportion (straight, 2.5f), 0.25f) && near (fromProportion (straight, 0.25f), 2.5f)
+                       && near (fromProportion (skewed, toProportion (skewed, 700.0f)), 700.0f, 0.01f)
+                       && near (toProportion (middle, 0.0f), 0.5f) && near (fromProportion (middle, toProportion (middle, -0.3f)), -0.3f));
+        }
+
+        // How far a modulator moves a control: straight, bent, offset, and an output below zero
+        {
+            const ModulationAmount straight { 0.5f }, bent { 0.5f, 0.0f, 0.25f }, offset { 0.5f, 0.1f }, down { -0.5f, 0.0f, 0.25f };
+            c.check ("modulation: an output scaled to the amount, bent by the curve, moved by the offset",
+                     near (straight.movement (0.5f), 0.25f) && near (straight.movement (-0.5f), -0.25f)
+                       && bent.movement (0.5f) < 0.25f && near (bent.movement (1.0f), 0.5f)
+                       && near (offset.movement (1.0f), 0.6f) && down.movement (0.5f) > -0.25f && near (down.movement (1.0f), -0.5f));
+        }
+
+        // A control moved along its travel and kept within it
+        {
+            const Parameter::Range r { 0.0f, 100.0f };
+            c.check ("modulation: a control moved along its travel, kept within it",
+                     near (modulatedValue (r, 40.0f, 0.25f), 65.0f) && near (modulatedValue (r, 90.0f, 0.5f), 100.0f)
+                       && near (modulatedValue (r, 10.0f, -0.5f), 0.0f) && near (modulatedValue (r, 150.0f, 0.0f), 100.0f));
+        }
+
+        // An LFO in hertz, free and following the song; in bars; started again by a note
+        {
+            const TempoMap tempo;   // 120 BPM in 4/4
+            Lfo::Settings s;
+            s.rateType = Lfo::hertz;
+            s.rate = 1.0f;
+            s.wave = Lfo::sawUp;
+
+            Lfo lfo;
+            lfo.advance (0.0, 24000, 48000.0, tempo, s);
+            const auto first = lfo.getValue();
+            lfo.advance (0.5, 24000, 48000.0, tempo, s);
+            const auto second = lfo.getValue();
+
+            s.sync = Lfo::transport;
+            Lfo following;
+            following.advance (2.25, 512, 48000.0, tempo, s);
+
+            Lfo::Settings bars;
+            bars.sync = Lfo::transport;
+            bars.rateType = Lfo::quarter;
+            bars.wave = Lfo::triangle;
+            Lfo inBars;
+            inBars.advance (0.25, 512, 48000.0, tempo, bars);   // half a beat in: half way round
+            const auto half = inBars.getValue();
+
+            Lfo::Settings notes = s;
+            notes.sync = Lfo::note;
+            Lfo restarted;
+            restarted.advance (0.0, 12000, 48000.0, tempo, notes);
+            restarted.advance (0.25, 12000, 48000.0, tempo, notes);
+            restarted.restart (0.25, notes);
+            const auto atNote = restarted.getValue();
+            restarted.advance (0.5, 12000, 48000.0, tempo, notes);
+
+            c.check ("modulation: an LFO in hertz moves on by each block's length",
+                     near (first, 0.0f) && near (second, 0.5f));
+            c.check ("modulation: an LFO following the song is where the song is", near (following.getValue(), 0.25f));
+            c.check ("modulation: an LFO in lengths of the bar, following the song", near (half, 1.0f) && near (inBars.getPhase(), 0.5f));
+            c.check ("modulation: a note starts an LFO again", near (atNote, 0.0f) && near (restarted.getValue(), 0.25f));
+        }
+
+        // Depth, offset and both ways from the middle
+        {
+            const TempoMap tempo;
+            Lfo::Settings s;
+            s.rateType = Lfo::hertz;
+            s.wave = Lfo::square;
+            s.depth = 0.5f;
+            s.offset = 0.25f;
+            s.bipolar = true;
+            Lfo lfo;
+            lfo.advance (0.0, 512, 48000.0, tempo, s);
+            c.check ("modulation: an LFO's depth and offset, both ways from the middle", near (lfo.getValue(), (0.5f + 0.25f) * 2.0f - 1.0f));
+        }
+
+        // The random waves are the same every time
+        {
+            const TempoMap tempo;
+            Lfo::Settings s;
+            s.rateType = Lfo::hertz;
+            s.rate = 10.0f;
+            s.wave = Lfo::random;
+            Lfo a, b;
+            bool same = true, changes = false;
+            float last = -1.0f;
+
+            for (int i = 0; i < 100; ++i)
+            {
+                a.advance (i * 0.01, 480, 48000.0, tempo, s);
+                b.advance (i * 0.01, 480, 48000.0, tempo, s);
+                same = same && a.getValue() == b.getValue();
+                changes = changes || (last >= 0.0f && a.getValue() != last);
+                last = a.getValue();
+            }
+
+            c.check ("modulation: a random LFO plays the same each time", same && changes);
+        }
+
+        // What a modulator gave out a moment ago, for a late device: straight from one block's
+        // value to the next, and what's before it as it was
+        {
+            ModulatorOutput out;
+            out.history.prepare (1000.0);
+            out.history.add (10, 1.0f);
+            out.history.add (10, 3.0f);
+            out.value = 3.0f;
+            out.time = 0.02;
+            c.check ("modulation: a modulator's output a moment ago, straight between blocks",
+                     near (out.valueFor (0.02), 3.0f) && near (out.valueFor (0.015), 2.0f)
+                       && near (out.valueFor (0.005), 0.5f) && near (out.valueFor (0.03), 3.0f));
+        }
+
+        // An envelope follower rises with a sound, holds, and falls away after it
+        {
+            EnvelopeFollower f;
+            f.prepare (48000.0, 256);
+            EnvelopeFollower::Settings s;
+            s.attackMs = 1.0f;
+            s.releaseMs = 10.0f;
+            std::vector<float> loud (4800, 0.5f), quiet (4800, 0.0f);
+            const float* loudChannels[] = { loud.data(), loud.data() };
+            const float* quietChannels[] = { quiet.data() };
+            f.process (loudChannels, 2, 4800, s);
+            const auto risen = f.getValue();
+            f.process (quietChannels, 1, 4800, s);
+            const auto fallen = f.getValue();
+
+            s.lowPass = true;
+            s.lowPassHz = 100.0f;
+            EnvelopeFollower filtered;
+            filtered.prepare (48000.0, 256);
+            std::vector<float> high (4800);
+
+            for (size_t i = 0; i < high.size(); ++i)
+                high[i] = (i % 2 == 0) ? 0.5f : -0.5f;
+
+            const float* highChannels[] = { high.data() };
+            filtered.process (highChannels, 1, 4800, s);
+
+            c.check ("modulation: an envelope follower rises to a sound and falls after it",
+                     near (risen, 0.5f, 1.0e-3f) && fallen < 0.01f);
+            c.check ("modulation: an envelope follower's filter keeps out what it shouldn't hear",
+                     filtered.getValue() < 0.45f);
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -4441,6 +4599,7 @@ int run (std::ostream& log)
     beatAudioChecks (c);
     foldDownChecks (c);
     automationChecks (c);
+    modulationChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

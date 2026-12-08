@@ -118,6 +118,11 @@ struct Song
         moves along with the song outside its devices (modulation that keeps its own time,
         say). Empty for nothing. */
     std::function<void (double seconds, int numSamples)> beforeEachBlock;
+
+    /** Called by the song's graph for each block it plays, live or rendered, before anything
+        in it plays (see Graph::beforeEachBlock): the engine's modulators move on. Empty for
+        nothing. */
+    std::function<void (const ProcessContext&)> moveModulators;
 };
 
 //==============================================================================

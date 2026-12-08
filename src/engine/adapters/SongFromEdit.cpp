@@ -13,6 +13,7 @@
 #include "../TempoMap.h"
 #include "../../HostedFormat.h"
 #include "../../devices/DeviceBase.h"
+#include "VolumeAndPanPlugin.h"
 #include "../../host/HostPlugin.h"
 
 #include <optional>
@@ -56,35 +57,348 @@ namespace
         return t;
     }
 
-    /** One of Elsewhere's devices made on the engine's interface, played directly. Its
-        automated controls are moved by the engine, to where their automation has them at the
-        start of each block (or piece of one); a control a modulator moves, and every control
-        while automation is being written, still moves as Tracktion moves it. */
+    /** The tempo map a block is given when it has none. */
+    const TempoMap& steadyTempo()
+    {
+        static const TempoMap t;
+        return t;
+    }
+
+    /** One of a modulator's own controls (an LFO's rate, say), as the engine reads it: from
+        its automation where it has some, otherwise as it's set. */
+    struct ModulatorControl
+    {
+        te::AutomatableParameter* param = nullptr;
+        const std::atomic<float>* set = nullptr;
+        std::shared_ptr<LiveAutomation> automation;
+        AutomationReader reader;
+        float lowest = 0.0f, highest = 1.0f;
+
+        ModulatorControl (te::AutomatableParameter& p, const SongChoices& choices) : param (&p), set (&currentValueOf (p))
+        {
+            if (p.getCurve().getNumPoints() > 0)
+            {
+                automation = choices.automation ? choices.automation (p) : std::make_shared<LiveAutomation> (automationOf (p));
+                const auto range = p.getValueRange();
+                lowest = range.getStart();
+                highest = range.getEnd();
+            }
+        }
+
+        float value (double seconds, const TempoMap* tempo, bool own) noexcept
+        {
+            const auto* a = own && automation != nullptr ? automation->use() : nullptr;
+            const auto v = a != nullptr ? std::clamp (reader.valueAtSeconds (*a, seconds, tempo), lowest, highest)
+                                        : set->load (std::memory_order_relaxed);
+
+            if (automation != nullptr)
+                automation->done();
+
+            return v;
+        }
+    };
+
+    /**
+        One of a track's modulators played by the engine, where Tracktion plays it in the
+        track's chain: the sound and MIDI pass through untouched. An LFO moves on once a block
+        (moveOn(), before anything in the block plays) and a note can start it again here; an
+        envelope follower follows the sound reaching it here.
+    */
+    struct ModulatorDevice : Processor
+    {
+        ModulatorDevice (te::Modifier::Ptr m, std::shared_ptr<EngineModulator> s, const SongChoices& choices)
+            : modifier (std::move (m)), state (std::move (s))
+        {
+            auto add = [&] (te::AutomatableParameter::Ptr& p) -> size_t
+            {
+                controls.emplace_back (*p, choices);
+                return controls.size() - 1;
+            };
+
+            enabled = add (modifier->enabledParam);
+
+            if (auto* lfo = dynamic_cast<te::LFOModifier*> (modifier.get()))
+            {
+                for (auto* p : { &lfo->waveParam, &lfo->syncTypeParam, &lfo->rateParam, &lfo->rateTypeParam,
+                                 &lfo->depthParam, &lfo->bipolarParam, &lfo->phaseParam, &lfo->offsetParam })
+                    add (*p);
+            }
+            else if (auto* f = dynamic_cast<te::EnvelopeFollowerModifier*> (modifier.get()))
+            {
+                for (auto* p : { &f->gainDbParam, &f->attackParam, &f->holdParam, &f->releaseParam, &f->depthParam,
+                                 &f->offsetParam, &f->lowPassEnabledParam, &f->highPassEnabledParam,
+                                 &f->lowPassFrequencyParam, &f->highPassFrequencyParam })
+                    add (*p);
+            }
+        }
+
+        void prepare (const ProcessSpec& spec) override
+        {
+            sampleRate = spec.sampleRate;
+            auto& out = state->output();
+
+            if (out.history.getSampleRate() != spec.sampleRate)
+                out.history.prepare (spec.sampleRate);
+
+            if (state->follower != nullptr)
+                state->follower->prepare (spec.sampleRate, spec.maxBlockSize);
+        }
+
+        static bool own (te::Edit& edit) noexcept
+        {
+            auto& arm = edit.getAutomationRecordManager();
+            return arm.isReadingAutomation() && ! arm.isWritingAutomation();
+        }
+
+        static int whole (float v) noexcept     { return (int) std::lround (v); }
+
+        /** Its controls where a block (or piece) starts. */
+        void read (double seconds, const TempoMap* tempo) noexcept
+        {
+            const auto o = own (modifier->edit);
+            auto v = [&] (size_t i) { return controls[i].value (seconds, tempo, o); };
+
+            isEnabled = whole (v (enabled)) == 1;
+            state->output().enabled.store (isEnabled, std::memory_order_relaxed);
+
+            if (state->lfo != nullptr)
+            {
+                lfo.wave = whole (v (1));
+                lfo.sync = whole (v (2));
+                lfo.rate = v (3);
+                lfo.rateType = whole (v (4));
+                lfo.depth = v (5);
+                lfo.bipolar = whole (v (6)) == 1;
+                lfo.phase = v (7);
+                lfo.offset = v (8);
+            }
+            else
+            {
+                follower.gainDb = v (1);
+                follower.attackMs = v (2);
+                follower.holdMs = v (3);
+                follower.releaseMs = v (4);
+                follower.depth = v (5);
+                follower.offset = v (6);
+                follower.lowPass = whole (v (7)) == 1;
+                follower.highPass = whole (v (8)) == 1;
+                follower.lowPassHz = v (9);
+                follower.highPassHz = v (10);
+            }
+        }
+
+        /** Once a block, before anything in it plays. */
+        void moveOn (const ProcessContext& block) noexcept
+        {
+            if (state->lfo == nullptr)
+                return;
+
+            read (block.startSeconds, block.tempo);
+            state->lfo->advance (block.startSeconds, block.numSamples, sampleRate,
+                                 block.tempo != nullptr ? *block.tempo : steadyTempo(), lfo);
+            state->output().time.store (block.startSeconds, std::memory_order_relaxed);
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            auto& out = state->output();
+
+            if (state->follower != nullptr)
+            {
+                read (ctx.startSeconds, ctx.tempo);
+
+                if (! isEnabled)
+                    return;
+
+                out.time.store (ctx.startSeconds, std::memory_order_relaxed);
+                state->follower->process (ctx.audio.channels, ctx.audio.numChannels, ctx.numSamples, follower);
+            }
+            else
+            {
+                if (! isEnabled)
+                    return;
+
+                if (ctx.midi != nullptr && lfo.sync == Lfo::note)
+                    for (auto m : *ctx.midi)
+                        if (m.size == 3 && (m.data[0] & 0xf0) == 0x90 && m.data[2] != 0)
+                        {
+                            state->lfo->restart (ctx.numSamples / sampleRate, lfo);
+                            break;
+                        }
+            }
+
+            // What it gave out over this piece, for controls read for a time before it
+            out.history.add (ctx.numSamples, out.value.load (std::memory_order_relaxed));
+        }
+
+        te::Modifier::Ptr modifier;
+        std::shared_ptr<EngineModulator> state;
+        std::vector<ModulatorControl> controls;
+        size_t enabled = 0;
+        bool isEnabled = true;
+        double sampleRate = 48000.0;
+        Lfo::Settings lfo;
+        EnvelopeFollower::Settings follower;
+    };
+
+    /**
+        Which of a song's modulators the engine plays, and which controls it moves by them:
+        an LFO or envelope follower that nothing moves itself, all of whose controls are
+        Elsewhere's devices' moved by nothing else. Tracktion plays the rest (a modulator on a
+        fader, say) until they move over.
+    */
+    struct ModulationPlan
+    {
+        te::Edit& edit;
+        const SongChoices& choices;
+        std::map<te::Modifier*, bool> playable;
+        std::map<te::Modifier*, std::shared_ptr<ModulatorDevice>> devices;
+        std::vector<std::shared_ptr<ModulatorDevice>> order;
+
+        static bool kindPlays (te::Modifier& m)
+        {
+            if (dynamic_cast<te::LFOModifier*> (&m) == nullptr && dynamic_cast<te::EnvelopeFollowerModifier*> (&m) == nullptr)
+                return false;
+
+            for (auto p : m.getAutomatableParameters())
+                if (! p->getAssignments().isEmpty())
+                    return false;
+
+            return true;
+        }
+
+        te::Modifier::Ptr modulatorOf (const te::AutomatableParameter::ModifierAssignment& a) const
+        {
+            return te::findModifierForID (edit, te::EditItemID::fromProperty (a.state, te::IDs::source));
+        }
+
+        bool controlCanPlay (te::AutomatableParameter& p) const
+        {
+            if (! engineMovesControl (p))
+                return false;
+
+            for (auto a : p.getAssignments())
+                if (auto m = modulatorOf (*a); m == nullptr || ! kindPlays (*m))
+                    return false;
+
+            return true;
+        }
+
+        /** Whether the engine plays a modulator. */
+        bool plays (te::Modifier& m)
+        {
+            if (auto found = playable.find (&m); found != playable.end())
+                return found->second;
+
+            bool ok = kindPlays (m);
+
+            auto check = [&] (te::AutomatableParameter& p)
+            {
+                for (auto a : p.getAssignments())
+                    if (a->isForModifierSource (m) && ! controlCanPlay (p))
+                        ok = false;
+            };
+
+            if (ok)
+                for (auto plugin : te::getAllPlugins (edit, true))
+                    for (auto p : plugin->getAutomatableParameters())
+                        check (*p);
+
+            if (ok)
+                for (auto other : te::getAllModifiers (edit))
+                    for (auto p : other->getAutomatableParameters())
+                        check (*p);
+
+            playable[&m] = ok;
+            return ok;
+        }
+
+        /** Whether the engine moves a control by its modulators. */
+        bool moves (te::AutomatableParameter& p)
+        {
+            if (! controlCanPlay (p))
+                return false;
+
+            for (auto a : p.getAssignments())
+                if (! plays (*modulatorOf (*a)))
+                    return false;
+
+            return true;
+        }
+
+        /** A modulator the engine plays, made once for the song. */
+        std::shared_ptr<ModulatorDevice> deviceFor (te::Modifier& m)
+        {
+            auto& d = devices[&m];
+
+            if (d == nullptr)
+            {
+                auto state = choices.modulator ? choices.modulator (m) : engineModulatorFor (m);
+                d = std::make_shared<ModulatorDevice> (&m, std::move (state), choices);
+                order.push_back (d);
+            }
+
+            return d;
+        }
+
+        std::shared_ptr<LiveAmount> amountFor (te::AutomatableParameter::ModifierAssignment& a)
+        {
+            if (choices.amount)
+                return choices.amount (a);
+
+            auto amount = std::make_shared<LiveAmount>();
+            amount->set (amountOf (a));
+            return amount;
+        }
+    };
+
+    /** One of Elsewhere's devices made on the engine's interface, played directly. The engine
+        moves its controls: each automated one to where its automation has it at the start of
+        each block (or piece of one), and each one modulators move by the engine's modulators,
+        from where it's set (or automated) to. A control a modulator Tracktion plays moves, and
+        every control while automation is being written, still moves as Tracktion moves it. */
     struct EngineDevice : Processor
     {
+        struct Modulation
+        {
+            std::shared_ptr<EngineModulator> modulator;
+            std::shared_ptr<LiveAmount> amount;
+        };
+
         struct Control
         {
             Parameter* param = nullptr;
+            te::AutomatableParameter* tracktion = nullptr;
+            Parameter::Range range;
             std::shared_ptr<LiveAutomation> automation;
             AutomationReader reader;
             float lowest = 0.0f, highest = 1.0f;
+            std::vector<Modulation> modulation;
         };
 
-        EngineDevice (te::Plugin::Ptr p, Processor& s, const SongChoices& choices) : plugin (std::move (p)), sound (s)
+        using Controls = std::vector<std::pair<te::AutomatableParameter*, Parameter*>>;
+
+        EngineDevice (te::Plugin::Ptr p, Processor& s, const Controls& pairs, const SongChoices& choices, ModulationPlan& plan)
+            : plugin (std::move (p)), sound (s)
         {
-            auto* device = dynamic_cast<ElsewhereDevice*> (plugin.get());
-
-            for (size_t i = 0; device != nullptr && i < device->getNumControls(); ++i)
+            for (auto [tracktionControl, engineControl] : pairs)
             {
-                auto& tracktion = device->getTracktionControl (i);
+                auto& tracktion = *tracktionControl;
                 Control c;
-                c.param = &device->getEngineControl (i);
+                c.param = engineControl;
+                c.tracktion = &tracktion;
+                const auto& r = tracktion.valueRange;
+                c.range = { r.start, r.end, r.interval, r.skew, r.symmetricSkew };
+                const auto modulated = ! tracktion.getAssignments().isEmpty();
 
-                if (! tracktion.getAssignments().isEmpty())
+                if (modulated && ! plan.moves (tracktion))
                 {
                     movedByTracktion = true;
+                    controls.push_back (std::move (c));
+                    continue;
                 }
-                else if (tracktion.getCurve().getNumPoints() > 0)
+
+                if (tracktion.getCurve().getNumPoints() > 0)
                 {
                     c.automation = choices.automation ? choices.automation (tracktion)
                                                       : std::make_shared<LiveAutomation> (automationOf (tracktion));
@@ -93,13 +407,29 @@ namespace
                     c.highest = range.getEnd();
                 }
 
+                // In the order Tracktion adds them up
+                for (auto a : tracktion.getAssignments())
+                    if (auto m = plan.modulatorOf (*a))
+                        c.modulation.push_back ({ plan.deviceFor (*m)->state, plan.amountFor (*a) });
+
                 controls.push_back (std::move (c));
             }
         }
 
+        /** The controls of one of Elsewhere's devices. */
+        static Controls controlsOf (ElsewhereDevice& device)
+        {
+            Controls c;
+
+            for (size_t i = 0; i < device.getNumControls(); ++i)
+                c.push_back ({ &device.getTracktionControl (i), &device.getEngineControl (i) });
+
+            return c;
+        }
+
         void prepare (const ProcessSpec& spec) override
         {
-            sound.prepare ({ spec.sampleRate, spec.maxBlockSize });
+            sound.prepare (spec);
             latency = juce::roundToInt (plugin->getLatencySeconds() * spec.sampleRate);
         }
 
@@ -125,10 +455,33 @@ namespace
             {
                 const auto* a = own && c.automation != nullptr ? c.automation->use() : nullptr;
 
-                if (a != nullptr)
+                if (! c.modulation.empty())
+                {
+                    // Where it's automated to (as it is, kept within its travel below), where
+                    // Tracktion has it while automation's written, or where it's set
+                    const auto base = a != nullptr ? c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo)
+                                                   : (reading && ! own ? c.tracktion->getCurrentBaseValue()
+                                                                       : c.tracktion->getCurrentExplicitValue());
+                    float movement = 0.0f;
+
+                    for (auto& m : c.modulation)
+                    {
+                        auto& out = m.modulator->output();
+
+                        if (out.enabled.load (std::memory_order_relaxed))
+                            movement += m.amount->get().movement (out.valueFor (ctx.startSeconds));
+                    }
+
+                    c.param->setAutomated (modulatedValue (c.range, base, movement));
+                }
+                else if (a != nullptr)
+                {
                     c.param->setAutomated (std::clamp (c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo), c.lowest, c.highest));
+                }
                 else
+                {
                     c.param->stopAutomating();
+                }
 
                 if (c.automation != nullptr)
                     c.automation->done();
@@ -141,6 +494,7 @@ namespace
         int getLatencySamples() const override      { return latency; }
 
         te::Plugin::Ptr plugin;
+        te::Track::Ptr track { plugin != nullptr ? plugin->getOwnerTrack() : nullptr };   // kept while this plays it: a fader reads its folders from it
         Processor& sound;
         int latency = 0;
         std::vector<Control> controls;
@@ -266,6 +620,100 @@ namespace
     };
 
     //==============================================================================
+    /** A send's level as the song plays: where its automation and the engine's modulators
+        move it, otherwise as it's set (or as Tracktion moves it while automation's written). */
+    struct SendLevelMoved
+    {
+        SendLevelMoved (te::AuxSendPlugin& s, const SongChoices& choices, ModulationPlan& plan) : send (&s)
+        {
+            auto& gain = *send->gain;
+            const auto& r = gain.valueRange;
+            range = { r.start, r.end, r.interval, r.skew, r.symmetricSkew };
+
+            if (! gain.getAssignments().isEmpty() && ! plan.moves (gain))
+            {
+                movedByTracktion = true;
+                return;
+            }
+
+            if (gain.getCurve().getNumPoints() > 0)
+                automation = choices.automation ? choices.automation (gain) : std::make_shared<LiveAutomation> (automationOf (gain));
+
+            for (auto a : gain.getAssignments())
+                if (auto m = plan.modulatorOf (*a))
+                    modulation.push_back ({ plan.deviceFor (*m)->state, plan.amountFor (*a) });
+        }
+
+        void moveTo (const ProcessContext& ctx, double seconds) noexcept
+        {
+            auto& arm = send->edit.getAutomationRecordManager();
+            const auto reading = arm.isReadingAutomation();
+            const auto own = reading && ! arm.isWritingAutomation();
+
+            if (reading && (movedByTracktion || ! own) && send->isAutomationNeeded())
+            {
+                auto& transport = send->edit.getTransport();
+                const auto useTransport = ! ctx.playing && transport.isPlayContextActive() && ! ctx.rendering;
+                send->updateParameterStreams (useTransport ? transport.getPosition() : te::TimePosition::fromSeconds (seconds));
+            }
+
+            auto& gain = *send->gain;
+            const auto* a = own && automation != nullptr ? automation->use() : nullptr;
+            bool isMoved = true;
+            float v = 0.0f;
+
+            if (! modulation.empty() && ! movedByTracktion)
+            {
+                const auto base = a != nullptr ? reader.valueAtSeconds (*a, seconds, ctx.tempo)
+                                               : (reading && ! own ? gain.getCurrentBaseValue() : gain.getCurrentExplicitValue());
+                float movement = 0.0f;
+
+                for (auto& m : modulation)
+                    if (auto& out = m.modulator->output(); out.enabled.load (std::memory_order_relaxed))
+                        movement += m.amount->get().movement (out.valueFor (seconds));
+
+                v = modulatedValue (range, base, movement);
+            }
+            else if (a != nullptr)
+            {
+                v = std::clamp (reader.valueAtSeconds (*a, seconds, ctx.tempo), std::min (range.start, range.end), std::max (range.start, range.end));
+            }
+            else
+            {
+                isMoved = false;
+            }
+
+            if (automation != nullptr)
+                automation->done();
+
+            value.store (v, std::memory_order_relaxed);
+            moved.store (isMoved, std::memory_order_release);
+        }
+
+        float get() const noexcept
+        {
+            return moved.load (std::memory_order_acquire) ? value.load (std::memory_order_relaxed)
+                                                          : send->gain->getCurrentValue();
+        }
+
+        struct Modulation
+        {
+            std::shared_ptr<EngineModulator> modulator;
+            std::shared_ptr<LiveAmount> amount;
+        };
+
+        te::AuxSendPlugin* send = nullptr;
+        te::Plugin::Ptr owner { send };     // kept as long as the level is
+        Parameter::Range range;
+        std::shared_ptr<LiveAutomation> automation;
+        AutomationReader reader;
+        std::vector<Modulation> modulation;
+        bool movedByTracktion = false;
+        std::atomic<float> value { 0.0f };
+        std::atomic<bool> moved { false };
+    };
+
+    //==============================================================================
     struct Describer
     {
         te::Edit& edit;
@@ -273,8 +721,9 @@ namespace
         const SongChoices& choices;
         juce::String whyNot;
         std::map<te::Track*, int> ids;
-        bool hasModulators = false;
+        bool hasModulators = false;     ///< any Tracktion plays
         std::set<int> frozenTracks;
+        ModulationPlan modulation { edit, choices };
 
         /** The tracks a render picks, with everything in a submix folder it picks (unless it
             picks something else in or around that folder too), as renders always have. */
@@ -489,24 +938,18 @@ namespace
                     Song::Device d;
                     d.kind = Song::Device::Kind::send;
                     d.bus = send->busNumber;
-                    d.level = [ptr = te::Plugin::Ptr (send), send, heard]
+                    auto level = std::make_shared<SendLevelMoved> (*send, choices, modulation);
+                    d.level = [level, heard]
                     {
-                        return SendLevel::gain (send->gain->getCurrentValue(), send->invertPhase.get(), heard);
+                        return SendLevel::gain (level->get(), level->send->invertPhase.get(), heard);
                     };
 
-                    // Its level moved along with the song, where its sound belongs, as Tracktion
-                    // moves an automated send's before playing it (a return's controls change
-                    // nothing it plays)
+                    // Its level moved along with the song, where its sound belongs: by the engine,
+                    // or by Tracktion while automation's being written (a return's controls
+                    // change nothing it plays)
                     if (send->isAutomationNeeded())
-                        d.moveTo = [ptr = te::Plugin::Ptr (send), send] (const ProcessContext& ctx, double seconds)
-                        {
-                            if (! send->isAutomationNeeded() || ! send->edit.getAutomationRecordManager().isReadingAutomation())
-                                return;
+                        d.moveTo = [level] (const ProcessContext& ctx, double seconds)  { level->moveTo (ctx, seconds); };
 
-                            auto& transport = send->edit.getTransport();
-                            const auto useTransport = ! ctx.playing && transport.isPlayContextActive() && ! ctx.rendering;
-                            send->updateParameterStreams (useTransport ? transport.getPosition() : te::TimePosition::fromSeconds (seconds));
-                        };
                     devices.push_back (std::move (d));
                     continue;
                 }
@@ -566,7 +1009,12 @@ namespace
             te::Plugin::Ptr ptr (&p);
 
             if (auto* device = dynamic_cast<ElsewhereDevice*> (&p); device != nullptr && device->playsOnEngine())
-                d.processor = std::make_shared<EngineDevice> (ptr, *device, choices);
+                d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
+            else if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (&p))
+                d.processor = std::make_shared<EngineDevice> (ptr, fader->getPlayedByEngine(),
+                                                              EngineDevice::Controls { { fader->volParam.get(), &fader->getProcessor().volume },
+                                                                                       { fader->panParam.get(), &fader->getProcessor().pan } },
+                                                              choices, modulation);
             else
                 d.processor = std::make_shared<TracktionDevice> (ptr);
 
@@ -593,9 +1041,18 @@ namespace
                     continue;
 
                 Song::Device d;
-                d.processor = std::make_shared<TracktionModifier> (m);
+
+                if (modulation.plays (*m))
+                {
+                    d.processor = modulation.deviceFor (*m);
+                }
+                else
+                {
+                    d.processor = std::make_shared<TracktionModifier> (m);
+                    hasModulators = true;
+                }
+
                 devices.push_back (std::move (d));
-                hasModulators = true;
             }
 
             return true;
@@ -1435,7 +1892,15 @@ namespace
                     song.output.push_back (deviceFor (*master));
             }
 
-            // Modulators move along once a block, wherever they are
+            // Modulators move along once a block, wherever they are: the engine's before anything
+            // in the block plays, Tracktion's as it's always moved them
+            if (! modulation.order.empty())
+                song.moveModulators = [modulators = modulation.order] (const ProcessContext& ctx)
+                {
+                    for (auto& m : modulators)
+                        m->moveOn (ctx);
+                };
+
             if (hasModulators)
                 song.beforeEachBlock = [e = &edit] (double seconds, int numSamples)
                 {
@@ -1493,6 +1958,41 @@ std::shared_ptr<const Automation> automationOf (te::AutomatableParameter& p)
     }
 
     return a;
+}
+
+bool engineMovesControl (const te::AutomatableParameter& p)
+{
+    auto* plugin = p.getPlugin();
+
+    if (auto* device = dynamic_cast<ElsewhereDevice*> (plugin))
+        return device->playsOnEngine();
+
+    if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (plugin))
+        return &p == fader->volParam.get() || &p == fader->panParam.get();
+
+    if (auto* send = dynamic_cast<te::AuxSendPlugin*> (plugin))
+        return &p == send->gain.get();
+
+    return false;
+}
+
+ModulationAmount amountOf (const te::AutomatableParameter::ModifierAssignment& a)
+{
+    // As Tracktion reads them, with nothing set as nothing
+    return { (float) a.state.getProperty (te::IDs::value, 0.0f), (float) a.state.getProperty (te::IDs::offset, 0.0f),
+             (float) a.state.getProperty (te::IDs::curve, 0.0f) };
+}
+
+std::shared_ptr<EngineModulator> engineModulatorFor (te::Modifier& m)
+{
+    auto e = std::make_shared<EngineModulator>();
+
+    if (dynamic_cast<te::EnvelopeFollowerModifier*> (&m) != nullptr)
+        e->follower = std::make_unique<EnvelopeFollower>();
+    else
+        e->lfo = std::make_unique<Lfo> (m.itemID.getRawID());   // its random waves the same every time
+
+    return e;
 }
 
 bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot, const SongChoices& choices)

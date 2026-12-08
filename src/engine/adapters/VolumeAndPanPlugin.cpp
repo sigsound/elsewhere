@@ -36,14 +36,16 @@ float VolumeAndPanPlugin::folderOffset (double seconds)
 {
     const juce::SpinLock::ScopedLockType guard (folderLock);
 
-    if (folderSource == nullptr)
+    auto* source = folderSource != nullptr ? folderSource.get() : playedSource;
+
+    if (source == nullptr)
         return {};
 
     // Each folder above the track adds its own fader travel; a folder all the way down silences it
     const auto time = te::TimePosition::fromSeconds (seconds);
     float offset = 0.0f, db = 0.0f;
 
-    for (te::FolderTrack::Ptr f = folderSource->getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack())
+    for (te::FolderTrack::Ptr f = source->getParentFolderTrack(); f != nullptr; f = f->getParentFolderTrack())
     {
         const float folderDb = f->getVcaDb (time);
 
@@ -82,6 +84,28 @@ void VolumeAndPanPlugin::deinitialise()
     juce::ReferenceCountedObjectPtr<te::AudioTrack> released;
     const juce::SpinLock::ScopedLockType guard (folderLock);
     std::swap (folderSource, released);
+}
+
+//==============================================================================
+void VolumeAndPanPlugin::Played::prepare (const engine::ProcessSpec& spec)
+{
+    {
+        auto* track = owner.ignoreVca ? nullptr : dynamic_cast<te::AudioTrack*> (owner.getOwnerTrack());
+        const juce::SpinLock::ScopedLockType guard (owner.folderLock);
+        owner.playedSource = track;
+    }
+
+    owner.takeSettings();
+    owner.processor.prepare (spec);
+}
+
+void VolumeAndPanPlugin::Played::process (engine::ProcessContext& context)
+{
+    if (! owner.isEnabled())
+        return;
+
+    owner.takeSettings();
+    owner.processor.process (context);
 }
 
 void VolumeAndPanPlugin::applyToBuffer (const te::PluginRenderContext& fc)

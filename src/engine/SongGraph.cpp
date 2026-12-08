@@ -869,6 +869,7 @@ std::unique_ptr<Graph> SongGraph::build (const Song& song, const ProcessSpec& sp
         b.graph.setOutput (b.idOf (*root));
     }
 
+    b.graph.beforeEachBlock = song.moveModulators;
     return std::make_unique<Graph> (std::move (b.graph));
 }
 

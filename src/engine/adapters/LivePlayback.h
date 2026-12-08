@@ -5,6 +5,8 @@
 
 #include "../../Common.h"
 
+#include <optional>
+
 namespace elsewhere::engine
 {
     /**
@@ -31,6 +33,15 @@ namespace elsewhere::engine
         /** Whether the engine plays this song live as it is now (rather than Tracktion), and
             if it doesn't, why not. Main thread. */
         bool playsOnEngine (te::Edit&, juce::String* whyNot = nullptr);
+
+        /** Where a control of one of Elsewhere's devices is now as the engine plays it live
+            (moved by its automation or modulators), for the views; nothing when the engine
+            isn't moving it. Main thread. */
+        std::optional<float> shownValue (const te::AutomatableParameter&);
+
+        /** Where a modulator the engine plays live is now (its place in its cycle, and its
+            output), for the views; nothing when the engine isn't playing it. Main thread. */
+        std::optional<std::pair<float, float>> shownModulator (const te::Modifier&);
 
         /** How many blocks the engine has played live so far, for tests. */
         int64_t getNumBlocksPlayed() noexcept;

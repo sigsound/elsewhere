@@ -2403,6 +2403,7 @@ namespace
             bool glides = false;  // its sends' levels move: the engine glides them where Tracktion's step, so it's close, not the same
             bool stretches = false;   // audio stretched as it plays: the engine's on the beat where Tracktion's isn't, so it's the same sound, not the same to the bit
             bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
+            bool freeRuns = false;    // an LFO runs on its own time, so live it's wherever it had got to by the time play starts: only its renders are compared
 
             /** For one Tracktion renders wrongly: what it should sound like, made for Tracktion
                 to render in its place (otherwise Tracktion renders the song as it's made). */
@@ -3248,6 +3249,198 @@ namespace
                     master->panParam->addModifier (*lfo, 0.5f);
         }, 4.0, 1.0 });
 
+        // The engine's own modulators, each wave and way of keeping time: in hertz (its rate
+        // automated), in lengths of the bar following the song, in lengths of the bar from the
+        // tempo, started again by notes; both ways from the middle, offset and bent; one on an
+        // automated control; an envelope follower with its own times and gain. At 97 BPM, then
+        // 140 (no random waves: Tracktion's are different every time)
+        auto everyWaveKept = [&] (bool freeRuns)
+        {
+          return [&, freeRuns] (te::Edit& e)
+          {
+            const int free = freeRuns ? te::ModifierCommon::free : te::ModifierCommon::transport;
+            e.tempoSequence.getTempo (0)->setBpm (97.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 140.0, 0.0f);
+
+            auto t = tracks (e, 3);
+
+            auto lfoOn = [] (te::AudioTrack& track, int wave, int sync, int rateType, float rate) -> te::LFOModifier::Ptr
+            {
+                auto lfo = Modulators::addLFO (track);
+
+                if (lfo != nullptr)
+                {
+                    lfo->waveParam->setParameter ((float) wave, juce::dontSendNotification);
+                    lfo->syncTypeParam->setParameter ((float) sync, juce::dontSendNotification);
+                    lfo->rateTypeParam->setParameter ((float) rateType, juce::dontSendNotification);
+                    lfo->rateParam->setParameter (rate, juce::dontSendNotification);
+                }
+
+                return lfo;
+            };
+
+            notes (*t[0], 0.0, 4.0, 48, 87);
+            addAtStart (*t[0], "elsewherePoly");
+            auto filter = add (*t[0], "elsewhereFilter");
+
+            if (auto lfo = lfoOn (*t[0], te::LFOModifier::waveSine, free, te::ModifierCommon::hertz, 2.5f))
+            {
+                lfo->depthParam->setParameter (0.8f, juce::dontSendNotification);
+                lfo->bipolarParam->setParameter (1.0f, juce::dontSendNotification);
+                lfo->phaseParam->setParameter (0.25f, juce::dontSendNotification);
+                curve (lfo->rateParam, { { 0.0f, 1.0f, 0.0f }, { 3.0f, 6.0f, 0.2f } });
+
+                if (auto p = control (*filter, "frequency"))
+                    p->addModifier (*lfo, 0.4f, 0.0f, 0.3f);
+            }
+
+            if (auto lfo = lfoOn (*t[0], te::LFOModifier::waveSquare, te::ModifierCommon::transport, te::ModifierCommon::eighthD, 1.0f))
+            {
+                lfo->offsetParam->setParameter (0.1f, juce::dontSendNotification);
+
+                if (auto p = control (*filter, "resonance"))
+                    p->addModifier (*lfo, -0.3f);
+            }
+
+            notes (*t[1], 0.0, 4.0, 55, 88);
+            addAtStart (*t[1], "elsewhereMono");
+            auto filter2 = add (*t[1], "elsewhereFilter");
+            auto rev = add (*t[1], "elsewhereReverb");
+
+            if (auto lfo = lfoOn (*t[1], te::LFOModifier::fourStepsDown, free, te::ModifierCommon::halfT, 1.0f))
+                if (auto p = control (*filter2, "frequency"))
+                {
+                    curve (p, { { 0.0f, 400.0f, 0.0f }, { 3.5f, 5000.0f, -0.3f } });
+                    p->addModifier (*lfo, 0.5f);
+                }
+
+            if (auto lfo = lfoOn (*t[1], te::LFOModifier::eightStepsUp, te::ModifierCommon::note, te::ModifierCommon::quarter, 2.0f))
+                if (auto p = control (*rev, "mix"))
+                    p->addModifier (*lfo, 0.35f, 0.05f);
+
+            if (auto lfo = lfoOn (*t[1], te::LFOModifier::waveSawDown, te::ModifierCommon::transport, te::ModifierCommon::hertz, 1.7f))
+                if (auto p = control (*filter2, "drive"))
+                    p->addModifier (*lfo, 0.6f);
+
+            notes (*t[2], 0.0, 4.0, 40, 89);
+            addAtStart (*t[2], "elsewherePoly");
+            auto rev2 = add (*t[2], "elsewhereReverb");
+
+            if (auto* list = t[2]->getModifierList())
+                if (auto m = list->insertModifier (juce::ValueTree (te::IDs::ENVELOPEFOLLOWER), -1, nullptr))
+                    if (auto* follower = dynamic_cast<te::EnvelopeFollowerModifier*> (m.get()))
+                    {
+                        follower->gainDbParam->setParameter (6.0f, juce::dontSendNotification);
+                        follower->attackParam->setParameter (5.0f, juce::dontSendNotification);
+                        follower->holdParam->setParameter (20.0f, juce::dontSendNotification);
+                        follower->releaseParam->setParameter (80.0f, juce::dontSendNotification);
+                        follower->depthParam->setParameter (-0.7f, juce::dontSendNotification);
+                        follower->offsetParam->setParameter (0.9f, juce::dontSendNotification);
+
+                        if (auto p = control (*rev2, "size"))
+                            p->addModifier (*follower, 0.8f, 0.0f, -0.2f);
+                    }
+          };
+        };
+
+        cases.push_back ({ "modulators played by the engine: every wave and way of keeping time, on automated controls and not, at two tempos", everyWaveKept (true), 6.0, 1.0 });
+        cases.back().freeRuns = true;
+        cases.push_back ({ "modulators played by the engine, from partway in", everyWaveKept (true), 4.0, 1.0, 1.3 });
+        cases.back().freeRuns = true;
+
+        // The same, with the LFOs that run on their own time kept to the song's, so they're in
+        // the same place live as well
+        cases.push_back ({ "modulators played by the engine: every wave, all kept to the song's time", everyWaveKept (false), 6.0, 1.0 });
+        cases.push_back ({ "modulators played by the engine: every wave, all kept to the song's time, from partway in", everyWaveKept (false), 4.0, 1.0, 1.3 });
+
+        // Faders and sends moved by the engine: a track's volume automated and its pan jumped
+        // about by a square LFO, a send's level automated and moved by an LFO on top, a send
+        // moved by an LFO alone, and the song's output fader moved by an LFO. The sends' LFOs
+        // are gentle: the engine glides a send to each new level where Tracktion jumps, so a
+        // big jump sounds different (as it should), not just a little
+        cases.push_back ({ "modulators and automation on faders and sends, moved by the engine", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 3);
+            notes (*t[0], 0.0, 4.0, 52, 91);
+            addAtStart (*t[0], "elsewherePoly");
+            notes (*t[1], 0.0, 4.0, 64, 92);
+            addAtStart (*t[1], "elsewhereMono");
+            addAtStart (*t[2], te::AuxReturnPlugin::xmlTypeName);
+            add (*t[2], "elsewhereReverb");
+
+            if (auto v = t[0]->getVolumePlugin())
+            {
+                curve (v->volParam, { { 0.0f, 0.5f, 0.0f }, { 2.0f, 0.85f, 0.3f }, { 3.5f, 0.6f, 0.0f } });
+
+                if (auto lfo = Modulators::addLFO (*t[0]))
+                {
+                    lfo->waveParam->setParameter ((float) te::LFOModifier::waveSquare, juce::dontSendNotification);
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::half, juce::dontSendNotification);
+                    v->panParam->addModifier (*lfo, 0.6f);
+                }
+            }
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[0], te::AuxSendPlugin::xmlTypeName).get()))
+            {
+                curve (s->gain, { { 0.0f, 0.3f, 0.0f }, { 3.0f, 0.8f, 0.2f } });
+
+                if (auto lfo = Modulators::addLFO (*t[0]))
+                {
+                    lfo->waveParam->setParameter ((float) te::LFOModifier::waveSine, juce::dontSendNotification);
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::bar, juce::dontSendNotification);
+                    s->gain->addModifier (*lfo, -0.1f);
+                }
+            }
+
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[1], te::AuxSendPlugin::xmlTypeName).get()))
+                if (auto lfo = Modulators::addLFO (*t[1]))
+                {
+                    lfo->syncTypeParam->setParameter ((float) te::ModifierCommon::transport, juce::dontSendNotification);
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::hertz, juce::dontSendNotification);
+                    lfo->waveParam->setParameter ((float) te::LFOModifier::waveTriangle, juce::dontSendNotification);
+                    lfo->rateParam->setParameter (0.5f, juce::dontSendNotification);
+                    s->gain->addModifier (*lfo, 0.25f);
+                }
+
+            if (auto master = e.getMasterVolumePlugin(); master != nullptr && e.getMasterTrack() != nullptr)
+                if (auto lfo = Modulators::addLFO (*e.getMasterTrack()))
+                {
+                    lfo->waveParam->setParameter ((float) te::LFOModifier::waveTriangle, juce::dontSendNotification);
+                    master->volParam->addModifier (*lfo, -0.15f);
+                }
+        }, 4.0, 1.0, 0.0, 48000.0, 512, false, true });
+
+        // How far a modulator moves a control, changed as the song plays
+        {
+            auto moved = std::make_shared<te::AutomatableParameter::ModifierAssignment*>();
+
+            cases.push_back ({ "modulators: how far one moves a control, changed as it plays", [&, moved] (te::Edit& e)
+            {
+                auto t = tracks (e, 1)[0];
+                notes (*t, 0.0, 4.0, 50, 90);
+                addAtStart (*t, "elsewherePoly");
+                auto filter = add (*t, "elsewhereFilter");
+
+                if (auto lfo = Modulators::addLFO (*t))
+                {
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::quarter, juce::dontSendNotification);
+
+                    if (auto p = control (*filter, "frequency"))
+                        *moved = p->addModifier (*lfo, 0.2f).get();
+                }
+            }, 4.0, 0.5 });
+
+            cases.back().asItPlays = [moved] (int block)
+            {
+                if (block != 120 || *moved == nullptr)
+                    return;
+
+                (*moved)->value = 0.7f;
+                (*moved)->curve = 0.4f;
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+            };
+        }
+
         // An MPE clip: each note on a channel of its own, bending, pressing and changing its
         // timbre as it plays; overlapping notes, and the same note again once the first ends.
         // Played from its start and from partway through two held notes (each started again as
@@ -3352,6 +3545,9 @@ namespace
         {
             auto& k = cases[index];
             const auto label = "song " + k.name;
+
+            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! k.name.contains (only))
+                continue;
             const auto stem = "song-" + juce::String ((int) index + 1);
 
             // Tracktion's render of one copy of the song
@@ -3656,10 +3852,13 @@ namespace
         {
             auto& k = cases[index];
 
-            if (k.asItShouldPlay != nullptr || k.rendered != nullptr)
+            if (k.asItShouldPlay != nullptr || k.rendered != nullptr || k.freeRuns)
                 continue;   // about what a render does
 
             const auto label = "live " + k.name;
+
+            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! k.name.contains (only))
+                continue;
             const auto stem = "live-" + juce::String ((int) index + 1);
             const auto seconds = (k.seconds - k.start) + k.tail + 0.5;
             LiveRig rig (k.sampleRate, k.blockSize);
@@ -12054,6 +12253,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     const int coreFailures = engine::CoreTests::run (log);
 
     Checks c { log, outDir };
+
+    // While working on one of them: only the songs whose names hold this
+    if (std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY") != nullptr)
+    {
+        songsAgainstTracktion (c, engine, outDir);
+        std::cout << log.str();
+        return c.failures;
+    }
 
     xmlAgainstJuce (c);
     mirrorFuzz (c);

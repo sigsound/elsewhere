@@ -356,6 +356,7 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
     std::unique_ptr<Plan> plan (new Plan());
     plan->spec = spec;
     plan->outputIndex = positionOf[(size_t) indexOf (graph.getOutput())];
+    plan->beforeEachBlock = graph.beforeEachBlock;
 
     auto previousNode = [&] (int id) -> const NodeState*
     {
@@ -863,6 +864,9 @@ void Player::process (ProcessContext& ctx, Tap* taps, int numTaps) noexcept
     }
 
     numTaps = std::min (numTaps, mostTaps);
+
+    if (plan->beforeEachBlock && ! ctx.movedOn)
+        plan->beforeEachBlock (ctx);
 
     const auto maxBlock = std::max (1, plan->spec.maxBlockSize);
     const auto rate = plan->spec.sampleRate;

@@ -145,6 +145,7 @@ bool Render::Session::run (const Writer& write, std::string& error)
             ctx.jumped = jump;
             ctx.tempo = &tempo;
             ctx.transport = impl->options.transport;
+            ctx.movedOn = true;
             player.process (ctx);
         };
 
@@ -163,6 +164,7 @@ bool Render::Session::run (const Writer& write, std::string& error)
             ctx.jumped = jumped;
             ctx.tempo = &tempo;
             ctx.transport = impl->options.transport;
+            ctx.movedOn = true;
             player.process (ctx);
             return;
         }
@@ -218,6 +220,16 @@ bool Render::Session::run (const Writer& write, std::string& error)
         // Whatever keeps its own time moves on first, once for the whole block
         if (impl->song.beforeEachBlock)
             impl->song.beforeEachBlock (streamTime, blockSize);
+
+        if (impl->song.moveModulators)
+        {
+            ProcessContext block;
+            block.startSeconds = block.endSeconds = streamTime;
+            block.numSamples = blockSize;
+            block.tempo = &tempo;
+            block.rendering = true;
+            impl->song.moveModulators (block);
+        }
 
         playBlock (toSamples (streamTime, rate), playing, jumped);
 

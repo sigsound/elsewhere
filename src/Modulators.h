@@ -155,8 +155,10 @@ public:
         g.strokePath (p, juce::PathStrokeType (1.5f));
 
         // Live position
-        auto phase = lfo->getCurrentPhase();
-        auto pos = juce::Point<float> (r.getX() + r.getWidth() * phase, toY (lfo->getCurrentValue()));
+        // As the engine plays it, when it does
+        const auto shown = engine::LivePlayback::shownModulator (*lfo);
+        auto phase = shown ? shown->first : lfo->getCurrentPhase();
+        auto pos = juce::Point<float> (r.getX() + r.getWidth() * phase, toY (shown ? shown->second : lfo->getCurrentValue()));
         g.setColour (Colours::text);
         g.fillEllipse (juce::Rectangle<float> (7, 7).withCentre (pos));
     }

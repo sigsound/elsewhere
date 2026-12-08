@@ -16,6 +16,7 @@
 #include "../TempoMap.h"
 #include "../Transport.h"
 #include "../../devices/DeviceBase.h"
+#include "VolumeAndPanPlugin.h"
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
@@ -219,11 +220,45 @@ namespace
                     auto old = automations.find (&p);
                     kept.automation = old != automations.end() ? old->second.automation : std::make_shared<LiveAutomation>();
                     kept.device = p.getPlugin();
+                    kept.modulator = dynamic_cast<te::Modifier*> (&p.automatableEditElement);
                     kept.param = &p;
                     kept.automation->set (automationOf (p));
                 }
 
                 return kept.automation;
+            };
+
+            // Each modulator the engine plays carries on where it was in the next graph, and
+            // how far each moves its controls can change as the song plays
+            std::map<te::Modifier*, KeptModulator> newModulators;
+            choices.modulator = [this, &newModulators] (te::Modifier& m)
+            {
+                auto& kept = newModulators[&m];
+
+                if (kept.state == nullptr)
+                {
+                    auto old = modulators.find (&m);
+                    kept.state = old != modulators.end() ? old->second.state : engineModulatorFor (m);
+                    kept.modulator = &m;
+                }
+
+                return kept.state;
+            };
+
+            std::map<te::AutomatableParameter::ModifierAssignment*, KeptAmount> newAmounts;
+            choices.amount = [this, &newAmounts] (te::AutomatableParameter::ModifierAssignment& a)
+            {
+                auto& kept = newAmounts[&a];
+
+                if (kept.amount == nullptr)
+                {
+                    auto old = amounts.find (&a);
+                    kept.amount = old != amounts.end() ? old->second.amount : std::make_shared<LiveAmount>();
+                    kept.assignment = &a;
+                    kept.amount->set (amountOf (a));
+                }
+
+                return kept.amount;
             };
 
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
@@ -248,6 +283,8 @@ namespace
 
             song = std::move (newSong);
             automations = std::move (newAutomations);
+            modulators = std::move (newModulators);
+            amounts = std::move (newAmounts);
 
             if (automations.empty())
                 viewTimer.stopTimer();
@@ -266,6 +303,18 @@ namespace
 
         /** Whether the last build() made a song the engine plays. */
         bool isLive() const noexcept                { return live; }
+
+        /** Where a modulator the engine plays is now: its place in its cycle and its output. */
+        std::optional<std::pair<float, float>> shownModulator (const te::Modifier& m) const
+        {
+            auto found = modulators.find (const_cast<te::Modifier*> (&m));
+
+            if (! live || found == modulators.end())
+                return {};
+
+            auto& out = found->second.state->output();
+            return std::pair { out.phase.load (std::memory_order_relaxed), out.value.load (std::memory_order_relaxed) };
+        }
 
         int getLatencySamples() const noexcept      { return latency; }
 
@@ -335,15 +384,30 @@ namespace
         te::Edit& edit;
         juce::ValueTree state;
 
-        // Each control kept with the device it belongs to, so it's never kept past its device
+        // Each control kept with the device or modulator it belongs to, so it's never kept past it
         struct KeptAutomation
         {
             te::Plugin::Ptr device;
+            te::Modifier::Ptr modulator;
             te::AutomatableParameter* param = nullptr;
             std::shared_ptr<LiveAutomation> automation;
         };
 
+        struct KeptModulator
+        {
+            te::Modifier::Ptr modulator;
+            std::shared_ptr<EngineModulator> state;
+        };
+
+        struct KeptAmount
+        {
+            te::AutomatableParameter::ModifierAssignment::Ptr assignment;
+            std::shared_ptr<LiveAmount> amount;
+        };
+
         std::map<te::AutomatableParameter*, KeptAutomation> automations;
+        std::map<te::Modifier*, KeptModulator> modulators;
+        std::map<te::AutomatableParameter::ModifierAssignment*, KeptAmount> amounts;
         te::LambdaTimer curveTimer { [this] { curvesChanged(); } };
         te::LambdaTimer viewTimer { [this] { followCurves(); } };
 
@@ -496,6 +560,12 @@ namespace
 
             if (v.hasType (te::IDs::POINT) || v.hasType (te::IDs::AUTOMATIONCURVE))
                 curveTimer.startTimer (10);
+
+            // How far a modulator moves a control, changed as it plays, heard straight away
+            if (v.getParent().hasType (te::IDs::MODIFIERASSIGNMENTS))
+                for (auto& [a, kept] : amounts)
+                    if (kept.assignment->state == v)
+                        kept.amount->set (amountOf (*kept.assignment));
         }
 
         // Automation edited as the song plays is handed to the engine shortly after (as
@@ -531,14 +601,20 @@ namespace
                 return;
 
             for (auto* plugin : te::getAllPlugins (edit, true))
-                if (auto* device = dynamic_cast<ElsewhereDevice*> (plugin); device != nullptr && device->playsOnEngine())
-                    for (size_t i = 0; i < device->getNumControls(); ++i)
-                        if (auto& control = device->getTracktionControl (i);
-                            control.getCurve().getNumPoints() > 0 && automations.count (&control) == 0)
-                        {
-                            triggerAsyncUpdate();
-                            return;
-                        }
+                for (auto* control : plugin->getAutomatableParameters())
+                    if (control->getCurve().getNumPoints() > 0 && automations.count (control) == 0 && engineMovesControl (*control))
+                    {
+                        triggerAsyncUpdate();
+                        return;
+                    }
+
+            for (auto& [m, kept] : modulators)
+                for (auto* control : kept.modulator->getAutomatableParameters())
+                    if (control->getCurve().getNumPoints() > 0 && automations.count (control) == 0)
+                    {
+                        triggerAsyncUpdate();
+                        return;
+                    }
         }
 
         /** Tracktion's side of each automated control follows its automation too, for the
@@ -1047,6 +1123,53 @@ namespace
         return node;
     }
 
+    std::optional<float> shownValueOf (const te::AutomatableParameter& p)
+    {
+        auto* device = dynamic_cast<ElsewhereDevice*> (p.getPlugin());
+        auto* fader = dynamic_cast<VolumeAndPanPlugin*> (p.getPlugin());
+
+        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr)
+            return {};
+
+        auto existing = liveSongs().find (&p.getEdit());
+
+        if (existing == liveSongs().end())
+            return {};
+
+        if (auto song = existing->second.lock(); song == nullptr || ! song->isLive())
+            return {};
+
+        if (fader != nullptr)
+        {
+            auto& control = &p == fader->volParam.get() ? fader->getProcessor().volume : fader->getProcessor().pan;
+
+            if ((&p == fader->volParam.get() || &p == fader->panParam.get()) && control.isAutomated())
+                return control.get();
+
+            return {};
+        }
+
+        for (size_t i = 0; i < device->getNumControls(); ++i)
+            if (&device->getTracktionControl (i) == &p)
+                if (auto& control = device->getEngineControl (i); control.isAutomated())
+                    return control.get();
+
+        return {};
+    }
+
+    std::optional<std::pair<float, float>> shownModulatorOf (const te::Modifier& m)
+    {
+        auto existing = liveSongs().find (&m.edit);
+
+        if (existing == liveSongs().end())
+            return {};
+
+        if (auto song = existing->second.lock())
+            return song->shownModulator (m);
+
+        return {};
+    }
+
     std::unique_ptr<tracktion::graph::Node> otherOutputNodeFor (te::Edit& edit, const te::CreateNodeParams& params, te::OutputDevice& device)
     {
         // Only alongside the engine playing the song (its node was made just before)
@@ -1231,6 +1354,16 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
         *whyNot = reason;
 
     return reason.isEmpty();
+}
+
+std::optional<float> LivePlayback::shownValue (const te::AutomatableParameter& p)
+{
+    return shownValueOf (p);
+}
+
+std::optional<std::pair<float, float>> LivePlayback::shownModulator (const te::Modifier& m)
+{
+    return shownModulatorOf (m);
 }
 
 int64_t LivePlayback::getNumBlocksPlayed() noexcept

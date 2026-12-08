@@ -6,6 +6,7 @@
 #include "Theme.h"
 #include "Accessibility.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/MidiLearn.h"
 
 namespace elsewhere
@@ -497,7 +498,7 @@ public:
             auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 2.0f;
             auto centre = bounds.getCentre();
             auto angle = [&] (double v) { return rp.startAngleRadians + (float) valueToProportionOfLength (v) * (rp.endAngleRadians - rp.startAngleRadians); };
-            auto a0 = angle (param->getCurrentBaseValue()), a1 = angle (param->getCurrentValue());
+            auto a0 = angle (param->getCurrentBaseValue()), a1 = angle (shownValue());
             auto r = radius + 1.5f;
 
             juce::Path arc;
@@ -675,11 +676,17 @@ private:
             lastModulated = modulated;
             repaint();
         }
-        else if (modulated && std::abs (param->getCurrentValue() - lastShownValue) > 1.0e-6f)
+        else if (modulated && std::abs (shownValue() - lastShownValue) > 1.0e-6f)
         {
-            lastShownValue = param->getCurrentValue();
+            lastShownValue = shownValue();
             repaint();
         }
+    }
+
+    /** Where it is now: as the engine plays it, when the engine moves it. */
+    float shownValue() const
+    {
+        return engine::LivePlayback::shownValue (*param).value_or (param->getCurrentValue());
     }
 
     void curveHasChanged (te::AutomatableParameter&) override {}

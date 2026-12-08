@@ -1560,7 +1560,7 @@ nothing that plays sound depends on Tracktion's objects.
     side of each control follows its automation for the views. Where Tracktion was wrong it's
     fixed: a control with a single point played its own value, though it showed the point's;
     it now plays at the point's value. Still moved by Tracktion, for now: a control a modulator
-    or macro moves (15b-2), every control while automation is being written, and the controls
+    or macro moves (15b-2, below), every control while automation is being written, and the controls
     of the faders, sends and hosted plug-ins (15b-3, 15c). Tests: straight, bent and held
     curves, before the first point and after the last, a single point, a jump read forward and
     back, a curve in beats, automation changed while it's read, and a control taking its
@@ -1568,6 +1568,54 @@ nothing that plays sound depends on Tracktion's objects.
     as Tracktion rendered and live; a control held by a single point, the same to the bit as
     the control set to that value; automation changed as the song plays live, a point moved
     and one added partway through, the same to the bit as Tracktion (`EngineTests.cpp`).
+    15b-2 is done: the engine plays the modulators (`Modulation.h`), where Tracktion's did. An
+    LFO (every wave; in hertz or a length of the bar; running freely, following the song, or
+    started again by a note) moves on once a block, before anything in the block plays
+    (`Graph::beforeEachBlock`; a render moves it once for each whole block, though it plays a
+    block cut where the tempo changes as two), and a note reaching it in the track's chain
+    starts it again for whatever plays after it. An envelope follower follows the sound
+    reaching it in the chain, with its gain, attack, hold and release. Each control a
+    modulator moves is moved from where it's set (or automated) along its travel by each
+    modulator's output scaled to its amount, bent and offset, and kept within its range; on a
+    device whose sound is late, by the output as it was where that sound belongs, from the
+    last three seconds of it (`ModulatorHistory`). A
+    modulator's own controls are read from their automation where they have some. How far a
+    modulator moves a control can change as the song plays and is heard straight away; each
+    modulator carries on where it was when the song gets a new graph; the knobs and the LFO's
+    display show what the engine plays (`LivePlayback::shownValue`, `shownModulator`). Where
+    Tracktion was wrong it's fixed: the random waves were different every time the song
+    played, so a render never matched what was heard; they're now the same every time from
+    the same place. An envelope follower's filters were applied to the sound's level rather
+    than the sound, so a low-pass smoothed the level instead of having it follow the bass;
+    each channel is now filtered before its level is taken. Still played by Tracktion, for
+    now: a modulator moving a fader, a send or a hosted plug-in's control (15b-3, 15c), and the
+    kinds the app can't make (step, random and breakpoint modulators, the MIDI tracker,
+    macros), which only come in imported projects; any control one of those moves is moved by
+    Tracktion as before. Tests: a control's travel straight and skewed, there and back; how
+    far an output moves a control, bent, offset and both ways; a control kept within its
+    range; an LFO in hertz, following the song, in lengths of the bar, started again by a note,
+    its depth and offset both ways from the middle; random waves the same every time; a
+    modulator's output a moment ago, straight between blocks; an
+    envelope follower rising and falling, its filter keeping out what it shouldn't hear
+    (`CoreTests.cpp`); every wave and way of keeping time, on automated controls and not, at
+    two tempos, from the start and from partway in, and the existing LFOs and envelope
+    follower, the same to the bit as Tracktion rendered and live (live with the LFOs that run
+    freely kept to the song's time instead: one running freely is wherever it has got to when
+    play starts, which is never the same twice); how far a modulator moves a control changed
+    as the song plays live, the same to the bit as Tracktion (`EngineTests.cpp`).
+
+    15b-3 is done: the engine moves the faders and the sends by their automation and their
+    modulators. A track's fader, the song's output fader and a clip's volume effect are played
+    straight by the engine (`VolumeAndPanPlugin::getPlayedByEngine`), their volume and pan
+    read from their curves, the knob's value or the value being written and moved by
+    modulators, as a device's controls are; a send's level is read the same way once a block,
+    for the place in the song its sound belongs, and glides to it. The knobs on the faders show
+    what the engine plays. Still on Tracktion: a folder working as a VCA, whose level each
+    fader under it reads from Tracktion's folder track as it plays, and the controls of hosted
+    plug-ins (15c). Tests: a track's volume automated and its pan jumped about by a square
+    LFO, a send's level automated with an LFO on top, a send moved by an LFO alone, and the
+    song's output fader moved by an LFO, rendered and live, the same as Tracktion but for the
+    sends gliding where Tracktion's jump (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

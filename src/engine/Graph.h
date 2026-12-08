@@ -88,6 +88,11 @@ public:
     int getOutput() const noexcept                  { return output; }
     const std::vector<std::pair<int, int>>& getTaps() const noexcept    { return taps; }
 
+    /** Called on the audio thread for each block the graph plays (each call of
+        Player::process), before anything in it plays: for what moves along with the song once
+        a block for the whole graph (its modulators). Mustn't allocate. Empty for nothing. */
+    std::function<void (const ProcessContext&)> beforeEachBlock;
+
 private:
     std::vector<Node> nodes;
     std::vector<Connection> connections;
@@ -174,6 +179,7 @@ private:
     };
 
     std::vector<TapIndex> taps;
+    std::function<void (const ProcessContext&)> beforeEachBlock;
 
     // Scheduling, per block
     std::unique_ptr<std::atomic<uint64_t>[]> slots;

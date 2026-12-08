@@ -5,6 +5,7 @@
 
 #include "../../Common.h"
 #include "../Automation.h"
+#include "../Modulation.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 
@@ -23,6 +24,45 @@ namespace elsewhere::engine
         Main thread. A song's devices can only be played by one thing at a time, so a song made
         from an edit is played while that edit isn't.
     */
+    /** One of a track's modulators as the engine plays it (an LFO or an envelope follower),
+        kept between a live song's graphs so it carries on where it was. */
+    struct EngineModulator
+    {
+        std::unique_ptr<Lfo> lfo;                       ///< one or the other
+        std::unique_ptr<EnvelopeFollower> follower;
+
+        ModulatorOutput& output() noexcept              { return lfo != nullptr ? lfo->output : follower->output; }
+    };
+
+    /** How far a modulator moves a control, kept where it can change as the song plays. */
+    struct LiveAmount
+    {
+        std::atomic<float> amount { 0.0f }, offset { 0.0f }, curve { 0.0f };
+
+        void set (const ModulationAmount& a) noexcept
+        {
+            amount.store (a.amount, std::memory_order_relaxed);
+            offset.store (a.offset, std::memory_order_relaxed);
+            curve.store (a.curve, std::memory_order_relaxed);
+        }
+
+        ModulationAmount get() const noexcept
+        {
+            return { amount.load (std::memory_order_relaxed), offset.load (std::memory_order_relaxed), curve.load (std::memory_order_relaxed) };
+        }
+    };
+
+    /** Whether the engine moves a control as the song plays (by its automation and the
+        engine's modulators): those of Elsewhere's devices, the faders' volume and pan, and the
+        sends' levels. */
+    bool engineMovesControl (const te::AutomatableParameter&);
+
+    /** How far an assignment moves its control, as it is in the edit. */
+    ModulationAmount amountOf (const te::AutomatableParameter::ModifierAssignment&);
+
+    /** A modulator (one the engine can play) as it starts. */
+    std::shared_ptr<EngineModulator> engineModulatorFor (te::Modifier&);
+
     /** What a render plays of a song, if not all of it. */
     struct SongChoices
     {
@@ -62,6 +102,12 @@ namespace elsewhere::engine
             kept by whoever plays the song so it can change as the song plays. Empty for a
             render, which takes each as it is. */
         std::function<std::shared_ptr<LiveAutomation> (te::AutomatableParameter&)> automation;
+
+        /** For a song played live: each modulator the engine plays, and how far each moves the
+            controls it's assigned to, kept by whoever plays the song so they carry on between
+            graphs and change as the song plays. Empty for a render, which starts each afresh. */
+        std::function<std::shared_ptr<EngineModulator> (te::Modifier&)> modulator;
+        std::function<std::shared_ptr<LiveAmount> (te::AutomatableParameter::ModifierAssignment&)> amount;
 
         /** Whether tracks sent to another output go there, each output one of the graph's taps
             (as the song plays live, each output played on its own; one switched off is left

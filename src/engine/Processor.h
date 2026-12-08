@@ -177,6 +177,11 @@ struct ProcessContext
     /** The song's tempo map, from which a graph works out each processor's musical position;
         null to leave `musical` as it's given. */
     const TempoMap* tempo = nullptr;
+
+    /** What moves once a block for a whole graph (Graph::beforeEachBlock) has already moved
+        for this one: a render moves it once for each whole block, and plays a block cut where
+        the tempo changes as two. */
+    bool movedOn = false;
 };
 
 struct ProcessSpec
