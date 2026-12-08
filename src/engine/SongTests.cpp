@@ -62,6 +62,21 @@ namespace
         float gain;
     };
 
+    /** Adds ten times its key (its third channel) to its first; says how many channels it got. */
+    struct Keyed : Processor
+    {
+        void process (ProcessContext& ctx) override
+        {
+            channels = ctx.audio.numChannels;
+
+            if (ctx.audio.numChannels >= 4)
+                for (int i = 0; i < ctx.numSamples; ++i)
+                    ctx.audio.channel (0)[i] += 10.0f * ctx.audio.channel (2)[i];
+        }
+
+        int channels = 0;
+    };
+
     Song::Device device (std::shared_ptr<Processor> p)
     {
         Song::Device d;
@@ -372,6 +387,48 @@ namespace
             auto out = render (song, 0.5);
             c.check ("song: a send's share reaches the return on its bus, and plays through what follows it",
                      out.size() == 500 && out[200] == 0.25f + 0.25f * 0.5f * 2.0f, out.empty() ? "" : std::to_string (out[200]));
+        }
+        {
+            // A device keyed by another track: the key in its sidechain, not in the sound; and
+            // a muted track still keys it as it leaves its devices, before it's muted
+            auto keyed = [] (bool keyHeard, int& channels)
+            {
+                Song song;
+                auto a = track (1, { device (std::make_shared<Source> (0.25f)) });
+                a.heard = false;
+                a.keepsPlaying = true;
+                a.heard = keyHeard;
+                song.tracks.push_back (a);
+                auto k = std::make_shared<Keyed>();
+                auto d = device (k);
+                d.keyFrom = 1;
+                song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.0625f)), d }));
+                auto out = render (song, 0.5);
+                channels = k->channels;
+                return out;
+            };
+
+            int channels = 0, mutedChannels = 0;
+            auto out = keyed (true, channels);
+            auto muted = keyed (false, mutedChannels);
+            c.check ("song: a device keyed by a track hears the key after its own channels, and the key isn't in the sound",
+                     channels == 4 && out.size() == 500 && out[200] == 0.25f + 0.0625f + 10.0f * 0.25f,
+                     std::to_string (channels) + " channels, " + (out.empty() ? "" : std::to_string (out[200])));
+            c.check ("song: a track that keeps playing keys a device even while it isn't heard",
+                     mutedChannels == 4 && muted.size() == 500 && muted[200] == 0.0625f + 10.0f * 0.25f,
+                     muted.empty() ? "" : std::to_string (muted[200]));
+        }
+        {
+            // A late key is lined up with the device's own input
+            Song song;
+            song.tracks.push_back (track (1, { device (std::make_shared<Source> (0.0f, 300)) }));
+            auto d = device (std::make_shared<Keyed>());
+            d.keyFrom = 1;
+            song.tracks.push_back (track (2, { device (std::make_shared<Source> (0.0f, 300)), device (std::make_shared<Delay> (20)), d }));
+            auto out = render (song, 1.0);
+            c.check ("song: a key earlier than the device's own input is lined up with it",
+                     out.size() == 1000 && out[300] == 1.0f + 1.0f + 10.0f,
+                     out.size() > 300 ? std::to_string (out[300]) : "");
         }
         {
             // A send whose level moves with the song: moved each block to where its sound

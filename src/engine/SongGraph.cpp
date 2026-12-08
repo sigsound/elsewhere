@@ -82,7 +82,10 @@ namespace
         std::shared_ptr<Processor> processor;   // a gate's or source's
         int sourceChannels = 0;                 // a source's
         int bus = 0;
-        bool trackBus = false;                  // a send or return of one track played into another: bus is the track's id
+        enum class Bus { aux, track, key };     // a send's or return's: an aux bus, or (numbered by a track's id) one track played into another, or a track keying a device
+        Bus busKind = Bus::aux;
+        bool key = false;                       // one of a join's inputs that goes to its device's sidechain
+        bool join = false;                      // a sum into a device with a key input: what joins there, its key into the device's sidechain
         std::function<float()> level;
         std::function<void (const ProcessContext&, double)> moveTo;     // a send's
         bool receiveWired = false;
@@ -141,6 +144,7 @@ namespace
         std::string error;
 
         std::set<int> playedIntoOthers;         // tracks another plays live
+        std::set<int> keyingOthers;             // tracks keying a device
 
         explicit Builder (const Song& s) : song (s)
         {
@@ -151,7 +155,15 @@ namespace
                 for (auto& in : t.liveInputs)
                     if (in.fromTrack != 0)
                         playedIntoOthers.insert (in.fromTrack);
+
+                for (auto& d : t.devices)
+                    if (d.keyFrom != 0)
+                        keyingOthers.insert (d.keyFrom);
             }
+
+            for (auto& d : song.output)
+                if (d.keyFrom != 0)
+                    keyingOthers.insert (d.keyFrom);
         }
 
         Step* make (Step::Kind k, Step* input = nullptr)
@@ -302,6 +314,23 @@ namespace
                     if (const auto channels = channelsOf (*node); channels > 0 && channels < 2)
                         node = make (Step::Kind::widen, node);
 
+                    // Keyed by another track: its key joins what comes in, into the device's
+                    // sidechain, and the join works out how late it is as the device is set up
+                    // (before the key's wired, as it always has)
+                    if (d.keyFrom != 0)
+                    {
+                        auto* key = make (Step::Kind::receive);
+                        key->bus = d.keyFrom;
+                        key->busKind = Step::Bus::key;
+                        key->key = true;
+
+                        auto* join = make (Step::Kind::sum);
+                        join->join = true;
+                        join->inputs = { node, key };
+                        node = join;
+                        latencyOf (*node);
+                    }
+
                     Plan::prepare (d.processor, spec, *prepared);
 
                     auto* p = make (Step::Kind::device, node);
@@ -364,7 +393,7 @@ namespace
                         // Another track: what it sends, as a return gets it
                         auto* r = make (Step::Kind::receive);
                         r->bus = in.fromTrack;
-                        r->trackBus = true;
+                        r->busKind = Step::Bus::track;
                         sum->inputs.push_back (in.monitored ? r : make (Step::Kind::silence, r));
                         continue;
                     }
@@ -402,6 +431,15 @@ namespace
             }
 
             node = devicesOf (t.devices, plays, node);
+
+            // Sent on to the devices it keys, before it's muted, as it always has been
+            if (keyingOthers.count (t.id) != 0)
+            {
+                node = make (Step::Kind::send, node);
+                node->bus = t.id;
+                node->busKind = Step::Bus::key;
+            }
+
             node = silencedUnless (t.heard, node);
 
             // Sent on, as it is, to the tracks it's played into
@@ -409,7 +447,7 @@ namespace
             {
                 node = make (Step::Kind::send, node);
                 node->bus = t.id;
-                node->trackBus = true;
+                node->busKind = Step::Bus::track;
             }
 
             return node;
@@ -591,6 +629,7 @@ namespace
 
                 auto* d = make (Step::Kind::delay, in);
                 d->delay = toAdd;
+                d->key = in->key;
                 delayed.push_back (d);
                 in = nullptr;
                 sum.knownLatency.reset();
@@ -611,7 +650,7 @@ namespace
             std::vector<Step*> sends;
 
             for (auto* s : all)
-                if (s->kind == Step::Kind::send && s->bus == r.bus && s->trackBus == r.trackBus)
+                if (s->kind == Step::Kind::send && s->bus == r.bus && s->busKind == r.busKind)
                     sends.push_back (s);
 
             sends.erase (std::remove_if (sends.begin(), sends.end(), [&] (Step* s) { return reaches (*s, r); }), sends.end());
@@ -724,22 +763,47 @@ namespace
 
                 case Step::Kind::device:
                 {
-                    const auto in = idOf (*s.input);
+                    // Keyed, what joins it comes straight in, its key into its sidechain
+                    const bool keyed = s.input->kind == Step::Kind::sum && s.input->join;
+                    std::vector<std::pair<Step*, int>> joined;
+
+                    if (keyed)
+                        for (auto* in : s.input->inputs)
+                            joined.emplace_back (in, in->kind == Step::Kind::gain ? idOf (*in->input) : idOf (*in));
+
+                    const auto in = keyed ? 0 : idOf (*s.input);
+                    Graph::Node* n = nullptr;
 
                     if (s.heard)
                     {
-                        auto& n = addNode (s.device->processor, 2);
-                        n.matchLevel = s.device->matchLevel;
-                        n.matchLevelDb = s.device->matchLevelDb;
-                        n.finelyTimed = s.device->finelyTimed;
-                        id = n.id;
+                        n = &addNode (s.device->processor, 2);
+                        n->matchLevel = s.device->matchLevel;
+                        n->matchLevelDb = s.device->matchLevelDb;
+                        n->finelyTimed = s.device->finelyTimed;
                     }
                     else
                     {
-                        id = addNode (std::make_shared<PassedBy> (s.ownLatency), 2).id;
+                        n = &addNode (std::make_shared<PassedBy> (s.ownLatency), 2);
                     }
 
-                    graph.connect (in, id);
+                    id = n->id;
+
+                    if (! keyed)
+                    {
+                        graph.connect (in, id);
+                        break;
+                    }
+
+                    n->sidechainChannels = s.device->keyChannels;
+
+                    for (auto& [step, from] : joined)
+                    {
+                        if (step->key)
+                            graph.connect (Graph::Connection { from, id, true });
+                        else
+                            connectInto (*step, id);
+                    }
+
                     break;
                 }
 

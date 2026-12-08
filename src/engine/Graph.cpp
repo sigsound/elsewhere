@@ -616,11 +616,9 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
                 d[i] += s[i];
         }
 
-        if (! input->sidechain)
-        {
-            inputsWithMidi += midi->empty() ? 0 : 1;
-            node.midi.append (*midi);
-        }
+        // (a sidechain's MIDI joins the node's own, as it always has)
+        inputsWithMidi += midi->empty() ? 0 : 1;
+        node.midi.append (*midi);
     }
 
     // MIDI from more than one place is put in time order (from one, it's already in order)

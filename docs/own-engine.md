@@ -1401,6 +1401,16 @@ nothing that plays sound depends on Tracktion's objects.
     sound is, as Tracktion moves an automated send; a return's controls change nothing it plays.
     Test: two automated sends, one after a late device, into a return, rendered and played live,
     each the same to the bit as Tracktion (`EngineTests.cpp`); the timing in `SongTests.cpp`.
+    15a-5 is done: sidechains play through the engine. A device can be keyed by a track
+    (`Song::Device::keyFrom`): that track's sound and MIDI as they leave its devices, before it's
+    muted, join what comes into the device, the sound in its sidechain channels after its own
+    (and the MIDI with its own, as Tracktion sums them). The join works out how late it is as the
+    device is set up, as Tracktion's does, so a key later than what it joins is refused, as other
+    songs like it are. A track keying a device keeps playing while it's muted, as Tracktion
+    keeps it. Wired any way but Elsewhere's own (the track to the device's first two channels,
+    the key to the next two) a sidechain stays with Tracktion. Test: compressors keyed by a track
+    and by a muted one, rendered and played live, the same to the bit as Tracktion
+    (`EngineTests.cpp`); the key's channels, a muted key and lining up in `SongTests.cpp`.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

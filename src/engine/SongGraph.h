@@ -41,6 +41,12 @@ struct Song
         int bus = 0;                            ///< for a send or return
         std::function<float()> level;           ///< a send's level (see SendLevel)
         std::function<void (const ProcessContext&, double)> moveTo;    ///< what moves a send's level along with the song (see Graph::Connection)
+
+        /** For a device keyed by a track (a compressor ducking under it): that track's sound and
+            MIDI as they leave its devices, before it's muted, join what comes in, the sound in
+            keyChannels more channels after the device's own (its sidechain). 0 for none. */
+        int keyFrom = 0;
+        int keyChannels = 2;
     };
 
     struct Track

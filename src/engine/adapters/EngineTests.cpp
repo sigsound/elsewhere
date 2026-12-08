@@ -2574,6 +2574,31 @@ namespace
                 curve (s->gain, { { 0.3f, 0.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { 2.0f, 0.5f, 0.0f }, { 3.2f, 0.95f, 0.0f } });
         }, 4.0, 1.0 });
 
+        auto keyedCase = [&] (bool muted)
+        {
+            return [&, muted] (te::Edit& e)
+            {
+                auto t = tracks (e, 2);
+                notes (*t[0], 0.25, 3.5, 36, 85);
+                addAtStart (*t[0], "elsewhereHaze");
+                t[0]->setMute (muted);
+                notes (*t[1], 0.0, 4.0, 60, 86);
+                addAtStart (*t[1], "elsewherePoly");
+
+                if (auto comp = add (*t[1], "elsewhereCompressor"))
+                {
+                    if (auto p = comp->getAutomatableParameterByID ("threshold"))
+                        p->setParameter (-30.0f, juce::dontSendNotification);
+
+                    comp->setSidechainSourceID (t[0]->itemID);
+                    comp->guessSidechainRouting();
+                }
+            };
+        };
+
+        cases.push_back ({ "sidechains: a compressor keyed by a track", keyedCase (false), 4.0, 1.0 });
+        cases.push_back ({ "sidechains: a compressor keyed by a muted track", keyedCase (true), 4.0, 1.0 });
+
         cases.push_back ({ "modulators: LFOs on effects' controls, an envelope follower after the devices, restarted by notes, on the song's output", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);

@@ -30,7 +30,7 @@ namespace elsewhere::engine
     node it comes from carries on unchanged, so an aux send is a connection from the point on a
     track it's taken from (before or after the fader) to the return. A **sidechain** connection
     lands in the node's sidechain channels, after its own, where its processor can listen to it
-    without it being part of the sound.
+    without it being part of the sound (its MIDI joins the node's own).
 */
 class Graph
 {

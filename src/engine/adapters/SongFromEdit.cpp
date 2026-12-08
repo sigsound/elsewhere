@@ -427,9 +427,6 @@ namespace
                     continue;
                 }
 
-                if (p->getSidechainSourceID().isValid())
-                    return fail ("a sidechain into " + p->getName());
-
                 if (auto send = dynamic_cast<te::AuxSendPlugin*> (p))
                 {
                     if (! send->isEnabled())
@@ -481,7 +478,29 @@ namespace
                 if (p->isDisabled() || ! p->isEnabled())
                     continue;
 
-                devices.push_back (deviceFor (*p));
+                auto d = deviceFor (*p);
+
+                if (p->getSidechainSourceID().isValid() && ! p->isMissing())
+                {
+                    // Keyed by a track, wired as Elsewhere wires it: the track's two channels to
+                    // the device's first two, the key's to the two after
+                    std::set<std::pair<int, int>> wires;
+
+                    for (int i = 0; i < p->getNumWires(); ++i)
+                        if (auto* w = p->getWire (i))
+                            wires.insert ({ w->sourceChannelIndex.get(), w->destChannelIndex.get() });
+
+                    if (wires != std::set<std::pair<int, int>> { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 3, 3 } })
+                        return fail ("a sidechain into " + p->getName() + " wired another way");
+
+                    auto* source = te::findTrackForID (edit, p->getSidechainSourceID());
+                    d.keyFrom = idOf (source);
+
+                    if (d.keyFrom == 0)
+                        return fail ("a sidechain into " + p->getName() + " from something the song doesn't have");
+                }
+
+                devices.push_back (std::move (d));
             }
 
             return true;
@@ -1198,7 +1217,8 @@ namespace
                 auto* node = nodeOf (t);
                 track.heard = node != nullptr ? routing->isHeard (*node) : t->shouldBePlayed();
                 track.plays = node != nullptr ? routing->isProcessing (*node) : t->isProcessing (true);
-                track.keepsPlaying = choices.keepPlaying.contains (t->itemID);
+                track.keepsPlaying = choices.keepPlaying.contains (t->itemID)
+                                       || t->processAudioNodesWhileMuted();     // (a track keying a device, say)
 
                 if (auto at = dynamic_cast<te::AudioTrack*> (t))
                 {
