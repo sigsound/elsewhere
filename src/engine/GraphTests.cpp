@@ -627,14 +627,14 @@ namespace
 
         c.check ("graph: each piece gets the MIDI due in it, timed from its start; only the first is told to let go of its notes", midiSplit);
 
-        // What it puts out keeps each piece's own times, as it always has
-        const std::vector<std::pair<int64_t, int>> expected { { 10, 10 }, { 2, 30 }, { 43, 99 }, { 310, 10 }, { 302, 30 }, { 343, 99 } };
+        // What it puts out lands where it was made: each piece's times, from where the piece is in the block
+        const std::vector<std::pair<int64_t, int>> expected { { 10, 10 }, { 130, 30 }, { 299, 99 }, { 310, 10 }, { 430, 30 }, { 599, 99 } };
         std::string got;
 
         for (auto& e : r.notes)
             got += std::to_string (e.first) + ":" + std::to_string (e.second) + " ";
 
-        c.check ("graph: and what comes out keeps the times it had in its piece", r.notes == expected, got);
+        c.check ("graph: and what comes out is timed from the block's start, where it was made", r.notes == expected, got);
     }
 
     //==============================================================================

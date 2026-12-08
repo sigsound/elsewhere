@@ -51,8 +51,9 @@ public:
         /** For a processor with automated controls: it's played in pieces of about 3 ms
             (128 samples at 44.1 or 48 kHz, twice that at 88.2 or 96), each given its own place
             in the song, so its controls follow their curves closely. Each piece gets the MIDI
-            due in it, timed from the piece's start, and what it puts out keeps those times
-            (as it always has). Only the first is told to let go of its notes. */
+            due in it, timed from the piece's start, and what it puts out is timed from the
+            block's start again, so it lands where it was made. Only the first is told to let
+            go of its notes (a jump comes at the start of a block). */
         bool finelyTimed = false;
     };
 

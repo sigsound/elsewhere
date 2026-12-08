@@ -1432,6 +1432,14 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's renderer hands a render to the engine whenever the engine's on, so the
     comparisons are now made with it switched off for Tracktion's side. Every other render
     still came out the same to the bit.
+    15a-9 is done: an automated device's MIDI lands where it makes it. A device whose controls
+    move is played in pieces of about 3 ms; Tracktion keeps the times of the MIDI it makes
+    measured from the start of its piece, so a note an automated arpeggiator plays late in a
+    block reaches the instrument after it early, by up to a block. The engine times it from
+    the block's start again. (Only the first piece is told to let go of its notes, which is
+    right: a jump comes at the start of a block.) Test: an Arp whose curve holds its gate still,
+    so it's played in pieces, plays an instrument exactly as it does played whole
+    (`EngineTests.cpp`, which fails with the old timing); the timing in `GraphTests.cpp`.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

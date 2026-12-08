@@ -2867,6 +2867,64 @@ namespace
             }
         }
 
+        // An automated device's MIDI lands where it makes it: an Arp with a curve that holds its
+        // gate still is played in pieces, and what it plays into an instrument comes out just as
+        // it does with the Arp played whole
+        {
+            auto renderOnEngine = [&] (bool automated, const juce::String& stem, juce::String& why)
+            {
+                std::vector<std::vector<float>> got (2);
+                auto edit = te::createEmptyEdit (engine, folder.getChildFile (stem + ".tracktionedit"));
+                auto t = tracks (*edit, 1)[0];
+                notes (*t, 0.0, 4.0, 52, 87);
+                addAtStart (*t, "elsewherePoly");
+                auto arp = addAtStart (*t, "elsewhereArp");
+
+                if (automated)
+                    curve (control (*arp, "gate"), { { 0.0f, 60.0f, 0.0f }, { 4.0f, 60.0f, 0.0f } });
+
+                makeCurvesReady (*edit);
+                engine::Song song;
+                engine::TempoMap tempo;
+                std::string error;
+
+                if (engine::songFromEdit (*edit, song, tempo, why))
+                {
+                    engine::Render::Options o;
+                    o.sampleRate = 48000.0;
+                    o.blockSize = 512;
+                    o.endSeconds = 4.0;
+                    o.tailSeconds = 1.0;
+                    engine::Render::Session session;
+
+                    if (! session.prepare (song, tempo, o, error)
+                         || ! session.run ([&] (const float* const* ch, int numChannels, int n)
+                                           {
+                                               for (int i = 0; i < numChannels && i < 2; ++i)
+                                                   got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
+                                               return true;
+                                           }, error))
+                        why = error;
+                }
+
+                return got;
+            };
+
+            juce::String whyWhole, whyPieces;
+            const auto whole = renderOnEngine (false, "arp-whole", whyWhole);
+            const auto pieces = renderOnEngine (true, "arp-pieces", whyPieces);
+            float peak = 0.0f;
+
+            for (auto& ch : whole)
+                for (auto v : ch)
+                    peak = std::max (peak, std::abs (v));
+
+            c.check ("an automated device's MIDI lands where it makes it: an Arp played in pieces plays an instrument as it does whole (peak "
+                       + juce::String (peak, 3) + ")",
+                     whyWhole.isEmpty() && whyPieces.isEmpty() && ! whole[0].empty() && whole == pieces && peak > 0.001f,
+                     whyWhole + whyPieces + (whole == pieces ? "" : " they differ"));
+        }
+
         // And each played live, through a pretend interface, on Tracktion and on the engine
         for (size_t index = 0; index < cases.size(); ++index)
         {

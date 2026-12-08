@@ -499,8 +499,8 @@ static float meanSquare (const float* const* audio, int numChannels, int numSamp
 
 void Plan::processInPieces (NodeState& node, ProcessContext& ctx, const ProcessContext& block, double lateBy) noexcept
 {
-    // Cut up and timed exactly as automated devices always have been, so they come out the
-    // same to the bit
+    // Cut up and timed exactly as automated devices always have been, so their sound comes out
+    // the same to the bit
     const auto blockNumSamples = ctx.numSamples;
     const auto length = block.endSeconds - block.startSeconds;
     auto** channels = node.audio.pointers.data();
@@ -552,11 +552,11 @@ void Plan::processInPieces (NodeState& node, ProcessContext& ctx, const ProcessC
 
         node.processor->process (p);
 
-        // What it puts out keeps the times it has in its piece
+        // What it puts out is timed from the block's start, where the piece is in it
         if (pieceNum == 0)
             node.midi.swapWith (piece);
         else
-            node.midi.append (piece);
+            node.midi.append (piece, relStart);
 
         done += num;
 
