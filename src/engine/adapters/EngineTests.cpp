@@ -701,7 +701,8 @@ namespace
     }
 
     /** A test recording: a few tones that move, and a little noise, different in each channel. */
-    juce::File writeTone (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed)
+    juce::File writeTone (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed,
+                          const juce::AudioChannelSet& layout = {})
     {
         f.getParentDirectory().createDirectory();
         f.deleteFile();
@@ -724,7 +725,8 @@ namespace
         }
 
         if (out != nullptr)
-            if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits)))
+            if (auto w = wav.createWriterFor (out, layout.size() == channels ? juce::AudioFormatWriterOptions{}.withSampleRate (rate).withChannelLayout (layout).withBitsPerSample (bits)
+                                                                             : juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits)))
                 w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
 
         return f;
@@ -2936,6 +2938,91 @@ namespace
                 ownSpeed (*c);
         }, 4.0 });
 
+        // A 5.1 file, heard in stereo: left and right as they are, the centre into both at -3 dB,
+        // the surrounds into their own sides at -3 dB, the LFE left out (Tracktion played only
+        // its first two channels). What it should play is the same file folded down here, as a
+        // stereo file of floats, played by Tracktion
+        {
+            const auto surround = writeTone (folder.getChildFile ("audio/surround-51.wav"), 48000.0, 6, 24, 6.0, 71, juce::AudioChannelSet::create5point1());
+            const auto folded = folder.getChildFile ("audio/surround-51-folded.wav");
+            {
+                juce::AudioFormatManager fm;
+                fm.registerBasicFormats();
+                std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (surround));
+                const auto n = r != nullptr ? (int) r->lengthInSamples : 0;
+                juce::AudioBuffer<int> raw (6, n);
+                juce::AudioBuffer<float> both (2, n);
+                both.clear();
+
+                if (r != nullptr && r->read (raw.getArrayOfWritePointers(), 6, 0, n, false))
+                {
+                    // As the file's read for playing: each 32-bit whole number over 2^31 - 1
+                    auto at = [&] (int ch, int i) { return (float) raw.getSample (ch, i) * (1.0f / (float) 0x7fffffff); };
+                    const auto h = 0.70710678f;
+
+                    for (int i = 0; i < n; ++i)
+                    {
+                        float l = 0.0f, rr = 0.0f;
+                        l += at (0, i);
+                        l += at (2, i) * h;
+                        l += at (4, i) * h;
+                        rr += at (1, i);
+                        rr += at (2, i) * h;
+                        rr += at (5, i) * h;
+                        both.setSample (0, i, l);
+                        both.setSample (1, i, rr);
+                    }
+                }
+
+                folded.deleteFile();
+                juce::WavAudioFormat w;
+                std::unique_ptr<juce::OutputStream> out (folded.createOutputStream().release());
+
+                if (out != nullptr)
+                    if (auto writer = w.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (32)))
+                        writer->writeFromAudioSampleBuffer (both, 0, n);
+            }
+
+            auto arranged = [&] (const juce::File& f)
+            {
+                return [&, f] (te::Edit& e)
+                {
+                    auto t = tracks (e, 1)[0];
+
+                    if (auto c = wave (*t, f, 0.25, 3.25, 0.4))
+                    {
+                        c->setGainDB (-3.5f);
+                        c->setPan (-0.3f);
+                    }
+                };
+            };
+
+            cases.push_back ({ "audio: a 5.1 file, heard in stereo", arranged (surround) });
+            cases.back().asItShouldPlay = arranged (folded);
+
+            auto inBeats = [&] (const juce::File& f)
+            {
+                return [&, f] (te::Edit& e)
+                {
+                    e.tempoSequence.getTempos()[0]->setBpm (104.0);
+                    auto t = tracks (e, 1)[0];
+
+                    if (auto c = wave (*t, f, 0.5, 3.6, 0.1))
+                    {
+                        const auto position = c->getPosition();
+                        c->setUsesProxy (false);
+                        c->setAutoTempo (false);
+                        c->setTimeStretchMode (te::TimeStretcher::disabled);
+                        c->setPosition (position);
+                        c->setLoopRange ({ te::TimePosition::fromSeconds (0.3), te::TimePosition::fromSeconds (1.4) });
+                    }
+                };
+            };
+
+            cases.push_back ({ "in beats: a 5.1 file, looped, heard in stereo", inBeats (surround) });
+            cases.back().asItShouldPlay = inBeats (folded);
+        }
+
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);
@@ -3200,7 +3287,7 @@ namespace
             {
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
-            k.make (*edit);
+            (k.asItShouldPlay != nullptr ? k.asItShouldPlay : k.make) (*edit);
             makeCurvesReady (*edit);
 
             auto file = folder.getChildFile (stem + "-tracktion.wav");
@@ -3248,7 +3335,7 @@ namespace
             {
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
-            (k.asItShouldPlay != nullptr ? k.asItShouldPlay : k.make) (*edit);
+            k.make (*edit);
             makeCurvesReady (*edit);
             std::unique_ptr<engine::EditHistory> history;
 

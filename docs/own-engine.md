@@ -1528,6 +1528,18 @@ nothing that plays sound depends on Tracktion's objects.
     clips, one launched and one about to, rendered, the same to the bit as its Arrangement
     rendered by Tracktion; the track in a submix bounced, the same to the bit as the same track
     on its own rendered by Tracktion (`EngineTests.cpp`).
+    15a-15 is done: audio files with more than two channels play on the engine, heard in stereo
+    (`FoldDown.h`). Tracktion played only a file's first two channels, so a 5.1 file lost its
+    centre and surrounds. The engine folds every channel the clip plays into stereo by where the
+    file says it goes: left and right as they are; the centre into both at -3 dB; each surround
+    and height channel into its own side at -3 dB (one in the middle into both at -6 dB); the
+    low-frequency channel left out, as the standard fold-down does. Ambisonic files are heard as
+    by two cardioid microphones facing left and right. Channels that don't say where they go
+    take turns, left then right. A clip set to play only some of a file's channels plays those,
+    folded the same way when there are more than two. Tests: 5.1 read across the reader's pieces,
+    one side on its own, a sound from the left in ambisonics, and channels that don't say
+    (`CoreTests.cpp`); a 5.1 file in the Arrangement and played in beats, looped, the same to the
+    bit as a stereo file folded down by the test and played by Tracktion (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

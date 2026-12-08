@@ -4,6 +4,7 @@
 #include "CoreTests.h"
 #include "BeatAudio.h"
 #include "Clips.h"
+#include "FoldDown.h"
 #include "Collaboration.h"
 #include "History.h"
 #include "Launcher.h"
@@ -32,6 +33,7 @@
 #include "Values.h"
 #include "VolumeAndPan.h"
 
+#include <algorithm>
 #include <cmath>
 #include <functional>
 #include <map>
@@ -4218,6 +4220,104 @@ namespace
         summaries.forgetUnused();
         c.check ("summary: one still used is kept, until it isn't", summaries.get ("saw", open) == again && opened == 1);
     }
+
+    void foldDownChecks (Checks& c)
+    {
+        // Each channel its own ramp, so where each lands can be told apart
+        struct Channels final : AudioReader
+        {
+            int numChannels = 6;
+            int reads = 0;
+
+            int getNumChannels() const override         { return numChannels; }
+            double getSampleRate() const override       { return 48000.0; }
+            int64_t getLengthInSamples() const override { return 48000; }
+
+            static float at (int channel, int64_t i)    { return (float) (channel + 1) * 0.01f + (float) (i % 1000) * 1.0e-5f; }
+
+            bool read (const int* channels, float* const* dest, int num, int64_t start, int numSamples) override
+            {
+                ++reads;
+
+                for (int d = 0; d < num; ++d)
+                    for (int i = 0; i < numSamples; ++i)
+                        dest[d][i] = at (channels[d], start + i);
+
+                return true;
+            }
+        };
+
+        const auto h = 0.70710678f;
+        auto file = std::make_shared<Channels>();
+        auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-6f; };
+
+        // 5.1, read across more than one of its pieces: left and right as they are, the centre
+        // into both at -3 dB, the surrounds into their own sides at -3 dB, the LFE left out
+        {
+            FoldedReader folded (file, { 0, 1, 2, 3, 4, 5 },
+                                 { Speaker::left, Speaker::right, Speaker::centre, Speaker::lfe, Speaker::leftBack, Speaker::rightBack });
+            std::vector<float> l (5000), r (5000);
+            float* dest[] = { l.data(), r.data() };
+            const int which[] = { 0, 1 };
+            const auto ok = folded.read (which, dest, 2, 100, 5000);
+            bool right = ok && folded.getNumChannels() == 2;
+
+            for (int i = 0; i < 5000 && right; ++i)
+            {
+                const auto t = (int64_t) (100 + i);
+                right = near (l[(size_t) i], Channels::at (0, t) + h * Channels::at (2, t) + h * Channels::at (4, t))
+                     && near (r[(size_t) i], Channels::at (1, t) + h * Channels::at (2, t) + h * Channels::at (5, t));
+            }
+
+            c.check ("fold down: 5.1 into stereo, the centre and surrounds at -3 dB, the LFE left out", right);
+
+            // One side on its own, and a channel it doesn't have, silent
+            std::vector<float> only (300, 1.0f), none (300, 1.0f);
+            float* two[] = { only.data(), none.data() };
+            const int sides[] = { 1, 7 };
+            folded.read (sides, two, 2, 0, 300);
+            c.check ("fold down: its right on its own, and a channel it doesn't have silent",
+                     near (only[10], Channels::at (1, 10) + h * Channels::at (2, 10) + h * Channels::at (5, 10))
+                       && std::all_of (none.begin(), none.end(), [] (float v) { return v == 0.0f; }));
+        }
+
+        // A sound from the left in first-order ambisonics: all of it on the left, none on the right
+        {
+            struct FromTheLeft final : AudioReader
+            {
+                int getNumChannels() const override         { return 4; }
+                double getSampleRate() const override       { return 48000.0; }
+                int64_t getLengthInSamples() const override { return 48000; }
+
+                bool read (const int* channels, float* const* dest, int num, int64_t, int numSamples) override
+                {
+                    // W, Y, Z, X for a sound straight to the left (SN3D)
+                    const float values[] = { 0.4f, 0.4f, 0.0f, 0.0f };
+
+                    for (int d = 0; d < num; ++d)
+                        std::fill (dest[d], dest[d] + numSamples, values[channels[d]]);
+
+                    return true;
+                }
+            };
+
+            FoldedReader folded (std::make_shared<FromTheLeft>(), { 0, 1, 2, 3 },
+                                 { Speaker::ambisonicW, Speaker::ambisonicY, Speaker::ambisonicOther, Speaker::ambisonicOther });
+            float l = 0.0f, r = 1.0f;
+            float* dest[] = { &l, &r };
+            const int which[] = { 0, 1 };
+            folded.read (which, dest, 2, 0, 1);
+            c.check ("fold down: ambisonics heard by microphones facing left and right", near (l, 0.4f) && near (r, 0.0f));
+        }
+
+        // Channels that don't say where they go: left, right, left, right
+        {
+            const auto folds = foldToStereo ({ Speaker::unknown, Speaker::unknown, Speaker::unknown, Speaker::unknown });
+            c.check ("fold down: channels that don't say take turns, left then right",
+                     folds.size() == 4 && folds[0].left == 1.0f && folds[1].right == 1.0f && folds[2].left == 1.0f && folds[3].right == 1.0f
+                       && folds[0].right == 0.0f && folds[1].left == 0.0f);
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -4236,6 +4336,7 @@ int run (std::ostream& log)
     launcherChecks (c);
     sessionChecks (c);
     beatAudioChecks (c);
+    foldDownChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

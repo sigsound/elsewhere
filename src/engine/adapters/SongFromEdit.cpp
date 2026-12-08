@@ -7,6 +7,7 @@
 #include "Launching.h"
 #include "ValueTreeMirror.h"
 #include "../Clips.h"
+#include "../FoldDown.h"
 #include "../Session.h"
 #include "../Song.h"
 #include "../TempoMap.h"
@@ -685,6 +686,60 @@ namespace
             own speed, if it doesn't follow the tempo): a Session clip (with no range, from where
             it's launched), or one in the Arrangement whose stretched file is switched off.
             `nothingToPlay` if it has no file to play. */
+        static Speaker speakerOf (juce::AudioChannelSet::ChannelType t)
+        {
+            using C = juce::AudioChannelSet;
+
+            switch (t)
+            {
+                case C::left: case C::leftCentre: case C::wideLeft:     return Speaker::left;
+                case C::right: case C::rightCentre: case C::wideRight:  return Speaker::right;
+                case C::centre:                                         return Speaker::centre;
+                case C::LFE: case C::LFE2:                              return Speaker::lfe;
+                case C::leftSurround: case C::leftSurroundSide: case C::leftSurroundRear:       return Speaker::leftBack;
+                case C::rightSurround: case C::rightSurroundSide: case C::rightSurroundRear:    return Speaker::rightBack;
+                case C::centreSurround:                                 return Speaker::centreBack;
+                case C::topFrontLeft: case C::topRearLeft: case C::topSideLeft:     return Speaker::leftHigh;
+                case C::topFrontRight: case C::topRearRight: case C::topSideRight:  return Speaker::rightHigh;
+                case C::topMiddle: case C::topFrontCentre: case C::topRearCentre:   return Speaker::centreHigh;
+                case C::ambisonicACN0:                                  return Speaker::ambisonicW;
+                case C::ambisonicACN1:                                  return Speaker::ambisonicY;
+                default: break;
+            }
+
+            if (t >= C::ambisonicACN2 && t <= C::ambisonicACN35 && t != C::topSideLeft && t != C::topSideRight)
+                return Speaker::ambisonicOther;
+
+            return Speaker::unknown;
+        }
+
+        /** The file's channels a clip plays: one or two as they are, more folded into stereo
+            (FoldDown.h) through a reader of their own. False for none. */
+        static bool channelsOf (const te::ChannelConfiguration& config, std::shared_ptr<AudioReader>& reader, std::vector<int>& channels)
+        {
+            std::vector<int> picked;
+            std::vector<Speaker> speakers;
+
+            for (auto& channel : config)
+            {
+                picked.push_back (channel.indexInDevice);
+                speakers.push_back (speakerOf (channel.channel));
+            }
+
+            if (picked.empty())
+                return false;
+
+            if (picked.size() <= 2)
+            {
+                channels = std::move (picked);
+                return true;
+            }
+
+            reader = std::make_shared<FoldedReader> (reader, std::move (picked), std::move (speakers));
+            channels = { 0, 1 };
+            return true;
+        }
+
         bool beatAudio (te::AudioClipBase& ac, std::optional<BeatAudio::Beats> range, const TempoMap& tempo,
                         std::unique_ptr<BeatAudio>& player, bool& nothingToPlay)
         {
@@ -737,12 +792,10 @@ namespace
                 return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
 
             BeatAudio::Clip clip;
+            std::shared_ptr<AudioReader> fileReader = reader;
 
-            for (auto& channel : ac.getActiveChannelConfiguration())
-                clip.channels.push_back (channel.indexInDevice);
-
-            if (clip.channels.empty() || clip.channels.size() > 2)
-                return fail ("an audio clip with more than two channels");
+            if (! channelsOf (ac.getActiveChannelConfiguration(), fileReader, clip.channels))
+                return fail ("an audio clip with no channels");
 
             const auto beatLength = edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
                                         ? BeatLength::followsTimeSignature : BeatLength::alwaysQuarterNote;
@@ -810,7 +863,7 @@ namespace
                 combine (m.warped);
             }
 
-            clip.reader = std::move (reader);
+            clip.reader = std::move (fileReader);
             player = std::make_unique<BeatAudio> (std::move (clip), choices.session != nullptr ? choices.session->audio (ac.itemID.getRawID())
                                                                                                : nullptr);
             return true;
@@ -1106,11 +1159,10 @@ namespace
                 c.speed = timing.speed;
             }
 
-            for (auto& channel : ac.getOutputChannelConfiguration())
-                c.channels.push_back (channel.indexInDevice);
+            std::shared_ptr<AudioReader> fileReader = reader;
 
-            if (c.channels.empty() || c.channels.size() > 2)
-                return fail ("an audio clip with more than two channels");
+            if (! channelsOf (ac.getOutputChannelConfiguration(), fileReader, c.channels))
+                return fail ("an audio clip with no channels");
 
             c.level = [level = ac.getLiveClipLevel()]
             {
@@ -1127,7 +1179,7 @@ namespace
                 c.fadeOutCurve = timing.fadeOutCurve;
             }
 
-            c.reader = std::move (reader);
+            c.reader = std::move (fileReader);
             clips.add (std::move (c));
             return true;
         }
