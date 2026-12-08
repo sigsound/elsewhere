@@ -53,6 +53,11 @@ public:
             p->reset();
     }
 
+    /** Its controls, each as Tracktion's parameter and the engine's, in the same order. */
+    size_t getNumControls() const noexcept                              { return params.size(); }
+    te::AutomatableParameter& getTracktionControl (size_t i) const      { return params[i]->getParameter(); }
+    engine::Parameter& getEngineControl (size_t i) const                { return *engineParams[i]; }
+
     //==============================================================================
     /** The device's panel, shown in the device chain and in its window. */
     virtual std::unique_ptr<juce::Component> createDeviceView() = 0;

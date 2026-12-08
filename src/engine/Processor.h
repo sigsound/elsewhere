@@ -214,7 +214,14 @@ public:
     const Range& getRange() const noexcept              { return range; }
     std::string toText (float v) const;
 
-    float get() const noexcept                          { return source != nullptr ? source->load() : value.load(); }
+    float get() const noexcept
+    {
+        if (automated.load (std::memory_order_relaxed))
+            return automatedValue.load (std::memory_order_relaxed);
+
+        return source != nullptr ? source->load() : value.load();
+    }
+
     operator float() const noexcept                     { return get(); }
 
     /** Sets the value (when it isn't following another). */
@@ -223,6 +230,17 @@ public:
     /** Takes its value from somewhere else from now on (null to stop). */
     void follow (const std::atomic<float>* s) noexcept  { source = s; }
 
+    /** From the audio thread: where the song's automation has it now, in place of its own
+        value (or the one it follows) until stopAutomating(). */
+    void setAutomated (float v) noexcept
+    {
+        automatedValue.store (v, std::memory_order_relaxed);
+        automated.store (true, std::memory_order_relaxed);
+    }
+
+    void stopAutomating() noexcept                      { automated.store (false, std::memory_order_relaxed); }
+    bool isAutomated() const noexcept                   { return automated.load (std::memory_order_relaxed); }
+
 private:
     std::string id, name;
     float defaultValue;
@@ -230,6 +248,8 @@ private:
     std::function<std::string (float)> textFunction;
     std::atomic<float> value;
     const std::atomic<float>* source = nullptr;
+    std::atomic<float> automatedValue { 0.0f };
+    std::atomic<bool> automated { false };
 };
 
 //==============================================================================

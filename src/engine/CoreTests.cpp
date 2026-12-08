@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "CoreTests.h"
+#include "Automation.h"
 #include "BeatAudio.h"
 #include "Clips.h"
 #include "FoldDown.h"
@@ -4318,6 +4319,108 @@ namespace
                        && folds[0].right == 0.0f && folds[1].left == 0.0f);
         }
     }
+
+    void automationChecks (Checks& c)
+    {
+        auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-5f; };
+
+        auto make = [] (std::initializer_list<AutomationPoint> points, bool inBeats = false)
+        {
+            auto a = std::make_shared<Automation>();
+            a->points = points;
+            a->inBeats = inBeats;
+            return a;
+        };
+
+        // Straight, before the first point and after the last
+        {
+            const auto a = make ({ { 0.0, 0.0f, 0.0f }, { 2.0, 10.0f, 0.0f } });
+            AutomationReader r;
+            c.check ("automation: straight between points, the first's value before it and the last's after",
+                     near (r.valueAt (*a, 0.5), 2.5f) && near (r.valueAt (*a, -1.0), 0.0f) && near (r.valueAt (*a, 3.0), 10.0f)
+                       && near (r.valueAt (*a, 1.0), 5.0f));
+        }
+
+        // One point holds the control at its value (Tracktion plays the control's own value instead)
+        {
+            const auto a = make ({ { 1.0, 7.0f, 0.0f } });
+            AutomationReader r;
+            c.check ("automation: a single point holds the control at its value", near (r.valueAt (*a, 0.0), 7.0f) && near (r.valueAt (*a, 5.0), 7.0f));
+        }
+
+        // A jump: two points at the same place, read going forward and coming back
+        {
+            const auto a = make ({ { 0.0, 0.0f, 0.0f }, { 1.0, 0.0f, 0.0f }, { 1.0, 5.0f, 0.0f }, { 2.0, 5.0f, 0.0f } });
+            AutomationReader r;
+            const auto before = r.valueAt (*a, 0.999), at = r.valueAt (*a, 1.0), after = r.valueAt (*a, 1.001), later = r.valueAt (*a, 1.5);
+            const auto back = r.valueAt (*a, 1.0), start = r.valueAt (*a, 0.25);
+            c.check ("automation: a jump where two points meet, read forward and back",
+                     near (before, 0.0f) && near (at, 0.0f) && near (after, 5.0f) && near (later, 5.0f) && near (back, 0.0f) && near (start, 0.0f));
+        }
+
+        // Bent: a quadratic bezier whose control point is 30% of the way to the corner; at its
+        // halfway point (x 0.575) its value is 0.425
+        {
+            const auto a = make ({ { 0.0, 0.0f, 0.3f }, { 1.0, 1.0f, 0.0f } });
+            AutomationReader r;
+            c.check ("automation: a bent curve", near (r.valueAt (*a, 0.575), 0.425f) && r.valueAt (*a, 0.25) < 0.25f);
+        }
+
+        // Held: beyond 0.5 it holds at the first value for part of the way
+        {
+            const auto a = make ({ { 0.0, 0.0f, 0.8f }, { 1.0, 1.0f, 0.0f } });
+            AutomationReader r;
+            const auto held = r.valueAt (*a, 0.3), still = r.valueAt (*a, 0.6), rising = r.valueAt (*a, 0.9), end = r.valueAt (*a, 1.0);
+            c.check ("automation: a curve held at one end for part of the way",
+                     near (held, 0.0f) && near (still, 0.0f) && rising > 0.0f && rising < 0.4f && near (end, 1.0f));
+        }
+
+        // In beats: at 120 BPM, a second in is beat 2
+        {
+            const auto a = make ({ { 0.0, 0.0f, 0.0f }, { 4.0, 8.0f, 0.0f } }, true);
+            const TempoMap tempo ({ TempoChange { 0.0, 120.0, 0.0f } }, { TimeSigChange() });
+            AutomationReader r;
+            c.check ("automation: in beats, through the tempo map", near (r.valueAtSeconds (*a, 1.0, &tempo), 4.0f));
+        }
+
+        // Changed while it's read: the one being read is kept until it's done with
+        {
+            auto first = make ({ { 0.0, 1.0f, 0.0f } });
+            std::weak_ptr<const Automation> firstWatch = first;
+            LiveAutomation live (first);
+            first.reset();
+
+            const auto* reading = live.use();
+            live.set (make ({ { 0.0, 2.0f, 0.0f } }));
+            const bool keptWhileRead = ! firstWatch.expired() && reading != nullptr && reading->points[0].value == 1.0f;
+            live.done();
+            live.collectGarbage();
+            const bool goneAfter = firstWatch.expired();
+
+            const auto* next = live.use();
+            const bool newOne = next != nullptr && next->points[0].value == 2.0f;
+            live.done();
+
+            live.set (make ({}));
+            const bool none = live.use() == nullptr;
+            live.done();
+
+            c.check ("automation: changed as it plays, the one being read kept until it's read, then let go",
+                     keptWhileRead && goneAfter && newOne && none);
+        }
+
+        // A control the engine automates takes that value in place of its own, until it stops
+        {
+            Parameter p ("x", "X", 0.5f, Parameter::Range {});
+            std::atomic<float> followed { 0.25f };
+            p.follow (&followed);
+            const auto own = p.get();
+            p.setAutomated (0.75f);
+            const auto automated = p.get();
+            p.stopAutomating();
+            c.check ("automation: a control takes its automation's value, then its own again", own == 0.25f && automated == 0.75f && p.get() == 0.25f);
+        }
+    }
 }
 
 int run (std::ostream& log)
@@ -4337,6 +4440,7 @@ int run (std::ostream& log)
     sessionChecks (c);
     beatAudioChecks (c);
     foldDownChecks (c);
+    automationChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

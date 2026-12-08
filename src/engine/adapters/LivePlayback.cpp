@@ -15,6 +15,7 @@
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 #include "../Transport.h"
+#include "../../devices/DeviceBase.h"
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
@@ -206,6 +207,25 @@ namespace
             choices.session = &sessionMemory;
             choices.otherOutputsTapped = true;
 
+            // Each automated control's automation, kept from one graph to the next so it can
+            // change as the song plays
+            std::map<te::AutomatableParameter*, KeptAutomation> newAutomations;
+            choices.automation = [this, &newAutomations] (te::AutomatableParameter& p)
+            {
+                auto& kept = newAutomations[&p];
+
+                if (kept.automation == nullptr)
+                {
+                    auto old = automations.find (&p);
+                    kept.automation = old != automations.end() ? old->second.automation : std::make_shared<LiveAutomation>();
+                    kept.device = p.getPlugin();
+                    kept.param = &p;
+                    kept.automation->set (automationOf (p));
+                }
+
+                return kept.automation;
+            };
+
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return false;
 
@@ -227,6 +247,13 @@ namespace
             }
 
             song = std::move (newSong);
+            automations = std::move (newAutomations);
+
+            if (automations.empty())
+                viewTimer.stopTimer();
+            else if (! viewTimer.isTimerRunning())
+                viewTimer.startTimerHz (30);
+
             sessionTracks = std::move (newSessionTracks);
             graph = std::move (newGraph);
             setTempo (std::move (newTempo));
@@ -307,6 +334,18 @@ namespace
     private:
         te::Edit& edit;
         juce::ValueTree state;
+
+        // Each control kept with the device it belongs to, so it's never kept past its device
+        struct KeptAutomation
+        {
+            te::Plugin::Ptr device;
+            te::AutomatableParameter* param = nullptr;
+            std::shared_ptr<LiveAutomation> automation;
+        };
+
+        std::map<te::AutomatableParameter*, KeptAutomation> automations;
+        te::LambdaTimer curveTimer { [this] { curvesChanged(); } };
+        te::LambdaTimer viewTimer { [this] { followCurves(); } };
 
         // The audio device's work, which the workers join so the system schedules them with
         // the audio thread (by its deadline, on the fast cores); set before the player starts
@@ -449,11 +488,74 @@ namespace
         // Muting, soloing and switching tracks or devices on and off don't make Tracktion
         // build a new graph (its own reads them as it plays); the engine's graph is built
         // with them, so it builds a new one itself
-        void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier& id) override
+        void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
         {
             if (id == te::IDs::mute || id == te::IDs::solo || id == te::IDs::soloIsolate
                 || id == te::IDs::process || id == te::IDs::enabled)
                 triggerAsyncUpdate();
+
+            if (v.hasType (te::IDs::POINT) || v.hasType (te::IDs::AUTOMATIONCURVE))
+                curveTimer.startTimer (10);
+        }
+
+        // Automation edited as the song plays is handed to the engine shortly after (as
+        // Tracktion takes it); a control a modulator's newly assigned to, or taken from, needs
+        // a new graph
+        void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child) override      { treeChanged (parent, child); }
+        void valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int) override  { treeChanged (parent, child); }
+        void valueTreeChildOrderChanged (juce::ValueTree& parent, int, int) override
+        {
+            if (parent.hasType (te::IDs::AUTOMATIONCURVE))
+                curveTimer.startTimer (10);
+        }
+
+        void treeChanged (const juce::ValueTree& parent, const juce::ValueTree& child)
+        {
+            if (parent.hasType (te::IDs::AUTOMATIONCURVE) || child.hasType (te::IDs::AUTOMATIONCURVE))
+                curveTimer.startTimer (10);
+
+            if (parent.hasType (te::IDs::MODIFIERASSIGNMENTS) || child.hasType (te::IDs::MODIFIERASSIGNMENTS))
+                triggerAsyncUpdate();
+        }
+
+        void curvesChanged()
+        {
+            curveTimer.stopTimer();
+
+            for (auto& [p, kept] : automations)
+                kept.automation->set (automationOf (*kept.param));
+
+            // A control of one of Elsewhere's devices that's just been given automation is
+            // played from it in a new graph
+            if (! live)
+                return;
+
+            for (auto* plugin : te::getAllPlugins (edit, true))
+                if (auto* device = dynamic_cast<ElsewhereDevice*> (plugin); device != nullptr && device->playsOnEngine())
+                    for (size_t i = 0; i < device->getNumControls(); ++i)
+                        if (auto& control = device->getTracktionControl (i);
+                            control.getCurve().getNumPoints() > 0 && automations.count (&control) == 0)
+                        {
+                            triggerAsyncUpdate();
+                            return;
+                        }
+        }
+
+        /** Tracktion's side of each automated control follows its automation too, for the
+            views, as the engine plays it (while automation is being written, Tracktion moves
+            them itself). */
+        void followCurves()
+        {
+            auto& arm = edit.getAutomationRecordManager();
+
+            if (! live || ! arm.isReadingAutomation() || arm.isWritingAutomation())
+                return;
+
+            const auto at = edit.getTransport().getPosition();
+
+            for (auto& [p, kept] : automations)
+                if (kept.automation->get() != nullptr)
+                    kept.param->updateToFollowCurve (at);
         }
 
         void handleAsyncUpdate() override
@@ -468,6 +570,9 @@ namespace
         void timerCallback() override
         {
             player.collectGarbage();
+
+            for (auto& [p, kept] : automations)
+                kept.automation->collectGarbage();
 
             // A block is long over a second after its tempo map was replaced
             const auto now = juce::Time::getMillisecondCounter();

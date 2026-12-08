@@ -1547,6 +1547,27 @@ nothing that plays sound depends on Tracktion's objects.
     (tests build edits directly), each converted as a project opens, until 15h. Test: the
     imported project's clip edited inside a plug-in plays as recorded, its plug-in's state gone,
     noted, and the project plays on the engine (`EngineTests.cpp`).
+    15b-1 is done: the engine moves the controls of Elsewhere's devices by their automation
+    itself (`Automation.h`), where Tracktion's parameters did. A control's points (in seconds
+    or beats) are read at the start of each block, or each piece of one for a device whose
+    timing is fine, shaped as they always have been (straight, bent, or held at one end for
+    part of the way; the shapes shared with tempo changes in `Bezier.h`), and kept within the
+    control's range. The control takes that value in place of its own
+    (`Parameter::setAutomated`). Automation edited as the song plays is handed to the audio
+    thread without locks (`LiveAutomation`: the audio thread says which it's reading, and the
+    main thread lets go of the old ones once they're not), picked up as Tracktion picked it up,
+    shortly after; a control given automation it didn't have gets a new graph. Tracktion's
+    side of each control follows its automation for the views. Where Tracktion was wrong it's
+    fixed: a control with a single point played its own value, though it showed the point's;
+    it now plays at the point's value. Still moved by Tracktion, for now: a control a modulator
+    or macro moves (15b-2), every control while automation is being written, and the controls
+    of the faders, sends and hosted plug-ins (15b-3, 15c). Tests: straight, bent and held
+    curves, before the first point and after the last, a single point, a jump read forward and
+    back, a curve in beats, automation changed while it's read, and a control taking its
+    automation's value (`CoreTests.cpp`); the existing curves on effects, the same to the bit
+    as Tracktion rendered and live; a control held by a single point, the same to the bit as
+    the control set to that value; automation changed as the song plays live, a point moved
+    and one added partway through, the same to the bit as Tracktion (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

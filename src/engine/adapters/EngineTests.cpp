@@ -2410,6 +2410,9 @@ namespace
 
             /** The tracks rendered, as a bounce picks them (otherwise all of them). */
             std::function<juce::Array<te::Track*> (te::Edit&)> rendered;
+
+            /** Played live: what's done before each block (the song edited as it plays, say). */
+            std::function<void (int block)> asItPlays;
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -3086,6 +3089,60 @@ namespace
             curve (control (*rev, "mix"), { { 0.2f, 0.0f, 0.0f }, { 1.0f, 100.0f, 0.0f }, { 3.0f, 10.0f, 0.0f } });
         }, 4.0, 1.0 });
 
+        // A control held by a single point plays at the point's value. (Tracktion plays the
+        // control's own value instead, though it shows the point's.)
+        {
+            auto held = [&] (bool asAPoint)
+            {
+                return [&, asAPoint] (te::Edit& e)
+                {
+                    auto t = tracks (e, 1)[0];
+                    notes (*t, 0.0, 3.0, 50, 85);
+                    addAtStart (*t, "elsewherePoly");
+                    auto filter = add (*t, "elsewhereFilter");
+
+                    if (auto p = control (*filter, "frequency"))
+                    {
+                        if (asAPoint)
+                            curve (p, { { 1.0f, 700.0f, 0.0f } });
+                        else
+                            p->setParameter (700.0f, juce::sendNotificationSync);
+                    }
+                };
+            };
+
+            cases.push_back ({ "automation: a control held by a single point", held (true), 3.5, 0.5 });
+            cases.back().asItShouldPlay = held (false);
+        }
+
+        // Automation changed as the song plays: a point moved and another added partway
+        // through, picked up by the next block once it's handed over
+        {
+            // (Not kept past the edit it's in: a plain pointer, set afresh each time it's made)
+            auto moved = std::make_shared<te::AutomatableParameter*>();
+
+            cases.push_back ({ "automation changed as it plays: a point moved and one added", [&, moved] (te::Edit& e)
+            {
+                auto t = tracks (e, 1)[0];
+                notes (*t, 0.0, 4.0, 47, 86);
+                addAtStart (*t, "elsewherePoly");
+                auto filter = add (*t, "elsewhereFilter");
+                auto frequency = control (*filter, "frequency");
+                *moved = frequency.get();
+                curve (frequency, { { 0.0f, 300.0f, 0.0f }, { 2.0f, 6000.0f, 0.3f } });
+            }, 4.0, 0.5 });
+
+            cases.back().asItPlays = [moved] (int block)
+            {
+                if (block != 120 || *moved == nullptr)
+                    return;
+
+                (*moved)->getCurve().setPointValue (1, 1200.0f, nullptr);
+                (*moved)->getCurve().addPoint (te::TimePosition::fromSeconds (3.0), 9000.0f, -0.2f, nullptr);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+            };
+        }
+
         cases.push_back ({ "automation on a late device, on the song's output, from partway in at another rate", [&] (te::Edit& e)
         {
             auto t = tracks (e, 1)[0];
@@ -3609,10 +3666,15 @@ namespace
 
             bool tracktionUsedEngine = false, engineUsedEngine = false;
             juce::String ignored, whyNot;
+            LiveRig::Extras extras {};
+
+            if (k.asItPlays != nullptr)
+                extras.feed = [&k] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&) { k.asItPlays (block); };
+
             auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
-                                      k.start, seconds, false, tracktionUsedEngine, ignored);
+                                      k.start, seconds, false, tracktionUsedEngine, ignored, extras);
             auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
-                                 k.start, seconds, true, engineUsedEngine, whyNot);
+                                 k.start, seconds, true, engineUsedEngine, whyNot, extras);
 
             c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
 

@@ -56,10 +56,46 @@ namespace
         return t;
     }
 
-    /** One of Elsewhere's devices made on the engine's interface, played directly. */
+    /** One of Elsewhere's devices made on the engine's interface, played directly. Its
+        automated controls are moved by the engine, to where their automation has them at the
+        start of each block (or piece of one); a control a modulator moves, and every control
+        while automation is being written, still moves as Tracktion moves it. */
     struct EngineDevice : Processor
     {
-        EngineDevice (te::Plugin::Ptr p, Processor& s) : plugin (std::move (p)), sound (s) {}
+        struct Control
+        {
+            Parameter* param = nullptr;
+            std::shared_ptr<LiveAutomation> automation;
+            AutomationReader reader;
+            float lowest = 0.0f, highest = 1.0f;
+        };
+
+        EngineDevice (te::Plugin::Ptr p, Processor& s, const SongChoices& choices) : plugin (std::move (p)), sound (s)
+        {
+            auto* device = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+            for (size_t i = 0; device != nullptr && i < device->getNumControls(); ++i)
+            {
+                auto& tracktion = device->getTracktionControl (i);
+                Control c;
+                c.param = &device->getEngineControl (i);
+
+                if (! tracktion.getAssignments().isEmpty())
+                {
+                    movedByTracktion = true;
+                }
+                else if (tracktion.getCurve().getNumPoints() > 0)
+                {
+                    c.automation = choices.automation ? choices.automation (tracktion)
+                                                      : std::make_shared<LiveAutomation> (automationOf (tracktion));
+                    const auto range = tracktion.getValueRange();
+                    c.lowest = range.getStart();
+                    c.highest = range.getEnd();
+                }
+
+                controls.push_back (std::move (c));
+            }
+        }
 
         void prepare (const ProcessSpec& spec) override
         {
@@ -71,14 +107,31 @@ namespace
 
         void process (ProcessContext& ctx) override
         {
-            // Its controls moved to where this block (or piece of one) is, as Tracktion
-            // moves a plug-in's before playing it
-            if (plugin->isAutomationNeeded() && plugin->edit.getAutomationRecordManager().isReadingAutomation())
+            auto& arm = plugin->edit.getAutomationRecordManager();
+            const auto reading = arm.isReadingAutomation();
+            const auto own = reading && ! arm.isWritingAutomation();
+
+            // Its controls moved to where this block (or piece of one) is: by the engine where
+            // it can, by Tracktion (as it moves a plug-in's before playing it) where it can't
+            if (reading && (movedByTracktion || ! own) && plugin->isAutomationNeeded())
             {
                 auto& transport = plugin->edit.getTransport();
                 const auto useTransport = ! ctx.playing && transport.isPlayContextActive() && ! ctx.rendering;
                 plugin->updateParameterStreams (useTransport ? transport.getPosition()
                                                              : te::TimePosition::fromSeconds (ctx.startSeconds));
+            }
+
+            for (auto& c : controls)
+            {
+                const auto* a = own && c.automation != nullptr ? c.automation->use() : nullptr;
+
+                if (a != nullptr)
+                    c.param->setAutomated (std::clamp (c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo), c.lowest, c.highest));
+                else
+                    c.param->stopAutomating();
+
+                if (c.automation != nullptr)
+                    c.automation->done();
             }
 
             sound.process (ctx);
@@ -90,6 +143,8 @@ namespace
         te::Plugin::Ptr plugin;
         Processor& sound;
         int latency = 0;
+        std::vector<Control> controls;
+        bool movedByTracktion = false;
     };
 
     /** Anything else (a device still made on Tracktion's interface, a fader), played through
@@ -505,13 +560,13 @@ namespace
             return true;
         }
 
-        static Song::Device deviceFor (te::Plugin& p)
+        Song::Device deviceFor (te::Plugin& p)
         {
             Song::Device d;
             te::Plugin::Ptr ptr (&p);
 
             if (auto* device = dynamic_cast<ElsewhereDevice*> (&p); device != nullptr && device->playsOnEngine())
-                d.processor = std::make_shared<EngineDevice> (ptr, *device);
+                d.processor = std::make_shared<EngineDevice> (ptr, *device, choices);
             else
                 d.processor = std::make_shared<TracktionDevice> (ptr);
 
@@ -1419,6 +1474,25 @@ int otherOutputOf (te::Engine& engine, const te::OutputDevice& device)
             return 1001 + i;
 
     return 0;
+}
+
+std::shared_ptr<const Automation> automationOf (te::AutomatableParameter& p)
+{
+    auto& curve = p.getCurve();
+
+    if (curve.getNumPoints() == 0 || curve.bypass.get())
+        return {};
+
+    auto a = std::make_shared<Automation>();
+    a->inBeats = curve.timeBase == te::AutomationCurve::TimeBase::beats;
+
+    for (int i = 0; i < curve.getNumPoints(); ++i)
+    {
+        const auto point = curve.getPoint (i);
+        a->points.push_back ({ te::toUnderlying (point.time), point.value, point.curve });
+    }
+
+    return a;
 }
 
 bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& whyNot, const SongChoices& choices)

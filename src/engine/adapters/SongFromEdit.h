@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../../Common.h"
+#include "../Automation.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 
@@ -54,8 +55,13 @@ namespace elsewhere::engine
 
         /** For a song played live: its Session clips play, launched as they're launched, with
             what carries on between its graphs kept here. Null for a render, which plays the
-            Arrangement alone (refusing a song with Session clips playing or about to). */
+            Arrangement alone, whatever's playing in the Session. */
         Session::Memory* session = nullptr;
+
+        /** For a song played live: the automation of each of Elsewhere's devices' controls,
+            kept by whoever plays the song so it can change as the song plays. Empty for a
+            render, which takes each as it is. */
+        std::function<std::shared_ptr<LiveAutomation> (te::AutomatableParameter&)> automation;
 
         /** Whether tracks sent to another output go there, each output one of the graph's taps
             (as the song plays live, each output played on its own; one switched off is left
@@ -70,6 +76,9 @@ namespace elsewhere::engine
     int otherOutputOf (te::Engine&, const te::OutputDevice&);
 
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});
+
+    /** A control's automation as it is in the edit (null for none, or one switched off). */
+    std::shared_ptr<const Automation> automationOf (te::AutomatableParameter&);
 
     /** The hosted plug-ins a song made by songFromEdit() plays. */
     te::Plugin::Array hostedPluginsIn (const Song&);
