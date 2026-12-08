@@ -545,7 +545,7 @@ nothing that plays sound depends on Tracktion's objects.
     a clip starts and then only its slots, until the Arrangement is brought back, with short fades
     where either stops. What a clip holds (its notes, where it was launched, the faders) carries
     over from one graph to the next (`Session::Memory`), so editing a song as it plays doesn't
-    cut off what's playing. Renders still refuse a song with clips playing from slots, and the
+    cut off what's playing. Renders refused a song with clips playing from slots (until 15a-14), and the
     engine refuses MPE clips, clips with a groove and clips Tracktion launched itself, which
     Tracktion then plays (and, until 11b-2, Session audio clips).
 
@@ -1518,6 +1518,16 @@ nothing that plays sound depends on Tracktion's objects.
     beats come twice as often (`CoreTests.cpp`); in the Arrangement, looped, at another rate,
     the tempo changing, the same to the bit as Tracktion rendered and live; the Session clip
     live, what it should play to the bit (`EngineTests.cpp`).
+    15a-14 is done: a song rendered while a track plays its Session clips renders on the engine.
+    A render plays the song's Arrangement, the same every time, whatever's playing or about to
+    in the Session as it renders; what's played in the Session is a performance, kept by
+    recording it into the Arrangement. (Tracktion rendered whatever happened to be launched, so
+    an export or a freeze came out differently depending on what was playing.) And a track in a
+    submix folder that goes to another track, bounced on its own, renders on the engine as its
+    own sound, as any track that goes to another is bounced. Tests: a track playing its Session
+    clips, one launched and one about to, rendered, the same to the bit as its Arrangement
+    rendered by Tracktion; the track in a submix bounced, the same to the bit as the same track
+    on its own rendered by Tracktion (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -2383,6 +2383,13 @@ namespace
             bool glides = false;  // its sends' levels move: the engine glides them where Tracktion's step, so it's close, not the same
             bool stretches = false;   // audio stretched as it plays: the engine's on the beat where Tracktion's isn't, so it's the same sound, not the same to the bit
             bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
+
+            /** For one Tracktion renders wrongly: what it should sound like, made for Tracktion
+                to render in its place (otherwise Tracktion renders the song as it's made). */
+            std::function<void (te::Edit&)> asItShouldPlay;
+
+            /** The tracks rendered, as a bounce picks them (otherwise all of them). */
+            std::function<juce::Array<te::Track*> (te::Edit&)> rendered;
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -2446,6 +2453,87 @@ namespace
             notes (*t, 0.0, 4.0, 48, 1);
             addAtStart (*t, "elsewherePoly");
         } });
+
+        // A track playing its Session clips, rendered: a render plays the song's Arrangement,
+        // the same every time, whatever's playing or about to in the Session as it renders
+        // (Tracktion's render plays whatever happens to be launched)
+        {
+            auto arrangement = [&] (te::Edit& e)
+            {
+                auto t = tracks (e, 1)[0];
+                notes (*t, 0.0, 4.0, 48, 1);
+                addAtStart (*t, "elsewherePoly");
+                return t;
+            };
+
+            cases.push_back ({ "a track playing its Session clips, one launched and one about to, rendered: its Arrangement", [&, arrangement] (te::Edit& e)
+            {
+                auto t = arrangement (e);
+                e.getSceneList().ensureNumberOfScenes (2);
+                t->getClipSlotList().ensureNumberOfSlots (2);
+
+                for (int i = 0; i < 2; ++i)
+                    if (auto* slot = t->getClipSlotList().getClipSlots()[i])
+                        if (auto clip = te::insertMIDIClip (*slot, "launched", { 0_tp, e.tempoSequence.toTime (te::BeatPosition::fromBeats (4.0)) }))
+                        {
+                            for (int beat = 0; beat < 4; ++beat)
+                                clip->getSequence().addNote (60 + i * 5 + beat * 3, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
+
+                            if (auto h = clip->getLaunchHandle())
+                                h->play (i == 0 ? std::nullopt : std::optional<te::MonotonicBeat> (te::MonotonicBeat { te::BeatPosition::fromBeats (2.0) }));
+                        }
+
+                t->playSlotClips = true;
+            } });
+
+            cases.back().asItShouldPlay = [arrangement] (te::Edit& e) { arrangement (e); };
+            cases.back().mirrored = true;
+        }
+
+        // A track in a submix folder that goes to another track, bounced on its own: its own
+        // sound, as any track that goes to another is bounced
+        {
+            auto own = [&] (te::AudioTrack& t)
+            {
+                t.setName ("on its own");
+                notes (t, 0.0, 3.0, 50, 13);
+                addAtStart (t, "elsewherePoly");
+                add (t, "elsewhereChorus");
+
+                if (auto vp = t.getVolumePlugin())
+                {
+                    vp->setVolumeDb (-2.0f);
+                    vp->setPan (0.25f);
+                }
+            };
+
+            cases.push_back ({ "a track in a submix folder that goes to another track, bounced on its own", [&, own] (te::Edit& e)
+            {
+                auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, true);
+                auto a = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+                auto b = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), a.get()), nullptr);
+                auto bus = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+
+                own (*a);
+                notes (*b, 0.0, 3.0, 62, 14);
+                addAtStart (*b, "elsewherePoly");
+                add (*sub, "elsewhereReverb");
+                add (*bus, "elsewhereEcho");
+                a->getOutput().setOutputToTrack (bus.get());
+            }, 4.0, 1.0 });
+
+            cases.back().asItShouldPlay = [&, own] (te::Edit& e) { own (*tracks (e, 1)[0]); };
+            cases.back().rendered = [] (te::Edit& e)
+            {
+                juce::Array<te::Track*> picked;
+
+                for (auto* t : te::getAllTracks (e))
+                    if (t->getName() == "on its own")
+                        picked.add (t);
+
+                return picked;
+            };
+        }
 
         cases.push_back ({ "instruments and their controllers, a clip starting partway in", [&] (te::Edit& e)
         {
@@ -3118,7 +3206,7 @@ namespace
             auto file = folder.getChildFile (stem + "-tracktion.wav");
             te::Renderer::Parameters p (*edit);
             p.destFile = file;
-            p.tracksToDo = te::toBitSet (te::getAllTracks (*edit));
+            p.tracksToDo = te::toBitSet (k.rendered != nullptr && k.asItShouldPlay == nullptr ? k.rendered (*edit) : te::getAllTracks (*edit));
             p.audioFormat = &wav;
             p.bitDepth = 32;
             p.blockSizeForAudio = k.blockSize;
@@ -3160,7 +3248,7 @@ namespace
             {
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
-            k.make (*edit);
+            (k.asItShouldPlay != nullptr ? k.asItShouldPlay : k.make) (*edit);
             makeCurvesReady (*edit);
             std::unique_ptr<engine::EditHistory> history;
 
@@ -3169,8 +3257,12 @@ namespace
 
             engine::Song song;
             engine::TempoMap tempo;
+            engine::SongChoices choices;
 
-            if (engine::songFromEdit (*edit, song, tempo, whyNot))
+            if (k.rendered != nullptr)
+                choices.tracks = k.rendered (*edit);
+
+            if (engine::songFromEdit (*edit, song, tempo, whyNot, choices))
             {
                 engine::Render::Options o;
                 o.sampleRate = k.sampleRate;
@@ -3251,7 +3343,8 @@ namespace
             }
 
             const bool same = length == expected.getNumSamples() && expected.getNumChannels() == 2 && firstDifference < 0;
-            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+            c.check (label + (k.asItShouldPlay != nullptr ? ": the same to the bit as what it should play, rendered by Tracktion (peak "
+                                                        : ": the same to the bit as Tracktion's (peak ") + juce::String (peak, 3) + ")",
                      same && peak > 0.001f,
                      same ? juce::String() : juce::String (length) + " vs " + juce::String (expected.getNumSamples()) + " samples, first differs at "
                                                 + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9));
@@ -3400,6 +3493,10 @@ namespace
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
+
+            if (k.asItShouldPlay != nullptr || k.rendered != nullptr)
+                continue;   // about what a render does
+
             const auto label = "live " + k.name;
             const auto stem = "live-" + juce::String ((int) index + 1);
             const auto seconds = (k.seconds - k.start) + k.tail + 0.5;

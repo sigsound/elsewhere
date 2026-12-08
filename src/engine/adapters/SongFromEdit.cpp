@@ -303,10 +303,8 @@ namespace
                         if (! picked.contains (t))
                             continue;
 
-                        // Played on its own, out of its folder
-                        if (goesToATrack (*t))
-                            return fail ("a track in a submix that goes to another track, rendered on its own");
-
+                        // Played on its own, out of its folder: its own sound, as any track that
+                        // goes to another is when it's rendered without it
                         track.folder = 0;
                     }
                 }
@@ -819,22 +817,13 @@ namespace
         }
 
         /** A track's Session clips: played live through a switch between them and its
-            clips; for a render, left out while none is playing or about to. */
+            clips; for a render, left out. */
         bool sessionFrom (te::AudioTrack& at, const TempoMap& tempo, Song::Track& track)
         {
+            // A render plays the song's Arrangement, the same every time: what's playing in the
+            // Session as it renders is a performance, kept by recording it into the Arrangement
             if (choices.session == nullptr)
-            {
-                if (at.playSlotClips.get())
-                    return fail ("clips playing from slots");
-
-                for (auto slot : at.getClipSlotList().getClipSlots())
-                    if (auto* c = slot->getClip(); c != nullptr && ! c->disabled)
-                        if (auto h = launchHandleOf (*c))
-                            if (h->getPlayingStatus() == te::LaunchHandle::PlayState::playing || h->getQueuedStatus().has_value())
-                                return fail ("clips playing from slots");
-
                 return true;
-            }
 
             std::vector<std::unique_ptr<Session::Slot>> slots;
 
