@@ -1588,7 +1588,7 @@ nothing that plays sound depends on Tracktion's objects.
     the same place. An envelope follower's filters were applied to the sound's level rather
     than the sound, so a low-pass smoothed the level instead of having it follow the bass;
     each channel is now filtered before its level is taken. Still played by Tracktion, for
-    now: a modulator moving a fader, a send or a hosted plug-in's control (15b-3, 15c), and the
+    now: a modulator moving a fader, a send or a hosted plug-in's control (15b-3, 15c-1), and the
     kinds the app can't make (step, random and breakpoint modulators, the MIDI tracker,
     macros), which only come in imported projects; any control one of those moves is moved by
     Tracktion as before. Tests: a control's travel straight and skewed, there and back; how
@@ -1616,6 +1616,23 @@ nothing that plays sound depends on Tracktion's objects.
     LFO, a send's level automated with an LFO on top, a send moved by an LFO alone, and the
     song's output fader moved by an LFO, rendered and live, the same as Tracktion but for the
     sends gliding where Tracktion's jump (`EngineTests.cpp`).
+
+    15c, plug-ins, goes in steps: 15c-1, the engine moves hosted plug-ins' controls; 15c-2,
+    it plays their sound through `host::Plugin` directly (their MIDI, channels, dry and wet
+    levels and where the song is), in place of Tracktion's plug-in; then the engine's own list
+    of devices on a track with their parameters and state, the plug-in windows and the plug-in
+    list, and Elsewhere's devices as plain processors.
+
+    15c-1 is done: the engine moves a hosted plug-in's automated and modulated controls by
+    their curves and its modulators, as it does Elsewhere's devices', handing the plug-in a
+    new value only when it changes, as Tracktion did; the plug-in's sound still goes through
+    Tracktion's plug-in for now (15c-2). Tracktion still moves all of a plug-in's controls
+    while its dry or wet level is automated or modulated, or a modulator the engine doesn't
+    play moves one of them. The knobs show where the plug-in has a control the engine moves.
+    Tests: Surge XT Effects with one control on a curve, one moved by an LFO and one by both,
+    at two tempos, the same to the bit as Tracktion rendered and live, in each format
+    (CLAP, VST3, Audio Unit), and different when the engine leaves them where they're set
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

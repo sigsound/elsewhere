@@ -3528,6 +3528,42 @@ namespace
                 e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx), -1, nullptr);
             }, 4.0, 1.0 });
 
+            // Its controls automated and moved by LFOs, which the engine moves: one by a curve,
+            // one by an LFO following the song, one by both, at two tempos
+            cases.push_back ({ "a hosted effect's controls automated and moved by modulators (" + surge.format + ")", [&, surge] (te::Edit& e)
+            {
+                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 150.0, 0.0f);
+                auto t = tracks (e, 1);
+                notes (*t[0], 0.0, 3.5, 48, 24, true);
+                addAtStart (*t[0], "elsewherePoly");
+                auto fx = e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx);
+                t[0]->pluginList.insertPlugin (fx, 1, nullptr);
+                auto params = fx->getAutomatableParameters();
+
+                if (params.size() < 12)
+                    return;
+
+                curve (params[4], { { 0.0f, 0.2f, 0.0f }, { 2.5f, 0.7f, 0.3f } });
+
+                if (auto lfo = Modulators::addLFO (*t[0]))
+                {
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::quarter, juce::dontSendNotification);
+                    params[5]->addModifier (*lfo, 0.4f);
+                }
+
+                curve (params[11], { { 0.0f, 0.6f, 0.0f }, { 3.0f, 0.3f, 0.0f } });
+
+                if (auto lfo = Modulators::addLFO (*t[0]))
+                {
+                    lfo->waveParam->setParameter ((float) te::LFOModifier::waveSquare, juce::dontSendNotification);
+                    lfo->syncTypeParam->setParameter ((float) te::ModifierCommon::transport, juce::dontSendNotification);
+                    lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::hertz, juce::dontSendNotification);
+                    lfo->rateParam->setParameter (2.0f, juce::dontSendNotification);
+                    params[11]->addModifier (*lfo, -0.2f, 0.0f, 0.3f);
+                }
+            }, 4.0, 1.0 });
+
             Case instrument { "a hosted instrument (" + surge.format + ")", [&, surge] (te::Edit& e)
             {
                 e.engine.getPluginManager().knownPluginList.addType (surge.synth);

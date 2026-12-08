@@ -367,25 +367,85 @@ namespace
 
         struct Control
         {
-            Parameter* param = nullptr;
+            Parameter* param = nullptr;                         // one of the engine's own, or
+            te::ExternalPlugin* hosted = nullptr;               // a hosted plug-in's, set as Tracktion sets it
+            int hostedIndex = -1;
             te::AutomatableParameter* tracktion = nullptr;
             Parameter::Range range;
             std::shared_ptr<LiveAutomation> automation;
             AutomationReader reader;
             float lowest = 0.0f, highest = 1.0f;
             std::vector<Modulation> modulation;
+            bool hostedMoved = false;
+
+            void move (float v)
+            {
+                if (param != nullptr)
+                {
+                    param->setAutomated (v);
+                }
+                else if (auto* p = hostedParam())
+                {
+                    // Only when it's different, as Tracktion only hands a plug-in a change
+                    v = tracktion->snapToState (v);
+
+                    if (p->getValue() != v)
+                        p->setValue (v);
+
+                    hostedMoved = true;
+                }
+            }
+
+            void stop()
+            {
+                if (param != nullptr)
+                {
+                    param->stopAutomating();
+                }
+                else if (hostedMoved)
+                {
+                    // Back to where it's set (or where Tracktion has it while automation's written)
+                    hostedMoved = false;
+
+                    if (auto* p = hostedParam())
+                        if (const auto v = tracktion->getCurrentValue(); p->getValue() != v)
+                            p->setValue (v);
+                }
+            }
+
+            /** Found again each time, as Tracktion does: a plug-in can remake its list. */
+            juce::AudioProcessorParameter* hostedParam() const
+            {
+                if (hosted != nullptr)
+                    if (auto* instance = hosted->getAudioPluginInstance())
+                        return instance->getParameters()[hostedIndex];
+
+                return nullptr;
+            }
         };
 
-        using Controls = std::vector<std::pair<te::AutomatableParameter*, Parameter*>>;
-
-        EngineDevice (te::Plugin::Ptr p, Processor& s, const Controls& pairs, const SongChoices& choices, ModulationPlan& plan)
-            : plugin (std::move (p)), sound (s)
+        struct ControlPair
         {
-            for (auto [tracktionControl, engineControl] : pairs)
+            te::AutomatableParameter* tracktion = nullptr;
+            Parameter* engine = nullptr;
+            te::ExternalPlugin* hosted = nullptr;
+            int hostedIndex = -1;
+        };
+
+        using Controls = std::vector<ControlPair>;
+
+        /** sound: what plays its sound (kept: one this owns, for a hosted plug-in). */
+        EngineDevice (te::Plugin::Ptr p, Processor& s, const Controls& pairs, const SongChoices& choices, ModulationPlan& plan,
+                      std::shared_ptr<Processor> kept = {})
+            : plugin (std::move (p)), keptSound (std::move (kept)), sound (s)
+        {
+            for (const auto& pair : pairs)
             {
-                auto& tracktion = *tracktionControl;
+                auto& tracktion = *pair.tracktion;
                 Control c;
-                c.param = engineControl;
+                c.param = pair.engine;
+                c.hosted = pair.hosted;
+                c.hostedIndex = pair.hostedIndex;
                 c.tracktion = &tracktion;
                 const auto& r = tracktion.valueRange;
                 c.range = { r.start, r.end, r.interval, r.skew, r.symmetricSkew };
@@ -472,15 +532,15 @@ namespace
                             movement += m.amount->get().movement (out.valueFor (ctx.startSeconds));
                     }
 
-                    c.param->setAutomated (modulatedValue (c.range, base, movement));
+                    c.move (modulatedValue (c.range, base, movement));
                 }
                 else if (a != nullptr)
                 {
-                    c.param->setAutomated (std::clamp (c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo), c.lowest, c.highest));
+                    c.move (std::clamp (c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo), c.lowest, c.highest));
                 }
                 else
                 {
-                    c.param->stopAutomating();
+                    c.stop();
                 }
 
                 if (c.automation != nullptr)
@@ -495,6 +555,7 @@ namespace
 
         te::Plugin::Ptr plugin;
         te::Track::Ptr track { plugin != nullptr ? plugin->getOwnerTrack() : nullptr };   // kept while this plays it: a fader reads its folders from it
+        std::shared_ptr<Processor> keptSound;
         Processor& sound;
         int latency = 0;
         std::vector<Control> controls;
@@ -541,9 +602,15 @@ namespace
             const auto transport = hostTransportFor (ctx, sampleRate);
             const HostedTransport::Scoped given (transport);
 
-            plugin->applyToBufferWithAutomation ({ &buffer, 0, ctx.numSamples, &midi, 0.0,
-                                                   { te::TimePosition::fromSeconds (ctx.startSeconds), te::TimePosition::fromSeconds (ctx.endSeconds) },
-                                                   ctx.playing, false, ctx.rendering, false });
+            const te::PluginRenderContext rc { &buffer, 0, ctx.numSamples, &midi, 0.0,
+                                               { te::TimePosition::fromSeconds (ctx.startSeconds), te::TimePosition::fromSeconds (ctx.endSeconds) },
+                                               ctx.playing, false, ctx.rendering, false };
+
+            // Its controls moved by the engine already (EngineDevice), or by Tracktion now
+            if (controlsMovedByEngine)
+                plugin->applyToBuffer (rc);
+            else
+                plugin->applyToBufferWithAutomation (rc);
 
             if (ctx.midi != nullptr)
             {
@@ -562,7 +629,7 @@ namespace
 
         te::Plugin::Ptr plugin;
         te::MidiMessageArray midi;
-        bool initialised = false;
+        bool initialised = false, controlsMovedByEngine = false;
         int latency = 0;
         double sampleRate = 48000.0;
     };
@@ -1003,6 +1070,25 @@ namespace
             return true;
         }
 
+        /** A hosted plug-in, its controls moved by the engine where they're automated or
+            modulated, its sound still played through Tracktion's plug-in. */
+        std::shared_ptr<Processor> hostedDevice (te::Plugin::Ptr ptr, te::ExternalPlugin& plugin)
+        {
+            auto sound = std::make_shared<TracktionDevice> (ptr);
+            EngineDevice::Controls controls;
+
+            for (auto* control : plugin.getAutomatableParameters())
+                if (control->getCurve().getNumPoints() > 0 || ! control->getAssignments().isEmpty())
+                    if (const auto index = plugin.getHostedParameterIndexFor (*control); index >= 0)
+                        controls.push_back ({ control, nullptr, &plugin, index });
+
+            if (controls.empty())
+                return sound;
+
+            sound->controlsMovedByEngine = true;
+            return std::make_shared<EngineDevice> (std::move (ptr), *sound, controls, choices, modulation, sound);
+        }
+
         Song::Device deviceFor (te::Plugin& p)
         {
             Song::Device d;
@@ -1015,6 +1101,8 @@ namespace
                                                               EngineDevice::Controls { { fader->volParam.get(), &fader->getProcessor().volume },
                                                                                        { fader->panParam.get(), &fader->getProcessor().pan } },
                                                               choices, modulation);
+            else if (auto* hosted = dynamic_cast<te::ExternalPlugin*> (&p); hosted != nullptr && engineMovesControlsOf (*hosted))
+                d.processor = hostedDevice (ptr, *hosted);
             else
                 d.processor = std::make_shared<TracktionDevice> (ptr);
 
@@ -1973,7 +2061,27 @@ bool engineMovesControl (const te::AutomatableParameter& p)
     if (auto* send = dynamic_cast<te::AuxSendPlugin*> (plugin))
         return &p == send->gain.get();
 
+    if (auto* hosted = dynamic_cast<te::ExternalPlugin*> (plugin))
+        return hosted->getHostedParameterIndexFor (p) >= 0 && engineMovesControlsOf (*hosted);
+
     return false;
+}
+
+bool engineMovesControlsOf (te::ExternalPlugin& plugin)
+{
+    // Not while Tracktion moves its dry and wet levels, or something the engine doesn't play
+    // (a macro, say) moves one of its controls: then Tracktion moves them all, as before
+    for (auto* level : { plugin.dryGain.get(), plugin.wetGain.get() })
+        if (level != nullptr && (level->getCurve().getNumPoints() > 0 || ! level->getAssignments().isEmpty()))
+            return false;
+
+    for (auto* control : plugin.getAutomatableParameters())
+        for (auto a : control->getAssignments())
+            if (auto m = te::findModifierForID (plugin.edit, te::EditItemID::fromProperty (a->state, te::IDs::source));
+                m == nullptr || ! ModulationPlan::kindPlays (*m))
+                return false;
+
+    return true;
 }
 
 ModulationAmount amountOf (const te::AutomatableParameter::ModifierAssignment& a)

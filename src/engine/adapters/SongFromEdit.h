@@ -53,9 +53,14 @@ namespace elsewhere::engine
     };
 
     /** Whether the engine moves a control as the song plays (by its automation and the
-        engine's modulators): those of Elsewhere's devices, the faders' volume and pan, and the
-        sends' levels. */
+        engine's modulators): those of Elsewhere's devices, the faders' volume and pan, the
+        sends' levels, and hosted plug-ins' (see engineMovesControlsOf). */
     bool engineMovesControl (const te::AutomatableParameter&);
+
+    /** Whether the engine moves a hosted plug-in's automated and modulated controls (rather
+        than Tracktion moving them all, as it does while it moves the plug-in's dry and wet
+        levels, or anything the engine doesn't play moves one of them). */
+    bool engineMovesControlsOf (te::ExternalPlugin&);
 
     /** How far an assignment moves its control, as it is in the edit. */
     ModulationAmount amountOf (const te::AutomatableParameter::ModifierAssignment&);

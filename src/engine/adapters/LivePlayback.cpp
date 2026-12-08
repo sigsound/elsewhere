@@ -1127,8 +1127,13 @@ namespace
     {
         auto* device = dynamic_cast<ElsewhereDevice*> (p.getPlugin());
         auto* fader = dynamic_cast<VolumeAndPanPlugin*> (p.getPlugin());
+        auto* hosted = dynamic_cast<te::ExternalPlugin*> (p.getPlugin());
 
-        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr)
+        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr && hosted == nullptr)
+            return {};
+
+        // A hosted plug-in's control the engine moves: where the plug-in has it
+        if (hosted != nullptr && (p.getCurve().getNumPoints() == 0 && p.getAssignments().isEmpty()))
             return {};
 
         auto existing = liveSongs().find (&p.getEdit());
@@ -1138,6 +1143,16 @@ namespace
 
         if (auto song = existing->second.lock(); song == nullptr || ! song->isLive())
             return {};
+
+        if (hosted != nullptr)
+        {
+            if (engineMovesControl (p))
+                if (auto* instance = hosted->getAudioPluginInstance())
+                    if (auto* param = instance->getParameters()[hosted->getHostedParameterIndexFor (p)])
+                        return param->getValue();
+
+            return {};
+        }
 
         if (fader != nullptr)
         {

@@ -1,0 +1,35 @@
+diff --git a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
+index ba77f68642a..f9df643c6c4 100644
+--- a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
++++ b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
+@@ -2038,6 +2038,15 @@ void ExternalPlugin::deleteFromParent()
+     Plugin::deleteFromParent();
+ }
+ 
++int ExternalPlugin::getHostedParameterIndexFor (const AutomatableParameter& p) const
++{
++    for (int i = 0; i < autoParamForParamNumbers.size(); ++i)
++        if (autoParamForParamNumbers.getUnchecked (i) == &p)
++            return i;
++
++    return -1;
++}
++
+ juce::AudioPluginInstance* ExternalPlugin::getAudioPluginInstance() const
+ {
+     if (! hasLoadedInstance)
+diff --git a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
+index 4ecc96d73ca..64b5c11efd9 100644
+--- a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
++++ b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
+@@ -158,6 +158,10 @@ public:
+     /** Returns the underlying juce::AudioPluginInstance, or nullptr if not yet loaded. */
+     juce::AudioPluginInstance* getAudioPluginInstance() const;
+ 
++    /** The index in the plug-in's own parameters of the one one of this plug-in's controls
++        moves, or -1 (for its dry and wet levels, say): for a host that moves it itself. */
++    int getHostedParameterIndexFor (const AutomatableParameter&) const;
++
+     /** If enabled, the wrapped juce::AudioPluginInstance is destroyed synchronously when
+         this plugin is deleted rather than via the shared asynchronous deleter. ARA-bound
+         instances need this: the ARA spec requires a bound plugin instance to be destroyed
