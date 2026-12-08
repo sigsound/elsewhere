@@ -153,10 +153,36 @@ struct Plan::DelayLine
     }
 };
 
-/** A send's level from the last block. */
+/** A send's level, gliding to each new one over 15 ms, the same on every channel. A new
+    send starts at the level it reads first. */
 struct Plan::SendState
 {
-    float lastGain = 0.0f;
+    SendState (int numChannels, double rate) : sampleRate (rate)
+    {
+        gains.resize ((size_t) std::max (1, numChannels));
+    }
+
+    void setLevel (float gain) noexcept
+    {
+        for (auto& g : gains)
+        {
+            g.setTarget (gain);
+
+            if (! started)
+                g.reset (sampleRate, 0.015);
+        }
+
+        started = true;
+    }
+
+    bool suits (int numChannels, double rate) const noexcept
+    {
+        return (int) gains.size() == std::max (1, numChannels) && sampleRate == rate;
+    }
+
+    std::vector<SmoothedGain> gains;
+    double sampleRate;
+    bool started = false;
 };
 
 /** Match Level's measurements. */
@@ -412,10 +438,10 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
 
             if (input->level)
             {
-                if (was != nullptr && was->send != nullptr)
+                if (was != nullptr && was->send != nullptr && was->send->suits (source.numChannels, spec.sampleRate))
                     input->send = was->send;
                 else
-                    (input->send = std::make_shared<SendState>())->lastGain = input->level();
+                    input->send = std::make_shared<SendState> (source.numChannels, spec.sampleRate);
             }
 
             if (input->delay > 0)
@@ -570,31 +596,26 @@ void Plan::processNode (int index, const ProcessContext& block) noexcept
 
             if (input->level)
             {
-                // A send's level changes at the start of a block (as it always has: the glide
-                // Tracktion set up for it never ran), once it's moved to where its sound belongs
+                // A send's level glides to each new one, once it's moved to where its sound belongs
                 if (input->moveTo)
                     input->moveTo (block, block.startSeconds + (source.latency > 0 ? (double) -source.latency / spec.sampleRate : 0.0));
 
                 const auto gain = input->level();
-                auto& last = input->send->lastGain;
-                float apply = gain;
+                input->send->setLevel (gain);
+                auto& gains = input->send->gains;
 
-                if (gain != last && asGoodAsEqual (gain, last))
-                    apply = last;
+                const auto& first = gains.front();
 
-                if (gain == last && gain == 0.0f)
+                if (! first.isMoving() && first.getTarget() == 0.0f)
                 {
                     for (int c = 0; c < sourceChannels; ++c)
                         std::fill (scratch[c], scratch[c] + numSamples, 0.0f);
                 }
-                else if (gain != last || gain != 1.0f)
+                else if (first.isMoving() || first.getTarget() != 1.0f)
                 {
                     for (int c = 0; c < sourceChannels; ++c)
-                        for (int i = 0; i < numSamples; ++i)
-                            scratch[c][i] *= apply;
+                        gains[(size_t) c].apply (scratch[c], numSamples);
                 }
-
-                last = gain;
             }
 
             if (input->delayLine != nullptr)

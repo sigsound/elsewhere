@@ -440,22 +440,40 @@ namespace
         Player p;
         std::string error;
         p.setGraph (g, spec (64), error);
-        const auto r = render (p, 4, 64, 2, [&] (int b) { level = b < 2 ? 0.5f : (b == 2 ? -0.25f : 0.0f); });
+
+        // 0.5 to start with, then upside down at a quarter from 128, then nothing from 1024
+        const auto r = render (p, 32, 64, 2, [&] (int b) { level = b < 2 ? 0.5f : (b < 16 ? -0.25f : 0.0f); });
 
         Source ref (5);
-        std::vector<float> l (256), rr (256);
+        std::vector<float> l (2048), rr (2048);
         float* ch[] = { l.data(), rr.data() };
-        ProcessContext ctx; ctx.audio = { ch, 2, 256 }; ctx.numSamples = 256; ref.process (ctx);
-        bool exact = true;
+        ProcessContext ctx; ctx.audio = { ch, 2, 2048 }; ctx.numSamples = 2048; ref.process (ctx);
+        const int glide = 720;      // 15 ms at 48 kHz
+        bool startsAtFirst = true, settles = true, silent = true, gentle = true;
+        float lastGain = 0.5f;
+        int lastAt = 0;
 
-        for (int i = 0; i < 256; ++i)
+        for (int i = 0; i < 2048; ++i)
         {
-            const float gain = i < 128 ? 0.5f : (i < 192 ? -0.25f : 0.0f);
-            exact = exact && r.audio[0][(size_t) i] == (i < 192 ? 0.0f + l[(size_t) i] * gain : 0.0f);
+            const auto out = r.audio[0][(size_t) i], in = l[(size_t) i];
+
+            if (i < 128)                                startsAtFirst = startsAtFirst && out == in * 0.5f;
+            else if (i >= 128 + glide && i < 1024)      settles = settles && out == in * -0.25f;
+            else if (i >= 1024 + glide)                 silent = silent && out == 0.0f;
+
+            // Never more than an even glide's step from one sample to the next
+            if (std::abs (in) > 0.05f)
+            {
+                const auto gain = out / in;
+                gentle = gentle && std::abs (gain - lastGain) <= (float) (i - lastAt) * 0.75f / glide * 1.01f + 1.0e-4f;
+                lastGain = gain;
+                lastAt = i;
+            }
         }
 
-        c.check ("graph: a send scales what it sends; a new level takes effect at the start of the next block, upside down if inverted, and silences at nothing",
-                 exact);
+        c.check ("graph: a send scales what it sends, starting at the first level it reads", startsAtFirst);
+        c.check ("graph: a new level glides in over 15 ms, without a jump, upside down if inverted", gentle && settles);
+        c.check ("graph: and a send glided down to nothing is silent", silent);
 
         const auto zeroDb = Fader::positionFromDecibels (0.0f);
         c.check ("graph: a send's level is its fader as a gain, inverted with its phase, and nothing while its track isn't heard",

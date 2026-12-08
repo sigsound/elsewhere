@@ -1421,6 +1421,17 @@ nothing that plays sound depends on Tracktion's objects.
     where nothing like that happens play exactly as before, the same to the bit as Tracktion;
     the ones that change now play in time, where Tracktion would put them out of time, so
     they're tested against the right answer instead (`SongTests.cpp`).
+    15a-8 is done: a send's level glides. Tracktion steps a send to each new level at the start
+    of a block (it sets up a glide that never runs), so a moving send clicks; the engine now
+    glides each new level in over 15 ms, as a fader does, the same on every channel, and a new
+    send starts at the first level it reads. A song whose sends don't move is unchanged, the
+    same to the bit as Tracktion. One whose sends move is checked for the glide itself (it
+    starts where it should, never jumps, settles on the new level and goes silent at nothing,
+    in `GraphTests.cpp`), and against Tracktion only for being close (`EngineTests.cpp`).
+    Along the way the engine tests' renders were found to be the engine's own on both sides:
+    Tracktion's renderer hands a render to the engine whenever the engine's on, so the
+    comparisons are now made with it switched off for Tracktion's side. Every other render
+    still came out the same to the bit.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

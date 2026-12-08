@@ -1752,6 +1752,16 @@ namespace
                  juce::String (decibels, 2) + " dB apart, starting " + juce::String (apart, 1) + " ms apart");
     }
 
+    /** A song whose sends' levels move: the engine glides each new level in over 15 ms where
+        Tracktion steps to it at the start of a block, so the two differ, but only a little. */
+    void checkGlides (Checks& c, const juce::String& label, bool sameLength, int firstDifference, float largest, float peak)
+    {
+        c.check (label + ": close to Tracktion's, its sends gliding where Tracktion's step (peak " + juce::String (peak, 3) + ")",
+                 sameLength && peak > 0.001f && firstDifference >= 0 && largest < 0.03f * peak,
+                 juce::String (sameLength ? "" : "not as long; ") + (firstDifference < 0 ? "the same to the bit"
+                     : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9)));
+    }
+
     void makeCurvesReady (te::Edit&);
 
     //==============================================================================
@@ -2075,6 +2085,7 @@ namespace
             double sampleRate = 48000.0;
             int blockSize = 512;
             bool alike = false;   // only alike: the same loudness, starting at the same time
+            bool glides = false;  // its sends' levels move: the engine glides them where Tracktion's step, so it's close, not the same
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -2592,7 +2603,7 @@ namespace
 
             if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t[1], te::AuxSendPlugin::xmlTypeName).get()))
                 curve (s->gain, { { 0.3f, 0.0f, 0.0f }, { 1.0f, 1.0f, 0.0f }, { 2.0f, 0.5f, 0.0f }, { 3.2f, 0.95f, 0.0f } });
-        }, 4.0, 1.0 });
+        }, 4.0, 1.0, 0.0, 48000.0, 512, false, true });
 
         auto keyedCase = [&] (bool muted)
         {
@@ -2729,7 +2740,14 @@ namespace
             p.ditheringEnabled = false;
             p.checkNodesForAudio = false;
             file.deleteFile();
-            te::Renderer::renderToFile ("Test", p);
+
+            // Tracktion's own render, with the engine switched off (otherwise the render is the engine's)
+            {
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (false);
+                te::Renderer::renderToFile ("Test", p);
+                engine::setOwn (wasOwn);
+            }
 
             juce::AudioFormatManager fm;
             fm.registerBasicFormats();
@@ -2819,6 +2837,12 @@ namespace
                     }
                 }
 
+            if (k.glides)
+            {
+                checkGlides (c, label, length == expected.getNumSamples() && expected.getNumChannels() == 2, firstDifference, largest, peak);
+                continue;
+            }
+
             const bool same = length == expected.getNumSamples() && expected.getNumChannels() == 2 && firstDifference < 0;
             c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
                      same && peak > 0.001f,
@@ -2887,6 +2911,12 @@ namespace
                         largest = std::max (largest, std::abs (a - b));
                     }
                 }
+
+            if (k.glides)
+            {
+                checkGlides (c, label + ", live", expected[0].size() == got[0].size(), firstDifference, largest, peak);
+                continue;
+            }
 
             c.check (label + ": the same to the bit as Tracktion's, live (peak " + juce::String (peak, 3) + ")",
                      firstDifference < 0 && peak > 0.001f,
@@ -2982,7 +3012,12 @@ namespace
                     p.ditheringEnabled = false;
                     p.checkNodesForAudio = false;
                     file.deleteFile();
+
+                    // With the engine switched off, so the render is Tracktion's own
+                    const bool wasOwn = engine::isOwn();
+                    engine::setOwn (false);
                     te::Renderer::renderToFile ("Test", p);
+                    engine::setOwn (wasOwn);
 
                     juce::AudioFormatManager fm;
                     fm.registerBasicFormats();

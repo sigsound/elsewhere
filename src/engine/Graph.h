@@ -61,8 +61,8 @@ public:
         int from = 0, to = 0;
         bool sidechain = false;
 
-        /** A send's level, read once a block on the audio thread; empty for none. A change
-            takes effect at the start of a block, as it always has (see SendLevel). */
+        /** A send's level, read once a block on the audio thread; empty for none. It glides
+            to each new level over 15 ms, so moving it never clicks (see SendLevel). */
         std::function<float()> level;
 
         /** Called on the audio thread just before the level is read, with the block and the
