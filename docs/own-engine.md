@@ -1540,6 +1540,13 @@ nothing that plays sound depends on Tracktion's objects.
     one side on its own, a sound from the left in ambisonics, and channels that don't say
     (`CoreTests.cpp`); a 5.1 file in the Arrangement and played in beats, looped, the same to the
     bit as a stereo file folded down by the test and played by Tracktion (`EngineTests.cpp`).
+    15a-16 is done: a clip edited inside a plug-in (ARA) in a project from another app plays as
+    recorded once the project opens, with a note for the musician; Elsewhere doesn't host those
+    edits. With that, 15a is done: every song the app can make, or open, plays and renders on
+    the engine. The adapter's remaining refusals are guards for edits made some other way
+    (tests build edits directly), each converted as a project opens, until 15h. Test: the
+    imported project's clip edited inside a plug-in plays as recorded, its plug-in's state gone,
+    noted, and the project plays on the engine (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

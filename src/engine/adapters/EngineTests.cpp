@@ -1749,6 +1749,13 @@ namespace
         trackTrees[1].setProperty (te::IDs::compGroup, 0, nullptr);
         trackTrees[2].setProperty (te::IDs::frozen, true, nullptr);
 
+        // A clip edited inside a plug-in
+        auto edited = audio.createCopy();
+        edited.setProperty (te::IDs::id, "990004", nullptr);
+        edited.setProperty (te::IDs::elastiqueMode, (int) te::TimeStretcher::ara, nullptr);
+        edited.appendChild (juce::ValueTree (te::IDs::ARAPLUGIN), nullptr);
+        trackTrees[2].appendChild (edited, nullptr);
+
         auto master = state.getOrCreateChildWithName (te::IDs::MASTERVOLUME, nullptr);
         master.setProperty (te::IDs::fadeIn, 1.0, nullptr);
 
@@ -1816,6 +1823,16 @@ namespace
                    && ! midi->state.getChildWithName (te::IDs::EFFECTS).isValid()
                    && tracks[1]->getClips().size() == 1);
 
+        te::AudioClipBase* edited = nullptr;
+
+        for (auto* clip : tracks[2]->getClips())
+            if (clip->itemID.toString() == "990004")
+                edited = dynamic_cast<te::AudioClipBase*> (clip);
+
+        c.check ("imported: a clip edited inside a plug-in plays as recorded",
+                 edited != nullptr && ! edited->isUsingARA() && edited->getTimeStretchMode() == te::TimeStretcher::signalsmithDefault
+                   && ! edited->state.getChildWithName (te::IDs::ARAPLUGIN).isValid());
+
         c.check ("imported: no comp group, nothing frozen together, no fades on the output",
                  tracks[1]->getCompGroup() == -1 && ! tracks[2]->isFrozen (te::Track::groupFreeze)
                    && opened->masterFadeIn.get() == te::TimeDuration());
@@ -1825,6 +1842,7 @@ namespace
                                            "Clips holding other clips were removed.",
                                            "Effects on clips were removed; the clips play as recorded.",
                                            "Fades that slowed a clip down now fade its level.",
+                                           "Clips edited inside a plug-in play as recorded.",
                                            "Comped tracks each play on their own now.",
                                            "The fades on the song's output were removed." };
         bool allNoted = notes.size() == expected.size();

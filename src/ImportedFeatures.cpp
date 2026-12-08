@@ -264,10 +264,18 @@ namespace
         {
             const int mode = clip[IDs::elastiqueMode];
 
-            if (mode != te::TimeStretcher::disabled && mode != te::TimeStretcher::ara
-                 && mode != te::TimeStretcher::signalsmithDefault && mode != te::TimeStretcher::signalsmithCheaper)
+            if (mode != te::TimeStretcher::disabled && mode != te::TimeStretcher::signalsmithDefault
+                 && mode != te::TimeStretcher::signalsmithCheaper)
                 clip.setProperty (IDs::elastiqueMode, (int) te::TimeStretcher::signalsmithDefault, nullptr);
+
+            // Edited inside a plug-in, which Elsewhere doesn't host: played as recorded
+            if (mode == te::TimeStretcher::ara)
+                note (report, "Clips edited inside a plug-in play as recorded.");
         }
+
+        for (int i = clip.getNumChildren(); --i >= 0;)
+            if (clip.getChild (i).hasType (IDs::ARAPLUGIN))
+                clip.removeChild (i, nullptr);
     }
 
     void upgradeTree (juce::ValueTree v, Report& report)
