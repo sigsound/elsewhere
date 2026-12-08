@@ -61,6 +61,10 @@ public:
         /** The lighter of Signalsmith's two settings. */
         bool cheaper = false;
 
+        /** How far it's transposed as it plays, in semitones (its pitch kept wherever its
+            tempo goes); 0 for not at all. */
+        float semitones = 0.0f;
+
         /** Its level, read each block: a gain (0 while it's muted) and a pan (-1 to 1, used
             by a stereo clip only). */
         std::function<Level()> level;

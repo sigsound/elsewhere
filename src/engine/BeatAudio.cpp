@@ -218,7 +218,7 @@ namespace
         signalsmith::stretch::SignalsmithStretch<float> stretch;
         int latencySamples = 0;
         float stretchSpeed = 1.0f;          // as the stretcher's told it: how much faster it plays
-        double playbackSpeedRatio = 1.0, readPosition = 0.0;
+        double playbackSpeedRatio = 1.0, semitonesShift = 0.0, readPosition = 0.0;
 
         Buffer in, out, fifo;
         int fifoReady = 0;
@@ -240,7 +240,7 @@ namespace
 
             source.setPosition (getReadPosition());
             stretch.reset();
-            setSpeedAndPitch (playbackSpeedRatio);
+            setSpeedAndPitch (playbackSpeedRatio, semitonesShift);
             fifoReady = 0;
             prime();
         }
@@ -255,7 +255,7 @@ namespace
             readPosition = (double) t;
             source.setPosition (t);
             stretch.reset();
-            setSpeedAndPitch (playbackSpeedRatio);
+            setSpeedAndPitch (playbackSpeedRatio, semitonesShift);
             fifoReady = 0;
             prime();
         }
@@ -265,14 +265,23 @@ namespace
             if (playbackSpeedRatio == speedRatio)
                 return;
 
-            setSpeedAndPitch (speedRatio);
+            setSpeedAndPitch (speedRatio, semitonesShift);
         }
 
-        void setSpeedAndPitch (double speedRatio)
+        void setPitch (double semitones)
+        {
+            if (semitonesShift == semitones)
+                return;
+
+            setSpeedAndPitch (playbackSpeedRatio, semitones);
+        }
+
+        void setSpeedAndPitch (double speedRatio, double semitones)
         {
             playbackSpeedRatio = speedRatio;
+            semitonesShift = semitones;
             stretchSpeed = (float) (1.0 / speedRatio);
-            stretch.setTransposeSemitones (0.0f);
+            stretch.setTransposeSemitones ((float) semitonesShift);
         }
 
         int getFramesNeeded() const noexcept
@@ -411,6 +420,7 @@ struct BeatAudio::State
 {
     Stretcher stretcher;
     double rate = 48000.0;
+    float semitones = 0.0f;     // the clip's transposition, set just before each read (as it always has been)
     std::vector<float*> part;
 
     /** A stretch of the file's seconds, stretched to fill `num` samples (as long in the song
@@ -428,6 +438,10 @@ struct BeatAudio::State
         const auto blockSpeedRatio = ((end - start) / songSeconds) * 1.0;
         stretcher.setSpeed (blockSpeedRatio);
         stretcher.setPosition (toSamples (start, rate));
+
+        if (semitones != 0.0f)
+            stretcher.setPitch ((double) semitones);
+
         return stretcher.read (dest, num);
     }
 
@@ -515,6 +529,7 @@ void BeatAudio::prepare (double sampleRate, int maxBlockSize)
 
     state = std::make_shared<State>();
     state->rate = sampleRate;
+    state->semitones = clip.semitones;
 
     auto& file = state->stretcher.source.source;
     file.reader = clip.reader;

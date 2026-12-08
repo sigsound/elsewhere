@@ -696,8 +696,8 @@ namespace
             if (ac.getWarpTime())
                 return fail ("a warped clip stretched as it plays");
 
-            if (ac.getAutoPitch() || ac.getPitchChange() != 0.0f)
-                return fail ("an audio clip transposed as it plays");
+            if (ac.getAutoPitch())
+                return fail ("an audio clip that follows the song's key as it plays");
 
             if ((ac.getFadeInBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeIn() > te::TimeDuration())
                  || (ac.getFadeOutBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeOut() > te::TimeDuration()))
@@ -751,6 +751,7 @@ namespace
             clip.loop = { loop.getStart().inBeats(), loop.getEnd().inBeats() };
             clip.offset = ac.getOffsetInBeats().inBeats();
             clip.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
+            clip.semitones = ac.getPitchChange();
 
             clip.level = [level = ac.getLiveClipLevel()]
             {
@@ -768,6 +769,7 @@ namespace
             combine (clip.channels.size());
             combine (file.getHash());
             combine ((int) mode);
+            combine (clip.semitones);
             combine (li.getBpm (wi));
             combine (li.getNumerator());
             combine (li.getDenominator());

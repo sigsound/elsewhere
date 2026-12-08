@@ -2494,6 +2494,26 @@ namespace
             addAtStart (*t[1], "elsewherePoly");
         }, 5.0 });
 
+        cases.push_back ({ "in beats: audio transposed as it plays, up and down, the tempo changing", [&] (te::Edit& e)
+        {
+            e.tempoSequence.getTempos()[0]->setBpm (104.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 126.0, 0.0f);
+            auto t = tracks (e, 2);
+
+            if (auto c = wave (*t[0], stereo48, 0.1, 3.4, 0.1))
+            {
+                inBeats (*c, 96.0);
+                c->setPitchChange (3.0f);
+            }
+
+            if (auto c = wave (*t[1], mono44, 0.6, 3.9))
+            {
+                inBeats (*c, 120.0);
+                c->setPitchChange (-5.5f);
+                c->setLoopRangeBeats ({ te::BeatPosition::fromBeats (0.25), te::BeatPosition::fromBeats (2.25) });
+            }
+        }, 4.5 });
+
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
             auto t = tracks (e, 2);

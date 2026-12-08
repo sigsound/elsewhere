@@ -1411,6 +1411,10 @@ nothing that plays sound depends on Tracktion's objects.
     the key to the next two) a sidechain stays with Tracktion. Test: compressors keyed by a track
     and by a muted one, rendered and played live, the same to the bit as Tracktion
     (`EngineTests.cpp`); the key's channels, a muted key and lining up in `SongTests.cpp`.
+    15a-6 is done: an audio clip stretched as it plays can be transposed (`BeatAudio::Clip::semitones`),
+    its pitch set on the stretcher just before each read. A clip that follows the song's key as
+    it plays still goes to Tracktion. Test: two clips in beats transposed up and down while the
+    tempo changes, rendered and played live, the same to the bit as Tracktion (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
