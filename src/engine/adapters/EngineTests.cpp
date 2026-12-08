@@ -1752,6 +1752,106 @@ namespace
                  juce::String (decibels, 2) + " dB apart, starting " + juce::String (apart, 1) + " ms apart");
     }
 
+    /** How alike two sounds are in how loud they are when (each one's loudness every 5 ms,
+        lined up as well as it can be, from -1 to 1), and how far apart they were for that:
+        positive where `expected` comes earlier. A stretcher started another way keeps other
+        phases, so stretched sound is compared this way rather than sample by sample. */
+    double alikeInLoudness (const std::vector<std::vector<float>>& expected, const std::vector<std::vector<float>>& got,
+                            double sampleRate, int& lagSamples)
+    {
+        const auto numChannels = std::min (expected.size(), got.size());
+        size_t length = std::numeric_limits<size_t>::max();
+
+        for (size_t ch = 0; ch < numChannels; ++ch)
+            length = std::min ({ length, expected[ch].size(), got[ch].size() });
+
+        const int window = (int) (0.005 * sampleRate);
+        auto envelope = [&] (const std::vector<std::vector<float>>& x)
+        {
+            std::vector<double> e (numChannels == 0 ? 0 : length / (size_t) window, 0.0);
+
+            for (size_t w = 0; w < e.size(); ++w)
+            {
+                double sum = 0.0;
+
+                for (size_t ch = 0; ch < numChannels; ++ch)
+                    for (size_t i = w * (size_t) window; i < (w + 1) * (size_t) window; ++i)
+                        sum += (double) x[ch][i] * x[ch][i];
+
+                e[w] = std::sqrt (sum / ((double) numChannels * window));
+            }
+
+            return e;
+        };
+
+        const auto envA = envelope (expected), envB = envelope (got);
+
+        auto alikeAt = [&] (int lag)
+        {
+            double ma = 0.0, mb = 0.0;
+            int n = 0;
+
+            for (size_t i = 0; i < envB.size(); ++i)
+                if (const auto j = (int64_t) i - lag; j >= 0 && j < (int64_t) envA.size())
+                    ma += envA[(size_t) j], mb += envB[i], ++n;
+
+            if (n == 0)
+                return 0.0;
+
+            ma /= n;
+            mb /= n;
+            double sum = 0.0, na = 0.0, nb = 0.0;
+
+            for (size_t i = 0; i < envB.size(); ++i)
+                if (const auto j = (int64_t) i - lag; j >= 0 && j < (int64_t) envA.size())
+                {
+                    const auto a = envA[(size_t) j] - ma, b = envB[i] - mb;
+                    sum += a * b;
+                    na += a * a;
+                    nb += b * b;
+                }
+
+            return na > 0.0 && nb > 0.0 ? sum / std::sqrt (na * nb) : 0.0;
+        };
+
+        const auto most = (int) (0.1 * sampleRate) / window;
+        int best = 0;
+        double bestAlike = alikeAt (0);
+
+        for (int lag = -most; lag <= most; ++lag)
+            if (const auto a = alikeAt (lag); a > bestAlike)
+                bestAlike = a, best = lag;
+
+        lagSamples = best * window;
+        return bestAlike;
+    }
+
+    /** A song with audio stretched as it plays: the engine feeds its stretcher as far ahead as
+        it needs at the speed it's going, so the clip's beats land on the song's, where
+        Tracktion's land early when slowed down and late when sped up, by however much each
+        tempo, loop and launch has it. So it's checked as loud as Tracktion's, how alike it is
+        noted; whether it's on the beat is checked against stretched files and in CoreTests. */
+    void checkSameSound (Checks& c, const juce::String& label, const std::vector<std::vector<float>>& expected,
+                         const std::vector<std::vector<float>>& got, double sampleRate)
+    {
+        double ea = 0.0, eb = 0.0;
+
+        for (size_t ch = 0; ch < 2; ++ch)
+            for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+            {
+                ea += (double) expected[ch][i] * expected[ch][i];
+                eb += (double) got[ch][i] * got[ch][i];
+            }
+
+        int lag = 0;
+        const auto alike = alikeInLoudness (expected, got, sampleRate, lag);
+        const auto decibels = ea > 0.0 && eb > 0.0 ? 10.0 * std::log10 (eb / ea) : 100.0;
+        c.check (label + ": as loud as Tracktion's, its audio stretched on the beat where Tracktion's isn't",
+                 std::abs (decibels) < 1.0,
+                 juce::String (decibels, 2) + " dB apart; " + juce::String (alike, 3) + " alike in how loud, when, lined up best with Tracktion's "
+                   + juce::String (std::abs (lag) / sampleRate * 1000.0, 1) + " ms " + (lag > 0 ? "earlier" : (lag < 0 ? "later" : "")));
+    }
+
     /** A song whose sends' levels move: the engine glides each new level in over 15 ms where
         Tracktion steps to it at the start of a block, so the two differ, but only a little. */
     void checkGlides (Checks& c, const juce::String& label, bool sameLength, int firstDifference, float largest, float peak)
@@ -2086,6 +2186,7 @@ namespace
             int blockSize = 512;
             bool alike = false;   // only alike: the same loudness, starting at the same time
             bool glides = false;  // its sends' levels move: the engine glides them where Tracktion's step, so it's close, not the same
+            bool stretches = false;   // audio stretched as it plays: the engine's on the beat where Tracktion's isn't, so it's the same sound, not the same to the bit
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -2503,7 +2604,7 @@ namespace
             }
 
             addAtStart (*t[1], "elsewherePoly");
-        }, 5.0 });
+        }, 5.0, 0.0, 0.0, 48000.0, 512, false, false, true });
 
         cases.push_back ({ "in beats: audio transposed as it plays, up and down, the tempo changing", [&] (te::Edit& e)
         {
@@ -2523,7 +2624,7 @@ namespace
                 c->setPitchChange (-5.5f);
                 c->setLoopRangeBeats ({ te::BeatPosition::fromBeats (0.25), te::BeatPosition::fromBeats (2.25) });
             }
-        }, 4.5 });
+        }, 4.5, 0.0, 0.0, 48000.0, 512, false, false, true });
 
         cases.push_back ({ "another rate and block size", [&] (te::Edit& e)
         {
@@ -2843,6 +2944,18 @@ namespace
                 continue;
             }
 
+            if (k.stretches)
+            {
+                std::vector<std::vector<float>> tracktions (2);
+
+                for (int ch = 0; ch < 2; ++ch)
+                    if (ch < expected.getNumChannels())
+                        tracktions[(size_t) ch].assign (expected.getReadPointer (ch), expected.getReadPointer (ch) + expected.getNumSamples());
+
+                checkSameSound (c, label, tracktions, got, k.sampleRate);
+                continue;
+            }
+
             const bool same = length == expected.getNumSamples() && expected.getNumChannels() == 2 && firstDifference < 0;
             c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
                      same && peak > 0.001f,
@@ -2973,6 +3086,12 @@ namespace
             if (k.glides)
             {
                 checkGlides (c, label + ", live", expected[0].size() == got[0].size(), firstDifference, largest, peak);
+                continue;
+            }
+
+            if (k.stretches)
+            {
+                checkSameSound (c, label + ", live", expected, got, k.sampleRate);
                 continue;
             }
 
@@ -3400,6 +3519,7 @@ namespace
             bool byTheClock = false;    ///< its MIDI is stamped by the computer's clock, which the test runs faster than
             bool mergesIn = false;      ///< what it records is merged into the clips already there
             bool session = false;       ///< it plays Session clips, launched as it plays
+            bool stretches = false;     ///< audio stretched as it plays: the same sound as Tracktion's, on the beat where Tracktion's isn't
         };
 
         std::vector<Case> cases;
@@ -3647,7 +3767,7 @@ namespace
             };
         };
 
-        auto sessionCase = [&] (juce::String name, std::vector<Launch> launches, std::function<void (te::Edit&, Launches&)> make)
+        auto sessionCase = [&] (juce::String name, std::vector<Launch> launches, std::function<void (te::Edit&, Launches&)> make, bool stretches = false)
         {
             auto session = std::make_shared<Launches>();
             session->launches = std::move (launches);
@@ -3659,6 +3779,7 @@ namespace
                 make (e, *session);
             }, { {}, {}, launching (session) } };
             k.session = true;
+            k.stretches = stretches;
             cases.push_back (k);
         };
 
@@ -3763,7 +3884,7 @@ namespace
             auto t = te::getAudioTracks (e)[0];
             s.clips.push_back (sessionAudio (*t, 0, loopStereo, 100.0));
             t->playSlotClips = true;
-        });
+        }, true);
 
         sessionCase ("a mono Session audio clip at another rate, launched again round its loop",
                      { { 5, 0.0, true }, { 150, 0.25, true }, { 320, 0.5, false } }, [&, loopMono] (te::Edit& e, Launches& s)
@@ -3776,7 +3897,7 @@ namespace
                 c.setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.0), te::BeatPosition::fromBeats (3.0) });
             }));
             t->playSlotClips = true;
-        });
+        }, true);
 
         sessionCase ("a Session audio clip launched over the Arrangement, quieter and panned", { { 60, 0.5, true }, { 280, 0.2, false } },
                      [&, loopStereo] (te::Edit& e, Launches& s)
@@ -3789,7 +3910,7 @@ namespace
                 c.setGainDB (-6.0f);
                 c.setPan (-0.4f);
             }));
-        });
+        }, true);
 
         // Clips in the Arrangement played in beats (their stretched files switched off, as a clip
         // moved there from a slot has): audio stretched to the tempo as it plays, and MIDI
@@ -3841,7 +3962,7 @@ namespace
                 c.setGainDB (-3.0f);
                 c.setPan (0.3f);
             });
-        }, {} });
+        }, {}, false, false, false, false, false, false, true });
 
         cases.push_back ({ "a mono Arrangement audio clip round its loop, beside a stereo one, the tempo changing", [&, loopMono] (te::Edit& e)
         {
@@ -3854,7 +3975,22 @@ namespace
             {
                 c.setLoopRangeBeats ({ te::BeatPosition::fromBeats (1.0), te::BeatPosition::fromBeats (3.0) });
             });
-        }, {} });
+        }, {}, false, false, false, false, false, false, true });
+
+        cases.push_back ({ "an Arrangement audio clip stretched to the tempo as it plays, warped", [&, loopStereo] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            arrangementAudio (*t, loopStereo, 110.0, 0.5, 10.0, [] (te::WaveAudioClip& c)
+            {
+                // Its first second slowed to fill a second and a half, the next half second sped
+                // up to fill a quarter
+                auto& warp = c.getWarpTimeManager();
+                warp.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (1.5)));
+                warp.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (1.5), te::TimePosition::fromSeconds (1.75)));
+                c.setWarpTime (true);
+            });
+        }, {}, false, false, false, false, false, false, true });
 
         cases.push_back ({ "an Arrangement audio clip in beats, the transport going round a loop", [&, loopStereo] (te::Edit& e)
         {
@@ -3864,7 +4000,7 @@ namespace
             {
                 c.setLoopRangeBeats ({ 0_bp, te::BeatPosition::fromBeats (4.0) });
             });
-        }, { {}, loopFrom (0.7, 2.35, false), {} }, false, true });
+        }, { {}, loopFrom (0.7, 2.35, false), {} }, false, true, false, false, false, false, true });
 
         auto arrangementMidi = [] (te::AudioTrack& t, int root, double startBeat, double lengthBeats, std::function<void (te::MidiClip&)> also = {})
         {
@@ -4043,7 +4179,10 @@ namespace
                 for (auto i = (size_t) firstDifference; i < std::min ((size_t) firstDifference + 4, std::min (expected[0].size(), got[0].size())); ++i)
                     around << " " << expected[0][i] << "/" << got[0][i];
 
-            c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
+            if (k.stretches)
+                checkSameSound (c, label, expected, got, 48000.0);
+            else
+                c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
                      firstDifference < 0 && peak > 0.001f,
                      firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference) + ", by up to " + juce::String (largest, 9)
                                                               + "; from there:" + around);
@@ -4387,6 +4526,110 @@ namespace
                 w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
 
         return f;
+    }
+
+    /** A clip in beats stretched as it plays lands where the same clip stretched into a file
+        does (its stretched file, lined up with its source): slowed down and sped up. */
+    void stretchedOnTheBeat (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("stretched-on-the-beat");
+        folder.createDirectory();
+        const auto hits = writeHits (folder.getChildFile ("hits.wav"), 48000.0, 2, 24, 6.0, 61);
+        juce::WavAudioFormat wav;
+        juce::AudioFormatManager fm;
+        fm.registerBasicFormats();
+
+        for (auto bpm : { 80.0, 150.0 })
+        {
+            const auto label = "a clip stretched as it plays, the song at " + juce::String (bpm, 0) + " BPM from 120";
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (juce::String (bpm, 0) + ".tracktionedit"));
+            edit->filePathResolver = [folder] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
+            edit->tempoSequence.getTempo (0)->setBpm (bpm);
+            edit->ensureNumberOfAudioTracks (1);
+            auto track = te::getAudioTracks (*edit).getFirst();
+            const auto seconds = 4.0 * 120.0 / bpm;
+            auto clip = track->insertWaveClip ("hits", hits, { { te::TimePosition(), te::TimePosition::fromSeconds (seconds) }, te::TimeDuration() }, false);
+
+            if (! c.check (label + ": made", clip != nullptr))
+                continue;
+
+            clip->getLoopInfo().setBpm (120.0, te::AudioFile (engine, hits).getInfo());
+            clip->setAutoTempo (true);
+
+            // Its stretched file, as the engine stretches it for the Arrangement
+            std::vector<std::vector<float>> expected (2), got (2);
+            const auto stretchedFile = folder.getChildFile (juce::String (bpm, 0) + "-stretched.wav");
+            stretchedFile.deleteFile();
+
+            const bool stretchedProxy = clip->usesTimeStretchedProxy();
+            juce::String renderedFile = "no info";
+
+            if (auto info = clip->createProxyRenderingInfo(); info != nullptr && stretchedProxy)
+            {
+                const te::AudioFile source (engine, hits);
+                std::atomic<float> progress { 0.0f };
+                juce::ThreadPoolJob* noJob = nullptr;
+                te::AudioFileWriter writer (te::AudioFile (engine, stretchedFile), &wav, 2, 48000.0, 32, {}, 0);
+
+                renderedFile = writer.isOpen() ? (engine::StretchedClips::render (engine, *info, source, writer, noJob, progress) ? "rendered" : "not rendered")
+                                               : "not opened";
+                renderedFile << " (mode " << (int) info->mode << ", " << (info->audioSegmentList != nullptr ? info->audioSegmentList->getSegments().size() : -1)
+                             << " segments, source " << (source.isValid() ? "valid" : "not valid") << ")";
+            }
+
+            if (std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (stretchedFile)); r != nullptr)
+            {
+                juce::AudioBuffer<float> b ((int) r->numChannels, (int) r->lengthInSamples);
+                r->read (&b, 0, b.getNumSamples(), 0, true, true);
+
+                for (int ch = 0; ch < 2 && ch < b.getNumChannels(); ++ch)
+                    expected[(size_t) ch].assign (b.getReadPointer (ch), b.getReadPointer (ch) + b.getNumSamples());
+            }
+
+            // And stretched as it plays, rendered by the engine
+            clip->setUsesProxy (false);
+            engine::Song song;
+            engine::TempoMap tempo;
+            juce::String whyNot;
+            std::string error;
+
+            if (engine::songFromEdit (*edit, song, tempo, whyNot))
+            {
+                engine::Render::Options o;
+                o.sampleRate = 48000.0;
+                o.blockSize = 512;
+                o.endSeconds = seconds;
+                engine::Render::Session session;
+
+                if (session.prepare (song, tempo, o, error))
+                    session.run ([&] (const float* const* ch, int numChannels, int n)
+                    {
+                        for (int i = 0; i < numChannels && i < 2; ++i)
+                            got[(size_t) i].insert (got[(size_t) i].end(), ch[i], ch[i] + n);
+                        return true;
+                    }, error);
+            }
+
+            if (! c.check (label + ": stretched both ways", ! expected[0].empty() && ! got[0].empty(),
+                           juce::String ((int) expected[0].size()) + " samples stretched into a file (" + (stretchedProxy ? "" : "not ") + "stretched there, "
+                             + renderedFile + ", " + juce::String (stretchedFile.getSize()) + " bytes), "
+                             + juce::String ((int) got[0].size()) + " as it plays; " + whyNot + juce::String (error)))
+                continue;
+
+            float loudest = 0.0f;
+
+            for (auto v : got[0])
+                loudest = std::max (loudest, std::abs (v));
+
+            int lag = 0;
+            const auto alike = alikeInLoudness (expected, got, 48000.0, lag);
+            c.check (label + ": lands where its stretched file does, on the beat",
+                     std::abs (lag) <= 240 && alike > 0.95 && loudest > 0.1f,
+                     juce::String (alike, 3) + " alike, " + juce::String (lag / 48.0, 1) + " ms apart, peak " + juce::String (loudest, 3));
+        }
     }
 
     void transientsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -11125,6 +11368,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     const bool haveHostedPlugins = ! findSurge (engine).empty();
 
     songsAgainstTracktion (c, engine, outDir);
+    stretchedOnTheBeat (c, engine, outDir);
     liveChanges (c, outDir);
     liveInputsAndClick (c, outDir);
 

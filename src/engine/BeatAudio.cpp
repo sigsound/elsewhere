@@ -15,15 +15,6 @@ namespace elsewhere::engine
 {
 namespace
 {
-    /** Rounds to the nearest whole number, halves to even, as clips always have. */
-    int roundToInt (double value) noexcept
-    {
-        const double n = value + 6755399441055744.0;
-        int64_t bits;
-        std::memcpy (&bits, &n, sizeof (bits));
-        return (int) (int32_t) (uint32_t) (bits & 0xffffffff);
-    }
-
     void clear (float* const* channels, int numChannels, int from, int num)
     {
         for (int c = 0; c < numChannels; ++c)
@@ -208,7 +199,10 @@ namespace
 
     //==============================================================================
     /** The resampled sound stretched with Signalsmith Stretch, made 256 samples at a time and
-        handed out as asked for. `readPosition` is where it's got to in what it reads. */
+        handed out as asked for. `readPosition` is where in what it reads the next sample it
+        hands out comes from; it's fed exactly as far ahead of that as the stretcher needs at
+        the speed it's going (its input latency, and its output latency at that speed), so
+        what comes out lines up with where it's read from at any speed. */
     struct Stretcher
     {
         static constexpr int chunkSize = 256;
@@ -217,8 +211,8 @@ namespace
         int numChannels = 0;
         signalsmith::stretch::SignalsmithStretch<float> stretch;
         int latencySamples = 0;
-        float stretchSpeed = 1.0f;          // as the stretcher's told it: how much faster it plays
         double playbackSpeedRatio = 1.0, semitonesShift = 0.0, readPosition = 0.0;
+        double fedPosition = 0.0;           // where what it's been fed has got to
 
         Buffer in, out, fifo;
         int fifoReady = 0;
@@ -234,14 +228,11 @@ namespace
                 stretch.presetDefault (numChannels, (float) rate, true);
 
             latencySamples = stretch.inputLatency() + stretch.outputLatency();
-            in.setSize (numChannels, std::max (latencySamples, 4096) + 1);
+            in.setSize (numChannels, 4 * (latencySamples + chunkSize) + 1);
             out.setSize (numChannels, chunkSize);
             fifo.setSize (numChannels, std::max (maxBlockSize, latencySamples) + chunkSize + 1);
 
-            source.setPosition (getReadPosition());
-            stretch.reset();
             setSpeedAndPitch (playbackSpeedRatio, semitonesShift);
-            fifoReady = 0;
             prime();
         }
 
@@ -253,10 +244,6 @@ namespace
                 return;
 
             readPosition = (double) t;
-            source.setPosition (t);
-            stretch.reset();
-            setSpeedAndPitch (playbackSpeedRatio, semitonesShift);
-            fifoReady = 0;
             prime();
         }
 
@@ -280,29 +267,31 @@ namespace
         {
             playbackSpeedRatio = speedRatio;
             semitonesShift = semitones;
-            stretchSpeed = (float) (1.0 / speedRatio);
             stretch.setTransposeSemitones ((float) semitonesShift);
         }
 
-        int getFramesNeeded() const noexcept
+        /** How far ahead of where it's read from it has to have been fed, at its speed. */
+        double lead() const noexcept
         {
-            return roundToInt ((double) ((float) chunkSize / stretchSpeed));
+            return stretch.inputLatency() + playbackSpeedRatio * stretch.outputLatency();
         }
 
-        /** Reads, stretches, and puts what it made in the FIFO. */
+        /** Reads, stretches, and puts what it made in the FIFO: fed up to the lead past where
+            what it's about to make comes from. */
         bool feedAndProcess()
         {
-            const auto numThisTime = getFramesNeeded();
-            const auto numIn = std::max (0, numThisTime);
-            in.setSize (numChannels, std::max (1, numIn));
+            const auto madeUpTo = readPosition + (fifoReady + chunkSize) * playbackSpeedRatio;
+            const auto numIn = std::clamp ((int) std::llround (madeUpTo + lead() - fedPosition), 0, in.data.empty() ? 0 : (int) in.data[0].size());
             auto* input = in.at();
 
-            if (numThisTime > 0)
+            if (numIn > 0)
             {
-                clear (input, numChannels, 0, numThisTime);
+                clear (input, numChannels, 0, numIn);
 
-                if (! source.read (input, numThisTime))
+                if (! source.read (input, numIn))
                     return false;
+
+                fedPosition += numIn;
             }
 
             auto* output = out.at();
@@ -350,32 +339,27 @@ namespace
             return true;
         }
 
-        // Feeds it the sound from a little before where it reads from and throws away what it
-        // makes up to there, so what it makes next is already in step
+        // Starts afresh from where it reads: fed the stretcher's lead at its speed from there,
+        // which it takes as a seek, so the next sample it makes is from exactly there
         void prime()
         {
-            if (latencySamples <= 0)
-                return;
+            fifoReady = 0;
+            const auto position = getReadPosition();
+            source.setPosition (position);
+            fedPosition = (double) position;
 
-            const auto position = (int64_t) readPosition;
-            const auto backupPos = std::max ((int64_t) 0, position - latencySamples);
-            source.setPosition (backupPos);
+            const auto seekLength = std::min ((int) std::llround (lead()), in.data.empty() ? 0 : (int) in.data[0].size());
+            auto* input = in.at();
+            clear (input, numChannels, 0, seekLength);
 
-            const auto numToDiscard = (int) (position - backupPos) + latencySamples;
-            int discarded = 0;
-
-            while (discarded < numToDiscard)
+            if (seekLength > 0 && source.read (input, seekLength))
             {
-                if (! feedAndProcess())
-                    break;
-
-                const auto toDiscard = std::min (numToDiscard - discarded, fifoReady);
-
-                if (toDiscard > 0)
-                {
-                    takeFromFifo (nullptr, toDiscard);
-                    discarded += toDiscard;
-                }
+                stretch.outputSeek (input, seekLength);
+                fedPosition += seekLength;
+            }
+            else
+            {
+                stretch.reset();
             }
         }
     };
@@ -421,7 +405,7 @@ struct BeatAudio::State
     Stretcher stretcher;
     double rate = 48000.0;
     float semitones = 0.0f;     // the clip's transposition, set just before each read (as it always has been)
-    std::vector<float*> part;
+    std::vector<float*> part, warpPart;
 
     /** A stretch of the file's seconds, stretched to fill `num` samples (as long in the song
         as `songSeconds`). */
@@ -445,11 +429,73 @@ struct BeatAudio::State
         return stretcher.read (dest, num);
     }
 
+    /** Where in the file a warped place is. */
+    static double sourceOf (const std::vector<Clip::WarpMarker>& warp, double warped) noexcept
+    {
+        const auto& first = warp.front();
+        const auto& last = warp.back();
+
+        if (warped <= first.warped)     return first.source + (warped - first.warped);
+        if (warped >= last.warped)      return last.source + (warped - last.warped);
+
+        size_t i = 1;
+
+        while (warp[i].warped < warped)
+            ++i;
+
+        const auto& a = warp[i - 1];
+        const auto& b = warp[i];
+        const auto length = b.warped - a.warped;
+
+        return length > 0.0 ? a.source + (b.source - a.source) * ((warped - a.warped) / length) : a.source;
+    }
+
+    /** A stretch of the file's warped seconds: split where it crosses a marker, each piece the
+        file's own seconds stretched to fit its share of the samples, so the stretch changes
+        on the very sample the marker lands. */
+    bool readWarped (const Clip& played, double start, double end, float* const* dest, int numChannels, int num, double songSeconds)
+    {
+        const auto& warp = played.warp;
+
+        if (warp.size() < 2 || end <= start)
+            return readTime (start, end, dest, numChannels, num, songSeconds);
+
+        warpPart.resize ((size_t) numChannels);
+        double from = start;
+        int done = 0;
+        bool ok = true;
+        size_t next = 0;
+
+        while (next < warp.size() && warp[next].warped <= start)
+            ++next;
+
+        while (done < num && ok)
+        {
+            const auto to = next < warp.size() && warp[next].warped < end ? warp[next].warped : end;
+            const auto upTo = to >= end ? num : std::min (num, (int) std::llround (num * ((to - start) / (end - start))));
+
+            if (upTo > done)
+            {
+                for (int c = 0; c < numChannels; ++c)
+                    warpPart[(size_t) c] = dest[c] + done;
+
+                ok = readTime (sourceOf (warp, from), sourceOf (warp, to), warpPart.data(), numChannels, upTo - done,
+                               songSeconds * (to - from) / (end - start));
+                done = upTo;
+            }
+
+            from = to;
+            ++next;
+        }
+
+        return ok;
+    }
+
     bool readBeats (const Clip& played, Beats b, float* const* dest, int numChannels, int num, double songSeconds)
     {
         const auto start = played.fileTempo.toSeconds (b.start);
         const auto end = played.fileTempo.toSeconds (b.end);
-        return readTime (start, end, dest, numChannels, num, songSeconds);
+        return readWarped (played, start, end, dest, numChannels, num, songSeconds);
     }
 
     /** A stretch of the clip's own beats, round its loop. */
@@ -537,6 +583,7 @@ void BeatAudio::prepare (double sampleRate, int maxBlockSize)
     file.rate = clip.reader->getSampleRate();
 
     state->part.reserve (clip.channels.size());
+    state->warpPart.reserve (clip.channels.size());
     state->stretcher.prepare (sampleRate, std::max (1, maxBlockSize), clip.cheaper);
     kept->state = state;
 

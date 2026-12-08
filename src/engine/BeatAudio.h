@@ -21,7 +21,8 @@ namespace elsewhere::engine
 
     The file has a tempo of its own (`Clip::fileTempo`). Each part of a block is a stretch of
     the song's beats; the clip plays the same stretch of the file's beats (from its offset,
-    round its loop), which is that file's seconds, stretched to fit the part's length. The
+    round its loop), which is that file's seconds (warped, if it has warp markers), stretched
+    to fit the part's length. The
     file is resampled to the song's rate (a five-point Lagrange curve, see Lagrange.h), at the
     clip's level and pan, then stretched with Signalsmith Stretch (libs/signalsmith), which is
     primed with the sound just before wherever it starts so its first samples are already
@@ -60,6 +61,13 @@ public:
 
         /** The lighter of Signalsmith's two settings. */
         bool cheaper = false;
+
+        /** Where it's warped: markers, each a place in the file's own seconds and where that
+            place lands once warped, in order. Between two markers the file is stretched to fit;
+            before the first and after the last it plays as it is. Empty (or one marker) for
+            none. */
+        struct WarpMarker { double source = 0.0, warped = 0.0; };
+        std::vector<WarpMarker> warp;
 
         /** How far it's transposed as it plays, in semitones (its pitch kept wherever its
             tempo goes); 0 for not at all. */

@@ -1440,6 +1440,21 @@ nothing that plays sound depends on Tracktion's objects.
     right: a jump comes at the start of a block.) Test: an Arp whose curve holds its gate still,
     so it's played in pieces, plays an instrument exactly as it does played whole
     (`EngineTests.cpp`, which fails with the old timing); the timing in `GraphTests.cpp`.
+    15a-10 is done: audio stretched as it plays lands on the beat, and can be warped. The
+    stretcher has to be fed ahead of where it reads by its input latency plus its output
+    latency at the speed it's going; Tracktion feeds it as if it always played at the file's
+    own speed, so a clip slowed to half speed came out about 90 ms early and one sped up came
+    out late, by however much each tempo, loop and launch had it. The engine now feeds it
+    exactly that far ahead at every speed, and starts it afresh with Signalsmith's own seek, so
+    its beats land on the song's. An audio clip stretched as it plays can be warped
+    (`BeatAudio::Clip::warp`): where a read crosses a marker it's split there, each piece the
+    file's own seconds stretched to fit, so the stretch changes on the sample the marker lands
+    (Tracktion stacks a second stretcher under the first and changes its speed once a block).
+    Tests: a stretched clip's beats land on the song's, and a warped one's where its markers
+    put them, markers that move nothing playing as no warp at all (`CoreTests.cpp`); a clip
+    stretched as it plays, slowed and sped up, lands where its stretched file does
+    (`EngineTests.cpp`). Against Tracktion, every song with audio stretched as it plays is
+    checked for being as loud, its likeness and how far Tracktion's is off noted.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

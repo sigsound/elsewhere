@@ -1423,6 +1423,15 @@ namespace
             c.check ("beat audio: the song at half the file's tempo, it's stretched to twice as long",
                      std::abs (gap1 - 48000) < 480 && std::abs (gap2 - 48000) < 480 && peak (out[0]) > 0.4f,
                      std::to_string (gap1) + ", " + std::to_string (gap2) + " samples apart");
+
+            // And on the beat: each burst, stretched to twice as long, centred where its beat is
+            // plus half its length (the stretcher fed as far ahead as it needs at this speed)
+            int late = 0;
+
+            for (int k = 0; k < 3; ++k)
+                late = std::max (late, std::abs (loudest[(size_t) k] - ((k + 1) * 48000 + 480)));
+
+            c.check ("beat audio: stretched, its beats still land on the song's", late < 240, std::to_string (late) + " samples out");
         }
 
         {
@@ -1452,6 +1461,47 @@ namespace
 
             c.check ("beat audio: launched a beat and a half in, silent until then, and its first beat lands there",
                      before == 0.0f && std::abs (loudest - 36240) < 480, std::to_string (before) + ", " + std::to_string (loudest));
+        }
+
+        {
+            // Warped: the file's first second slowed to fill a second and a half, its next sped
+            // up to fill half a second, so its bursts (each half second) land at 0, 0.75, 1.5
+            // and 1.75 seconds
+            auto clip = clipOf (1);
+            clip.warp = { { 0.0, 0.0 }, { 1.0, 1.5 }, { 2.0, 2.0 } };
+            BeatAudio a (std::move (clip), nullptr);
+            const auto out = play (a, 120.0, 2.5);
+            const int expected[] = { 0, 36000, 72000, 84000 };
+            int worst = 0;
+            std::string where;
+
+            for (auto e : expected)
+            {
+                const auto from = std::max (0, e - 2400), to = std::min ((int) out[0].size(), e + 2400);
+                int loudest = from;
+
+                for (int i = from; i < to; ++i)
+                    if (std::abs (out[0][(size_t) i]) > std::abs (out[0][(size_t) loudest]))
+                        loudest = i;
+
+                worst = std::max (worst, std::abs (loudest - (e + 240)));
+                where += std::to_string (loudest) + " ";
+            }
+
+            c.check ("beat audio: warped, each part of the file stretched to land where its markers put it",
+                     worst < 600 && peak (out[0]) > 0.4f, where);
+
+            // Markers that move nothing play just as no warp at all
+            auto still = clipOf (1);
+            still.warp = { { 0.0, 0.0 }, { 0.7, 0.7 }, { 2.0, 2.0 } };
+            BeatAudio w (std::move (still), nullptr), plain (clipOf (1), nullptr);
+            const auto a1 = play (w, 120.0, 2.0), a2 = play (plain, 120.0, 2.0);
+            float apart = 0.0f;
+
+            for (size_t i = 0; i < a1[0].size(); ++i)
+                apart = std::max (apart, std::abs (a1[0][i] - a2[0][i]));
+
+            c.check ("beat audio: warp markers that move nothing play as no warp", apart < 1.0e-4f, std::to_string (apart));
         }
 
         {

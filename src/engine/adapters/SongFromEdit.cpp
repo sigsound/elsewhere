@@ -693,9 +693,6 @@ namespace
             if (ac.isUsingARA())
                 return fail ("an audio clip edited in a plug-in");
 
-            if (ac.getWarpTime())
-                return fail ("a warped clip stretched as it plays");
-
             if (ac.getAutoPitch())
                 return fail ("an audio clip that follows the song's key as it plays");
 
@@ -753,6 +750,11 @@ namespace
             clip.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
             clip.semitones = ac.getPitchChange();
 
+            // Its warp markers: each a place in the file and where it lands, warped
+            if (ac.getWarpTime())
+                for (auto* m : ac.getWarpTimeManager().getMarkers())
+                    clip.warp.push_back ({ m->sourceTime.inSeconds(), m->warpTime.inSeconds() });
+
             clip.level = [level = ac.getLiveClipLevel()]
             {
                 return BeatAudio::Level { level.getGainIncludingMute(), level.getPan() };
@@ -773,6 +775,12 @@ namespace
             combine (li.getBpm (wi));
             combine (li.getNumerator());
             combine (li.getDenominator());
+
+            for (auto& m : clip.warp)
+            {
+                combine (m.source);
+                combine (m.warped);
+            }
 
             clip.reader = std::move (reader);
             player = std::make_unique<BeatAudio> (std::move (clip), choices.session != nullptr ? choices.session->audio (ac.itemID.getRawID())
