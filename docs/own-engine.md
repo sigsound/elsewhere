@@ -138,6 +138,9 @@ Tracktion:
 - launch with `--tracktion-engine`, or set `ELSEWHERE_TRACKTION_ENGINE`;
 - or build with `-DELSEWHERE_OWN_ENGINE=OFF`.
 
+Hosted plug-ins alone can be made as Tracktion's device type again, with the engine still on:
+launch with `--tracktion-hosted-type`, or set `ELSEWHERE_TRACKTION_HOSTED_TYPE`.
+
 `engine::isOwn()` answers it, in the same way as `DeviceLayer::isOwn()` and `PluginFormats::ownHosts()`.
 Whatever the engine doesn't do yet always runs on Tracktion, so the switch only ever covers finished pieces.
 Both engines read and write the same project files throughout, so a project saved on one opens on the
@@ -1362,7 +1365,7 @@ nothing that plays sound depends on Tracktion's objects.
       run as real-time audio work" check, seen once at 0 of 7. Each found and fixed, before Tracktion
       goes, so the reference tests that replace the comparisons start out passing every time.
     - **15h, Tracktion gone.** The fallback (`--tracktion-engine`, `ELSEWHERE_TRACKTION_ENGINE`,
-      `ELSEWHERE_OWN_ENGINE`), the mirror, the `tracktion_engine-*` patches and the submodule go;
+      `ELSEWHERE_OWN_ENGINE`, `--tracktion-hosted-type`, `ELSEWHERE_TRACKTION_HOSTED_TYPE`), the mirror, the `tracktion_engine-*` patches and the submodule go;
       the comparison tests become the engine's own reference tests, the About window's credit and
       `docs/LICENSING.md` are updated.
     15a-1 is done: a track sent to another audio output plays through the engine. The engine's
@@ -1699,9 +1702,8 @@ nothing that plays sound depends on Tracktion's objects.
     control with Tracktion's ids, and saves exactly what Tracktion's type saves, so a project goes
     back and forth between the two unchanged. The engine plays it as one of its own devices,
     through `HostedDevice`, with its controls moved by automation and modulators on the engine's
-    side. It's made in place of Tracktion's only behind `--own-hosted-type` or
-    `ELSEWHERE_OWN_HOSTED_TYPE` (and only with the engine and Elsewhere's own hosts on) until
-    15c-3b-3 moves the app onto it; `patches/tracktion_engine-vst-type-made-by-app.patch` lets the
+    side. It was made in place of Tracktion's only when asked for until 15c-3b-3 moved the app
+    onto it; `patches/tracktion_engine-vst-type-made-by-app.patch` lets the
     app make `type="vst"` devices. One difference: before a render Tracktion plays its hosted
     plug-ins silence until they're quiet, up to 20 seconds, which starts the render somewhere
     else for one whose controls leave it sounding from silence; the own type clears what was left
@@ -1711,6 +1713,20 @@ nothing that plays sound depends on Tracktion's objects.
     values, the same saved attributes, each type opening what the other saved with its controls
     where Tracktion's has them and saving it again the same, and a missing plug-in kept as the
     project has it.
+
+    15c-3b-3 is done: hosted plug-ins are made as Elsewhere's own type whenever the engine and
+    Elsewhere's own hosts are on, with Tracktion's type behind `--tracktion-hosted-type` or
+    `ELSEWHERE_TRACKTION_HOSTED_TYPE` until 15h. What the app asks of a hosted plug-in (whether
+    it's loaded and why not, the plug-in list's entry, its state, a control as the plug-in has
+    it, its editor) goes through `Hosted.h`, whichever type it is: the plug-in window, presets,
+    the device view, closing windows when a track goes, and the host tests. The plug-in's editor
+    is `HostedEditorView`, the native view taken out of the JUCE wrapper, which follows the
+    plug-in's size and offers it the window's. A song the engine doesn't take yet plays it
+    through Tracktion's playback, by the same code the engine plays it with. Tests: the CLAP,
+    VST3 and Audio Unit host tests on the own type (it's made as the own type, loads, plays,
+    follows automation, saves and reopens with its state the same, and its editor opens and
+    runs in a window) and on Tracktion's with the fallback; in `EngineTests.cpp`, every own-type
+    live case also played by Tracktion's playback, the same to the bit as Tracktion's type.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

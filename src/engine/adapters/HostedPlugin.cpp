@@ -194,9 +194,10 @@ bool HostedPlugin::isOn()
     if (testOverride())
         return *testOverride();
 
-    static const bool asked = juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--own-hosted-type")
-                                || juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_OWN_HOSTED_TYPE", {}).isNotEmpty();
-    return asked;
+    // Tracktion's type, kept as the fallback until the song is the engine's
+    static const bool tracktions = juce::JUCEApplicationBase::getCommandLineParameterArray().contains ("--tracktion-hosted-type")
+                                     || juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TRACKTION_HOSTED_TYPE", {}).isNotEmpty();
+    return ! tracktions;
 }
 
 void HostedPlugin::setOnForTests (std::optional<bool> on)     { testOverride() = on; }
@@ -244,6 +245,7 @@ HostedPlugin::HostedPlugin (te::PluginCreationInfo info)
 HostedPlugin::~HostedPlugin()
 {
     notifyListenersOfDeletion();
+    windowState->hideWindowForShutdown();   // its editor goes before the plug-in
     stopTimer();
 
     for (auto& e : engineParams)
@@ -592,6 +594,63 @@ void HostedPlugin::reset()
         p->reset();
 }
 
+void HostedPlugin::initialise (const te::PluginInitialisationInfo& info)
+{
+    tracktionPosition.emplace (te::createPosition (edit.tempoSequence));
+    prepare ({ info.sampleRate, info.blockSizeSamples, info.startTime.inSeconds() });
+}
+
+void HostedPlugin::applyToBuffer (const te::PluginRenderContext& rc)
+{
+    if (rc.destBuffer == nullptr && rc.bufferForMidiMessages == nullptr)
+        return;
+
+    auto* buffer = rc.destBuffer;
+    auto* midi = rc.bufferForMidiMessages;
+    std::vector<float*> channels;
+
+    if (buffer != nullptr)
+        for (int c = 0; c < buffer->getNumChannels(); ++c)
+            channels.push_back (buffer->getWritePointer (c, rc.bufferStartSample));
+
+    tracktionMidi.clear();
+
+    if (midi != nullptr)
+    {
+        for (auto& m : *midi)
+            tracktionMidi.add (m.getRawData(), (size_t) m.getRawDataSize(), m.getTimeStamp() - rc.midiBufferOffset, (uint32_t) m.mpeSourceID);
+
+        tracktionMidi.allNotesOff = midi->isAllNotesOff;
+    }
+
+    engine::ProcessContext ctx;
+    ctx.audio = { channels.empty() ? nullptr : channels.data(), (int) channels.size(), rc.bufferNumSamples };
+    ctx.midi = &tracktionMidi;
+    ctx.numSamples = rc.bufferNumSamples;
+    ctx.startSeconds = rc.editTime.getStart().inSeconds();
+    ctx.endSeconds = rc.editTime.getEnd().inSeconds();
+    ctx.playing = rc.isPlaying;
+    ctx.rendering = rc.isRendering;
+
+    if (tracktionPosition)
+    {
+        tracktionPosition->set (rc.editTime.getStart());
+        ctx.musical = { true, tracktionPosition->getTempo(), tracktionPosition->getBeats().inBeats() };
+    }
+
+    process (ctx);
+
+    if (midi != nullptr)
+    {
+        midi->clear();
+
+        for (auto m : tracktionMidi)
+            midi->addMidiMessage (juce::MidiMessage (m.data, (int) m.size, m.time + rc.midiBufferOffset), (te::MPESourceID) m.source);
+
+        midi->isAllNotesOff = tracktionMidi.allNotesOff;
+    }
+}
+
 void HostedPlugin::process (engine::ProcessContext& ctx)
 {
     auto* p = getHostedPlugin();
@@ -717,6 +776,63 @@ void HostedPlugin::latencyChanged (uint32_t samples)
     latency.store (samples);
     edit.restartPlayback();
     edit.getTransport().triggerClearDevicesOnStop();
+}
+
+//==============================================================================
+/** The plug-in's own editor in the plug-in window: the plug-in's size, which the window takes. */
+class HostedPlugin::Editor final : public te::Plugin::EditorComponent
+{
+public:
+    Editor (HostedPlugin& o, std::unique_ptr<HostedEditorView> v) : owner (o), view (std::move (v))
+    {
+        owner.openEditor = this;
+        addAndMakeVisible (*view);
+        setSize (view->getWidth(), view->getHeight());
+    }
+
+    ~Editor() override
+    {
+        if (owner.openEditor == this)
+            owner.openEditor = nullptr;
+    }
+
+    bool allowWindowResizing() override                         { return view->canResize(); }
+    juce::ComponentBoundsConstrainer* getBoundsConstrainer() override { return nullptr; }
+    bool resizeFromPlugin (uint32_t w, uint32_t h)              { return view->resizeFromPlugin (w, h); }
+
+    void resized() override                                     { view->setBounds (getLocalBounds()); }
+
+    void childBoundsChanged (juce::Component* c) override
+    {
+        // The plug-in resized itself: kept with the project, and the window follows
+        if (c == view.get() && view->getBounds() != getLocalBounds())
+        {
+            owner.edit.pluginChanged (owner);
+            setSize (view->getWidth(), view->getHeight());
+        }
+    }
+
+private:
+    HostedPlugin& owner;
+    std::unique_ptr<HostedEditorView> view;
+};
+
+std::unique_ptr<te::Plugin::EditorComponent> HostedPlugin::createHostedEditor()
+{
+    auto* p = getHostedPlugin();
+
+    if (p == nullptr || ! p->hasEditor())
+        return {};
+
+    if (auto view = HostedEditorView::create (*p))
+        return std::make_unique<Editor> (*this, std::move (view));
+
+    return {};
+}
+
+bool HostedPlugin::editorResizeRequested (uint32_t width, uint32_t height)
+{
+    return openEditor != nullptr && openEditor->resizeFromPlugin (width, height);
 }
 
 void HostedPlugin::timerCallback()

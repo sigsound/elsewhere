@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "HostTests.h"
+#include "Hosted.h"
+#include "engine/adapters/HostedPlugin.h"
 #include "HostedFormat.h"
 #include "PluginMenu.h"
 #include "PluginScanner.h"
@@ -48,18 +50,6 @@ namespace
 
     juce::String db (float v)    { return juce::String (v, 1) + " dB"; }
 
-    te::ExternalPlugin* external (te::Plugin* p)    { return dynamic_cast<te::ExternalPlugin*> (p); }
-
-    juce::AudioProcessorParameter* instanceParam (te::Plugin& p, const juce::String& name)
-    {
-        if (auto ext = external (&p); ext != nullptr && ext->getAudioPluginInstance() != nullptr)
-            for (auto* ip : ext->getAudioPluginInstance()->getParameters())
-                if (ip->getName (128) == name)
-                    return ip;
-
-        return nullptr;
-    }
-
     te::AutomatableParameter::Ptr findParam (te::Plugin& p, std::initializer_list<const char*> names)
     {
         for (auto* wanted : names)
@@ -70,13 +60,7 @@ namespace
         return {};
     }
 
-    juce::MemoryBlock stateOf (te::Plugin& p)
-    {
-        juce::MemoryBlock mb;
-        if (auto ext = external (&p); ext != nullptr && ext->getAudioPluginInstance() != nullptr)
-            ext->getAudioPluginInstance()->getStateInformation (mb);
-        return mb;
-    }
+    juce::MemoryBlock stateOf (te::Plugin& p)    { return hosted::stateOf (p); }
 
     /** A plug-in that isn't one: for file formats, a bundle (a file on Windows) whose code is junk;
         for Audio Units, an id that no component has. */
@@ -371,11 +355,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
 
     auto track = te::getAudioTracks (*edit)[0];
     auto surge = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *surgeTypes[0]);
-    auto surgeExt = external (surge.get());
-    log.check (surgeExt != nullptr && surgeExt->getAudioPluginInstance() != nullptr && surge->isSynth(),
-               "Surge XT loads as an instrument" + (surgeExt != nullptr && surgeExt->getLoadError().isNotEmpty() ? " (" + surgeExt->getLoadError() + ")" : juce::String()));
+    const bool surgeLoaded = surge != nullptr && hosted::isLoaded (*surge);
+    log.check (surgeLoaded && surge->isSynth(),
+               "Surge XT loads as an instrument" + (surge != nullptr && hosted::loadErrorOf (*surge).isNotEmpty() ? " (" + hosted::loadErrorOf (*surge) + ")" : juce::String()));
+    log.check (surge != nullptr && (dynamic_cast<HostedPlugin*> (surge.get()) != nullptr) == HostedPlugin::isOn(),
+               "made as " + hosted::typeInUse() + "'s type for hosted plug-ins");
 
-    if (surgeExt == nullptr || surgeExt->getAudioPluginInstance() == nullptr)
+    if (! surgeLoaded)
     {
         log.text << "\n" << log.failures << " FAILURE(S)\n";
         std::cout << log.text << std::flush;
@@ -403,7 +389,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
         fxDesc = fxTypes[0];
 
     auto fx = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *fxDesc);
-    log.check (fx != nullptr && external (fx.get())->getAudioPluginInstance() != nullptr && ! fx->isSynth(), fxDesc->name + " loads as an effect");
+    log.check (fx != nullptr && hosted::isLoaded (*fx) && ! fx->isSynth(), fxDesc->name + " loads as an effect");
 
     if (fx != nullptr)
     {
@@ -428,10 +414,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
         curve.addPoint (te::TimePosition::fromSeconds (2.0), 0.2f, 0.0f, nullptr);
         auto out = render (*edit, *track, 2.0, outFile ("automation.wav"));
         auto early = rmsDb (out, 0.1, 0.4, sr), late = rmsDb (out, 1.5, 1.9, sr);
-        auto* ip = instanceParam (*surge, volume->getParameterName());
+        auto own = hosted::pluginValueOf (*surge, volume->getParameterName());
         log.check (early > late + 6.0f, "automating " + volume->getParameterName() + " changes the level (" + db (early) + " -> " + db (late) + ")");
-        log.check (ip != nullptr && std::abs (ip->getValue() - 0.2f) < 0.05f, "the plug-in's own value follows the curve ("
-                       + (ip != nullptr ? juce::String (ip->getValue(), 3) + ", " + ip->getCurrentValueAsText() : juce::String ("missing")) + ")");
+        log.check (own.has_value() && std::abs (own->first - 0.2f) < 0.05f, "the plug-in's own value follows the curve ("
+                       + (own.has_value() ? juce::String (own->first, 3) + ", " + own->second : juce::String ("missing")) + ")");
 
         for (int i = curve.getNumPoints(); --i >= 0;)
             curve.removePoint (i, nullptr);
@@ -488,8 +474,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
     //==============================================================================
     log.text << "Editor\n";
     {
-        auto* instance = surgeExt->getAudioPluginInstance();
-        std::unique_ptr<juce::AudioProcessorEditor> ed (instance->createEditorAndMakeActive());
+        // As the plug-in window opens it
+        auto ed = hosted::createEditor (*surge);
         log.check (ed != nullptr && ed->getWidth() > 200 && ed->getHeight() > 200, "Surge XT's editor opens"
                        + (ed != nullptr ? " (" + juce::String (ed->getWidth()) + "x" + juce::String (ed->getHeight()) + ")" : juce::String()));
 
@@ -504,7 +490,6 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
             pump (1500);
             log.check (window.isShowing() && ed->isShowing(), "it shows in a window and keeps running");
             window.clearContentComponent();
-            instance->editorBeingDeleted (ed.get());
             ed.reset();
         }
     }

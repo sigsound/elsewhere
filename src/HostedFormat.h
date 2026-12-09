@@ -74,6 +74,28 @@ namespace HostedTransport
     juce::String getFirstDifference();
 }
 
+/** A hosted plug-in's own editor, in a native view, for Elsewhere's plug-in window. It takes
+    the plug-in's size, and offers the plug-in the size it's given (taking what the plug-in can
+    do). Plug-ins that ask to be resized are passed on through resizeFromPlugin(). */
+class HostedEditorView final : public juce::Component
+{
+public:
+    /** nullptr when the plug-in has no editor, or it can't be shown. */
+    static std::unique_ptr<HostedEditorView> create (host::Plugin&);
+    ~HostedEditorView() override;
+
+    bool canResize() const;
+    bool resizeFromPlugin (uint32_t width, uint32_t height);
+    void resized() override;
+    void childBoundsChanged (juce::Component*) override;
+
+private:
+    explicit HostedEditorView (host::Plugin&);
+    class Native;
+    host::Plugin& plugin;
+    std::unique_ptr<Native> native;
+};
+
 /** A plug-in list's description as the hosts keep it, and back. */
 host::Description toHostDescription (const juce::PluginDescription&);
 juce::PluginDescription fromHostDescription (const host::Description&, bool fileBased);

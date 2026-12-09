@@ -83,7 +83,7 @@ public:
             return;
         }
 
-        auto isExternal = dynamic_cast<te::ExternalPlugin*> (&p) != nullptr;
+        auto isExternal = hosted::isHosted (p);
         int count = 0;
 
         for (auto param : p.getAutomatableParameters())

@@ -4,6 +4,7 @@
 #include "EditSongWriter.h"
 #include "EditHistory.h"
 #include "../Values.h"
+#include "../../Hosted.h"
 
 namespace elsewhere::engine
 {
@@ -400,8 +401,8 @@ namespace edits
         auto closeWindows = [] (te::Track& track)
         {
             for (auto f : track.pluginList)
-                if (auto ep = dynamic_cast<te::ExternalPlugin*> (f))
-                    ep->hideWindowForShutdown();
+                if (hosted::isHosted (*f))
+                    f->hideWindowForShutdown();
         };
 
         if (auto ft = dynamic_cast<te::FolderTrack*> (t))

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "PluginTests.h"
+#include "Hosted.h"
 #include "drums/DrumTrack.h"
 #include "devices/DeviceBase.h"
 
@@ -56,17 +57,8 @@ namespace
     /** Opens the plug-in's editor and returns its size (0x0 if it couldn't). */
     juce::Rectangle<int> openEditor (te::Plugin& p)
     {
-        auto ext = dynamic_cast<te::ExternalPlugin*> (&p);
-        if (ext == nullptr || ext->getAudioPluginInstance() == nullptr)
-            return {};
-
-        std::unique_ptr<juce::AudioProcessorEditor> ed (ext->getAudioPluginInstance()->createEditorAndMakeActive());
-        if (ed == nullptr)
-            return {};
-
-        auto size = ed->getLocalBounds();
-        ext->getAudioPluginInstance()->editorBeingDeleted (ed.get());
-        return size;
+        auto ed = hosted::createEditor (p);
+        return ed != nullptr ? ed->getLocalBounds() : juce::Rectangle<int>();
     }
 }
 
@@ -102,7 +94,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     {
         auto track = te::getAudioTracks (*edit)[0];
         auto surge = load (*edit, *surgeDesc);
-        log.check (surge != nullptr && dynamic_cast<te::ExternalPlugin*> (surge.get())->isEnabled(), "Surge XT loads");
+        log.check (surge != nullptr && hosted::isLoaded (*surge) && surge->isEnabled(), "Surge XT loads");
         track->pluginList.insertPlugin (surge, 0, nullptr);
 
         // A chord for one bar, then silence
@@ -133,10 +125,8 @@ int run (te::Engine& engine, const juce::File& outDir)
                 paramName = p->getParameterName();
                 setTo = juce::jmap (0.37f, p->getValueRange().getStart(), p->getValueRange().getEnd());
                 p->setParameter (setTo, juce::sendNotification);
-                if (auto ext = dynamic_cast<te::ExternalPlugin*> (surge.get()))
-                    for (auto ip : ext->getAudioPluginInstance()->getParameters())
-                        if (ip->getName (64) == paramName)
-                            log.info ("before saving: plug-in's own value " + juce::String (ip->getValue(), 3) + " (" + ip->getCurrentValueAsText() + ")");
+                if (auto own = hosted::pluginValueOf (*surge, paramName))
+                    log.info ("before saving: plug-in's own value " + juce::String (own->first, 3) + " (" + own->second + ")");
                 break;
             }
 
@@ -162,11 +152,9 @@ int run (te::Engine& engine, const juce::File& outDir)
                             if (param->getParameterName() == paramName)
                                 restored = param->getCurrentValue();
 
-                        if (auto ext = dynamic_cast<te::ExternalPlugin*> (p); ext != nullptr && ext->getAudioPluginInstance() != nullptr)
-                            for (auto ip : ext->getAudioPluginInstance()->getParameters())
-                                if (ip->getName (64) == paramName)
-                                    log.info ("reopened: automatable " + juce::String (restored, 3) + ", plug-in's own value " + juce::String (ip->getValue(), 3)
-                                              + " (" + ip->getCurrentValueAsText() + ")");
+                        if (auto own = hosted::pluginValueOf (*p, paramName))
+                            log.info ("reopened: automatable " + juce::String (restored, 3) + ", plug-in's own value " + juce::String (own->first, 3)
+                                      + " (" + own->second + ")");
                     }
         log.check (paramName.isNotEmpty() && std::abs (restored - setTo) < 0.01f, "plug-in settings survive save and reopen ("
                        + paramName + " " + juce::String (setTo, 3) + " -> " + juce::String (restored, 3) + ")");
@@ -210,10 +198,9 @@ int run (te::Engine& engine, const juce::File& outDir)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
         }
 
-        if (auto ext = dynamic_cast<te::ExternalPlugin*> (sitala.get()); ext != nullptr && ext->getAudioPluginInstance() != nullptr)
+        if (sitala != nullptr && hosted::isLoaded (*sitala))
         {
-            juce::MemoryBlock mb;
-            ext->getAudioPluginInstance()->getStateInformation (mb);
+            auto mb = hosted::stateOf (*sitala);
             auto text = mb.toString();
             juce::StringArray bits;
             for (auto word : { "wav", "sitala", "Kit", "808", "sample", "Sample", "file", "path" })

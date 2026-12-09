@@ -5,63 +5,10 @@
 
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "Hosted.h"
 
 namespace elsewhere
 {
-//==============================================================================
-/** Hosts a third-party plugin's own editor (VST3/AU). */
-struct ExternalPluginEditor : public te::Plugin::EditorComponent
-{
-    ExternalPluginEditor (te::ExternalPlugin& p) : plugin (p)
-    {
-        JUCE_AUTORELEASEPOOL
-        {
-            if (auto pi = plugin.getAudioPluginInstance())
-            {
-                editor.reset (pi->createEditorAndMakeActive());
-
-                if (editor == nullptr)
-                    editor = std::make_unique<juce::GenericAudioProcessorEditor> (*pi);
-
-                addAndMakeVisible (*editor);
-            }
-        }
-
-        resizeToFitEditor();
-    }
-
-    bool allowWindowResizing() override { return false; }
-
-    juce::ComponentBoundsConstrainer* getBoundsConstrainer() override
-    {
-        return editor != nullptr ? editor->getConstrainer() : nullptr;
-    }
-
-    void resized() override
-    {
-        if (editor != nullptr)
-            editor->setBounds (getLocalBounds());
-    }
-
-    void childBoundsChanged (juce::Component* c) override
-    {
-        if (c == editor.get())
-        {
-            plugin.edit.pluginChanged (plugin);
-            resizeToFitEditor();
-        }
-    }
-
-    void resizeToFitEditor()
-    {
-        setSize (juce::jmax (8, editor != nullptr ? editor->getWidth() : 0),
-                 juce::jmax (8, editor != nullptr ? editor->getHeight() : 0));
-    }
-
-    te::ExternalPlugin& plugin;
-    std::unique_ptr<juce::AudioProcessorEditor> editor;
-};
-
 //==============================================================================
 /** Fallback editor for built-in Tracktion plugins: a grid of knobs, one per parameter. */
 struct GenericParameterEditor : public te::Plugin::EditorComponent
@@ -159,9 +106,8 @@ public:
 
     static std::unique_ptr<juce::Component> create (te::Plugin& plugin)
     {
-        if (auto ext = dynamic_cast<te::ExternalPlugin*> (&plugin))
-            if (ext->getAudioPluginInstance() == nullptr)
-                return {};
+        if (hosted::isHosted (plugin) && ! hosted::isLoaded (plugin))
+            return {};
 
         auto w = std::make_unique<PluginWindow> (plugin);
 
@@ -197,8 +143,8 @@ public:
     {
         setEditor (nullptr);
 
-        if (auto ext = dynamic_cast<te::ExternalPlugin*> (&plugin))
-            setEditor (std::make_unique<ExternalPluginEditor> (*ext));
+        if (hosted::isHosted (plugin))
+            setEditor (hosted::createEditor (plugin));
         else if (auto e = plugin.createEditor())
             setEditor (std::move (e));
         else

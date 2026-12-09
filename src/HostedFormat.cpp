@@ -20,6 +20,167 @@
 
 namespace elsewhere
 {
+    //==============================================================================
+    /** The native view itself, inside a HostedEditorView. */
+    class HostedEditorView::Native final : public juce::Component
+    {
+    public:
+        explicit Native (host::Plugin& p) : plugin (p)
+        {
+           #if JUCE_WINDOWS
+            // Windows editors work in physical pixels
+            if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+                scale = display->scale;
+           #endif
+
+            if (! plugin.editorCreate (scale))
+                return;
+
+            uint32_t w = 600, h = 400;
+            plugin.editorGetSize (w, h);
+            auto size = toLogical (w, h);
+
+            {
+                const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
+                setSize (size.x, size.y);
+            }
+
+            void* native = nullptr;
+
+           #if JUCE_MAC
+            native = createPluginEditorView (size.x, size.y);
+            view.setView (native);
+            releasePluginEditorView (native);   // the view component holds it now
+           #elif JUCE_WINDOWS
+            native = createContainerWindow ((int) w, (int) h);
+            view.setHWND (native);
+           #endif
+
+            addAndMakeVisible (view);
+            view.setBounds (getLocalBounds());
+
+            attached = native != nullptr && plugin.editorAttach (native);
+
+            if (! attached)
+                plugin.editorDestroy();
+        }
+
+        ~Native() override
+        {
+            if (! attached)
+                return;
+
+            // The plug-in's view goes before the view it lives in
+            plugin.editorDestroy();
+
+           #if JUCE_MAC
+            view.setView (nullptr);
+           #elif JUCE_WINDOWS
+            view.setHWND (nullptr);
+           #endif
+        }
+
+        bool resizeFromPlugin (uint32_t width, uint32_t height)
+        {
+            const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
+            auto size = toLogical (width, height);
+            setSize (size.x, size.y);
+            return true;
+        }
+
+        void resized() override
+        {
+            view.setBounds (getLocalBounds());
+
+            if (resizingFromPlugin || ! attached || ! plugin.editorCanResize())
+                return;
+
+            // The window was resized: offer the plug-in the new size, and take the one it can do
+            auto wanted = toPhysical (getWidth(), getHeight());
+            auto w = (uint32_t) wanted.x, h = (uint32_t) wanted.y;
+
+            if (plugin.editorSetSize (w, h))
+            {
+                auto size = toLogical (w, h);
+
+                if (size != juce::Point<int> (getWidth(), getHeight()))
+                {
+                    const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
+                    setSize (size.x, size.y);
+                }
+            }
+        }
+
+        bool attached = false;
+
+    private:
+        juce::Point<int> toLogical (uint32_t w, uint32_t h) const     { return { juce::roundToInt (w / scale), juce::roundToInt (h / scale) }; }
+        juce::Point<int> toPhysical (int w, int h) const              { return { juce::roundToInt (w * scale), juce::roundToInt (h * scale) }; }
+
+       #if JUCE_WINDOWS
+        static void* createContainerWindow (int w, int h)
+        {
+            static const wchar_t* className = L"ElsewherePluginEditor";
+            auto instance = (HINSTANCE) juce::Process::getCurrentModuleInstanceHandle();
+            static bool registered = [instance]
+            {
+                WNDCLASSEXW wc {};
+                wc.cbSize = sizeof (wc);
+                wc.lpfnWndProc = DefWindowProcW;
+                wc.hInstance = instance;
+                wc.lpszClassName = className;
+                wc.hCursor = LoadCursor (nullptr, IDC_ARROW);
+                return RegisterClassExW (&wc) != 0;
+            }();
+            juce::ignoreUnused (registered);
+
+            // A hidden popup: the view component makes it a child of the plug-in window
+            return CreateWindowExW (0, className, L"", WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
+                                    0, 0, w, h, nullptr, nullptr, instance, nullptr);
+        }
+
+        juce::HWNDComponent view;
+       #elif JUCE_MAC
+        juce::NSViewComponent view;
+       #else
+        juce::Component view;
+       #endif
+
+        host::Plugin& plugin;
+        double scale = 1.0;
+        bool resizingFromPlugin = false;
+    };
+
+    //==============================================================================
+    std::unique_ptr<HostedEditorView> HostedEditorView::create (host::Plugin& plugin)
+    {
+        std::unique_ptr<HostedEditorView> v (new HostedEditorView (plugin));
+        return v->native->attached ? std::move (v) : nullptr;
+    }
+
+    HostedEditorView::HostedEditorView (host::Plugin& p) : plugin (p)
+    {
+        native = std::make_unique<Native> (p);
+        setSize (native->getWidth(), native->getHeight());
+        addAndMakeVisible (*native);
+    }
+
+    HostedEditorView::~HostedEditorView()
+    {
+        native.reset();
+    }
+
+    bool HostedEditorView::canResize() const                                { return plugin.editorCanResize(); }
+    bool HostedEditorView::resizeFromPlugin (uint32_t width, uint32_t height) { return native->resizeFromPlugin (width, height); }
+    void HostedEditorView::resized()                                         { native->setBounds (getLocalBounds()); }
+
+    void HostedEditorView::childBoundsChanged (juce::Component* c)
+    {
+        // The plug-in took another size: so does the view, and whatever holds it
+        if (c == native.get() && native->getBounds() != getLocalBounds())
+            setSize (native->getWidth(), native->getHeight());
+    }
+
 //==============================================================================
 namespace HostedTransport
 {
@@ -196,14 +357,14 @@ namespace
     };
 
     //==============================================================================
-    /** The plug-in's own editor, in a native view inside Elsewhere's plug-in window. */
+    /** The plug-in's own editor, in a native view, as JUCE's plug-in wrapper shows it. */
     class HostedEditor final : public juce::AudioProcessorEditor
     {
     public:
         static std::unique_ptr<HostedEditor> create (juce::AudioProcessor& owner, host::Plugin& plugin)
         {
-            std::unique_ptr<HostedEditor> e (new HostedEditor (owner, plugin));
-            return e->attached ? std::move (e) : nullptr;
+            auto v = HostedEditorView::create (plugin);
+            return v != nullptr ? std::unique_ptr<HostedEditor> (new HostedEditor (owner, std::move (v))) : nullptr;
         }
 
         std::function<void()> onDelete;
@@ -212,126 +373,22 @@ namespace
         {
             if (onDelete)
                 onDelete();
-
-            // The plug-in's view goes before the view it lives in
-            plugin.editorDestroy();
-
-           #if JUCE_MAC
-            view.setView (nullptr);
-           #elif JUCE_WINDOWS
-            view.setHWND (nullptr);
-           #endif
         }
 
-        bool resizeFromPlugin (uint32_t width, uint32_t height)
-        {
-            const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
-            auto size = toLogical (width, height);
-            setSize (size.x, size.y);
-            return true;
-        }
+        bool resizeFromPlugin (uint32_t width, uint32_t height)     { return view->resizeFromPlugin (width, height); }
 
-        void resized() override
-        {
-            view.setBounds (getLocalBounds());
-
-            if (resizingFromPlugin || ! attached || ! plugin.editorCanResize())
-                return;
-
-            // The window was resized: offer the plug-in the new size, and take the one it can do
-            auto wanted = toPhysical (getWidth(), getHeight());
-            auto w = (uint32_t) wanted.x, h = (uint32_t) wanted.y;
-
-            if (plugin.editorSetSize (w, h))
-            {
-                auto size = toLogical (w, h);
-
-                if (size != juce::Point<int> (getWidth(), getHeight()))
-                {
-                    const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
-                    setSize (size.x, size.y);
-                }
-            }
-        }
+        void resized() override                                     { view->setBounds (getLocalBounds()); }
+        void childBoundsChanged (juce::Component*) override         { setSize (view->getWidth(), view->getHeight()); }
 
     private:
-        HostedEditor (juce::AudioProcessor& owner, host::Plugin& p) : juce::AudioProcessorEditor (owner), plugin (p)
+        HostedEditor (juce::AudioProcessor& owner, std::unique_ptr<HostedEditorView> v) : juce::AudioProcessorEditor (owner), view (std::move (v))
         {
-           #if JUCE_WINDOWS
-            // Windows editors work in physical pixels
-            if (auto* display = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
-                scale = display->scale;
-           #endif
-
-            if (! plugin.editorCreate (scale))
-                return;
-
-            uint32_t w = 600, h = 400;
-            plugin.editorGetSize (w, h);
-            auto size = toLogical (w, h);
-
-            {
-                const juce::ScopedValueSetter<bool> svs (resizingFromPlugin, true);
-                setSize (size.x, size.y);
-            }
-
-            void* native = nullptr;
-
-           #if JUCE_MAC
-            native = createPluginEditorView (size.x, size.y);
-            view.setView (native);
-            releasePluginEditorView (native);   // the view component holds it now
-           #elif JUCE_WINDOWS
-            native = createContainerWindow ((int) w, (int) h);
-            view.setHWND (native);
-           #endif
-
-            addAndMakeVisible (view);
-            view.setBounds (getLocalBounds());
-
-            attached = native != nullptr && plugin.editorAttach (native);
-
-            if (attached)
-                setResizable (plugin.editorCanResize(), false);
-            else
-                plugin.editorDestroy();
+            setSize (view->getWidth(), view->getHeight());
+            addAndMakeVisible (*view);
+            setResizable (view->canResize(), false);
         }
 
-        juce::Point<int> toLogical (uint32_t w, uint32_t h) const     { return { juce::roundToInt (w / scale), juce::roundToInt (h / scale) }; }
-        juce::Point<int> toPhysical (int w, int h) const              { return { juce::roundToInt (w * scale), juce::roundToInt (h * scale) }; }
-
-       #if JUCE_WINDOWS
-        static void* createContainerWindow (int w, int h)
-        {
-            static const wchar_t* className = L"ElsewherePluginEditor";
-            auto instance = (HINSTANCE) juce::Process::getCurrentModuleInstanceHandle();
-            static bool registered = [instance]
-            {
-                WNDCLASSEXW wc {};
-                wc.cbSize = sizeof (wc);
-                wc.lpfnWndProc = DefWindowProcW;
-                wc.hInstance = instance;
-                wc.lpszClassName = className;
-                wc.hCursor = LoadCursor (nullptr, IDC_ARROW);
-                return RegisterClassExW (&wc) != 0;
-            }();
-            juce::ignoreUnused (registered);
-
-            // A hidden popup: the view component makes it a child of the plug-in window
-            return CreateWindowExW (0, className, L"", WS_POPUP | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-                                    0, 0, w, h, nullptr, nullptr, instance, nullptr);
-        }
-
-        juce::HWNDComponent view;
-       #elif JUCE_MAC
-        juce::NSViewComponent view;
-       #else
-        juce::Component view;
-       #endif
-
-        host::Plugin& plugin;
-        double scale = 1.0;
-        bool attached = false, resizingFromPlugin = false;
+        std::unique_ptr<HostedEditorView> view;
     };
 
     //==============================================================================

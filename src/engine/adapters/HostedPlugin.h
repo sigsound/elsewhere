@@ -45,9 +45,9 @@ public:
 
     static constexpr const char* xmlTypeName = "vst";
 
-    /** Whether a project's hosted plug-ins are made as this type. Until the app's views are
-        moved onto it (15c-3b-3), only when asked for: launched with --own-hosted-type, or with
-        ELSEWHERE_OWN_HOSTED_TYPE set, or by tests. */
+    /** Whether a project's hosted plug-ins are made as this type: whenever the engine and
+        Elsewhere's own hosts are on, unless launched with --tracktion-hosted-type (or with
+        ELSEWHERE_TRACKTION_HOSTED_TYPE set), which makes them as Tracktion's, or a test says. */
     static bool isOn();
     static void setOnForTests (std::optional<bool>);
 
@@ -100,7 +100,17 @@ public:
     void processingChanged() override;
     void setEnabled (bool) override;
     void flushPluginStateToValueTree() override;
+
+    /** Played by Tracktion's playback, for a song the engine doesn't take yet: as the engine plays
+        it, with its controls moved by Tracktion (they come to the plug-in as they move). */
+    void initialise (const te::PluginInitialisationInfo&) override;
+    void deinitialise() override                            {}
+    void applyToBuffer (const te::PluginRenderContext&) override;
     void restorePluginStateFromValueTree (const juce::ValueTree&) override;
+
+    /** The plug-in's own editor, for the plug-in window; nullptr when it has none or isn't loaded.
+        The plug-in's asks to be resized go to the one open. */
+    std::unique_ptr<te::Plugin::EditorComponent> createHostedEditor();
 
     /** Before a render: what was left sounding cleared. */
     void flushToSilence();
@@ -144,6 +154,10 @@ private:
     std::atomic<bool> panicNeeded { false };
     const te::MPESourceID midiSourceID = te::createUniqueMPESourceID();
 
+    // For Tracktion's playback
+    engine::MidiBuffer tracktionMidi;
+    std::optional<te::tempo::Sequence::Position> tracktionPosition;
+
     void load();
     void addControl (te::AutomatableParameter&, int index);
     void restoreState (const juce::ValueTree&);
@@ -157,7 +171,11 @@ private:
     void paramInfoChanged() override        { pluginChangedItself(); }
     void stateChanged() override            { pluginChangedItself(); }
     void latencyChanged (uint32_t) override;
+    bool editorResizeRequested (uint32_t width, uint32_t height) override;
     void pluginChangedItself();
+
+    class Editor;
+    Editor* openEditor = nullptr;
 
     void timerCallback() override;
 

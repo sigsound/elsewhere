@@ -4425,6 +4425,40 @@ namespace
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
 
+            // Elsewhere's own type played by Tracktion's playback too, as a song the engine
+            // doesn't take yet is played: as Tracktion's own type plays there
+            if (k.ownHostedType)
+            {
+                bool usedEngine = false;
+                juce::String unused;
+                auto byTracktion = rig.play (makeAs (true), folder.getChildFile (stem + "-own-type-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+                                             k.start, seconds, false, usedEngine, unused, extras);
+
+                if (k.alike)
+                {
+                    checkAlike (c, label + ", by Tracktion's playback", expected, byTracktion, k.sampleRate);
+                }
+                else
+                {
+                    int first = -1;
+                    float most = 0.0f;
+
+                    for (size_t ch = 0; ch < 2; ++ch)
+                        for (size_t i = 0; i < std::min (expected[ch].size(), byTracktion[ch].size()); ++i)
+                            if (! sameSample (expected[ch][i], byTracktion[ch][i]))
+                            {
+                                if (first < 0 || (int) i < first)
+                                    first = (int) i;
+
+                                most = std::max (most, std::abs (expected[ch][i] - byTracktion[ch][i]));
+                            }
+
+                    c.check (label + ": by Tracktion's playback, the same to the bit as Tracktion's own type",
+                             ! usedEngine && first < 0 && expected[0].size() == byTracktion[0].size(),
+                             first < 0 ? juce::String() : "first differs at " + juce::String (first) + ", by up to " + juce::String (most, 9));
+                }
+            }
+
             if (k.alike)
             {
                 checkAlike (c, label + ", live", expected, got, k.sampleRate);

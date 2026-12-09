@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "Hosted.h"
 #include "LegacyNames.h"
 #include "OldEffects.h"
 
@@ -36,8 +37,8 @@ namespace Library
     {
         auto key = p.getName();
 
-        if (auto ext = dynamic_cast<te::ExternalPlugin*> (&p))
-            key = ext->desc.manufacturerName + " " + ext->desc.name;
+        if (auto* d = hosted::descriptionOf (p))
+            key = d->manufacturerName + " " + d->name;
 
         return getRoot().getChildFile ("Presets").getChildFile (juce::File::createLegalFileName (key.trim()));
     }
@@ -94,7 +95,7 @@ namespace Library
 
         p.edit.getUndoManager().beginNewTransaction ("Load preset");
 
-        if (dynamic_cast<te::ExternalPlugin*> (&p) != nullptr
+        if (hosted::isHosted (p)
              || dynamic_cast<te::FourOscPlugin*> (&p) != nullptr
              || dynamic_cast<te::SamplerPlugin*> (&p) != nullptr)
         {
@@ -112,7 +113,7 @@ namespace Library
             }
         }
 
-        if (dynamic_cast<te::ExternalPlugin*> (&p) == nullptr)
+        if (! hosted::isHosted (p))
         {
             auto params = v.getChildWithName ("ELSEWHERE_PARAMS");
 
