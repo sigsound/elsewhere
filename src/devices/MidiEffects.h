@@ -21,10 +21,6 @@ class MidiEffectDevice : public ElsewhereDevice
 public:
     MidiEffectDevice (te::PluginCreationInfo info) : ElsewhereDevice (info) {}
 
-    bool takesMidiInput() override                      { return true; }
-    bool isSynth() override                             { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return false; }
-
     static juce::StringArray rateNames()    { return { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }; }
     static double rateInBeats (float v)
     {
@@ -205,9 +201,12 @@ public:
         latch    = addParameter ("latch", "Latch", 0.0f, stepped (0, 1), onOffText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Arp"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Arp"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Arp", .plays = engine::DeviceKind::Plays::midiEffect };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 560; }
     std::unique_ptr<juce::Component> createDeviceView() override;
 

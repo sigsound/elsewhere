@@ -85,15 +85,18 @@ public:
 
     ~AmpDevice() override   { stopTimer(); }
 
-    juce::String getName() const override              { return "Elsewhere Amp"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Amp"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Amp" };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 900; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 980, 600 }; }
 
-    double getLatencySeconds() override
+    double latencySeconds() const override
     {
         // The same whatever the model or cab (with no cab the convolver passes the sound straight
         // through), so changing either never shifts the track's timing

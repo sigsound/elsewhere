@@ -168,9 +168,12 @@ public:
 
     ~StepsDevice() override     { state.removeListener (&watcher); }
 
-    juce::String getName() const override              { return "Elsewhere Steps"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Steps"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Steps", .plays = engine::DeviceKind::Plays::midiEffect };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 980; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;

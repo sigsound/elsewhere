@@ -50,27 +50,14 @@ public:
         listen    = addParameter ("sclisten", "Listen", 0.0f, stepped (0, 1), onOffText);
     }
 
-    // A second stereo input for a key: another track's sound decides how much to compress
-    void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
-    {
-        if (ins != nullptr)  *ins = { "Left", "Right", "Key Left", "Key Right" };
-        if (outs != nullptr) *outs = { "Left", "Right" };
-    }
-
-    BusLayout getBusses() const override
-    {
-        BusLayout b;
-        b.inputs.push_back (te::ChannelConfiguration::stereo());
-        b.inputs.push_back (te::ChannelConfiguration::stereo());
-        b.outputs.push_back (te::ChannelConfiguration::stereo());
-        return b;
-    }
-
     bool isKeyed() const    { return getSidechainSourceID().isValid(); }
 
-    juce::String getName() const override              { return "Elsewhere Compressor"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Compressor"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Compressor", .keyed = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 600; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;

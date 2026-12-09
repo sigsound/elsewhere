@@ -61,17 +61,18 @@ public:
                                    [] (float v) { return syncNames()[juce::jlimit (0, 5, juce::roundToInt (v))]; });
     }
 
-    juce::String getName() const override              { return "Elsewhere Reverb"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Reverb"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Reverb", .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 900; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1040, 620 }; }
 
-    double getTailLength() const override               { return decay.get() * juce::jmax (1.0f, lowDecay.get()) * 1.5 + 0.3; }
-    bool noTail() override                              { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
+    double tailSeconds() const override               { return decay.get() * juce::jmax (1.0f, lowDecay.get()) * 1.5 + 0.3; }
 
     //==============================================================================
     /** How each space shapes the network. */

@@ -101,29 +101,25 @@ public:
 
     ~DrumsDevice() override     { cancelPendingUpdate(); }
 
-    juce::String getName() const override              { return "Elsewhere Drums"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Drums"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Drums", .plays = engine::DeviceKind::Plays::instrument, .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 1080; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1040, 680 }; }
 
-    bool isSynth() override                             { return true; }
-    bool takesMidiInput() override                      { return true; }
-    bool takesAudioInput() override                     { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 2.0; }
-    int getNumOutputChannelsGivenInputs (int) override  { return 2; }
+    double tailSeconds() const override               { return 2.0; }
 
-    bool hasNameForMidiNoteNumber (int note, int, juce::String& name) override
+    std::string noteName (int note) const override
     {
         if (note < firstNote || note >= firstNote + numPads)
-            return false;
+            return {};
 
-        name = getPadDisplayName (note - firstNote);
-        return true;
+        return getPadDisplayName (note - firstNote).toStdString();
     }
 
     void prepare (const engine::ProcessSpec& spec) override

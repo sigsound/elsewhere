@@ -90,21 +90,18 @@ public:
         state.removeListener (&watcher);
     }
 
-    juce::String getName() const override              { return "Elsewhere Modular"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Modular"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Modular", .plays = engine::DeviceKind::Plays::instrument, .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 1400; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1200, 720 }; }
 
-    bool isSynth() override                             { return true; }
-    bool takesMidiInput() override                      { return true; }
-    bool takesAudioInput() override                     { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 4.0; }
-    int getNumOutputChannelsGivenInputs (int) override  { return 2; }
+    double tailSeconds() const override               { return 4.0; }
 
     juce::ValueTree getPatch()                          { return partNamed (state, Modular::patchId, nullptr); }
     juce::UndoManager* getUndo()                        { return &edit.getUndoManager(); }
@@ -251,7 +248,7 @@ public:
 
     void allNotesOff() override       { sound.allNotesOff(); }
 
-    double getLatencySeconds() override     { return sound.isPrepared() ? sound.latencySamples() / rate : 0.0; }
+    double latencySeconds() const override     { return sound.isPrepared() ? sound.latencySamples() / rate : 0.0; }
 
     /** Listens to one output jack (voice 1) for the hover scope; -1 to stop. */
     void setProbe (int moduleId, int port)  { sound.setProbe (moduleId, port); }

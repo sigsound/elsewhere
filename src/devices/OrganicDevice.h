@@ -90,21 +90,18 @@ public:
         alive.reset();
     }
 
-    juce::String getName() const override              { return "Elsewhere Organic"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Organic"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Organic", .plays = engine::DeviceKind::Plays::instrument, .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 1380; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1180, 720 }; }
 
-    bool isSynth() override                             { return true; }
-    bool takesMidiInput() override                      { return true; }
-    bool takesAudioInput() override                     { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 12.0; }
-    int getNumOutputChannelsGivenInputs (int) override  { return 2; }
+    double tailSeconds() const override               { return 12.0; }
 
     //==============================================================================
     // Sources

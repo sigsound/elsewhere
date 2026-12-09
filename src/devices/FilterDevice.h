@@ -41,9 +41,12 @@ public:
         mix       = addParameter ("mix", "Mix", 100.0f, { 0.0f, 100.0f }, percentText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Filter"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Filter"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Filter" };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 560; }
     std::unique_ptr<juce::Component> createDeviceView() override;
 

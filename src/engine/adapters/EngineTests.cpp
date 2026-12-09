@@ -1109,6 +1109,44 @@ namespace
         rendering and live, its parameters changed as it goes, a mono buffer, and setting it up
         again part way through. Written to devices.txt; given a file of the same from another
         build, every device has to match it exactly. */
+    /** Each device's kind (engine/DeviceProcessor.h) against the list the add-device menu and
+        projects make it from: the same type, an instrument or MIDI effect where the list says,
+        the Compressor alone taking a key, and Tracktion told the same. */
+    void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        juce::StringArray wrong;
+        int checked = 0;
+
+        for (auto& entry : DeviceRegistry::getAll())
+        {
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("kinds.tracktionedit"));
+            auto plugin = DeviceRegistry::create (*edit, entry.type);
+            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+            if (d == nullptr)
+            {
+                wrong.add (entry.type + " not made");
+                continue;
+            }
+
+            const auto& k = d->kind();
+            const bool keyed = entry.type == "elsewhereCompressor";
+
+            if (juce::String (k.type) != entry.type)                       wrong.add (entry.type + " type " + juce::String (k.type));
+            if (k.isInstrument() != entry.isInstrument)                     wrong.add (entry.type + " instrument");
+            if (k.isMidiEffect() != entry.isMidiEffect)                     wrong.add (entry.type + " MIDI effect");
+            if (k.keyed != keyed)                                           wrong.add (entry.type + " key");
+            if (k.name.empty() || plugin->getName() != juce::String (k.name)) wrong.add (entry.type + " name");
+            if (plugin->getPluginType() != entry.type)                      wrong.add (entry.type + " Tracktion's type");
+            if (plugin->isSynth() != entry.isInstrument)                    wrong.add (entry.type + " Tracktion's instrument");
+            if ((plugin->getBusses().inputs.size() == 2) != keyed)          wrong.add (entry.type + " Tracktion's inputs");
+            ++checked;
+        }
+
+        c.check ("device kinds: each the same as the list it's made from, and as Tracktion's told (" + juce::String (checked) + ")",
+                 wrong.isEmpty() && checked >= 20, wrong.joinIntoString (", "));
+    }
+
     /** The Pitch device moving the notes played into it: a note-off finds its note though the
         amount changed while it was held, and a note pushed off the keyboard is left out with its
         note-off (where Tracktion's left the first sounding, and brought the second round to the
@@ -13057,6 +13095,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("pitch device").contains (only))
             pitchDeviceNotes (c, engine, outDir);
+
+        if (juce::String ("device kinds").contains (only))
+            deviceKinds (c, engine, outDir);
     hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);
@@ -13087,6 +13128,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     transportAgainstTracktion (c);
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     pitchDeviceNotes (c, engine, outDir);
+    deviceKinds (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

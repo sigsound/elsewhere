@@ -50,14 +50,16 @@ public:
                                 [] (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; });
     }
 
-    juce::String getName() const override              { return "Elsewhere Phaser"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Phaser"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Phaser", .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 640; }
     std::unique_ptr<juce::Component> createDeviceView() override;
 
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 0.5; }
+    double tailSeconds() const override               { return 0.5; }
 
     /** The controls as the engine takes them. */
     PhaserEngine::Params getParams() const

@@ -114,9 +114,12 @@ public:
         return dynamic_cast<SomewhereControlDevice*> (p.get());
     }
 
-    juce::String getName() const override              { return "Somewhere Control"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Somewhere Control"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Somewhere Control", .description = "Elsewhere Somewhere Control" };
+        return k;
+    }
+
     std::unique_ptr<juce::Component> createDeviceView() override;
     int getDeviceViewWidth() const override             { return 320; }
 

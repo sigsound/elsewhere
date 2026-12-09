@@ -1793,6 +1793,25 @@ nothing that plays sound depends on Tracktion's objects.
     Pitch's only once its transpose is put back as Tracktion's; the transpose in
     `CoreTests.cpp`; the Pitch device through Tracktion's interface in `EngineTests.cpp`; and
     the songs with these devices, played by the engine and by Tracktion, the same to the bit.
+
+    15c-6b is in four parts, each checked against every device's fingerprint and against
+    Tracktion. 15c-6b-1: what a device is (its type, name, whether it's an instrument or a
+    MIDI effect, whether it sounds with nothing coming in, rings on or takes a key) and, as
+    it's set, its tail, latency and notes' names, as plain data the device gives, in place of a
+    dozen of Tracktion's plug-in calls. 15c-6b-2: its settings and parts changed through a
+    small host the device is given, rather than the edit and its state directly. 15c-6b-3: its
+    controls its own, as the engine's parameters, with Tracktion's made to match them at the
+    edge. 15c-6b-4: the device no longer a `te::Plugin`; one adapter shows any device to
+    Tracktion, and the app finds a device through it.
+
+    15c-6b-1 is done: `engine/DeviceProcessor.h` is a device as the engine plays it, a
+    Processor that gives its `DeviceKind` (type, name, what it plays, whether it sounds with
+    nothing coming in, rings on, or takes a key) and, as it's set, its tail, its latency (in
+    seconds, a part of a sample for the synths) and a note's name. Each device gives those in
+    place of its own overrides of Tracktion's plug-in calls, which `ElsewhereDevice` now
+    answers, once, from them. Tests: every device's fingerprint the same as before; each
+    device's kind the same as the list the menu and projects make it from, and as Tracktion is
+    told (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

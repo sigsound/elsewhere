@@ -4,7 +4,7 @@
 #pragma once
 
 #include "../Widgets.h"
-#include "../engine/Processor.h"
+#include "../engine/DeviceProcessor.h"
 #include "../engine/adapters/ProcessorPlugin.h"
 #include "../engine/adapters/EditSongWriter.h"
 
@@ -26,7 +26,7 @@ namespace elsewhere
     Each device also provides its own view for the device chain (and plugin window).
 */
 class ElsewhereDevice : public ProcessorPlugin,
-                        public engine::Processor,
+                        public engine::DeviceProcessor,
                         public engine::edits::StoredParameters
 {
 public:
@@ -85,9 +85,58 @@ public:
     virtual juce::StringArray getPadNames() const                   { return {}; }
 
     //==============================================================================
-    int getNumOutputChannelsGivenInputs (int n) override   { return juce::jmin (n, 2); }
-    BusLayout getBusses() const override                   { return BusLayout::singleStereoInOut(); }
-    void deinitialise() override                           {}
+    // What it is, as Tracktion asks, from its kind() and how it's set (engine/DeviceProcessor.h)
+    juce::String getName() const override                   { return str (kind().name); }
+    juce::String getPluginType() override                   { return str (kind().type); }
+    juce::String getSelectableDescription() override        { return str (kind().describedAs()); }
+    bool isSynth() override                                 { return kind().isInstrument(); }
+    bool takesMidiInput() override                          { return kind().takesNotes(); }
+    bool producesAudioWhenNoAudioInput() override
+    {
+        // A MIDI effect never; otherwise as Tracktion has it (while it's automated) if not always
+        return ! kind().isMidiEffect() && (kind().soundsWithoutInput || isAutomationNeeded());
+    }
+    bool noTail() override                                  { return ! kind().rings; }
+    double getTailLength() const override                   { return tailSeconds(); }
+    double getLatencySeconds() override                     { return latencySeconds(); }
+    int getNumOutputChannelsGivenInputs (int n) override    { return outputChannels (n); }
+
+    BusLayout getBusses() const override
+    {
+        if (! kind().keyed)
+            return BusLayout::singleStereoInOut();
+
+        BusLayout b;
+        b.inputs.push_back (te::ChannelConfiguration::stereo());
+        b.inputs.push_back (te::ChannelConfiguration::stereo());     // the key
+        b.outputs.push_back (te::ChannelConfiguration::stereo());
+        return b;
+    }
+
+    void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
+    {
+        if (! kind().keyed)
+        {
+            te::Plugin::getChannelNames (ins, outs);
+            return;
+        }
+
+        if (ins != nullptr)  *ins = { "Left", "Right", "Key Left", "Key Right" };
+        if (outs != nullptr) *outs = { "Left", "Right" };
+    }
+
+    bool hasNameForMidiNoteNumber (int note, int, juce::String& name) override
+    {
+        auto n = noteName (note);
+
+        if (n.empty())
+            return false;
+
+        name = str (n);
+        return true;
+    }
+
+    void deinitialise() override                            {}
 
     /** A device's audio as a juce::AudioBuffer, for the block it's given (sample 0 is the block's
         first). It refers to the block's own memory. */
@@ -226,6 +275,8 @@ public:
     };
 
 protected:
+    static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
+
     Param addParameter (const juce::String& id, const juce::String& name, float defaultValue,
                         juce::NormalisableRange<float> range,
                         std::function<juce::String (float)> toText = {})

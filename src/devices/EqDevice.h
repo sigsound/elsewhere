@@ -156,9 +156,12 @@ public:
 
     static bool isFilter (int band)     { return band == 0 || band == numBands - 1; }
 
-    juce::String getName() const override              { return "Elsewhere EQ"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere EQ"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere EQ" };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 820; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;

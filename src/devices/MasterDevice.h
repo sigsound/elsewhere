@@ -62,15 +62,18 @@ public:
                                            { -12.0f, 12.0f }, dbText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Master"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Master"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Master" };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 860; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1000, 580 }; }
 
-    double getLatencySeconds() override                 { return limiter.getLatencySamples() / rate; }
+    double latencySeconds() const override                 { return limiter.getLatencySamples() / rate; }
 
     void prepare (const engine::ProcessSpec& spec) override
     {

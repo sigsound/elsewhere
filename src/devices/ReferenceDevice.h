@@ -46,9 +46,12 @@ public:
         cancelPendingUpdate();
     }
 
-    juce::String getName() const override              { return "Elsewhere Reference"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Reference"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Reference" };
+        return k;
+    }
+
     std::unique_ptr<juce::Component> createDeviceView() override;
     int getDeviceViewWidth() const override             { return 300; }
 

@@ -233,22 +233,19 @@ public:
         }
     }
 
-    juce::String getName() const override              { return "Elsewhere Poly"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Poly"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Poly", .plays = engine::DeviceKind::Plays::instrument, .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 1640; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 1260, 660 }; }
 
-    bool isSynth() override                             { return true; }
-    bool takesMidiInput() override                      { return true; }
-    bool takesAudioInput() override                     { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 6.0; }
-    int getNumOutputChannelsGivenInputs (int) override  { return 2; }
-    double getLatencySeconds() override                 { return engine.latencySamples() / rate; }
+    double tailSeconds() const override               { return 6.0; }
+    double latencySeconds() const override                 { return engine.latencySamples() / rate; }
 
     int getModel() const            { return juce::jlimit (0, numModels - 1, juce::roundToInt (model.get())); }
     int getActiveVoices() const     { return engine.activeVoices.load(); }

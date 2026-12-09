@@ -72,18 +72,19 @@ public:
                                               i == 0 ? 1.0f : 0.0f, stepped (0, 1), onOffText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Tape Echo"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Tape Echo"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Tape Echo", .soundsWithoutInput = true, .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 880; }
     std::unique_ptr<juce::Component> createDeviceView() override;
     std::unique_ptr<juce::Component> createWindowView() override;
     juce::Point<int> getWindowViewSize() const override    { return { 900, 500 }; }
 
-    bool noTail() override                              { return false; }
-    bool producesAudioWhenNoAudioInput() override       { return true; }
 
-    double getTailLength() const override
+    double tailSeconds() const override
     {
         // How long the repeats take to fall 60 dB; near and past self-oscillation, just "long"
         const double loop = loopGain (intensity.get());

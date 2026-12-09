@@ -42,14 +42,16 @@ public:
         notes     = addParameter ("notes", "Notes", 0.0f, stepped (0, 1), onOffText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Pitch"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Pitch"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Pitch", .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 470; }
     std::unique_ptr<juce::Component> createDeviceView() override;
 
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return 0.4; }
+    double tailSeconds() const override               { return 0.4; }
 
     /** The controls as the engine takes them. */
     PitchEngine::Params getParams() const

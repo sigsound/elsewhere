@@ -40,14 +40,16 @@ public:
         mix      = addParameter ("mix", "Mix", d.mix, { 0.0f, 100.0f }, percentText);
     }
 
-    juce::String getName() const override              { return "Elsewhere Chorus"; }
-    juce::String getPluginType() override              { return xmlTypeName; }
-    juce::String getSelectableDescription() override   { return "Elsewhere Chorus"; }
+    const engine::DeviceKind& kind() const override
+    {
+        static const engine::DeviceKind k { .type = xmlTypeName, .name = "Elsewhere Chorus", .rings = true };
+        return k;
+    }
+
     int getDeviceViewWidth() const override            { return 560; }
     std::unique_ptr<juce::Component> createDeviceView() override;
 
-    bool noTail() override                              { return false; }
-    double getTailLength() const override               { return feedback.get() == 0.0f ? 0.1 : 1.0; }
+    double tailSeconds() const override               { return feedback.get() == 0.0f ? 0.1 : 1.0; }
 
     /** The controls as the engine takes them. */
     ChorusEngine::Params getParams() const
