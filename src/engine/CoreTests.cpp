@@ -44,6 +44,7 @@
 #include "Values.h"
 #include "VolumeAndPan.h"
 #include "TakePlan.h"
+#include "RecordingNames.h"
 
 #include <algorithm>
 #include <cmath>
@@ -4528,6 +4529,29 @@ namespace
 
     void inputRoutingChecks (Checks& c)
     {
+        {
+            // Recordings' file names
+            recordingNames::Facts f;
+            f.pattern = "%projectdir%/Samples/Recorded/%track%_Take_%take%_ab12";
+            f.folder = "/Songs/Night, #3";
+            f.trackName = "Bass";
+            c.check ("a take's file: in the song's folder, named for its track and number",
+                     recordingNames::nameOf (f, 2) == "/Songs/Night, #3/Samples/Recorded/Bass_Take_2_ab12");
+            f.trackName = "";
+            c.check ("a track with no name: just the take", recordingNames::nameOf (f, 1) == "/Songs/Night, #3/Samples/Recorded/Take_1_ab12");
+            f.trackName = "Keys/Pad #2";
+            c.check ("a track's name loses what a file's name can't have, slashes too",
+                     recordingNames::nameOf (f, 1) == "/Songs/Night, #3/Samples/Recorded/KeysPad 2_Take_1_ab12");
+            f.pattern = "%PROJECTDIR%/%edit%_%track%";
+            f.songName = "Demo";
+            f.trackName = "Gtr";
+            c.check ("patterns whatever their case, with the take put on the end",
+                     recordingNames::nameOf (f, 3) == "/Songs/Night, #3/Demo_Gtr_3");
+            int asked = 0;
+            const auto free = recordingNames::firstFree (f, ".wav", [&] (const std::string&) { return ++asked < 3; });
+            c.check ("the first take with no file yet", free == "/Songs/Night, #3/Demo_Gtr_3.wav" && asked == 3);
+        }
+
         {
             // Each take's plan
             using namespace takePlan;

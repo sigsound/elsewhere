@@ -7,6 +7,7 @@
 #include "../Recorder.h"
 #include "../TakeLayout.h"
 #include "../TakePlan.h"
+#include "../RecordingNames.h"
 #include "InputSettings.h"
 #include "OwnEngine.h"
 
@@ -44,6 +45,32 @@ namespace
         song.countIn = context.edit.getNumCountInBeats() > 0;
         song.songEnd = te::Edit::getMaximumEditEnd().inSeconds();
         return song;
+    }
+
+    std::atomic<int> namesMade { 0 }, namesDiffering { 0 };
+    std::string lastNameDifference;
+
+    /** The song's folder, where its recordings go. */
+    juce::File folderFor (te::Edit& ed)
+    {
+        auto folder = ed.engine.getEngineBehaviour().getDefaultFolderForAudioRecordings (ed);
+
+        if (auto proj = te::getProjectForEdit (ed))
+        {
+            folder = proj->getDirectoryForMedia (te::ProjectItem::Category::recorded);
+        }
+        else if (ed.editFileRetriever)
+        {
+            auto editFile = ed.editFileRetriever();
+
+            if (editFile != juce::File() && editFile.getParentDirectory().isDirectory())
+                folder = editFile.getParentDirectory();
+
+            if (! folder.isDirectory())
+                folder = juce::File::getCurrentWorkingDirectory();
+        }
+
+        return folder;
     }
 
     void noteDifference (const juce::String& what)
@@ -375,6 +402,40 @@ namespace
 
 void install (te::Engine&)
 {
+    // What a recording's file is called: the engine's. Tracktion's choice is handed over to
+    // compare (any difference noted, apart from what the engine does better), and kept on
+    // its fallback.
+    te::WaveInputDevice::hostNamesRecording = [] (te::Edit& ed, te::Track* track, const juce::String& extension,
+                                                  const juce::String& pattern, const juce::File& theirs) -> juce::File
+    {
+        const auto now = juce::Time::getCurrentTime();
+
+        recordingNames::Facts f;
+        f.pattern = pattern.toStdString();
+        f.folder = folderFor (ed).getFullPathName().toStdString();
+        f.songName = ed.getName().toStdString();
+        f.trackName = track != nullptr ? track->getName().toStdString() : std::string();
+        f.date = (juce::String (now.getDayOfMonth()) + juce::Time::getMonthName (now.getMonth(), true)
+                   + juce::String (now.getYear())).toStdString();
+        f.time = juce::String::formatted ("%d%02d%02d", now.getHours(), now.getMinutes(), now.getSeconds()).toStdString();
+
+        const juce::File ours (recordingNames::firstFree (f, extension.toStdString(),
+                                                          [] (const std::string& path) { return juce::File (path).exists(); }));
+        ++namesMade;
+
+        // Where the engine does better (names with characters a file can't have, or a folder
+        // that has them), Tracktion's isn't the one to match
+        const auto plain = [] (const std::string& v) { return recordingNames::legal (v, true) == v; };
+
+        if (ours != theirs && plain (f.trackName) && plain (f.songName) && recordingNames::legal (f.folder, false) == f.folder)
+        {
+            ++namesDiffering;
+            lastNameDifference = (ours.getFullPathName() + " against " + theirs.getFullPathName()).toStdString();
+        }
+
+        return isOwn() ? ours : juce::File();
+    };
+
     // What a recording keeps, and each take's plan: the engine's. Tracktion's own is worked
     // out too and kept to compare (any difference noted), and kept on its fallback.
     te::hostPlansPunch = [] (const te::EditPlaybackContext& context, te::TimePosition playStart, te::TimePosition punchIn, te::TimeRange& range)
@@ -491,6 +552,9 @@ void install (te::Engine&)
 
 int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumTakePlansMade()   { return plansMade.load(); }
+int getNumRecordingsNamed()     { return namesMade.load(); }
+int getNumRecordingNamesDiffering()  { return namesDiffering.load(); }
+std::string getLastRecordingNameDifference()  { return lastNameDifference; }
 int getNumTakePlansDiffering()  { return plansDiffering.load(); }
 std::string getLastTakePlanDifference()  { return lastDifference; }
 int getNumMidiTakesStarted()        { return midiTakesStarted.load(); }

@@ -211,7 +211,22 @@ index 98763b221db..479ece2aff9 100644
      struct MidiKeyChangeDispatcher
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
-@@ -384,6 +384,7 @@
+@@ -326,7 +326,13 @@
+             auto file = juce::File (expandPatterns (ed, filenameMask, track, ++take) + fileExtension);
+ 
+             if (! file.exists())
+-               return file;
++            {
++                if (WaveInputDevice::hostNamesRecording)
++                    if (auto named = WaveInputDevice::hostNamesRecording (ed, track, fileExtension, filenameMask, file); named != juce::File())
++                        return named;
++
++                return file;
++            }
+         }
+     }
+ 
+@@ -384,6 +390,7 @@
              auto recordedFile = res.value();
              auto rc = std::make_unique<WaveRecordingContext> (context, targetID, recordedFile);
              rc->sampleRate = edit.engine.getDeviceManager().getSampleRate();
@@ -219,11 +234,10 @@ index 98763b221db..479ece2aff9 100644
  
              juce::StringPairArray metadata;
              AudioFileUtils::addBWAVStartToMetadata (metadata, (SampleCount) tracktion::toSamples (punchRange.getStart(), rc->sampleRate));
-@@ -432,6 +433,22 @@
-                 rc->punchTimes = punchRange;
+@@ -433,6 +440,22 @@
                  rc->recordingBlockRange = rc->punchTimes.withEnd (rc->punchTimes.getEnd() + adjustSeconds);
                  rc->hasHitThreshold = (wi.recordTriggerDb <= -50.0f);
-+
+ 
 +                if (WaveInputDevice::hostPlansTake)
 +                {
 +                    WaveInputDevice::HostTakePlan plan { rc->punchTimes, rc->muteTimes, rc->recordingBlockRange,
@@ -239,15 +253,14 @@ index 98763b221db..479ece2aff9 100644
 +                    rc->hasHitThreshold = plan.startsAtOnce;
 +                    punchRange = plan.punch;
 +                }
- 
++
                  if (edit.engine.getUIBehaviour().shouldGenerateLiveWaveformsWhenRecording())
                  {
-@@ -440,6 +457,25 @@
-                         rc->thumbnail->reset ((int) wi.getChannels().getNumChannels(), rc->sampleRate);
-                         rc->thumbnail->punchInTime = punchRange.getStart();
+                     if ((rc->thumbnail = edit.engine.getRecordingThumbnailManager().getThumbnailFor (recordedFile)))
+@@ -442,6 +465,25 @@
                      }
-+                }
-+
+                 }
+ 
 +                if (WaveInputDevice::hostRecords)
 +                {
 +                    WaveInputDevice::HostTakeSettings settings;
@@ -265,10 +278,12 @@ index 98763b221db..479ece2aff9 100644
 +
 +                    if (rc->hostTake == nullptr)
 +                        rc->fileWriter = std::move (settings.writer);
-                 }
- 
++                }
++
                  return rc;
-@@ -521,7 +557,8 @@
+             }
+             else
+@@ -521,7 +563,8 @@
  
              for (auto& recContext : recordingContexts)
                  if (recContext->targetID == targetID)
@@ -278,7 +293,7 @@ index 98763b221db..479ece2aff9 100644
          }
  
          return edit.getTransport().getTimeWhenStarted();
-@@ -652,6 +689,9 @@
+@@ -652,6 +695,9 @@
                  recContext->recordingBlockRange = recContext->recordingBlockRange.withEnd (recContext->unloopedStopTime
                                                                                             + recContext->adjustDurationAtStart);
  
@@ -288,7 +303,7 @@ index 98763b221db..479ece2aff9 100644
                  // Unlock whilst doing potentially allocating ops to avoid priority inversion
                  {
                      contextLock.unlock();
-@@ -703,6 +743,7 @@
+@@ -703,6 +749,7 @@
  
          std::mutex fileWriterLock;
          std::unique_ptr<AudioFileWriter> fileWriter;
@@ -296,7 +311,7 @@ index 98763b221db..479ece2aff9 100644
  
          DiskSpaceCheckTask diskSpaceChecker { engine, file };
          RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
-@@ -728,6 +769,9 @@
+@@ -728,6 +775,9 @@
          {
              assert (! isWaitingToClose.load (std::memory_order_acquire));
              isWaitingToClose.store (true, std::memory_order_release);
@@ -306,7 +321,7 @@ index 98763b221db..479ece2aff9 100644
          }
  
          /** Blocks until there are no more pending samples to be written to this context.
-@@ -738,6 +782,15 @@
+@@ -738,6 +788,15 @@
              assert (isWaitingToClose);
  
              CRASH_TRACER
@@ -322,7 +337,7 @@ index 98763b221db..479ece2aff9 100644
              auto extractedFileWriter = [this]
              {
                  std::scoped_lock sl (fileWriterLock);
-@@ -805,6 +858,24 @@
+@@ -805,6 +864,24 @@
          auto& afm = engine.getAudioFileManager();
          afm.forceFileUpdate (recordedFile);
  
@@ -347,7 +362,7 @@ index 98763b221db..479ece2aff9 100644
          auto recordedFileLength = TimeDuration::fromSeconds (recordedFile.getLength());
  
          if (recordedFileLength <= 1ms)
-@@ -853,6 +924,70 @@
+@@ -853,6 +930,70 @@
                                      recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
      }
  
@@ -418,7 +433,7 @@ index 98763b221db..479ece2aff9 100644
      tl::expected<Clip::Array, juce::String> applyLastRecording (const WaveRecordingContext& rc, const ProjectItem::Ptr projectItem,
                                                                  const AudioFile& recordedFile, ClipOwner& destClipOwner,
                                                                  TimeDuration recordedFileLength, TimeDuration newClipLen,
-@@ -1242,6 +1377,12 @@
+@@ -1242,6 +1383,12 @@
  
              for (auto& recordingContext : recordingContexts)
              {
@@ -433,7 +448,7 @@ index 98763b221db..479ece2aff9 100644
                  recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-@@ -92,6 +92,88 @@
+@@ -92,6 +92,93 @@
      void updateRetrospectiveBufferLength (double length) override;
  
      //==============================================================================
@@ -483,6 +498,11 @@ index 98763b221db..479ece2aff9 100644
 +        TimeDuration adjustDurationAtStart;
 +        bool punched = false, startsAtOnce = true;
 +    };
++
++    /** If set, the host names a recording's file: it's handed the device's choice, and returns
++        its own (or none, to leave it to the device). */
++    static inline std::function<juce::File (Edit&, Track*, const juce::String& extension, const juce::String& pattern,
++                                            const juce::File& devicesChoice)> hostNamesRecording;
 +
 +    /** If set, the host plans each take: it's handed the device's plan and the punch it was
 +        asked for, and changes the plan if it says otherwise. */

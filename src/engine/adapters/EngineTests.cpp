@@ -5811,13 +5811,44 @@ namespace
         io::PretendAudio::disable();
     }
 
-    static void takePlansAgainstTracktion (Checks& c, int madeBefore, int differingBefore)
+    static void takePlansAgainstTracktion (Checks& c, int madeBefore, int differingBefore, int namedBefore, int namesDifferingBefore)
     {
         const auto made = engine::Recording::getNumTakePlansMade() - madeBefore;
         const auto differing = engine::Recording::getNumTakePlansDiffering() - differingBefore;
         c.check ("recording: every take planned by the engine, the same as Tracktion's plan, " + juce::String (made) + " takes",
                  made > 10 && differing == 0,
                  juce::String (differing) + " differ; last: " + engine::Recording::getLastTakePlanDifference());
+
+        const auto named = engine::Recording::getNumRecordingsNamed() - namedBefore;
+        const auto namesDiffering = engine::Recording::getNumRecordingNamesDiffering() - namesDifferingBefore;
+        c.check ("recording: every take's file named by the engine, as Tracktion names it, " + juce::String (named) + " files",
+                 named > 10 && namesDiffering == 0,
+                 juce::String (namesDiffering) + " differ; last: " + engine::Recording::getLastRecordingNameDifference());
+    }
+
+    /** Where the engine names a recording better than Tracktion: a song in a folder with a
+        character a name can't have, and a track with a slash in its name. */
+    static void recordingNamesDoneBetter (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("Song #2, again");
+        folder.createDirectory();
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("song.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (*edit).getFirst();
+        track->setName ("Vox/Lead: take?");
+
+        const juce::String pattern ("%projectdir%/Samples/Recorded/%track%_Take_%take%");
+        const juce::File theirs ("/tracktion's");
+        const auto ours = te::WaveInputDevice::hostNamesRecording (*edit, track, ".wav", pattern, theirs);
+        const auto expected = folder.getChildFile ("Samples/Recorded/VoxLead take_Take_1.wav");
+        c.check ("recording: a song in a folder with a character a name can't have records there, "
+                 "and a track named with a slash records beside the others",
+                 ours == expected, ours.getFullPathName());
+
+        expected.create();
+        c.check ("recording: the next take's file is the next that's free",
+                 te::WaveInputDevice::hostNamesRecording (*edit, track, ".wav", pattern, theirs)
+                   == folder.getChildFile ("Samples/Recorded/VoxLead take_Take_2.wav"));
     }
 
     void liveInputsAndClick (Checks& c, const juce::File& outDir)
@@ -13889,8 +13920,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("live inputs and click").contains (only))
         {
             const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
+            const auto named = engine::Recording::getNumRecordingsNamed(), namesDiffering = engine::Recording::getNumRecordingNamesDiffering();
             liveInputsAndClick (c, outDir);
-            takePlansAgainstTracktion (c, made, differing);
+            takePlansAgainstTracktion (c, made, differing, named, namesDiffering);
+            recordingNamesDoneBetter (c, engine, outDir);
         }
 
         if (juce::String ("device lookup").contains (only))
@@ -13952,10 +13985,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     liveChanges (c, outDir);
     liveThroughDeviceLayer (c, outDir);
     const auto plansMade = engine::Recording::getNumTakePlansMade(), plansDiffering = engine::Recording::getNumTakePlansDiffering();
+    const auto named = engine::Recording::getNumRecordingsNamed(), namesDiffering = engine::Recording::getNumRecordingNamesDiffering();
     transportThroughDeviceLayer (c, outDir);
     inputThroughDeviceLayer (c, outDir);
     liveInputsAndClick (c, outDir);
-    takePlansAgainstTracktion (c, plansMade, plansDiffering);
+    takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
+    recordingNamesDoneBetter (c, engine, outDir);
 
     if (haveHostedPlugins)
         c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "

@@ -1878,7 +1878,8 @@ nothing that plays sound depends on Tracktion's objects.
         the engine, and changed by the app through it;
       - 15d-4b, each take's plan (punch, mute, where it's kept, the adjustment and latency,
         when it stops) worked out by the engine, and what's recorded over muted as it says;
-      - 15d-4c, recorded files named and opened by the engine, the same names as now;
+      - 15d-4c, recorded files named (4c-1) and opened and written (4c-2) by the engine, the
+        same names as now, apart from where they were wrong;
       - 15d-4d, audio recording started, stopped and put in the song by the engine, from the
         inputs it reads, into tracks and slots, with Tracktion's input instances no longer
         recording, and the change to an input's settings rebuilding the engine's graph alone;
@@ -1995,6 +1996,19 @@ nothing that plays sound depends on Tracktion's objects.
     and stopping takes itself in 15d-4d. Tests: the plan in each case (`CoreTests.cpp`, under
     the sanitizers); every take in the live recording cases and the record suite planned the
     same as Tracktion's (`EngineTests.cpp`, `RecordTests.cpp`).
+
+    15d-4c-1 is done. What a recording's file is called is the engine's
+    (`engine/RecordingNames.h`): the input's pattern with the song's folder, the song's and
+    track's names, the date and time and the take's number put in, the first number with no
+    file yet. Tracktion hands over its own choice (`hostNamesRecording` in
+    `tracktion_engine-host-records.patch`) and records to the engine's. Two things are better:
+    only the names put in (and the pattern's own text) lose the characters a file's name can't
+    have, where Tracktion took them out of the whole path, so a song in a folder named with a
+    `#` or a comma recorded somewhere that didn't exist; and a track's name loses slashes, which
+    made a folder of their own. Tests: names in each case (`CoreTests.cpp`, under the
+    sanitizers); every take in the live recording cases and the record suite named as Tracktion
+    names it, where its name was right, and the two cases it got wrong done right
+    (`EngineTests.cpp`, `RecordTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

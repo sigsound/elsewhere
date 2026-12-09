@@ -20,6 +20,12 @@ namespace elsewhere::engine::Recording
 
     /** How many takes the engine's planned, how many plans differed from Tracktion's (worked
         out alongside, to compare), and the last difference, for tests. */
+    /** How many recordings' files the engine's named, and how many names differed from
+        Tracktion's (apart from where the engine does better), for tests. */
+    int getNumRecordingsNamed();
+    int getNumRecordingNamesDiffering();
+    std::string getLastRecordingNameDifference();
+
     int getNumTakePlansMade();
     int getNumTakePlansDiffering();
     std::string getLastTakePlanDifference();
