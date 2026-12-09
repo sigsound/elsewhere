@@ -5490,6 +5490,118 @@ namespace
         io::PretendAudio::disable();
     }
 
+    /** The song's transport (engine/SongTransport.h) against Tracktion's own, telling it what to
+        do through the device layer and the pretend device: where playing and recording start,
+        and whether it's playing and recording, the same; and when Tracktion's starts or stops
+        on its own, the song's transport catches up and says so. */
+    void transportThroughDeviceLayer (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        io::PretendAudio::Settings settings;
+        io::PretendAudio::enable (settings);
+
+        {
+            DeviceRig rig (settings.sampleRate, settings.bufferSize);
+
+            if (c.check ("song transport: the pretend device opens", rig.isOpen(), rig.describe()))
+            {
+                auto folder = outDir.getChildFile ("song-transport");
+                folder.createDirectory();
+                auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("transport.tracktionedit"));
+                edit->ensureNumberOfAudioTracks (1);
+                Playback playback (*edit);
+                playback.connect();
+                auto& theirs = edit->getTransport();
+                auto wait = [] (int ms) { juce::MessageManager::getInstance()->runDispatchLoopUntil (ms); };
+                int heard = 0;
+                Playback::Watch watch (*edit, [&] { ++heard; });
+                wait (100);
+
+                auto same = [&] (const juce::String& what)
+                {
+                    const auto ours = playback.getTimeWhenStarted().inSeconds(), tracktions = theirs.getTimeWhenStarted().inSeconds();
+                    c.check ("song transport: " + what + ", the same as Tracktion's",
+                             std::abs (ours - tracktions) < 1.0e-9
+                               && playback.isPlaying() == theirs.isPlaying() && playback.isRecording() == theirs.isRecording(),
+                             "started at " + juce::String (ours, 4) + " against " + juce::String (tracktions, 4)
+                               + (playback.isPlaying() ? ", playing" : ", stopped") + (theirs.isPlaying() ? " against playing" : " against stopped")
+                               + (playback.isRecording() ? ", recording" : "") + (theirs.isRecording() ? " against recording" : ""));
+                };
+
+                auto run = [&] (const juce::String& what, double from, std::function<void()> go)
+                {
+                    playback.stop();
+                    wait (50);
+                    playback.setPosition (te::TimePosition::fromSeconds (from));
+                    wait (50);
+                    go();
+                    wait (150);
+                    same (what);
+                    playback.stop();
+                    wait (100);
+                    same (what + ", then stopped");
+                };
+
+                run ("playing from the play head", 1.5, [&] { playback.play(); });
+
+                playback.setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (6.0) });
+                playback.setLooping (true);
+                run ("playing a loop from before it", 0.5, [&] { playback.play(); });
+                run ("playing a loop from inside it", 3.0, [&] { playback.play(); });
+                run ("recording a loop", 3.0, [&] { playback.record(); });
+                playback.setLooping (false);
+
+                playback.setPunching (true);
+                run ("recording with punching, from past the punch-out", 8.0, [&] { playback.record(); });
+                run ("recording with punching, from before the punch-in", 1.0, [&] { playback.record(); });
+                playback.setPunching (false);
+
+                run ("recording from just after the start", 0.003, [&] { playback.record(); });
+                run ("recording while playing", 1.0, [&] { playback.play(); wait (100); playback.record(); });
+                run ("stopping recording, playing on", 1.0, [&] { playback.record(); wait (100); playback.stopRecording(); });
+
+                // Tracktion's started and stopped on its own: the song's caught up and said so
+                auto waitUntil = [&] (std::function<bool()> f)
+                {
+                    for (int i = 0; i < 100 && ! f(); ++i)
+                        wait (20);
+                    return f();
+                };
+
+                // After the recordings, while what they made settles into the song (Tracktion
+                // rebuilds what plays, which can stop it)
+                wait (1000);
+
+                int toldStarted = 0, toldStopped = 0;
+                auto& song = engine::transportOf (*edit);
+                const int key = song.watch ([&] { ++(song.isPlaying() ? toldStarted : toldStopped); });
+                playback.setPosition (te::TimePosition::fromSeconds (0.75));
+                wait (50);
+                theirs.play (false);
+                waitUntil ([&] { return playback.isPlaying(); });
+                same ("started on its own");
+                c.check ("song transport: started on its own, its watchers are told", toldStarted > 0);
+
+                wait (300);
+                theirs.stop (false, false);
+                waitUntil ([&] { return ! playback.isPlaying(); });
+                same ("stopped on its own");
+                c.check ("song transport: stopped on its own, its watchers are told", toldStopped > 0);
+                song.unwatch (key);
+
+                waitUntil ([&] { return heard > 0; });
+                c.check ("song transport: what watches the song hears it change", heard > 0);
+
+                playback.stopAndDisconnect();
+                c.check ("song transport: stopped, letting go of the audio devices", ! playback.isPlaying() && ! theirs.isPlaying());
+            }
+        }
+
+        io::PretendAudio::disable();
+    }
+
     void liveInputsAndClick (Checks& c, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("live-inputs");
@@ -13538,6 +13650,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("live through the device layer").contains (only))
             liveThroughDeviceLayer (c, outDir);
 
+        if (juce::String ("song transport").contains (only))
+            transportThroughDeviceLayer (c, outDir);
+
         if (juce::String ("device lookup").contains (only))
             deviceLookup (c, engine, outDir);
 
@@ -13596,6 +13711,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     stretchedOnTheBeat (c, engine, outDir);
     liveChanges (c, outDir);
     liveThroughDeviceLayer (c, outDir);
+    transportThroughDeviceLayer (c, outDir);
     liveInputsAndClick (c, outDir);
 
     if (haveHostedPlugins)

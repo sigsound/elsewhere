@@ -1890,6 +1890,25 @@ nothing that plays sound depends on Tracktion's objects.
     the same to the bit as through Tracktion's hosted interface, on the engine and on
     Tracktion; and something else added and taken away while the device runs, heard added to
     the rest and told it's starting and stopping, with the load measured (`EngineTests.cpp`).
+
+    15d-2 is done. `engine/SongTransport.h` is a song's transport as the app works it, and
+    `Playback` is now in front of it: playing, stopping, recording, where the play head is,
+    and the rules that go with them (recording runs up to a punch-in from a pre-roll of bars
+    or from the play head, or starts at the top of the loop; playing in a loop starts at its
+    top; stop when stopped goes back to the start; where playing last started; where
+    recording actually begins, for the countdown, kept for each song rather than one for
+    the whole app). It tells whoever watches it when the song starts, stops, records or
+    jumps. What it tells to play the song is still Tracktion's transport, through
+    `engine/adapters/EditTransport.cpp`, which keeps one for each song for as long as the
+    song is; when Tracktion's starts or stops on its own (the song reaching its end) it
+    catches up. The control surfaces' play, record, stop and marker buttons go through it too, so
+    their record button runs up to a punch-in or from the loop's top as the app's does. The sync
+    point, the count-in and scrubbing still come from Tracktion's playback context, and go
+    with it in 15d-6. Tests: the
+    rules against a pretend player (`CoreTests.cpp`, under the sanitizers); and against
+    Tracktion's own transport through the pretend device, where playing and recording start
+    and whether it's playing and recording, the same in every case, and catching up when
+    Tracktion's starts and stops on its own (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

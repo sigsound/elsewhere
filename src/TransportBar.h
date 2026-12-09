@@ -991,7 +991,7 @@ private:
             return 0;
 
         auto& ts = edit.tempoSequence;
-        auto left = ts.toBeats (Playback::recordStartTime()) - ts.toBeats (transport.getPosition());
+        auto left = ts.toBeats (transport.getRecordStartTime()) - ts.toBeats (transport.getPosition());
         return left.inBeats() > 0.0 ? (int) std::ceil (left.inBeats()) : 0;
     }
 

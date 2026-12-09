@@ -5,6 +5,7 @@
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
 #include "../MackieDesk.h"
+#include "../../Playback.h"
 #include "../../io/adapters/DeviceLayer.h"
 
 #include <atomic>
@@ -698,9 +699,10 @@ private:
     {
         auto& tc = edit->getTransport();
         auto& automation = edit->getAutomationRecordManager();
+        Playback playback (*edit);
         Switches s;
-        s.playing = tc.isPlaying();
-        s.recording = tc.isRecording();
+        s.playing = playback.isPlaying();
+        s.recording = playback.isRecording();
         s.readingAutomation = automation.isReadingAutomation();
         s.writingAutomation = automation.isWritingAutomation();
         s.snap = tc.snapToTimecode;
@@ -1003,7 +1005,7 @@ private:
             case Command::goToMarker:
                 if (ok && edit != nullptr)
                     if (auto m = edit->getMarkerManager().getMarkers()[ch])
-                        edit->getTransport().setPosition (m->getPosition().getStart());
+                        Playback (*edit).setPosition (m->getPosition().getStart());
                 break;
 
             case Command::rewind:
@@ -1023,14 +1025,7 @@ private:
 
             case Command::stop:
                 if (ok && edit != nullptr)
-                {
-                    auto& tc = edit->getTransport();
-
-                    if (tc.isPlaying() || tc.isRecording())
-                        tc.stop (false, false);
-                    else
-                        tc.setPosition (te::TimePosition());
-                }
+                    Playback (*edit).stopOrReturnToZero();
                 break;
 
             case Command::solo:
@@ -1189,8 +1184,9 @@ private:
             case Command::markerLeft:           app (&te::AppFunctions::tabBack); break;
             case Command::markerRight:          app (&te::AppFunctions::tabForward); break;
             case Command::home:                 app (&te::AppFunctions::goToStart); break;
-            case Command::record:               app (&te::AppFunctions::record); break;
-            case Command::play:                 app (&te::AppFunctions::startStopPlay); break;
+            // The same as the app's own buttons: recording runs up to a punch-in or from the loop's top
+            case Command::record:               if (ok && edit != nullptr) Playback (*edit).toggleRecord(); break;
+            case Command::play:                 if (ok && edit != nullptr) Playback (*edit).togglePlay(); break;
             case Command::armAll:               app (&te::AppFunctions::armOrDisarmAllInputs); break;
             case Command::beatsOrSeconds:       app (&te::AppFunctions::toggleTimecode); break;
             case Command::jumpToMarkIn:         app (&te::AppFunctions::goToMarkIn); break;

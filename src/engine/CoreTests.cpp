@@ -14,6 +14,7 @@
 #include "PluginList.h"
 #include "NoteTranspose.h"
 #include "LiveCallback.h"
+#include "SongTransport.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4522,6 +4523,150 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void songTransportChecks (Checks& c)
+    {
+        // What plays the song, pretended: it does as it's told, unless told to refuse
+        struct Pretend : SongTransport::Driver, SongTransport::Song
+        {
+            void play() override                    { if (! refuse) playing = true; ++plays; }
+            void stop (bool letGo) override         { playing = recording = false; letGoOf = letGo; }
+            void record() override                  { if (! refuse) playing = recording = true; }
+            void stopRecording() override           { recording = false; }
+            void setPosition (double s) override    { position = s; ++moves; }
+            double getPosition() const override     { return position; }
+            bool isUserDragging() const override    { return false; }
+            bool isPlaying() const override         { return playing; }
+            bool isRecording() const override       { return recording; }
+
+            double loopStart() const override       { return start; }
+            double loopEnd() const override         { return end; }
+            bool isLooping() const override         { return looping; }
+            bool isPunching() const override        { return punching; }
+            int preRollBars() const override        { return bars; }
+            double barsBefore (double s, int n) const override { return s - 2.0 * n; }  // 2 s a bar
+
+            bool playing = false, recording = false, refuse = false, letGoOf = false, looping = false, punching = false;
+            double position = 0.0, start = 4.0, end = 8.0;
+            int bars = 0, plays = 0, moves = 0;
+        };
+
+        {
+            Pretend p;
+            SongTransport t (p, p);
+            int heard = 0;
+            const int key = t.watch ([&] { ++heard; });
+
+            p.position = 3.0;
+            t.play();
+            c.check ("song transport: plays from the play head, and says so", t.isPlaying() && ! t.isRecording() && t.getTimeWhenStarted() == 3.0 && heard == 1);
+            t.play();
+            c.check ("song transport: play while playing does nothing", p.plays == 1 && heard == 1);
+            t.togglePlay();
+            c.check ("song transport: the space bar stops it", ! t.isPlaying() && ! p.playing && ! p.letGoOf);
+            p.position = 5.0;
+            t.stopOrReturnToZero();
+            c.check ("song transport: stop when stopped goes back to the start", p.position == 0.0 && ! t.isPlaying());
+            t.play();
+            t.stop (true);
+            c.check ("song transport: stopping can let go of the audio devices", p.letGoOf);
+
+            t.unwatch (key);
+            const int before = heard;
+            t.play();
+            c.check ("song transport: a watcher that's stopped watching hears nothing", heard == before);
+            t.stop();
+        }
+
+        {
+            Pretend p;
+            SongTransport t (p, p);
+            p.looping = true;
+            p.position = 1.0;
+            t.play();
+            c.check ("song transport: in a loop, playing starts at its top", t.getTimeWhenStarted() == 4.0);
+            t.stop();
+
+            p.position = 6.0;
+            t.toggleRecord();
+            c.check ("song transport: in a loop, recording starts at its top", t.isRecording() && t.getTimeWhenStarted() == 4.0 && t.getRecordStartTime() == 4.0);
+            t.toggleRecord();
+            c.check ("song transport: the record button stops recording, and playing", ! t.isRecording() && ! t.isPlaying() && ! p.playing);
+        }
+
+        {
+            Pretend p;
+            SongTransport t (p, p);
+            p.punching = true;
+            p.position = 2.0;
+            t.toggleRecord();
+            c.check ("song transport: punching in from before the punch-in records from the play head, counting down to the punch-in",
+                     p.position == 2.0 && t.getTimeWhenStarted() == 2.0 && t.getRecordStartTime() == 4.0);
+            t.stop();
+
+            p.position = 5.0;
+            t.toggleRecord();
+            c.check ("song transport: punching in from past the punch-in runs from the punch-in", p.position == 4.0 && t.getTimeWhenStarted() == 4.0);
+            t.stop();
+
+            p.position = 9.0;
+            p.bars = 0;
+            t.toggleRecord();
+            c.check ("song transport: punching in with the play head moved back to the punch-in, it starts there", t.getTimeWhenStarted() == 4.0);
+            t.stop();
+
+            p.bars = 1;
+            p.position = 0.5;
+            t.toggleRecord();
+            c.check ("song transport: a bar of pre-roll runs from a bar before the punch-in", p.position == 2.0 && t.getTimeWhenStarted() == 2.0 && t.getRecordStartTime() == 4.0);
+            t.stop();
+
+            p.bars = 2;
+            p.start = 1.0;
+            t.toggleRecord();
+            c.check ("song transport: pre-roll never runs from before the start", p.position == 0.0);
+            t.stop();
+        }
+
+        {
+            Pretend p;
+            SongTransport t (p, p);
+            p.position = 0.003;
+            t.record();
+            c.check ("song transport: recording from within 5 ms of the start starts at the start", t.getTimeWhenStarted() == 0.0);
+            t.stopRecording();
+            c.check ("song transport: stopping recording plays on", t.isPlaying() && ! t.isRecording());
+            p.position = 7.0;
+            t.record();
+            c.check ("song transport: recording while playing keeps where playing started", t.isRecording() && t.getTimeWhenStarted() == 0.0);
+            t.stop();
+        }
+
+        {
+            Pretend p;
+            SongTransport t (p, p);
+            p.refuse = true;
+            t.play();
+            c.check ("song transport: when what plays the song doesn't start, it isn't playing", ! t.isPlaying());
+            p.refuse = false;
+
+            int heard = 0;
+            t.watch ([&] { ++heard; });
+            p.playing = true;
+            p.position = 2.5;
+            t.followed();
+            c.check ("song transport: started on its own, it catches up", t.isPlaying() && t.getTimeWhenStarted() == 2.5 && heard == 1);
+            p.playing = false;
+            t.followed();
+            c.check ("song transport: stopped on its own (the song's end), it catches up", ! t.isPlaying() && heard == 2);
+
+            int unwatchedAt = 0, key2 = 0;
+            key2 = t.watch ([&] { ++unwatchedAt; t.unwatch (key2); });
+            t.followed();
+            t.followed();
+            c.check ("song transport: a watcher may stop watching as it hears", unwatchedAt == 1);
+        }
+    }
+
     void liveCallbackChecks (Checks& c)
     {
         // A guest that plays a level into every output, and keeps what it was told
@@ -5248,6 +5393,7 @@ int run (std::ostream& log)
     pluginListChecks (c);
     noteTransposeChecks (c);
     liveCallbackChecks (c);
+    songTransportChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/EditTransport.h"
 
 namespace elsewhere
 {
@@ -13,8 +14,8 @@ namespace elsewhere
 
     Every part of the app that starts or stops the song, moves the playhead or asks where it
     is comes through here: the transport bar, the ruler, the views, presence sync, the phone
-    link and the tests. It's still backed by Tracktion's transport; having it all in one place
-    is what lets Elsewhere's own engine take it over later.
+    link and the tests. What it does, and the rules for it, are the engine's
+    (engine/SongTransport.h), which still tells Tracktion's transport to play the song.
 
     It's a cheap value: make one wherever it's needed, as `Playback (edit)`.
 */
@@ -24,17 +25,17 @@ public:
     explicit Playback (te::Edit& e) : edit (e) {}
 
     //==============================================================================
-    bool isPlaying() const                      { return transport().isPlaying(); }
-    bool isRecording() const                    { return transport().isRecording(); }
+    bool isPlaying() const                      { return song().isPlaying(); }
+    bool isRecording() const                    { return song().isRecording(); }
 
-    void play()                                 { transport().play (false); }
+    void play()                                 { song().play(); }
 
     /** Stops playing (and recording, keeping what was recorded). */
-    void stop()                                 { transport().stop (false, false); }
+    void stop()                                 { song().stop(); }
 
     /** Stops, and lets go of the audio devices: for a song that's closing, exporting or
         being taken apart. connect() takes hold of them again. */
-    void stopAndDisconnect()                    { transport().stop (false, true); }
+    void stopAndDisconnect()                    { song().stop (true); }
 
     /** Gets the song ready to play through the audio devices, if it isn't already. */
     void connect()                              { transport().ensureContextAllocated(); }
@@ -42,20 +43,20 @@ public:
 
     /** Starts recording, from the playhead. It records Session launches and automation even
         with nothing armed. */
-    void record()                               { transport().record (false, true); }
+    void record()                               { song().record(); }
 
     /** Stops recording but keeps playing. */
-    void stopRecording()                        { transport().stopRecording (false); }
+    void stopRecording()                        { song().stopRecording(); }
 
     //==============================================================================
-    te::TimePosition getPosition() const        { return transport().getPosition(); }
-    void setPosition (te::TimePosition t)       { transport().setPosition (t); }
+    te::TimePosition getPosition() const        { return te::TimePosition::fromSeconds (song().getPosition()); }
+    void setPosition (te::TimePosition t)       { song().setPosition (t.inSeconds()); }
 
     /** Where playing (or recording) last started. */
-    te::TimePosition getTimeWhenStarted() const { return transport().getTimeWhenStarted(); }
+    te::TimePosition getTimeWhenStarted() const { return te::TimePosition::fromSeconds (song().getTimeWhenStarted()); }
 
     /** Whether someone is dragging the playhead. */
-    bool isUserDragging() const                 { return transport().isUserDragging(); }
+    bool isUserDragging() const                 { return song().isUserDragging(); }
 
     //==============================================================================
     /*  Punch and loop share the brace on the ruler: with punch on it marks where recording
@@ -78,69 +79,21 @@ public:
 
     //==============================================================================
     /** The space bar: plays, or stops if playing. */
-    void togglePlay()
-    {
-        if (isPlaying())
-            stop();
-        else
-            play();
-    }
+    void togglePlay()                           { song().togglePlay(); }
 
     /** Stops, or when already stopped goes back to the start. */
-    void stopOrReturnToZero()
-    {
-        if (isPlaying())
-            stop();
-        else
-            setPosition (0s);
-    }
+    void stopOrReturnToZero()                   { song().stopOrReturnToZero(); }
 
     /** The record button: starts recording (running up to a punch-in, or from the top of a
         loop) or stops it. */
     void toggleRecord()
     {
-        if (isRecording())
-        {
-            stop();
-            keepInputWhenOverloaded (edit.engine, false);
-            return;
-        }
-
-        keepInputWhenOverloaded (edit.engine, true);
-
-        auto pos = getPosition();
-
-        if (! isPlaying())
-        {
-            auto range = getLoopRange();
-
-            if (isLooping())
-            {
-                // Loop takes line up with the loop, so recording always starts at the top of it
-                pos = range.getStart();
-            }
-            else if (isPunching())
-            {
-                // Run up to the punch-in: the pre-roll if there is one, otherwise from the playhead
-                // when it's before the punch-in (from the punch-in itself when it's past it)
-                auto& ts = edit.tempoSequence;
-                auto bars = getPreRollBars();
-                auto preRoll = ts.toTime (ts.toBeats (range.getStart()) - te::BeatDuration::fromBeats (bars * ts.getTimeSig (0)->numerator.get()));
-
-                if (bars > 0)                       setPosition (juce::jmax (te::TimePosition(), preRoll));
-                else if (pos >= range.getStart())   setPosition (range.getStart());
-            }
-
-            if (isPunching())
-                pos = range.getStart();
-        }
-
-        recordStartTime() = pos;
-        record();
+        keepInputWhenOverloaded (edit.engine, ! isRecording());
+        song().toggleRecord();
     }
 
-    /** Where recording actually begins (after the count-in and any pre-roll), for the countdown. */
-    static te::TimePosition& recordStartTime()  { static te::TimePosition t; return t; }
+    /** Where recording actually begins (after any pre-roll), for the countdown. */
+    te::TimePosition getRecordStartTime() const { return te::TimePosition::fromSeconds (song().getRecordStartTime()); }
 
     /*  When the audio callback runs late the engine mutes a buffer to catch up, and doesn't
         read the inputs for it either: that buffer is cut out of whatever is recording, and the
@@ -175,20 +128,23 @@ public:
         Hears about the song starting, stopping, recording, looping or the playhead jumping
         (not its every move while playing), for as long as it exists.
     */
-    class Watch : private juce::ChangeListener,
+    class Watch : private juce::AsyncUpdater,
                   private te::TransportControl::Listener
     {
     public:
         Watch (te::Edit& e, std::function<void()> changed) : edit (e), onChange (std::move (changed))
         {
-            edit.getTransport().addChangeListener (this);
+            key = engine::transportOf (edit).watch ([this] { triggerAsyncUpdate(); });
             edit.getTransport().addListener (this);
         }
 
         ~Watch() override
         {
             edit.getTransport().removeListener (this);
-            edit.getTransport().removeChangeListener (this);
+            if (auto* t = engine::existingTransportOf (edit))
+                t->unwatch (key);
+
+            cancelPendingUpdate();
         }
 
         /** Called on the message thread when an input has finished recording into a track or
@@ -199,8 +155,9 @@ public:
     private:
         te::Edit& edit;
         std::function<void()> onChange;
+        int key = 0;
 
-        void changeListenerCallback (juce::ChangeBroadcaster*) override
+        void handleAsyncUpdate() override
         {
             if (onChange)
                 onChange();
@@ -220,6 +177,7 @@ private:
     te::Edit& edit;
 
     te::TransportControl& transport() const    { return edit.getTransport(); }
+    engine::SongTransport& song() const         { return engine::transportOf (edit); }
 
     static inline const juce::Identifier preRollProp { "elsewherePreRollBars" };
 };
