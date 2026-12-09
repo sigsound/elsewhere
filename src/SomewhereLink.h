@@ -13,6 +13,7 @@
 #include "devices/SomewhereControlDevice.h"
 #include "devices/HazeDevice.h"
 #include "io/adapters/DeviceLayer.h"
+#include "engine/adapters/InputSettings.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -1365,7 +1366,7 @@ private:
         if (device != nullptr && ! device->isEnabled())
         {
             device->setEnabled (true);
-            device->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+            engine::setInputMonitor (*device, engine::inputs::Monitor::automatic);
         }
 
         return device;

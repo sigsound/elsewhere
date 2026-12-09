@@ -1872,7 +1872,18 @@ nothing that plays sound depends on Tracktion's objects.
       - 15d-3c, each MIDI input played by the engine into the tracks it feeds.
     - 15d-4, recording started, stopped and put in by the engine: punch, mute and the latency
       adjustment worked out by the engine, files named and opened, audio clips put in through
-      the song, and what's recorded told to the app by the engine.
+      the song, and what's recorded told to the app by the engine. In five parts, each merged
+      on its own with Tracktion's way kept behind `--tracktion-engine`:
+      - 15d-4a, inputs' settings (monitoring, gain, adjustment, trigger, merge mode) kept by
+        the engine, and changed by the app through it;
+      - 15d-4b, each take's plan (punch, mute, where it's kept, the adjustment and latency,
+        when it stops) worked out by the engine, and what's recorded over muted as it says;
+      - 15d-4c, recorded files named and opened by the engine, the same names as now;
+      - 15d-4d, audio recording started, stopped and put in the song by the engine, from the
+        inputs it reads, into tracks and slots, with Tracktion's input instances no longer
+        recording, and the change to an input's settings rebuilding the engine's graph alone;
+      - 15d-4e, MIDI recording (quantised and MPE takes too) and capture by the engine, and
+        what's recorded told to the app by the engine alone.
     - 15d-5, Session slots and scenes as the engine's, launched through the engine's own
       handles, recorded into without moving an input's target.
     - 15d-6, Tracktion's playback context out of the live path: the engine's graph played
@@ -1959,6 +1970,17 @@ nothing that plays sound depends on Tracktion's objects.
     inputs (a plug-in host's) and other tracks played into a track keep the way they're played
     now. Tests: every live input case still the same to the bit as Tracktion's, and the
     virtual MIDI input's (as the phone's) played by the engine's own player (`EngineTests.cpp`).
+
+    15d-4a is done. Every input's settings are the engine's (`engine/InputRouting.h`'s
+    `inputs::Store`, adapter `engine/adapters/InputSettings.cpp`): each starts from what was
+    saved for it, and the app, the control surfaces and the tests change them through the
+    engine, which writes each change on to Tracktion's input too, as that saves them and records
+    until 15d-4d. What plays an input reads its settings from the engine: the gain on the audio
+    thread, from the store's entry for it, and the monitoring and adjustment when the graph's
+    built. Whether an input's on is still Tracktion's to say, as devices come and go. Tests: the
+    store (`CoreTests.cpp`, under the sanitizers); settings changed through the engine read
+    back from it and from Tracktion's input, an input's gain heard as the engine has it, and
+    every live input case still the same to the bit as Tracktion's (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

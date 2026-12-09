@@ -31,6 +31,7 @@
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "LiveMidiInputNode.h"
+#include "InputSettings.h"
 #include "MidiIntakeHost.h"
 #include "RecordedMidiPlacement.h"
 #include "MidiSendingHost.h"
@@ -5142,7 +5143,7 @@ namespace
                     auto& device = type == te::InputDevice::trackMidiDevice ? static_cast<te::InputDevice&> (from.getMidiInputDevice())
                                                                             : static_cast<te::InputDevice&> (from.getWaveInputDevice());
                     device.setEnabled (true);
-                    device.setMonitorMode (mode);
+                    engine::setInputMonitor (device, engine::monitorOf (mode));
                     te::assignTrackAsInput (to, from, type);
                 };
 
@@ -5494,6 +5495,36 @@ namespace
         path), on the engine: heard every block, in order, at its gain. */
     void inputThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
+        {
+            // Input settings are the engine's, and saved through Tracktion's input as it records
+            DeviceRig settingsRig (48000.0, 512);
+
+            auto waves = settingsRig.engine.getDeviceManager().getWaveInputDevices();
+
+            if (settingsRig.isOpen() && ! waves.empty())
+                if (auto* wave = waves.front())
+                {
+                    const auto before = engine::inputSettingsOf (*wave);
+                    auto s = before;
+                    s.gainDb = -4.5f;
+                    s.monitor = engine::inputs::Monitor::on;
+                    s.adjustSeconds = 0.012;
+                    s.triggerDb = -40.0f;
+                    engine::setInputSettings (*wave, s);
+
+                    c.check ("input settings changed through the engine are its own",
+                             engine::inputSettingsOf (*wave).gainDb == -4.5f
+                              && engine::inputSettingsEntryOf (*wave)->gainDb.load() == -4.5f);
+                    c.check ("and Tracktion's input, which records, has them too",
+                             wave->getInputGainDb() == -4.5f && wave->getMonitorMode() == te::InputDevice::MonitorMode::on
+                              && std::abs (wave->getRecordAdjustmentMs() - 12.0) < 1.0e-9 && wave->getRecordTriggerDb() == -40.0f);
+
+                    engine::setInputSettings (*wave, before);
+                    c.check ("and back as they were", wave->getInputGainDb() == before.gainDb
+                                                       && engine::monitorOf (wave->getMonitorMode()) == before.monitor);
+                }
+        }
+
         if (! DeviceLayer::isOwn())
             return;
 
@@ -5546,8 +5577,8 @@ namespace
                                 if (! first)
                                     continue;
 
-                                wave->setMonitorMode (te::InputDevice::MonitorMode::on);
-                                wave->setInputGainDb (gainDb);
+                                engine::setInputMonitor (*wave, engine::inputs::Monitor::on);
+                                engine::setInputGainDb (*wave, gainDb);
                                 [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
                             }
 
@@ -5561,7 +5592,7 @@ namespace
 
                         for (auto* in : edit->getAllInputDevices())
                             if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
-                                wave->setInputGainDb (0.0f);
+                                engine::setInputGainDb (*wave, 0.0f);
                     }
 
                     // Each block of what came out: one level, and from one block to the next the
@@ -5629,7 +5660,7 @@ namespace
                                 if (! wave->isTrackDevice() && wave->getChannels().getNumChannels() == 1
                                      && (*wave->getChannels().begin()).indexInDevice == 0)
                                 {
-                                    wave->setMonitorMode (m.mode);
+                                    engine::setInputMonitor (*wave, engine::monitorOf (m.mode));
                                     [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
                                     in->setRecordingEnabled (track->itemID, m.armed);
                                 }
@@ -5648,7 +5679,7 @@ namespace
                         for (auto* in : edit->getAllInputDevices())
                         {
                             in->setRecordingEnabled (track->itemID, false);
-                            in->getInputDevice().setMonitorMode (te::InputDevice::MonitorMode::automatic);
+                            engine::setInputMonitor (in->getInputDevice(), engine::inputs::Monitor::automatic);
                         }
                     }
 
@@ -5797,13 +5828,13 @@ namespace
         for (auto* in : dm.getWaveInputDevices())
         {
             in->setEnabled (true);
-            in->setMonitorMode (te::InputDevice::MonitorMode::on);
+            engine::setInputMonitor (*in, engine::inputs::Monitor::on);
         }
 
         for (auto& in : dm.getMidiInDevices())
         {
             in->setEnabled (true);
-            in->setMonitorMode (te::InputDevice::MonitorMode::on);
+            engine::setInputMonitor (*in, engine::inputs::Monitor::on);
         }
 
         dm.dispatchPendingUpdates();

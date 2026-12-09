@@ -49,6 +49,7 @@
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/MackieSurface.h"
+#include "engine/adapters/InputSettings.h"
 
 namespace elsewhere
 {
@@ -388,7 +389,7 @@ public:
             Playback (*edit).connect();
 
             for (auto wave : dm.getWaveInputDevices())
-                wave->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+                engine::setInputMonitor (*wave, engine::inputs::Monitor::automatic);
 
             int mono = 0;
             for (auto instance : edit->getAllInputDevices())

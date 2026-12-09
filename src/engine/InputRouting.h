@@ -5,6 +5,11 @@
 
 #include "Tree.h"
 
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
 #include <string_view>
 
 namespace elsewhere::engine
@@ -35,6 +40,84 @@ namespace inputs
         float gainDb = 0.0f;
         double adjustSeconds = 0.0;     ///< how far what it records is moved to line up
         bool enabled = true;
+        float triggerDb = -50.0f;       ///< an audio input's recording starts once it's this loud
+        int mergeMode = 0;              ///< an audio input's: 0 records takes, 1 replaces what's there
+
+        bool operator== (const Settings&) const = default;
+    };
+
+    //==============================================================================
+    /**
+        Every input's settings, by input: what the app reads and changes them through, and
+        what plays and records the inputs reads them from (the gain on the audio thread, as
+        the input plays). Tells its watchers which input's settings changed. Main thread,
+        apart from an entry's gain.
+    */
+    class Store
+    {
+    public:
+        struct Entry
+        {
+            Settings settings;
+            std::atomic<float> gainDb { 0.0f };    ///< the settings' gain, for the audio thread
+        };
+
+        /** An input's entry, made from `initial` the first time it's asked for. */
+        std::shared_ptr<Entry> entry (const std::string& key, const std::function<Settings()>& initial = {})
+        {
+            auto& e = entries[key];
+
+            if (e == nullptr)
+            {
+                e = std::make_shared<Entry>();
+                e->settings = initial ? initial() : Settings();
+                e->gainDb.store (e->settings.gainDb, std::memory_order_relaxed);
+            }
+
+            return e;
+        }
+
+        bool has (const std::string& key) const     { return entries.count (key) > 0; }
+
+        Settings get (const std::string& key, const std::function<Settings()>& initial = {})
+        {
+            return entry (key, initial)->settings;
+        }
+
+        /** Changes an input's settings; its watchers hear, if they changed. */
+        void set (const std::string& key, const Settings& s)
+        {
+            auto e = entry (key, [&s] { return s; });
+
+            if (e->settings == s && e->gainDb.load (std::memory_order_relaxed) == s.gainDb)
+                return;
+
+            e->settings = s;
+            e->gainDb.store (s.gainDb, std::memory_order_relaxed);
+            changed (key);
+        }
+
+        int watch (std::function<void (const std::string&)> f)
+        {
+            watchers[++lastKey] = std::move (f);
+            return lastKey;
+        }
+
+        void unwatch (int k)                        { watchers.erase (k); }
+
+    private:
+        std::map<std::string, std::shared_ptr<Entry>> entries;
+        std::map<int, std::function<void (const std::string&)>> watchers;
+        int lastKey = 0;
+
+        void changed (const std::string& key)
+        {
+            auto copy = watchers;
+
+            for (auto& [_, f] : copy)
+                if (f)
+                    f (key);
+        }
     };
 
     /** The song's INPUTDEVICE for an input, found by the input's id, or failing that by its name

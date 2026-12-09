@@ -6,6 +6,7 @@
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/OwnEngine.h"
 #include "engine/adapters/Recording.h"
+#include "engine/adapters/InputSettings.h"
 
 namespace elsewhere::RecordTests
 {
@@ -79,7 +80,7 @@ namespace
                 if (wave == nullptr || wave->getChannels().size() != 1 || next >= inputs)
                     continue;
 
-                wave->setMonitorMode (te::InputDevice::MonitorMode::off);
+                engine::setInputMonitor (*wave, engine::inputs::Monitor::off);
                 auto& track = *tracks[next++];
                 track.setName ("In" + juce::String (next));
                 [[maybe_unused]] auto res = instance->setTarget (track.itemID, true, nullptr, 0);
@@ -472,7 +473,7 @@ namespace
         auto tracks = te::getAudioTracks (edit);
 
         for (auto wave : rig.engine.getDeviceManager().getWaveInputDevices())
-            wave->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+            engine::setInputMonitor (*wave, engine::inputs::Monitor::automatic);
 
         // How much of each input comes out of the speakers
         auto heard = [&rig] (double seconds)

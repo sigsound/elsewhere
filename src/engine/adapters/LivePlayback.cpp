@@ -7,6 +7,7 @@
 #include "Recording.h"
 #include "Launching.h"
 #include "LiveMidiInputNode.h"
+#include "InputSettings.h"
 #include "MidiIntakeHost.h"
 #include "MidiSendingHost.h"
 #include "RecordedMidiPlacement.h"
@@ -193,7 +194,7 @@ namespace
             if (ctx.audio.channels == nullptr)
                 return;
 
-            input.gainDb.store (device.getInputGainDb(), std::memory_order_relaxed);
+            input.gainDb.store (settings->gainDb.load (std::memory_order_relaxed), std::memory_order_relaxed);
             live.addInto (input, ctx.audio.channels, std::min (ctx.audio.numChannels, channels),
                           std::min (ctx.numSamples, (int) scratch.size()), scratch.data(),
                           offset.load (std::memory_order_relaxed));
@@ -203,6 +204,7 @@ namespace
         const LiveInputs& live;
         const std::atomic<int>& offset;     // where in the device's block the piece playing starts
         te::WaveInputDevice& device;
+        std::shared_ptr<inputs::Store::Entry> settings { inputSettingsEntryOf (device) };   // the input's gain, the engine's
         LiveInputs::Input input;
         int channels;
         std::vector<float> scratch;
@@ -1154,29 +1156,10 @@ namespace
         return false;
     }
 
-    /** An input's settings, as Tracktion keeps them for now. */
+    /** An input's settings: the engine's. */
     inputs::Settings settingsOf (te::InputDevice& device)
     {
-        inputs::Settings s;
-        s.enabled = device.isEnabled();
-
-        switch (device.getMonitorMode())
-        {
-            case te::InputDevice::MonitorMode::on:          s.monitor = inputs::Monitor::on; break;
-            case te::InputDevice::MonitorMode::automatic:   s.monitor = inputs::Monitor::automatic; break;
-            case te::InputDevice::MonitorMode::off:         s.monitor = inputs::Monitor::off; break;
-        }
-
-        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&device))
-        {
-            s.gainDb = wave->getInputGainDb();
-            s.adjustSeconds = wave->getRecordAdjustmentMs() / 1000.0;
-        }
-        else if (auto* midi = dynamic_cast<te::MidiInputDevice*> (&device))
-        {
-            s.adjustSeconds = midi->getManualAdjustmentMs() / 1000.0;
-        }
-        return s;
+        return inputSettingsOf (device);
     }
 
     /** The audio device's channels an input reads, in its own order (-1 where it has none). */

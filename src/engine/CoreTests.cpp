@@ -4527,6 +4527,38 @@ namespace
 
     void inputRoutingChecks (Checks& c)
     {
+        {
+            // The engine's store of inputs' settings
+            inputs::Store store;
+            int heard = 0;
+            std::string last;
+            const auto w = store.watch ([&] (const std::string& k) { ++heard; last = k; });
+            inputs::Settings saved;
+            saved.gainDb = -3.0f;
+            saved.monitor = inputs::Monitor::on;
+
+            const auto first = store.get ("in-1", [&] { return saved; });
+            c.check ("input settings start from what was saved", first == saved && heard == 0);
+
+            auto entry = store.entry ("in-1");
+            auto changed = first;
+            changed.gainDb = -6.0f;
+            store.set ("in-1", changed);
+            c.check ("an input's changed settings are heard, and its gain read where it plays",
+                     heard == 1 && last == "in-1" && entry->gainDb.load() == -6.0f && store.get ("in-1").gainDb == -6.0f);
+
+            store.set ("in-1", changed);
+            c.check ("settings set as they were aren't a change", heard == 1);
+
+            c.check ("an input never asked for starts as an input does",
+                     store.get ("in-2") == inputs::Settings() && store.has ("in-2"));
+
+            store.unwatch (w);
+            changed.monitor = inputs::Monitor::off;
+            store.set ("in-1", changed);
+            c.check ("a watcher that's gone hears nothing", heard == 1);
+        }
+
         Node devices ("INPUTDEVICES");
         auto& byId = devices.insert (std::make_unique<Node> ("INPUTDEVICE"));
         byId.set ("deviceID", "in-1");

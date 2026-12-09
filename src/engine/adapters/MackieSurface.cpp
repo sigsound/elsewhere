@@ -7,6 +7,7 @@
 #include "../MackieDesk.h"
 #include "../../Playback.h"
 #include "../../io/adapters/DeviceLayer.h"
+#include "InputSettings.h"
 
 #include <atomic>
 #include <mutex>
@@ -877,12 +878,13 @@ private:
 
     static void flipMonitoringIfNotAutomatic (te::InputDevice& in)
     {
-        using M = te::InputDevice::MonitorMode;
+        using M = inputs::Monitor;
+        const auto now = inputSettingsOf (in).monitor;
 
-        if (in.getMonitorMode() == M::on)
-            in.setMonitorMode (M::off);
-        else if (in.getMonitorMode() == M::off)
-            in.setMonitorMode (M::on);
+        if (now == M::on)
+            setInputMonitor (in, M::off);
+        else if (now == M::off)
+            setInputMonitor (in, M::on);
     }
 
     void setRecordEnabled (int index, bool monitoring)

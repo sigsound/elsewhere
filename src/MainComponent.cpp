@@ -8,6 +8,7 @@
 #include "MasteringView.h"
 #include "SomewhereBeat.h"
 #include "engine/adapters/MidiLearn.h"
+#include "engine/adapters/InputSettings.h"
 
 namespace elsewhere
 {
@@ -373,14 +374,14 @@ void MainComponent::setupInputs()
 
     for (auto& midiIn : dm.getMidiInDevices())
     {
-        midiIn->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+        engine::setInputMonitor (*midiIn, engine::inputs::Monitor::automatic);
         midiIn->setEnabled (true);
     }
 
     listLiveMidiInputs();
 
     for (auto wip : dm.getWaveInputDevices())
-        wip->setMonitorMode (te::InputDevice::MonitorMode::automatic);
+        engine::setInputMonitor (*wip, engine::inputs::Monitor::automatic);
 
     Playback (project->getEdit()).connect();
 }
