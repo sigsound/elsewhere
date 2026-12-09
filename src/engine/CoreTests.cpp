@@ -11,6 +11,7 @@
 #include "HostedDevice.h"
 #include "HostedPluginState.h"
 #include "WindowPlacement.h"
+#include "PluginList.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4519,6 +4520,128 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void pluginListChecks (Checks& c)
+    {
+        namespace pl = plugins;
+
+        auto entry = [] (std::string format, std::string file, std::string name, int32_t id, bool instrument = false, std::string vendor = "Maker")
+        {
+            pl::Entry e;
+            e.plugin.format = std::move (format);
+            e.plugin.identifier = std::move (file);
+            e.plugin.name = name;
+            e.plugin.descriptiveName = name;
+            e.plugin.vendor = std::move (vendor);
+            e.plugin.version = "1.2";
+            e.plugin.category = instrument ? "Instrument|Synth" : "Fx";
+            e.plugin.uniqueId = id;
+            e.plugin.deprecatedUid = id ^ 0x55;
+            e.plugin.numInputs = instrument ? 0 : 2;
+            e.plugin.numOutputs = 2;
+            e.plugin.isInstrument = instrument;
+            e.fileTime = 0x18f3a2b4c5dLL;
+            e.scanTime = 0x18f3a2b4c99LL;
+            return e;
+        };
+
+        // Kept in the order it's saved, each plug-in once
+        pl::List l;
+        c.check ("plugin list: added on the end", l.add (entry ("VST3", "/p/B.vst3", "B", 2)) && l.add (entry ("VST3", "/p/A.vst3", "A", 1))
+                                                    && l.entries()[0].plugin.name == "B" && l.entries()[1].plugin.name == "A");
+        auto again = entry ("VST3", "/p/B.vst3", "B", 2);
+        again.plugin.version = "2.0";
+        c.check ("plugin list: scanned again, updated where it is", ! l.add (again) && l.entries().size() == 2 && l.entries()[0].plugin.version == "2.0");
+        c.check ("plugin list: the same file with another id is another plug-in", l.add (entry ("VST3", "/p/B.vst3", "B2", 3)) && l.entries().size() == 3);
+        c.check ("plugin list: the plug-ins in a file", l.inFile ("VST3", "/p/B.vst3").size() == 2 && l.inFile ("CLAP", "/p/B.vst3").empty());
+        c.check ("plugin list: taken out", l.remove (entry ("VST3", "/p/B.vst3", "B2", 3).plugin) && l.entries().size() == 2
+                                              && ! l.remove (entry ("VST3", "/p/B.vst3", "B2", 3).plugin));
+        l.setFailed ("/p/Bad.vst3", true);
+        l.setFailed ("/p/Bad.vst3", true);
+        c.check ("plugin list: a failed one, once", l.failed().size() == 1 && l.hasFailed ("/p/Bad.vst3"));
+
+        // Its saved form, as it's always been kept
+        auto saved = l.toSaved();
+        const auto& first = saved->child (0);
+        c.check ("plugin list: saved as KNOWNPLUGINS, the plug-ins then the failed",
+                 saved->hasType ("KNOWNPLUGINS") && saved->numChildren() == 3 && saved->child (2).hasType ("BLACKLISTED")
+                   && saved->child (2).get ("id") == "/p/Bad.vst3");
+        std::vector<std::string> names;
+        for (auto& p : first.properties())
+            names.push_back (p.name);
+        c.check ("plugin list: each with its attributes in their order",
+                 names == std::vector<std::string> { "name", "format", "category", "manufacturer", "version", "file", "uniqueId", "isInstrument",
+                                                     "fileTime", "infoUpdateTime", "numInputs", "numOutputs", "isShell", "hasARAExtension", "uid" });
+        c.check ("plugin list: ids in hex, times in hex, flags as 1 and 0",
+                 first.get ("uniqueId") == "2" && first.get ("uid") == "57" && first.get ("fileTime") == "18f3a2b4c5d"
+                   && first.get ("isInstrument") == "0" && first.get ("numInputs") == "2");
+        auto negative = entry ("CLAP", "/p/N.clap", "N", -2);
+        negative.plugin.descriptiveName = "N, longer";
+        auto n = pl::List::toSaved (negative);
+        c.check ("plugin list: a negative id as its bits, and a longer name after the name",
+                 n->get ("uniqueId") == "fffffffe" && n->positionOf ("descriptiveName") == 1);
+        c.check ("plugin list: read back the same", pl::List::fromSaved (*saved) == l && pl::List::entryFromSaved (*n) == negative);
+
+        // What other forms of it hold
+        {
+            Node odd ("PLUGIN");
+            odd.set ("name", "Odd");
+            odd.set ("isInstrument", " true");
+            odd.set ("uniqueId", "0x1F");
+            odd.set ("numInputs", " -3 channels");
+            odd.set ("fileTime", "zz10");
+            auto e = pl::List::entryFromSaved (odd);
+            c.check ("plugin list: read leniently, as it always has been",
+                     e && e->plugin.isInstrument && e->plugin.uniqueId == 0x1f && e->plugin.numInputs == -3 && e->fileTime == 16
+                       && e->plugin.descriptiveName == "Odd" && e->plugin.deprecatedUid == 0 && ! e->hasAra);
+            Node other ("SOMETHING");
+            c.check ("plugin list: anything else isn't a plug-in", ! pl::List::entryFromSaved (other) && pl::List::fromSaved (other).empty());
+        }
+
+        // What a scan does
+        {
+            pl::List known;
+            auto a = entry ("VST3", "/p/A.vst3", "A", 1), b = entry ("VST3", "/p/B.vst3", "B", 2), gone = entry ("VST3", "/p/Gone.vst3", "G", 9);
+            known.add (a);
+            known.add (b);
+            known.add (gone);
+            known.add (entry ("CLAP", "/p/C.clap", "C", 4));
+            known.setFailed ("/p/Bad.vst3", true);
+            auto times = [&] (const std::string& id) { return id == "/p/B.vst3" ? b.fileTime + 1 : a.fileTime; };
+            const std::vector<std::string> found { "/p/A.vst3", "/p/B.vst3", "/p/New.vst3", "/p/Bad.vst3", "/p/A.vst3" };
+
+            auto plan = pl::planScan (known, "VST3", found, times);
+            c.check ("plugin list: a scan takes new and changed ones, leaves the rest",
+                     plan.toScan == std::vector<std::string> { "/p/B.vst3", "/p/New.vst3" } && plan.upToDate == std::vector<std::string> { "/p/A.vst3" }
+                       && plan.skipped == std::vector<std::string> { "/p/Bad.vst3" } && plan.gone == std::vector<std::string> { "/p/Gone.vst3" });
+            plan = pl::planScan (known, "VST3", found, times, { true, true });
+            c.check ("plugin list: or all of them, and the failed tried again",
+                     plan.toScan.size() == 4 && plan.upToDate.empty() && plan.skipped.empty());
+            plan = pl::planScan (known, "AudioUnit", { "AudioUnit:x" }, {});
+            c.check ("plugin list: a format the system lists is scanned only when it's new", plan.toScan.size() == 1 && plan.gone.empty());
+            plan = pl::planScan (known, "CLAP", { "/p/C.clap" }, {});
+            c.check ("plugin list: and left when it's there", plan.toScan.empty() && plan.upToDate.size() == 1);
+        }
+
+        // The menu
+        {
+            pl::List m;
+            m.add (entry ("VST3", "/p/1", "Synth 10", 1, true, "zeta"));
+            m.add (entry ("VST3", "/p/2", "Synth 2", 2, true, "Zeta"));
+            m.add (entry ("CLAP", "/p/3", "Synth 2", 3, true, "Zeta"));
+            m.add (entry ("VST3", "/p/4", "Echo", 4, false, ""));
+            m.add (entry ("VST3", "/p/5", "Keys", 5, true, "alpha"));
+            auto groups = pl::forMenu (m, true);
+            c.check ("plugin list: instruments by maker, case aside", groups.size() == 2 && groups[0].vendor == "alpha" && groups[1].vendor == "zeta");
+            c.check ("plugin list: names numbered by value, then by format",
+                     groups.size() == 2 && groups[1].plugins.size() == 3 && groups[1].plugins[0]->plugin.format == "CLAP"
+                       && groups[1].plugins[1]->plugin.name == "Synth 2" && groups[1].plugins[2]->plugin.name == "Synth 10");
+            auto fx = pl::forMenu (m, false);
+            c.check ("plugin list: effects without a maker under Unknown", fx.size() == 1 && fx[0].vendor == "Unknown");
+            c.check ("plugin list: natural order", pl::compareNatural ("a2", "A10") < 0 && pl::compareNatural ("b", "a9") > 0
+                                                      && pl::compareNatural ("x01", "x1") == 0 && pl::compareNatural ("ab", "abc") < 0);
+        }
+    }
+
     void hostedSavedFormChecks (Checks& c)
     {
         namespace hs = hosted;
@@ -4925,6 +5048,7 @@ int run (std::ostream& log)
     hostedDeviceChecks (c);
     hostedSavedFormChecks (c);
     windowPlacementChecks (c);
+    pluginListChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

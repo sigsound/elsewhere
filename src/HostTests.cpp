@@ -3,6 +3,9 @@
 
 #include "HostTests.h"
 #include "Hosted.h"
+#include "KnownPlugins.h"
+#include "PluginManagerView.h"
+#include "engine/TreeXml.h"
 #include "PluginWindows.h"
 #include "engine/adapters/HostedPlugin.h"
 #include "HostedFormat.h"
@@ -279,11 +282,22 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
     log.check (surgePath.isNotEmpty() && fxPath.isNotEmpty(), "Surge XT and Surge XT Effects are found");
 
     // Scanning runs in the helper process, as in the plug-in manager
-    PluginScanner::OutOfProcessScanner scanner;
+    auto scanInHelper = [&] (const juce::String& path, juce::OwnedArray<juce::PluginDescription>& into)
+    {
+        bool hung = false;
+        auto found = PluginScanner::scanOne (formatName, path, hung);
+
+        if (found)
+            for (auto& e : *found)
+                into.add (new juce::PluginDescription (KnownPlugins::toJuce (e)));
+
+        return found.has_value() && ! found->empty();
+    };
+
     juce::OwnedArray<juce::PluginDescription> surgeTypes, fxTypes;
     auto scanStart = juce::Time::getMillisecondCounter();
-    bool surgeScanned = surgePath.isNotEmpty() && scanner.findPluginTypesFor (*format, surgeTypes, surgePath);
-    bool fxScanned = fxPath.isNotEmpty() && scanner.findPluginTypesFor (*format, fxTypes, fxPath);
+    bool surgeScanned = surgePath.isNotEmpty() && scanInHelper (surgePath, surgeTypes);
+    bool fxScanned = fxPath.isNotEmpty() && scanInHelper (fxPath, fxTypes);
     log.info ("helper scans took " + juce::String (juce::Time::getMillisecondCounter() - scanStart) + " ms");
 
     log.check (surgeScanned && surgeTypes.size() == 1 && surgeTypes[0]->isInstrument && surgeTypes[0]->numOutputChannels >= 2,
@@ -307,15 +321,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
         ids.addIfNotAlreadyThere (juce::String (d->uniqueId));
     log.check (ids.size() == fxTypes.size(), "each effect in the bundle has its own id");
 
-    auto& known = engine.getPluginManager().knownPluginList;
-    for (auto* d : surgeTypes)  known.addType (*d);
-    for (auto* d : fxTypes)     known.addType (*d);
+    for (auto* d : surgeTypes)  KnownPlugins::add (*d);
+    for (auto* d : fxTypes)     KnownPlugins::add (*d);
 
     // A broken plug-in: the scan fails in the helper and loading it says why, and Elsewhere carries on
     {
         auto broken = makeBrokenPlugin (outDir, formatName);
         juce::OwnedArray<juce::PluginDescription> brokenTypes;
-        bool scanned = scanner.findPluginTypesFor (*format, brokenTypes, broken);
+        bool scanned = scanInHelper (broken, brokenTypes);
         log.check (! scanned && brokenTypes.isEmpty(), "a broken plug-in fails its scan without taking Elsewhere down (scan "
                        + juce::String (scanned ? "succeeded" : "failed") + ", " + juce::String (brokenTypes.size()) + " found)");
 
@@ -326,6 +339,95 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
         juce::String error;
         auto instance = engine.getPluginManager().pluginFormatManager.createPluginInstance (d, sr, 512, error);
         log.check (instance == nullptr && error.isNotEmpty(), "loading it fails with a reason (" + error + ")");
+    }
+
+    // A whole scan, as the plug-in manager runs one, of a folder with Surge XT Effects and a
+    // broken plug-in in it
+    if (PluginScanner::isFileBased (formatName) && fxPath.isNotEmpty())
+    {
+        log.text << "Scanning a folder\n";
+        auto folder = outDir.getChildFile ("scan-folder");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        auto fxCopy = folder.getChildFile (juce::File (fxPath).getFileName());
+        const bool linked = juce::File (fxPath).createSymbolicLink (fxCopy, true) || juce::File (fxPath).copyDirectoryTo (fxCopy);
+        auto broken = juce::File (makeBrokenPlugin (folder, formatName));
+        const auto foldersBefore = PluginScanner::foldersFor (formatName);
+        PluginScanner::setFolders (formatName, { folder.getFullPathName() });
+        const auto listBefore = KnownPlugins::get();
+
+        auto runScan = [&] (PluginScanner::Scan::Options o)
+        {
+            o.formats = { formatName };
+            PluginScanner::Scan::Progress result;
+            bool done = false;
+            PluginScanner::Scan scanning (o, [&] (const PluginScanner::Scan::Progress& p) { if (p.finished) { result = p; done = true; } });
+            scanning.start();
+
+            for (int i = 0; i < 1800 && ! done; ++i)
+                pump (100);
+
+            return result;
+        };
+
+        auto inFolder = [&] (const juce::File& f) { return KnownPlugins::get().inFile (formatName.toStdString(), f.getFullPathName().toStdString()); };
+
+        auto first = runScan ({});
+        log.check (linked && first.finished && ! first.cancelled && first.added == fxTypes.size() && first.failed == 1 && first.total == 2,
+                   "a scan adds what it finds and lists what fails (" + juce::String (first.added) + " added, " + juce::String (first.failed) + " failed of "
+                       + juce::String (first.total) + ")");
+        log.check (inFolder (fxCopy).size() == (size_t) fxTypes.size() && KnownPlugins::get().hasFailed (broken.getFullPathName().toStdString()),
+                   "the list has them, and the broken one as failed");
+
+        auto second = runScan ({});
+        log.check (second.finished && second.total == 0 && second.added == 0, "scanning again leaves what hasn't changed (" + juce::String (second.total) + " scanned)");
+
+        PluginScanner::Scan::Options all;
+        all.plan.rescanAll = true;
+        auto third = runScan (all);
+        log.check (third.finished && third.total == 1 && inFolder (fxCopy).size() == (size_t) fxTypes.size(),
+                   "scanning all again scans it again, still once in the list, and leaves the failed one alone");
+
+        // Saved, and read back the same
+        {
+            auto saved = engine.getPropertyStorage().getXmlProperty (te::SettingID::knownPluginList64);
+            auto node = saved != nullptr ? engine::Xml::read (saved->toString().toStdString()) : nullptr;
+            log.check (node != nullptr && KnownPlugins::List::fromSaved (*node) == KnownPlugins::get(), "the list is saved as it is");
+        }
+
+        fxCopy.deleteRecursively();
+        fxCopy.deleteFile();
+        auto gone = runScan ({});
+        log.check (gone.finished && gone.removed >= 1 && inFolder (fxCopy).empty(), "one no longer there is taken out");
+
+        PluginScanner::Scan::Options retry;
+        retry.plan.retryFailed = true;
+        auto again = runScan (retry);
+        log.check (again.finished && again.total == 1 && again.failed == 1, "the failed one is tried again when asked");
+
+        // As the plug-in manager shows them
+        {
+            PluginManagerView view;
+            view.setFilter ("Surge XT");
+            const auto shownSurge = view.getNumRowsShown();
+            view.setFilter ("no such plug-in");
+            const auto shownNone = view.getNumRowsShown();
+            view.setFilter ({});
+            log.check (shownSurge >= 1 && shownNone == 0 && view.getNumRowsShown() == (int) KnownPlugins::get().entries().size()
+                         && view.getStatusText().contains ("failed"),
+                       "the plug-in manager shows them, searched, with the failed counted (" + view.getStatusText() + "; " + juce::String (shownSurge)
+                           + " Surge, " + juce::String (shownNone) + " of none, " + juce::String (view.getNumRowsShown()) + " in all)");
+            view.setFilter ("Surge XT");
+            juce::PNGImageFormat png;
+            juce::FileOutputStream out (outFile ("plugin-manager.png"));
+            if (out.openedOk())
+                png.writeImageToStream (view.createComponentSnapshot (view.getLocalBounds()), out);
+        }
+
+        // Put back as it was
+        PluginScanner::setFolders (formatName, foldersBefore);
+        KnownPlugins::change ([&] (KnownPlugins::List& l) { l = listBefore; });
+        folder.deleteRecursively();
     }
 
     if (surgeTypes.isEmpty() || fxTypes.isEmpty())

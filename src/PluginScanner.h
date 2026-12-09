@@ -4,135 +4,84 @@
 #pragma once
 
 #include "Common.h"
-#include "HostedFormat.h"
+#include "KnownPlugins.h"
 
 namespace elsewhere
 {
 //==============================================================================
 /**
-    Crash-safe plug-in scanning.
+    Finding the plug-ins on this computer, safely.
 
-    Each plug-in is loaded in a separate short-lived copy of Elsewhere
-    (`Elsewhere --scan-plugin <format> <resultFile> <identifierFile>`; format is VST3, AudioUnit or CLAP), so a plug-in that
-    crashes or hangs during scanning only takes down that helper process. The plug-in
-    is then reported as failed and skipped, and Elsewhere keeps running.
+    Each plug-in is scanned in a short-lived copy of Elsewhere
+    (`Elsewhere --scan-plugin <format> <resultFile> <identifierFile>`; format is VST3, AudioUnit
+    or CLAP), so one that crashes or hangs only takes that copy down: it's listed as failed,
+    skipped by later scans until it's tried again, and Elsewhere carries on.
+
+    A scan goes through each format's folders (or, for Audio Units, what the system lists),
+    works out what to do from the list (engine/PluginList.h: new and changed ones scanned,
+    the rest left, those no longer there taken out), and updates the list as it goes.
 */
 namespace PluginScanner
 {
     static constexpr const char* scanArg = "--scan-plugin";
     static constexpr int timeoutMs = 60000;
 
-    /** Runs in the helper process: scans one plug-in and writes its descriptions to resultFile. */
-    inline int runChildScan (const juce::StringArray& args)
-    {
-        auto index = args.indexOf (scanArg);
+    /** Runs in the helper: scans one plug-in and writes what it holds to resultFile. */
+    int runChildScan (const juce::StringArray& args);
 
-        if (index < 0 || args.size() < index + 4)
-            return 1;
+    /** Scans one plug-in in a helper. Nothing when it failed; `hung` says if it didn't finish. */
+    std::optional<std::vector<KnownPlugins::Entry>> scanOne (const juce::String& format, const juce::String& identifier,
+                                                             bool& hung, const std::function<bool()>& shouldStop = {});
 
-        auto formatName = args[index + 1];
-        auto resultFile = juce::File (args[index + 2]);
-        auto identifier = juce::File (args[index + 3]).loadFileAsString();
+    /** The formats Elsewhere scans, in the order it scans them. */
+    juce::StringArray formats();
 
-        juce::AudioPluginFormatManager formats;
-        PluginFormats::addTo (formats);
+    /** Whether a format's plug-ins are files in folders (Audio Units' aren't). */
+    bool isFileBased (const juce::String& format);
 
-        for (auto* format : formats.getFormats())
-        {
-            if (format->getName() != formatName)
-                continue;
+    /** The folders a format's plug-ins are looked for in: as set, else the standard ones. */
+    juce::StringArray foldersFor (const juce::String& format);
+    void setFolders (const juce::String& format, const juce::StringArray&);
+    juce::StringArray defaultFolders (const juce::String& format);
 
-            juce::OwnedArray<juce::PluginDescription> found;
-            format->findAllTypesForFile (found, identifier);
-
-            juce::XmlElement xml ("PLUGINS");
-            for (auto* d : found)
-                xml.addChildElement (d->createXml().release());
-
-            resultFile.replaceWithText (xml.toString());
-            return found.isEmpty() ? 2 : 0;
-        }
-
-        return 3;
-    }
+    /** What's there now: the files (or ids) a format's folders hold. */
+    juce::StringArray findIn (const juce::String& format, const juce::StringArray& folders);
 
     //==============================================================================
-    /** Runs in the main app: hands each plug-in to a helper process. */
-    class OutOfProcessScanner : public juce::KnownPluginList::CustomScanner
+    /** A scan, on its own thread, updating the list as it goes. */
+    class Scan : private juce::Thread
     {
     public:
-        /** A plug-in whose helper failed quickly (it didn't hang) gets a second try before it's
-            reported as failed: some fail only the first time they're loaded on a machine. */
-        bool findPluginTypesFor (juce::AudioPluginFormat& format,
-                                 juce::OwnedArray<juce::PluginDescription>& result,
-                                 const juce::String& fileOrIdentifier) override
+        struct Options
         {
-            bool hung = false;
+            engine::plugins::ScanOptions plan;
+            juce::StringArray formats;          // empty for all of them
+            bool removeGone = true;             // take out ones no longer there
+        };
 
-            if (scanInHelper (format, result, fileOrIdentifier, hung))
-                return true;
+        struct Progress
+        {
+            juce::String format, current;       // what's being scanned now
+            int done = 0, total = 0;
+            int added = 0, failed = 0, removed = 0;
+            bool finished = false, cancelled = false;
+        };
 
-            if (hung)
-                return false;
+        /** `onProgress` is called on the message thread as it goes, and once when it's done. */
+        Scan (Options, std::function<void (const Progress&)> onProgress);
+        ~Scan() override;
 
-            juce::Logger::writeToLog ("Plug-in scan: trying " + fileOrIdentifier + " again");
-            result.clear();
-            return scanInHelper (format, result, fileOrIdentifier, hung);
-        }
+        void start()        { startThread(); }
+        void cancel()       { signalThreadShouldExit(); }
+        bool isRunning() const      { return isThreadRunning(); }
 
     private:
-        bool scanInHelper (juce::AudioPluginFormat& format,
-                           juce::OwnedArray<juce::PluginDescription>& result,
-                           const juce::String& fileOrIdentifier, bool& hung)
-        {
-            auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
-            juce::TemporaryFile idFile (".txt"), resultFile (".xml");
-            idFile.getFile().replaceWithText (fileOrIdentifier);
+        void run() override;
+        void report (Progress);
 
-            juce::ChildProcess child;
-            juce::StringArray cmd { exe.getFullPathName(), scanArg, format.getName(),
-                                    resultFile.getFile().getFullPathName(), idFile.getFile().getFullPathName() };
-
-            if (! child.start (cmd, 0))
-                return false;
-
-            // Poll so the scan can be cancelled from the plug-in manager. (Don't ask isRunning()
-            // once it has finished: asking again after the helper is reaped resets its exit code
-            // to 0, and a failed scan would pass.)
-            bool finished = false;
-
-            for (int waited = 0; waited < timeoutMs && ! finished; waited += 100)
-            {
-                finished = child.waitForProcessToFinish (100);
-
-                if (! finished && shouldExit())
-                {
-                    child.kill();
-                    return true;
-                }
-            }
-
-            if (! finished)
-            {
-                child.kill();   // hung: treat as failed
-                hung = true;
-                return false;
-            }
-
-            if (auto xml = juce::XmlDocument::parse (resultFile.getFile()))
-            {
-                for (auto* e : xml->getChildIterator())
-                {
-                    auto d = std::make_unique<juce::PluginDescription>();
-
-                    if (d->loadFromXml (*e))
-                        result.add (d.release());
-                }
-            }
-
-            // Crashed helper -> non-zero exit code and no results -> reported as failed
-            return child.getExitCode() == 0 || ! result.isEmpty();
-        }
+        Options options;
+        std::function<void (const Progress&)> onProgress;
+        std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
     };
 }
 

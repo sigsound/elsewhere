@@ -16,6 +16,8 @@
 #include "ExportBatch.h"
 #include "Mastering.h"
 #include "PluginWindow.h"
+#include "KnownPlugins.h"
+#include "PluginManagerView.h"
 #include "Mixing.h"
 #include "PluginScanner.h"
 #include "HostedFormat.h"
@@ -299,6 +301,7 @@ public:
         appLog = std::make_unique<AppLog> (isTestRun ? "Elsewhere Test" : "Elsewhere");
         engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
         Export::registerMp3Encoder (*engine);
+        KnownPlugins::load (*engine);                           // the plug-ins found, as Elsewhere keeps them
         elsewhere::engine::StretchedClips::install (*engine);   // stretched clips' sound made by the engine
         elsewhere::engine::RenderQueue::installForFiles();      // bounces and freezes rendered by the engine
         elsewhere::engine::LivePlayback::install (*engine);     // songs played live by the engine, where it can
@@ -571,7 +574,6 @@ public:
             return;
         }
 
-        engine->getPluginManager().knownPluginList.setCustomScanner (std::make_unique<PluginScanner::OutOfProcessScanner>());
 
         // The engine's first MIDI device scan rebuilds all devices, which stops playback. Left
         // alone it happens ~4 s after launch (so pressing play straight away got cut off);
@@ -1478,11 +1480,7 @@ public:
         o.useNativeTitleBar = true;
         o.resizable = true;
 
-        auto& pm = engine->getPluginManager();
-        auto* list = new juce::PluginListComponent (pm.pluginFormatManager, pm.knownPluginList,
-                                                    engine->getTemporaryFileManager().getTempFile ("PluginScanDeadMansPedal"),
-                                                    std::addressof (engine->getPropertyStorage().getPropertiesFile()), true);
-        list->setSize (820, 560);
+        auto* list = new PluginManagerView();
         o.content.setOwned (list);
         o.launchAsync();
     }

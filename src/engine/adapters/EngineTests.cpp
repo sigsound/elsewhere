@@ -44,6 +44,7 @@
 #include "MackieSurface.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../../PluginWindow.h"
+#include "../../KnownPlugins.h"
 #include "../Collaboration.h"
 #include "../Song.h"
 #include "../Launcher.h"
@@ -2152,8 +2153,9 @@ namespace
             edit.reset();
             list.clear();
 
-            if (savedList != nullptr)
-                list.recreateFromXml (*savedList);
+            // Tracktion's list put back as Elsewhere's (which the test didn't touch) has it
+            juce::ignoreUnused (savedList);
+            KnownPlugins::resync();
 
             c.check ("hosted saved form: a project's plug-in found in the list as Tracktion finds it, 400 tries ("
                        + juce::String (found) + " found, " + juce::String (missing) + " missing)",
@@ -2165,7 +2167,7 @@ namespace
         {
             for (auto* d : { &surge.fx, &surge.synth })
             {
-                engine.getPluginManager().knownPluginList.addType (*d);
+                KnownPlugins::add (*d);
                 auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-controls.tracktionedit"));
                 auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *d);
                 auto* ep = dynamic_cast<te::ExternalPlugin*> (plugin.get());
@@ -2246,7 +2248,7 @@ namespace
         {
             for (auto* d : { &surge.fx, &surge.synth })
             {
-                engine.getPluginManager().knownPluginList.addType (*d);
+                KnownPlugins::add (*d);
                 const auto label = "own-type hosted " + d->name + " (" + surge.format + ")";
 
                 // Made, set and saved by each
@@ -2369,6 +2371,131 @@ namespace
                                && attributesOf (missing->state) == before && before.count ("state") == 1);
                 }
             }
+        }
+    }
+
+    //==============================================================================
+    /** The plug-in list as Elsewhere keeps it (engine/PluginList.h), against JUCE's: each reads
+        what the other wrote, the same plug-ins with every detail, and Elsewhere's keeps its order
+        across saving and opening again, where JUCE's turns it round each time. */
+    void pluginListAgainstJuce (Checks& c)
+    {
+        juce::Random rng (1512);
+        juce::StringArray names;
+
+        for (auto* n : { "Surge XT", "Échos", "Delay (64 bit)", "シンセ", "a&b <c> \"d\"", "", "Tab\tName", "Synth 10" })
+            names.add (juce::String::fromUTF8 (n));
+        juce::KnownPluginList theirs;
+        engine::plugins::List ours;
+
+        for (int i = 0; i < 300; ++i)
+        {
+            juce::PluginDescription d;
+            d.name = names[rng.nextInt (names.size())] + (rng.nextBool() ? juce::String (i) : juce::String());
+            d.descriptiveName = rng.nextInt (4) == 0 ? d.name + " (longer)" : d.name;
+            d.pluginFormatName = juce::StringArray { "VST3", "CLAP", "AudioUnit" }[rng.nextInt (3)];
+            d.category = rng.nextBool() ? "Instrument|Synth" : "Fx|Delay";
+            d.manufacturerName = rng.nextBool() ? juce::String ("Maker") : juce::String::fromUTF8 ("Fabricant ü");
+            d.version = juce::String (rng.nextInt (5)) + "." + juce::String (rng.nextInt (20));
+            d.fileOrIdentifier = d.pluginFormatName == "AudioUnit" ? "AudioUnit:Synths/aumu," + juce::String (i) + ",Mkr" : "/Library/Plug-Ins/" + juce::String (i % 50) + juce::String::fromUTF8 (" ü.bundle");
+            d.uniqueId = rng.nextInt();
+            d.deprecatedUid = rng.nextBool() ? rng.nextInt() : 0;
+            d.isInstrument = rng.nextBool();
+            d.lastFileModTime = juce::Time (rng.nextInt64() >> (rng.nextInt (40)));
+            d.lastInfoUpdateTime = juce::Time (rng.nextBool() ? juce::Time::currentTimeMillis() : -rng.nextInt (1000));
+            d.numInputChannels = rng.nextInt (20) - 2;
+            d.numOutputChannels = rng.nextInt (20);
+            d.hasSharedContainer = rng.nextInt (5) == 0;
+            d.hasARAExtension = rng.nextInt (5) == 0;
+            theirs.addType (d);
+            ours.add (KnownPlugins::fromJuce (d));
+        }
+
+        for (int i = 0; i < 5; ++i)
+        {
+            theirs.addToBlacklist ("/Broken " + juce::String (i) + ".vst3");
+            ours.setFailed (("/Broken " + juce::String (i) + ".vst3").toStdString(), true);
+        }
+
+        auto sameDescriptions = [] (const juce::Array<juce::PluginDescription>& a, const juce::Array<juce::PluginDescription>& b, bool reversed)
+        {
+            if (a.size() != b.size())
+                return false;
+
+            for (int i = 0; i < a.size(); ++i)
+                if (! a[i].createXml()->isEquivalentTo (b[reversed ? b.size() - 1 - i : i].createXml().get(), false))
+                    return false;
+
+            return true;
+        };
+
+        // Theirs is in reverse order of adding; ours in the order added
+        auto theirTypes = theirs.getTypes();
+
+        // JUCE reading Elsewhere's
+        juce::KnownPluginList readByJuce;
+
+        if (auto xml = juce::parseXML (engine::Xml::write (*ours.toSaved())))
+            readByJuce.recreateFromXml (*xml);
+
+        juce::Array<juce::PluginDescription> oursAsJuce;
+
+        for (auto& e : ours.entries())
+            oursAsJuce.add (KnownPlugins::toJuce (e));
+
+        c.check ("plug-in list: JUCE reads what Elsewhere saves, every plug-in and detail (" + juce::String (oursAsJuce.size()) + ")",
+                 sameDescriptions (oursAsJuce, readByJuce.getTypes(), true) && readByJuce.getBlacklistedFiles().size() == 5);
+
+        // Elsewhere reading JUCE's
+        auto theirXml = theirs.createXml();
+        auto node = engine::Xml::read (theirXml->toString().toStdString());
+        auto readByUs = node != nullptr ? engine::plugins::List::fromSaved (*node) : engine::plugins::List();
+        juce::Array<juce::PluginDescription> readAsJuce;
+
+        for (auto& e : readByUs.entries())
+            readAsJuce.add (KnownPlugins::toJuce (e));
+
+        c.check ("plug-in list: Elsewhere reads what JUCE saves, in its order, every plug-in and detail",
+                 sameDescriptions (theirTypes, readAsJuce, false) && readByUs.failed().size() == 5);
+
+        // The same text
+        {
+            auto ourText = engine::Xml::write (*ours.toSaved());
+            juce::KnownPluginList fromOurs;
+
+            if (auto xml = juce::parseXML (ourText))
+                fromOurs.recreateFromXml (*xml);
+
+            // JUCE's, given ours in reverse so it holds them in our order, writes the same
+            juce::KnownPluginList ordered;
+
+            for (int i = oursAsJuce.size(); --i >= 0;)
+                ordered.addType (oursAsJuce[i]);
+
+            for (auto& id : ours.failed())
+                ordered.addToBlacklist (juce::String::fromUTF8 (id.c_str()));
+
+            auto theirsOrdered = ordered.createXml();
+            c.check ("plug-in list: saved as JUCE saves the same list, element for element",
+                     theirsOrdered != nullptr && juce::parseXML (ourText) != nullptr && theirsOrdered->isEquivalentTo (juce::parseXML (ourText).get(), false));
+        }
+
+        // Saved and opened again, three times
+        {
+            auto l = ours;
+
+            for (int i = 0; i < 3; ++i)
+                l = engine::plugins::List::fromSaved (*engine::Xml::read (engine::Xml::write (*l.toSaved())));
+
+            juce::KnownPluginList j;
+            j.recreateFromXml (*theirs.createXml());
+            const auto firstOnce = j.getTypes()[0].createIdentifierString();
+            j.recreateFromXml (*j.createXml());
+
+            c.check ("plug-in list: Elsewhere's keeps its order when it's saved and opened again",
+                     l == ours);
+            c.check ("plug-in list: where JUCE's turns round each time (which a project's plug-in it finds could change with)",
+                     j.getTypes()[0].createIdentifierString() != firstOnce);
         }
     }
 
@@ -3964,7 +4091,7 @@ namespace
             cases.push_back ({ "a hosted effect on a track and the song's output (" + surge.format + ")", [&, surge] (te::Edit& e)
             {
                 // Known to whichever engine plays it, the live rig's included
-                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                KnownPlugins::add (surge.fx);
                 e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 150.0, 0.0f);
                 auto t = tracks (e, 2);
                 notes (*t[0], 0.0, 3.5, 48, 21, true);
@@ -3979,7 +4106,7 @@ namespace
             // one by an LFO following the song, one by both, at two tempos
             cases.push_back ({ "a hosted effect's controls automated and moved by modulators (" + surge.format + ")", [&, surge] (te::Edit& e)
             {
-                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                KnownPlugins::add (surge.fx);
                 e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0), 150.0, 0.0f);
                 auto t = tracks (e, 1);
                 notes (*t[0], 0.0, 3.5, 48, 24, true);
@@ -4013,7 +4140,7 @@ namespace
 
             Case instrument { "a hosted instrument (" + surge.format + ")", [&, surge] (te::Edit& e)
             {
-                e.engine.getPluginManager().knownPluginList.addType (surge.synth);
+                KnownPlugins::add (surge.synth);
                 auto t = tracks (e, 1);
                 notes (*t[0], 0.0, 3.5, 48, 23, true);
                 t[0]->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.synth), 0, nullptr);
@@ -4024,7 +4151,7 @@ namespace
             // Its dry and wet levels set, so some of what goes in comes through as it was
             cases.push_back ({ "a hosted effect with its dry and wet levels set (" + surge.format + ")", [&, surge] (te::Edit& e)
             {
-                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                KnownPlugins::add (surge.fx);
                 auto t = tracks (e, 1);
                 notes (*t[0], 0.0, 3.5, 50, 25, true);
                 addAtStart (*t[0], "elsewherePoly");
@@ -4996,7 +5123,7 @@ namespace
 
             if (! surges.empty())
             {
-                e.engine.getPluginManager().knownPluginList.addType (surges.front().fx);
+                KnownPlugins::add (surges.front().fx);
                 t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surges.front().fx), 1, nullptr);
             }
 
@@ -12841,6 +12968,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("own-type hosted saved").contains (only))
             hostedTypeAgainstTracktion (c, engine, outDir);
+    pluginListAgainstJuce (c);
+
+        if (juce::String ("plug-in list").contains (only))
+            pluginListAgainstJuce (c);
     hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);

@@ -3,6 +3,7 @@
 
 #include "PluginTests.h"
 #include "Hosted.h"
+#include "KnownPlugins.h"
 #include "drums/DrumTrack.h"
 #include "devices/DeviceBase.h"
 
@@ -22,6 +23,8 @@ namespace
     {
         juce::OwnedArray<juce::PluginDescription> found;
         engine.getPluginManager().knownPluginList.scanAndAddFile (path, true, found, format);
+        for (auto* d : found)
+            KnownPlugins::add (*d);
         if (found.isEmpty())
             return std::nullopt;
         return *found[0];

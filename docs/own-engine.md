@@ -1744,6 +1744,32 @@ nothing that plays sound depends on Tracktion's objects.
     moved and kept as `windowX` and `windowY` with nothing to undo, opened again there, brought
     back from where there's no display, and closed as its device is taken off its track and
     as it goes, on Elsewhere's type and Tracktion's.
+
+    15c-5 is done: the plug-in list is Elsewhere's own. `engine/PluginList.h` is the list in
+    plain C++: each plug-in found and what its scan said, the ones whose scan failed, what a
+    scan needs to do (new and changed plug-ins scanned, the rest left, the failed skipped
+    unless they're tried again, those no longer there taken out), and the add-device menu's
+    grouping. It's kept in the app's settings in the form it has always had there, so the
+    plug-ins already found carry over. `KnownPlugins.h` keeps it in the app; scanning
+    (`PluginScanner.h`) goes through Elsewhere's own hosts in a helper for each plug-in, as
+    before, now planned and recorded by the list; and the plug-in manager
+    (`PluginManagerView.h`) is Elsewhere's own in place of JUCE's: the plug-ins found,
+    searched and sorted, scanning for new and changed ones or all of them again, each
+    format's folders (kept where they always were), taking one out, and the failed ones to try
+    again or forget. Tracktion's list is kept the same until 15h, for its type of hosted
+    plug-in. Better than JUCE: its list turned round every time it was opened (it puts each
+    one it reads first), so when a project's plug-in could be more than one in the list,
+    which it was found as could change from one launch to the next; Elsewhere's keeps its
+    order. The menu sorts makers case aside and names as they're read ("Synth 2" before
+    "Synth 10"). Tests: in `CoreTests.cpp`, adding, updating in place, removing, the failed,
+    the saved form's attributes and their order, reading it leniently as it always was read,
+    planning scans and the menu's order; in `EngineTests.cpp`, 300 plug-ins (other scripts,
+    negative ids, odd times) each read by JUCE from what Elsewhere saved and by Elsewhere
+    from what JUCE saved, the same element for element, and the order kept where JUCE's turns
+    round; in the CLAP and VST3 host tests, a whole scan of a folder holding Surge XT Effects
+    and a broken plug-in: what's found added and the broken one failed, nothing scanned again
+    when nothing changed, all scanned again when asked, the list saved as it is, one no
+    longer there taken out, and the failed one tried again.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

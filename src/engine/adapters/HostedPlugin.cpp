@@ -6,6 +6,7 @@
 #include "../TempoMap.h"
 #include "../../HostedFormat.h"
 #include "../../PluginWindows.h"
+#include "../../KnownPlugins.h"
 #include "../../host/HostFormat.h"
 
 namespace elsewhere
@@ -23,14 +24,9 @@ namespace
     juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
 
     /** The plug-in list, as the hosts describe plug-ins, in its order. */
-    std::vector<host::Description> knownPlugins (te::Engine& engine)
+    std::vector<host::Description> knownPlugins (te::Engine&)
     {
-        std::vector<host::Description> known;
-
-        for (auto& d : engine.getPluginManager().knownPluginList.getTypes())
-            known.push_back (toHostDescription (d));
-
-        return known;
+        return KnownPlugins::get().descriptions();
     }
 
     HostedPluginFormat* ownFormatFor (te::Engine& engine, const juce::String& name)

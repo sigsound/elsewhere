@@ -6,6 +6,7 @@
 #include "Common.h"
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
+#include "KnownPlugins.h"
 
 namespace elsewhere
 {
@@ -39,20 +40,20 @@ namespace PluginMenu
 
     inline void addExternalGroup (juce::PopupMenu& menu, te::Edit& edit, bool instruments, const Callback& cb)
     {
-        auto& list = edit.engine.getPluginManager().knownPluginList;
-        std::map<juce::String, juce::PopupMenu> byVendor;
+        auto str = [] (const std::string& t) { return juce::String::fromUTF8 (t.c_str()); };
+        std::vector<std::pair<juce::String, juce::PopupMenu>> byVendor;
 
-        auto types = list.getTypes();
-        std::sort (types.begin(), types.end(), [] (auto& a, auto& b) { return a.name.compareIgnoreCase (b.name) < 0; });
-
-        for (const auto& d : types)
+        for (auto& group : engine::plugins::forMenu (KnownPlugins::get(), instruments))
         {
-            if (d.isInstrument != instruments)
-                continue;
+            juce::PopupMenu sub;
 
-            auto vendor = d.manufacturerName.isNotEmpty() ? d.manufacturerName : juce::String ("Unknown");
-            auto label = d.name + "  (" + d.pluginFormatName + ")";
-            byVendor[vendor].addItem (label, [&edit, d, cb] { if (auto p = createExternal (edit, d)) cb (p); });
+            for (auto* e : group.plugins)
+            {
+                auto d = KnownPlugins::toJuce (*e);
+                sub.addItem (d.name + "  (" + d.pluginFormatName + ")", [&edit, d, cb] { if (auto p = createExternal (edit, d)) cb (p); });
+            }
+
+            byVendor.emplace_back (str (group.vendor), sub);
         }
 
         if (byVendor.empty())
