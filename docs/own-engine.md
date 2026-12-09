@@ -1844,6 +1844,52 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: every device's fingerprint the same as before; every device found in its plug-in as
     its own type and leading back to it, by type in a track's list, and none in another plug-in
     (`EngineTests.cpp`); the device, routing and other suites through the adapter.
+
+    15d is in six parts. Today a block goes from the device layer through JUCE's device
+    manager (which measures the load and mixes every audio callback: Tracktion's, the
+    browser's preview, Somewhere's monitor, the talk mic) into Tracktion's device manager (the
+    overload mute, input channels and meters, MIDI clock) and its playback context (the play
+    head, sync point and recording), whose graph the engine's plays inside. Each part moves
+    one piece to the engine, keeping the rest on Tracktion and the comparisons with it:
+
+    - 15d-1, the engine's outer callback and a pretend device. A pretend audio device on the
+      device layer (`src/io`), running in real time on its own thread with a known input and
+      its output kept, so tests play through the real path; and the engine's own callback
+      between the device layer and everything else, which mixes every audio callback (JUCE's
+      device manager, with Tracktion inside it, among them) and measures the load.
+    - 15d-2, the transport behind `Playback`: play, stop, position, loop and punch, pre-roll
+      and count-in, dragging and scrubbing, where it started, the sync point and the changes
+      `Playback::Watch` hears, from `engine::Transport`, with Tracktion's transport told by
+      the engine rather than the other way round.
+    - 15d-3, inputs as the engine's: the inputs from the device layer, their targets and arming
+      read from the song, monitor mode, gain and adjustment as settings, the input channels
+      read by the engine's graph and each MIDI input played into the tracks it feeds, without
+      Tracktion's input instances.
+    - 15d-4, recording started, stopped and put in by the engine: punch, mute and the latency
+      adjustment worked out by the engine, files named and opened, audio clips put in through
+      the song, and what's recorded told to the app by the engine.
+    - 15d-5, Session slots and scenes as the engine's, launched through the engine's own
+      handles, recorded into without moving an input's target.
+    - 15d-6, Tracktion's playback context out of the live path: the engine's graph played
+      straight from the outer callback, with the overload mute, the outputs' channels, other
+      outputs, the click, MIDI clock and MIDI out, and the last of the app's direct uses of
+      Tracktion's transport and device manager gone.
+
+    15d-1 is done. `engine/LiveCallback.h` is the engine's own callback from an audio device:
+    everything that plays through the device goes through it, as its guests (the song's
+    playing, which is JUCE's device manager with Tracktion inside it, and the app's preview,
+    Somewhere's monitor and the talk mic), each told when the device starts and stops, given
+    the device's inputs and added together into its outputs, coming and going while it runs;
+    and it measures the load, which the transport bar and the control surfaces show. The
+    device layer's devices (`io/adapters/DeviceLayer.cpp`) hand their blocks to it, one for
+    each device. `io/PretendAudio.h` is a pretend audio device on the device layer, for
+    tests: it runs in real time on its own thread, its inputs made up by a function and its
+    outputs kept. Tests: the callback's guests, mixing, longer blocks, guests coming and going
+    on another thread, and the load (`CoreTests.cpp`, under the address and undefined-behaviour
+    sanitizers); a song played live through the pretend device, the whole of the real path,
+    the same to the bit as through Tracktion's hosted interface, on the engine and on
+    Tracktion; and something else added and taken away while the device runs, heard added to
+    the rest and told it's starting and stopping, with the load measured (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

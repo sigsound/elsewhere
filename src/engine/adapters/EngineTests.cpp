@@ -19,6 +19,8 @@
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
 #include "../../devices/EqDevice.h"
+#include "../../io/PretendAudio.h"
+#include "../../io/adapters/DeviceLayer.h"
 #include "../../devices/CompressorDevice.h"
 #include "OwnEngine.h"
 #include "../../Modulators.h"
@@ -5186,6 +5188,308 @@ namespace
     //==============================================================================
     /** Live inputs, the click and the count-in, played live on Tracktion and on the engine,
         which should come out the same to the bit. */
+    //==============================================================================
+    /** An engine on Elsewhere's own device layer with the pretend audio device (io/PretendAudio.h),
+        which runs in real time on its own thread: a song played on it goes the whole of the
+        real path, from the device through the engine's callback (engine/LiveCallback.h) and
+        JUCE's and Tracktion's device managers, to the engine's graph. */
+    struct DeviceRig
+    {
+        struct Behaviour : public ElsewhereEngineBehaviour
+        {
+            Behaviour() : ElsewhereEngineBehaviour (false) {}
+            bool addSystemAudioIODeviceTypes() override     { return false; }
+            void createAudioIODeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types) override
+            {
+                DeviceLayer::addPretendAudioDeviceType (types);
+            }
+        };
+
+        DeviceRig (double sampleRate, int block)
+            : rate (sampleRate),
+              engine ("Elsewhere Device Test", std::make_unique<LiveRig::Interface>(), std::make_unique<Behaviour>())
+        {
+            engine.getDeviceManager().initialise (2, 2);
+            auto& dm = devices();
+            dm.setCurrentAudioDeviceType ("Pretend", true);
+            auto setup = dm.getAudioDeviceSetup();
+            setup.outputDeviceName = setup.inputDeviceName = "Pretend Device";
+            setup.sampleRate = rate;
+            setup.bufferSize = block;
+            setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
+            error = dm.setAudioDeviceSetup (setup, true);
+            engine.getDeviceManager().dispatchPendingUpdates();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        }
+
+        ~DeviceRig()
+        {
+            devices().closeAudioDevice();
+        }
+
+        juce::AudioDeviceManager& devices()     { return engine.getDeviceManager().deviceManager; }
+
+        juce::String describe()
+        {
+            juce::StringArray types;
+            for (auto* t : devices().getAvailableDeviceTypes())
+                types.add (t->getTypeName() + ": " + t->getDeviceNames().joinIntoString ("|"));
+            auto* d = devices().getCurrentAudioDevice();
+            return error + "; types " + types.joinIntoString (", ") + "; current " + (d == nullptr ? juce::String ("none")
+                     : d->getTypeName() + " " + d->getName() + (d->isPlaying() ? " playing" : " not playing"));
+        }
+
+        bool isOpen()
+        {
+            auto* d = devices().getCurrentAudioDevice();
+            return error.isEmpty() && d != nullptr && d->isPlaying() && d->getTypeName() == "Pretend";
+        }
+
+        /** Plays a song from the start for a while, on the engine or on Tracktion, and returns
+            what came out of the device, from the block where it started. */
+        std::vector<std::vector<float>> play (const std::function<void (te::Edit&)>& make, const juce::File& file,
+                                              double seconds, bool onEngine, bool& playedOnEngine)
+        {
+            const bool wasOwn = engine::isOwn();
+            engine::setOwn (onEngine);
+            std::vector<std::vector<float>> out;
+
+            {
+                auto edit = te::createEmptyEdit (engine, file);
+                const auto audioFolder = file.getParentDirectory();
+                edit->filePathResolver = [audioFolder] (const juce::String& path)
+                {
+                    return juce::File::isAbsolutePath (path) ? juce::File (path) : audioFolder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+                };
+                make (*edit);
+
+                // Clips' sound made ready first, as the hosted rig does
+                for (int i = 0; i < 1200; ++i)
+                {
+                    bool busy = false;
+
+                    for (auto t : te::getAudioTracks (*edit))
+                        for (auto* clip : t->getClips())
+                            if (auto* a = dynamic_cast<te::AudioClipBase*> (clip))
+                                busy = busy || a->isGeneratingPlaybackFile();
+
+                    if (! busy)
+                        break;
+
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                }
+
+                Playback playback (*edit);
+                playback.connect();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
+                io::PretendAudio::keep (seconds + 1.0);
+                playback.setPosition (te::TimePosition());
+                playback.play();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil ((int) (seconds * 1000.0) + 300);
+                playback.stop();
+                out = io::PretendAudio::kept();
+                juce::String why;
+                const bool says = engine::LivePlayback::playsOnEngine (*edit, &why);
+                float peak = 0.0f;
+                for (auto& ch : out) for (auto x : ch) peak = std::max (peak, std::abs (x));
+                auto* wo = engine.getDeviceManager().getDefaultWaveOutDevice();
+                details = "kept " + juce::String (out.empty() ? 0 : (int) out[0].size()) + " samples, peak " + juce::String (peak, 4)
+                            + ", blocks " + juce::String (engine::LivePlayback::getNumBlocksPlayed() - blocksBefore)
+                            + ", engine says " + (says ? "yes" : "no: " + why)
+                            + ", default out " + (wo == nullptr ? juce::String ("none") : wo->getName() + (wo->isEnabled() ? " on" : " off"))
+                            + ", wave outs " + juce::String (engine.getDeviceManager().getNumWaveOutDevices())
+                            + ", playing " + (playback.isPlaying() ? "yes" : "no");
+                playedOnEngine = engine::LivePlayback::playsOnEngine (*edit)
+                                  && engine::LivePlayback::getNumBlocksPlayed() - blocksBefore > (int64_t) (seconds * rate / 512.0 / 2.0);
+                playback.stopAndDisconnect();
+            }
+
+            engine::setOwn (wasOwn);
+            return out;
+        }
+
+        double rate;
+        te::Engine engine;
+        juce::String error, details;
+    };
+
+    /** Where sound first starts in a channel; -1 for none. */
+    static int onsetOf (const std::vector<float>& channel)
+    {
+        for (size_t i = 0; i < channel.size(); ++i)
+            if (std::abs (channel[i]) > 1.0e-6f)
+                return (int) i;
+
+        return -1;
+    }
+
+    /** Two recordings of the same song played live compared from where each one's sound starts:
+        the first sample that differs (-1 for none) over the given length. */
+    static int firstDifferenceFromOnset (const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b,
+                                         int length, float& largest)
+    {
+        largest = 0.0f;
+        int first = -1;
+
+        for (size_t ch = 0; ch < std::min (a.size(), b.size()); ++ch)
+        {
+            const int oa = onsetOf (a[ch]), ob = onsetOf (b[ch]);
+
+            if (oa < 0 || ob < 0 || oa + length > (int) a[ch].size() || ob + length > (int) b[ch].size())
+                return 0;
+
+            for (int i = 0; i < length; ++i)
+            {
+                const auto d = std::abs (a[ch][(size_t) (oa + i)] - b[ch][(size_t) (ob + i)]);
+
+                if (d > 0.0f && first < 0)
+                    first = i;
+
+                largest = std::max (largest, d);
+            }
+        }
+
+        return first;
+    }
+
+    /** Songs played live through the device layer and the pretend device (the whole real path)
+        against the same played through Tracktion's hosted interface, on the engine and on
+        Tracktion; and what else plays through the device beside the song. */
+    void liveThroughDeviceLayer (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        const double rate = 48000.0;
+        const int block = 512;
+        auto folder = outDir.getChildFile ("device-layer");
+        folder.createDirectory();
+
+        // A tone that starts half a second in and changes as it goes, so any slip shows
+        auto tone = folder.getChildFile ("tone.wav");
+        {
+            tone.deleteFile();
+            juce::AudioBuffer<float> b (2, (int) (1.0 * rate));
+
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                b.setSample (0, i, 0.3f * std::sin ((float) i * 0.031f) * (1.0f - (float) i / (float) b.getNumSamples()));
+                b.setSample (1, i, 0.2f * std::sin ((float) i * 0.0173f + 0.5f));
+            }
+
+            std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream> (tone);
+            juce::WavAudioFormat wav;
+
+            if (auto writer = wav.createWriterFor (stream, juce::AudioFormatWriterOptions().withSampleRate (rate).withNumChannels (2).withBitsPerSample (32)))
+                writer->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+        }
+
+        auto make = [tone] (te::Edit& edit)
+        {
+            edit.ensureNumberOfAudioTracks (1);
+            te::getAudioTracks (edit)[0]->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.5) },
+                                                                           te::TimeDuration() }, false);
+        };
+
+        io::PretendAudio::Settings settings;
+        settings.sampleRate = rate;
+        settings.bufferSize = block;
+        io::PretendAudio::enable (settings);
+
+        for (const bool onEngine : { true, false })
+        {
+            const juce::String who = onEngine ? "on the engine" : "on Tracktion";
+            std::vector<std::vector<float>> hostedOut, deviceOut;
+            bool hostedUsed = false, deviceUsed = false;
+            juce::String details;
+
+            {
+                LiveRig rig (rate, block);
+                juce::String why;
+                hostedOut = rig.play (make, folder.getChildFile (juce::String ("hosted-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
+                                      folder, 0.0, 1.8, onEngine, hostedUsed, why);
+            }
+
+            {
+                DeviceRig rig (rate, block);
+
+                if (! c.check ("live through the device layer " + who + ": the pretend device opens", rig.isOpen(), rig.describe()))
+                    continue;
+
+                deviceOut = rig.play (make, folder.getChildFile (juce::String ("device-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
+                                      1.8, onEngine, deviceUsed);
+                details = rig.details;
+            }
+
+            float largest = 0.0f;
+            const int length = (int) (0.9 * rate);
+            const int first = firstDifferenceFromOnset (hostedOut, deviceOut, length, largest);
+            const int onset = deviceOut.empty() ? -1 : onsetOf (deviceOut[0]);
+
+            c.check ("live through the device layer " + who + ": played by " + (onEngine ? "the engine" : "Tracktion"),
+                     onEngine ? (deviceUsed && hostedUsed) : (! deviceUsed && ! hostedUsed), details);
+            c.check ("live through the device layer " + who + ": the song came out of the device, the same to the bit as through Tracktion's hosted interface",
+                     onset >= 0 && first < 0,
+                     onset < 0 ? juce::String ("nothing came out") : "first differs at " + juce::String (first) + " after the onset, by up to " + juce::String (largest, 9));
+        }
+
+        // Something else played through the device beside the song: added and taken away while
+        // the device runs, heard added to whatever else plays, and the load measured
+        {
+            struct Level : juce::AudioIODeviceCallback
+            {
+                void audioDeviceIOCallbackWithContext (const float* const*, int, float* const* outs, int numOuts, int n,
+                                                       const juce::AudioIODeviceCallbackContext&) override
+                {
+                    for (int ch = 0; ch < numOuts; ++ch)
+                        for (int i = 0; i < n; ++i)
+                            outs[ch][i] = 0.125f;
+                    ++blocks;
+                }
+                void audioDeviceAboutToStart (juce::AudioIODevice* d) override  { told = d != nullptr && d->getTypeName() == "Pretend"; }
+                void audioDeviceStopped() override                              { ++stops; }
+                std::atomic<int> blocks { 0 }, stops { 0 };
+                bool told = false;
+            };
+
+            DeviceRig rig (rate, block);
+            Level level;
+            io::PretendAudio::keep (0.5);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            const auto before = io::PretendAudio::kept();
+
+            DeviceLayer::addAudioCallback (rig.devices(), &level);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+            io::PretendAudio::keep (0.1);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            const auto during = io::PretendAudio::kept();
+            const auto load = DeviceLayer::getLoad (rig.devices());
+            DeviceLayer::removeAudioCallback (rig.devices(), &level);
+            const int blocksThen = level.blocks;
+            io::PretendAudio::keep (0.1);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+            const auto after = io::PretendAudio::kept();
+
+            auto all = [] (const std::vector<std::vector<float>>& k, float v)
+            {
+                bool same = ! k.empty() && ! k[0].empty();
+                for (auto& ch : k) for (auto x : ch) same = same && x == v;
+                return same;
+            };
+
+            c.check ("live through the device layer: silence with nothing playing", all (before, 0.0f));
+            c.check ("live through the device layer: something else added while it runs is told it's starting, and heard",
+                     level.told && all (during, 0.125f) && blocksThen > 0);
+            c.check ("live through the device layer: taken away, it's told it's stopped and isn't heard",
+                     level.stops == 1 && level.blocks == blocksThen && all (after, 0.0f));
+            c.check ("live through the device layer: the load measured (" + juce::String (load, 4) + ")", load > 0.0 && load < 1.0);
+        }
+
+        io::PretendAudio::disable();
+    }
+
     void liveInputsAndClick (Checks& c, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("live-inputs");
@@ -13231,6 +13535,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device kinds").contains (only))
             deviceKinds (c, engine, outDir);
 
+        if (juce::String ("live through the device layer").contains (only))
+            liveThroughDeviceLayer (c, outDir);
+
         if (juce::String ("device lookup").contains (only))
             deviceLookup (c, engine, outDir);
 
@@ -13288,6 +13595,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     songsAgainstTracktion (c, engine, outDir);
     stretchedOnTheBeat (c, engine, outDir);
     liveChanges (c, outDir);
+    liveThroughDeviceLayer (c, outDir);
     liveInputsAndClick (c, outDir);
 
     if (haveHostedPlugins)

@@ -3,6 +3,7 @@
 
 #include "AudioIo.h"
 #include "Backends.h"
+#include "PretendAudio.h"
 
 #include <algorithm>
 #include <cmath>
@@ -19,6 +20,9 @@ std::vector<std::unique_ptr<AudioBackend>> AudioBackend::createAll()
    #elif defined (_WIN32)
     all.push_back (createWasapiBackend());
    #endif
+
+    if (PretendAudio::isEnabled())
+        all.push_back (createPretendBackend());
 
     return all;
 }

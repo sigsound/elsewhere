@@ -203,7 +203,7 @@ namespace
 
         int cpuPercent() override
         {
-            return juce::roundToInt (engine.getDeviceManager().getCpuUsage() * 100.0f);
+            return juce::roundToInt (DeviceLayer::getLoad (engine.getDeviceManager().deviceManager) * 100.0);
         }
 
         std::string describeAuxLevel (float position) override
@@ -858,7 +858,7 @@ private:
 
     int cpuPercent() override
     {
-        return juce::roundToInt (engine.getDeviceManager().getCpuUsage() * 100.0f);
+        return juce::roundToInt (DeviceLayer::getLoad (engine.getDeviceManager().deviceManager) * 100.0);
     }
 
     std::string describeAuxLevel (float position) override

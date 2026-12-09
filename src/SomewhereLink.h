@@ -12,6 +12,7 @@
 #include "devices/DeviceBase.h"
 #include "devices/SomewhereControlDevice.h"
 #include "devices/HazeDevice.h"
+#include "io/adapters/DeviceLayer.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -106,12 +107,12 @@ public:
             startThread (juce::Thread::Priority::highest);
         }
 
-        engine.getDeviceManager().deviceManager.addAudioCallback (this);
+        DeviceLayer::addAudioCallback (engine.getDeviceManager().deviceManager, this);
     }
 
     ~SomewhereMonitor() override
     {
-        engine.getDeviceManager().deviceManager.removeAudioCallback (this);
+        DeviceLayer::removeAudioCallback (engine.getDeviceManager().deviceManager, this);
         signalThreadShouldExit();
         socket.shutdown();
         stopThread (2000);

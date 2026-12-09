@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ArrangementView.h"
+#include "io/adapters/DeviceLayer.h"
 
 namespace elsewhere
 {
@@ -26,7 +27,7 @@ public:
         addAndMakeVisible (previewToggle);
 
         previewPlayer.setSource (&previewTransport);
-        engine.getDeviceManager().deviceManager.addAudioCallback (&previewPlayer);
+        DeviceLayer::addAudioCallback (engine.getDeviceManager().deviceManager, &previewPlayer);
 
         places.push_back ({ "Project", projectFolder });
         places.push_back ({ "Somewhere", projectFolder.getChildFile ("Samples/Somewhere"), true });
@@ -66,7 +67,7 @@ public:
     ~Browser() override
     {
         tree.removeListener (this);
-        engine.getDeviceManager().deviceManager.removeAudioCallback (&previewPlayer);
+        DeviceLayer::removeAudioCallback (engine.getDeviceManager().deviceManager, &previewPlayer);
         previewTransport.setSource (nullptr);
         previewPlayer.setSource (nullptr);
     }

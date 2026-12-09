@@ -13,6 +13,7 @@
 #include "WindowPlacement.h"
 #include "PluginList.h"
 #include "NoteTranspose.h"
+#include "LiveCallback.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4521,6 +4522,113 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void liveCallbackChecks (Checks& c)
+    {
+        // A guest that plays a level into every output, and keeps what it was told
+        struct Level : LiveCallback::Guest
+        {
+            explicit Level (float l) : level (l) {}
+            void starting (const LiveCallback::Setup& s) override   { ++starts; setup = s; }
+            void stopped() override                                 { ++stops; }
+            void process (const float* const* ins, int numIns, float* const* outs, int numOuts, int n, std::uint64_t) override
+            {
+                ++blocks;
+                biggest = std::max (biggest, n);
+                heard = numIns > 0 && ins[0] != nullptr ? ins[0][n - 1] : -1.0f;
+                for (int ch = 0; ch < numOuts; ++ch)
+                    for (int i = 0; i < n; ++i)
+                        outs[ch][i] += level;
+                if (slow)
+                    std::this_thread::sleep_for (std::chrono::milliseconds (8));
+            }
+            float level, heard = 0.0f;
+            int starts = 0, stops = 0, blocks = 0, biggest = 0;
+            bool slow = false;
+            LiveCallback::Setup setup;
+        };
+
+        LiveCallback live;
+        Level song (0.5f), preview (0.25f), mic (0.125f);
+        std::vector<float> left (256, 9.0f), right (256, 9.0f), inL (256, 0.0f), inR (256, 0.0f);
+        for (int i = 0; i < 256; ++i) inL[(size_t) i] = (float) i;
+        float* outs[] = { left.data(), right.data() };
+        const float* ins[] = { inL.data(), inR.data() };
+
+        live.setMain (&song);
+        live.add (preview);
+        c.check ("live callback: nobody told it's starting before the device starts", song.starts == 0 && preview.starts == 0);
+
+        live.starting ({ 48000.0, 128, 2, 2 });
+        c.check ("live callback: every guest told the device is starting, and how", song.starts == 1 && preview.starts == 1
+                  && preview.setup.sampleRate == 48000.0 && preview.setup.blockSize == 128 && preview.setup.numOutputs == 2);
+
+        live.process (ins, 2, outs, 2, 128);
+        bool sum = true;
+        for (int i = 0; i < 128; ++i) sum = sum && left[(size_t) i] == 0.75f && right[(size_t) i] == 0.75f;
+        c.check ("live callback: the outputs cleared, then every guest's sound added together", sum);
+        c.check ("live callback: each guest hears the device's inputs", song.heard == 127.0f && preview.heard == 127.0f);
+
+        live.add (mic);
+        live.add (mic);
+        c.check ("live callback: a guest added while it runs is told it's starting, once", mic.starts == 1);
+        live.process (ins, 2, outs, 2, 128);
+        c.check ("live callback: and plays from the next block", left[0] == 0.875f && mic.blocks == 1);
+
+        // A block longer than the device's own size (some devices ask for one): every guest
+        // plays all of it, the others in pieces no longer than the device's size
+        live.process (ins, 2, outs, 2, 256);
+        bool whole = true;
+        for (int i = 0; i < 256; ++i) whole = whole && left[(size_t) i] == 0.875f;
+        c.check ("live callback: a longer block played whole, added in pieces", whole && song.biggest == 256 && preview.biggest == 128
+                  && preview.heard == 255.0f);
+
+        live.remove (preview);
+        c.check ("live callback: a guest taken away while it runs is told it's stopped", preview.stops == 1 && ! live.contains (preview));
+        live.process (ins, 2, outs, 2, 128);
+        c.check ("live callback: and isn't heard after", left[0] == 0.625f);
+
+        live.setMain (nullptr);
+        c.check ("live callback: the song's playing taken away is told it's stopped", song.stops == 1);
+        live.process (ins, 2, outs, 2, 128);
+        c.check ("live callback: with no song playing, the others still play", left[0] == 0.125f);
+
+        // Guests added and taken away from another thread while blocks play
+        std::atomic<bool> done { false };
+        std::thread other ([&]
+        {
+            for (int i = 0; i < 2000; ++i) { live.add (preview); live.remove (preview); }
+            done = true;
+        });
+        int played = 0;
+        bool sane = true;
+        while (! done)
+        {
+            live.process (ins, 2, outs, 2, 128);
+            sane = sane && (left[5] == 0.125f || left[5] == 0.375f);
+            ++played;
+        }
+        other.join();
+        c.check ("live callback: guests come and go on another thread while blocks play (" + std::to_string (played) + " blocks)", sane);
+
+        // The load: a guest taking longer than the block lasts shows over 1, eased in
+        live.starting ({ 48000.0, 128, 2, 2 });
+        c.check ("live callback: no load before a block", live.getLoad() == 0.0);
+        live.process (ins, 2, outs, 2, 128);
+        const double quick = live.getLoad();
+        mic.slow = true;     // 8 ms a block of 2.7 ms
+        for (int i = 0; i < 20; ++i) live.process (ins, 2, outs, 2, 128);
+        const double slowLoad = live.getLoad();
+        mic.slow = false;
+        live.process (ins, 2, outs, 2, 128);
+        const double easing = live.getLoad();
+        c.check ("live callback: the load, a block's share of its time, eased in a fifth a block (" + std::to_string (quick) + ", "
+                  + std::to_string (slowLoad) + ", " + std::to_string (easing) + ")",
+                  quick < 0.5 && slowLoad > 2.0 && easing < slowLoad && easing > slowLoad * 0.7);
+
+        live.stopped();
+        c.check ("live callback: every guest told the device has stopped", mic.stops == 1 && song.stops == 1 && ! live.isRunning());
+    }
+
     void noteTransposeChecks (Checks& c)
     {
         auto msg = [] (MidiBuffer& b, uint8_t status, uint8_t note, uint8_t value, double time)
@@ -5139,6 +5247,7 @@ int run (std::ostream& log)
     windowPlacementChecks (c);
     pluginListChecks (c);
     noteTransposeChecks (c);
+    liveCallbackChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

@@ -26,6 +26,20 @@ namespace elsewhere::DeviceLayer
     /** The audio device types for Tracktion's device manager (CoreAudio / Windows Audio). */
     void addAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>&);
 
+    /** For tests: only the pretend audio device (io/PretendAudio.h), as its own type. */
+    void addPretendAudioDeviceType (juce::OwnedArray<juce::AudioIODeviceType>&);
+
+    /** Something else to play through the audio device beside the song (a preview, a monitor,
+        a talk mic), added to and taken away from the engine's own callback on the device layer
+        (engine/LiveCallback.h), or to JUCE's device manager on JUCE's. Main thread. */
+    void addAudioCallback (juce::AudioDeviceManager&, juce::AudioIODeviceCallback*);
+    void removeAudioCallback (juce::AudioDeviceManager&, juce::AudioIODeviceCallback*);
+
+    /** How much of each block's time the audio work takes (0 to 1, over 1 when it can't keep
+        up), smoothed: everything played through the device, measured by the engine's callback
+        on the device layer, or by JUCE's device manager on JUCE's. */
+    double getLoad (juce::AudioDeviceManager&);
+
     /** MIDI ports from the device layer. Lives for the whole run. */
     te::EngineBehaviour::MidiPortProvider& midiPorts();
 

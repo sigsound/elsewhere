@@ -5,6 +5,8 @@
 #include "../AudioIo.h"
 #include "../HostTime.h"
 #include "../MidiIo.h"
+#include "../PretendAudio.h"
+#include "../../engine/LiveCallback.h"
 
 #ifndef ELSEWHERE_OWN_DEVICES
  #define ELSEWHERE_OWN_DEVICES 1
@@ -52,6 +54,48 @@ namespace
     }
 
     //==============================================================================
+    //==============================================================================
+    /** One of JUCE's audio callbacks (JUCE's device manager, with Tracktion inside it; a
+        preview; a monitor) as a guest of a device's engine callback (engine/LiveCallback.h). */
+    struct JuceGuest final : engine::LiveCallback::Guest
+    {
+        explicit JuceGuest (juce::AudioIODeviceCallback* c = nullptr) : callback (c) {}
+
+        void starting (const engine::LiveCallback::Setup&) override
+        {
+            if (device != nullptr && callback != nullptr)
+                callback->audioDeviceAboutToStart (device);
+        }
+
+        void process (const float* const* ins, int numIns, float* const* outs, int numOuts, int n, std::uint64_t ns) override
+        {
+            juce::AudioIODeviceCallbackContext context;
+            context.hostTimeNs = ns != 0 ? &ns : nullptr;
+
+            if (callback != nullptr)
+                callback->audioDeviceIOCallbackWithContext (ins, numIns, outs, numOuts, n, context);
+        }
+
+        void stopped() override
+        {
+            if (callback != nullptr)
+                callback->audioDeviceStopped();
+        }
+
+        juce::AudioIODeviceCallback* callback;
+        juce::AudioIODevice* device = nullptr;      // the one it plays through
+    };
+
+    /** The other JUCE callbacks the app has added beside the song, for each device manager
+        (main thread). */
+    using Guests = std::map<juce::AudioIODeviceCallback*, std::unique_ptr<JuceGuest>>;
+
+    std::map<juce::AudioDeviceManager*, Guests>& otherCallbacks()
+    {
+        static std::map<juce::AudioDeviceManager*, Guests> all;
+        return all;
+    }
+
     class OwnAudioIODevice final : public juce::AudioIODevice,
                                    private io::AudioCallback
     {
@@ -184,11 +228,24 @@ namespace
 
             stop();
             callback = cb;
+            songGuest.callback = cb;
+            songGuest.device = this;
+            live.setMain (&songGuest);
+
+            // The callbacks added beside the song to the device manager that runs this device
+            for (auto& [manager, guests] : otherCallbacks())
+                if (manager->getCurrentAudioDevice() == this)
+                    for (auto& [_, guest] : guests)
+                    {
+                        guest->device = this;
+                        live.add (*guest);
+                    }
 
             if (! stream->start (this))
             {
                 error = toJuce (stream->lastError());
                 callback = nullptr;
+                live.setMain (nullptr);
             }
         }
 
@@ -198,6 +255,7 @@ namespace
                 stream->stop();      // calls audioStopped, which tells the callback
 
             callback = nullptr;
+            live.setMain (nullptr);
         }
 
         bool isPlaying() override               { return stream != nullptr && stream->isRunning(); }
@@ -271,26 +329,22 @@ namespace
                 start (cb);
         }
 
-        void audioStarting (const io::AudioStreamInfo&) override
+        // The device's blocks go to the engine's callback, which plays JUCE's device manager
+        // (the song's playing) and the app's other callbacks
+        void audioStarting (const io::AudioStreamInfo& info) override
         {
-            if (callback != nullptr)
-                callback->audioDeviceAboutToStart (this);
+            live.starting ({ info.sampleRate, info.bufferSize, info.numInputs(), info.numOutputs() });
         }
 
         void audioProcess (const float* const* ins, int numIns, float* const* outs, int numOuts, int numFrames, const io::AudioTime& time) override
         {
             const std::uint64_t ns = time.outputHostTime != 0 ? time.outputHostTime : time.inputHostTime;
-            juce::AudioIODeviceCallbackContext context;
-            context.hostTimeNs = ns != 0 ? &ns : nullptr;
-
-            if (callback != nullptr)
-                callback->audioDeviceIOCallbackWithContext (ins, numIns, outs, numOuts, numFrames, context);
+            live.process (ins, numIns, outs, numOuts, numFrames, ns);
         }
 
         void audioStopped() override
         {
-            if (callback != nullptr)
-                callback->audioDeviceStopped();
+            live.stopped();
         }
 
         std::shared_ptr<io::AudioBackend> backend;
@@ -298,7 +352,14 @@ namespace
         std::unique_ptr<io::AudioStream> stream;
         std::shared_ptr<bool> alive;
         juce::AudioIODeviceCallback* callback = nullptr;
+        JuceGuest songGuest;
         juce::BigInteger lastIns, lastOuts;
+
+    public:
+        /** The engine's callback from this device: everything that plays through it. */
+        engine::LiveCallback live;
+
+    private:
         int lastBufferSize = 0;
         juce::String error;
     };
@@ -898,6 +959,63 @@ void addAudioDeviceTypes (juce::OwnedArray<juce::AudioIODeviceType>& types)
 {
     for (auto& b : io::AudioBackend::createAll())
         types.add (new OwnAudioIODeviceType (std::shared_ptr<io::AudioBackend> (std::move (b))));
+}
+
+void addPretendAudioDeviceType (juce::OwnedArray<juce::AudioIODeviceType>& types)
+{
+    types.add (new OwnAudioIODeviceType (std::shared_ptr<io::AudioBackend> (io::createPretendBackend())));
+}
+
+void addAudioCallback (juce::AudioDeviceManager& manager, juce::AudioIODeviceCallback* cb)
+{
+    if (cb == nullptr)
+        return;
+
+    if (! isOwn())
+    {
+        manager.addAudioCallback (cb);
+        return;
+    }
+
+    auto& guests = otherCallbacks()[&manager];
+
+    if (guests.find (cb) != guests.end())
+        return;
+
+    auto& guest = *(guests[cb] = std::make_unique<JuceGuest> (cb));
+
+    if (auto* device = dynamic_cast<OwnAudioIODevice*> (manager.getCurrentAudioDevice()))
+    {
+        guest.device = device;
+        device->live.add (guest);
+    }
+}
+
+void removeAudioCallback (juce::AudioDeviceManager& manager, juce::AudioIODeviceCallback* cb)
+{
+    if (! isOwn())
+    {
+        manager.removeAudioCallback (cb);
+        return;
+    }
+
+    auto& guests = otherCallbacks()[&manager];
+
+    if (auto it = guests.find (cb); it != guests.end())
+    {
+        if (auto* device = dynamic_cast<OwnAudioIODevice*> (manager.getCurrentAudioDevice()))
+            device->live.remove (*it->second);
+
+        guests.erase (it);
+    }
+}
+
+double getLoad (juce::AudioDeviceManager& manager)
+{
+    if (auto* device = dynamic_cast<OwnAudioIODevice*> (manager.getCurrentAudioDevice()))
+        return device->live.getLoad();
+
+    return manager.getCpuUsage();
 }
 
 

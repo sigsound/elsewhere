@@ -4,6 +4,7 @@
 #pragma once
 
 #include "RealtimeAudio.h"
+#include "io/adapters/DeviceLayer.h"
 #include <opus.h>
 
 namespace elsewhere
@@ -40,13 +41,13 @@ public:
         opus_encoder_ctl (encoder, OPUS_SET_BITRATE (32000));
         opus_encoder_ctl (encoder, OPUS_SET_SIGNAL (OPUS_SIGNAL_VOICE));
 
-        deviceManager.addAudioCallback (this);
+        DeviceLayer::addAudioCallback (deviceManager, this);
         startThread();
     }
 
     ~TalkMic() override
     {
-        deviceManager.removeAudioCallback (this);
+        DeviceLayer::removeAudioCallback (deviceManager, this);
         stopThread (1000);
         opus_encoder_destroy (encoder);
     }

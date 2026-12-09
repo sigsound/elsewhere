@@ -8,6 +8,7 @@
 #include "Mark.h"
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "io/adapters/DeviceLayer.h"
 
 namespace elsewhere
 {
@@ -1099,7 +1100,7 @@ private:
 
         countingDropouts = running;
 
-        auto load = edit.engine.getDeviceManager().getCpuUsage();
+        auto load = DeviceLayer::getLoad (edit.engine.getDeviceManager().deviceManager);
         auto loadText = "CPU " + juce::String (juce::roundToInt (load * 100.0f)) + "%";
         cpu.setText (dropouts > 0 ? juce::String (dropouts) + (dropouts == 1 ? " dropout   " : " dropouts   ") + loadText : loadText,
                      juce::dontSendNotification);
