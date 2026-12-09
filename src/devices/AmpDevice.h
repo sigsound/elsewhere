@@ -215,37 +215,25 @@ public:
     /** Builds one of the built-in cabinet impulse responses. */
     static std::vector<float> makeCabIr (Cab c, float micPos, double sr)     { return AmpCore::makeCabIr (c, micPos, sr); }
 
-    bool playsOnEngine() const override                     { return false; }
-
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        // (The engine can do this while audio is still running through the device)
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        rate = info.sampleRate;
+        // (The engine can do this while audio is still running through the device; the block
+        // that comes meanwhile is let through)
+        rate = spec.sampleRate;
         pushParams();
-        core.prepare (rate, juce::jmax (64, info.blockSizeSamples));
+        core.prepare (rate, juce::jmax (64, spec.maxBlockSize));
         rebuildIrIfNeeded (true);
         rebuildCaptureIfNeeded (true);
     }
 
-    void deinitialise() override    {}
-
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-
-        if (! dspGuard.isLocked())
-            return;     // being set up again for a new rate or buffer size
-
-        if (fc.destBuffer == nullptr || fc.destBuffer->getNumChannels() == 0)
+        if (! fc.audio || fc.audio.numChannels == 0)
             return;
 
         juce::ScopedNoDenormals noDenormals;
         pushParams();
-        auto& b = *fc.destBuffer;
-        core.process (b.getWritePointer (0, fc.bufferStartSample),
-                      b.getNumChannels() > 1 ? b.getWritePointer (1, fc.bufferStartSample) : nullptr,
-                      fc.bufferNumSamples);
+        core.process (fc.audio.channels[0], fc.audio.numChannels > 1 ? fc.audio.channels[1] : nullptr, fc.numSamples);
     }
 
     /** Output level for the UI meter. */

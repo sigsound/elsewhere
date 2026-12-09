@@ -1770,6 +1770,29 @@ nothing that plays sound depends on Tracktion's objects.
     and a broken plug-in: what's found added and the broken one failed, nothing scanned again
     when nothing changed, all scanned again when asked, the list saved as it is, one no
     longer there taken out, and the failed one tried again.
+
+    15c-6 is Elsewhere's devices as plain processors, in two parts. 15c-6a moves the last
+    devices still made on Tracktion's interface onto the engine's; 15c-6b takes devices off
+    `te::Plugin` altogether: a device is an `engine::Processor` with its own description,
+    controls and settings, and one adapter shows any of them to Tracktion while it lasts.
+
+    15c-6a is done: the Amp, Chorus, Filter, Phaser and Pitch make their sound through the
+    engine's interface (`prepare`, `process`, `reset`), as every other device does, so the
+    engine plays them directly rather than through Tracktion, and `playsOnEngine` and the
+    devices' own `dspLock` are gone. Better than Tracktion: Pitch moving the notes played into
+    it (`engine/NoteTranspose.h`) sends each note-off where its note went, so changing the
+    amount while a note is held no longer leaves it sounding, and a note pushed off the
+    keyboard is left out with its note-off, where it used to come round at the other end.
+    Moving them over brought out a fault in 15b-2: while automation was being written, the
+    engine read an LFO's automated controls (its rate, say) as they were set rather than as
+    Tracktion moves them, which no test reached until the Filter's LFOs, the only ones with an
+    automated rate, were played by the engine. Tracktion now moves a modulator's automated
+    controls then, as it does a device's, and a new song checks the same with automation not
+    being written, where the engine reads them itself. Tests: every device's fingerprint (`deviceFingerprints`, 700 blocks of odd sizes with
+    controls moved, notes, stops and a new block size) the same as before for all twenty, the
+    Pitch's only once its transpose is put back as Tracktion's; the transpose in
+    `CoreTests.cpp`; the Pitch device through Tracktion's interface in `EngineTests.cpp`; and
+    the songs with these devices, played by the engine and by Tracktion, the same to the bit.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

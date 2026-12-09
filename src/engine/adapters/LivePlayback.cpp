@@ -1131,7 +1131,7 @@ namespace
         auto* hosted = dynamic_cast<te::ExternalPlugin*> (p.getPlugin());
         auto* ownHosted = dynamic_cast<HostedPlugin*> (p.getPlugin());
 
-        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr && hosted == nullptr && ownHosted == nullptr)
+        if (device == nullptr && fader == nullptr && hosted == nullptr && ownHosted == nullptr)
             return {};
 
         // A hosted plug-in's control the engine moves: where the plug-in has it

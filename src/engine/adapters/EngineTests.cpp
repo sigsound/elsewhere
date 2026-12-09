@@ -1109,6 +1109,75 @@ namespace
         rendering and live, its parameters changed as it goes, a mono buffer, and setting it up
         again part way through. Written to devices.txt; given a file of the same from another
         build, every device has to match it exactly. */
+    /** The Pitch device moving the notes played into it: a note-off finds its note though the
+        amount changed while it was held, and a note pushed off the keyboard is left out with its
+        note-off (where Tracktion's left the first sounding, and brought the second round to the
+        other end of the keyboard). */
+    void pitchDeviceNotes (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("pitch-notes.tracktionedit"));
+        auto plugin = DeviceRegistry::create (*edit, "elsewherePitch");
+        auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+        if (d == nullptr)
+        {
+            c.check ("pitch device: made", false);
+            return;
+        }
+
+        auto param = [&] (const juce::String& id) -> te::AutomatableParameter*
+        {
+            for (auto* p : d->getAutomatableParameters())
+                if (p->paramID == id)
+                    return p;
+            return nullptr;
+        };
+
+        auto* semis = param ("semitones");
+        auto* notes = param ("notes");
+
+        if (semis == nullptr || notes == nullptr)
+        {
+            c.check ("pitch device: has semitones and notes", false);
+            return;
+        }
+
+        notes->setParameter (1.0f, juce::sendNotificationSync);
+        d->initialise ({ te::TimePosition(), 48000.0, 256 });
+        juce::AudioBuffer<float> buf (2, 256);
+
+        auto play = [&] (float semitones, std::initializer_list<juce::MidiMessage> in)
+        {
+            semis->setParameter (semitones, juce::sendNotificationSync);
+            te::MidiMessageArray midi;
+
+            for (auto& m : in)
+                midi.addMidiMessage (m, {});
+
+            buf.clear();
+            te::PluginRenderContext rc (&buf, 0, 256, &midi, 0.0, te::TimeRange (te::TimePosition(), te::TimePosition::fromSeconds (256 / 48000.0)),
+                                        true, false, false, false);
+            d->applyToBuffer (rc);
+
+            juce::String out;
+            for (auto& m : midi)
+                out << (m.isNoteOn() ? "on " : m.isNoteOff() ? "off " : "other ") << m.getNoteNumber() << "; ";
+            return out;
+        };
+
+        const auto first = play (5.0f, { juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+        const auto second = play (7.0f, { juce::MidiMessage::noteOff (1, 60), juce::MidiMessage::noteOn (1, 60, (juce::uint8) 100) });
+        c.check ("pitch device: a note-off goes where its note went though the amount changed while it was held",
+                 first == "on 65; " && second == "off 65; on 67; ", first + "| " + second);
+
+        const auto high = play (7.0f, { juce::MidiMessage::noteOff (1, 60), juce::MidiMessage::noteOn (1, 124, (juce::uint8) 100) });
+        const auto highOff = play (7.0f, { juce::MidiMessage::noteOff (1, 124) });
+        c.check ("pitch device: a note pushed off the top of the keyboard is left out, and its note-off too",
+                 high == "off 67; " && highOff.isEmpty(), high + "| " + highOff);
+
+        d->deinitialise();
+    }
+
     void deviceFingerprints (Checks& c, te::Engine& engine, const juce::File& outDir, const juce::File& baseline)
     {
         constexpr double sr = 48000.0;
@@ -3920,6 +3989,16 @@ namespace
         cases.push_back ({ "modulators played by the engine: every wave and way of keeping time, on automated controls and not, at two tempos", everyWaveKept (true), 6.0, 1.0 });
         cases.back().freeRuns = true;
         cases.push_back ({ "modulators played by the engine, from partway in", everyWaveKept (true), 4.0, 1.0, 1.3 });
+        cases.back().freeRuns = true;
+
+        // The same with automation not being written, where the engine reads the LFO's
+        // automated rate itself (while it's written, Tracktion moves it, as it does a device's)
+        cases.push_back ({ "modulators played by the engine, automation not being written: every wave and way of keeping time",
+                           [everyWaveKept] (te::Edit& e)
+                           {
+                               e.getAutomationRecordManager().setWritingAutomation (false);
+                               everyWaveKept (true) (e);
+                           }, 6.0, 1.0 });
         cases.back().freeRuns = true;
 
         // The same, with the LFOs that run on their own time kept to the song's, so they're in
@@ -12972,6 +13051,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("plug-in list").contains (only))
             pluginListAgainstJuce (c);
+
+        if (juce::String ("device fingerprints").contains (only))
+            deviceFingerprints (c, engine, outDir, deviceBaseline);
+
+        if (juce::String ("pitch device").contains (only))
+            pitchDeviceNotes (c, engine, outDir);
     hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);
@@ -13001,6 +13086,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiSortAgainstTracktion (c);
     transportAgainstTracktion (c);
     deviceFingerprints (c, engine, outDir, deviceBaseline);
+    pitchDeviceNotes (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

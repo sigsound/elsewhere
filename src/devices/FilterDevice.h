@@ -60,35 +60,27 @@ public:
     /** The filter's gain at a frequency, in dB, as it is set now. */
     double getResponseDb (double hz) const      { return FilterEngine::magnitudeDb (getParams(), hz, uiRate.load()); }
 
-    bool playsOnEngine() const override                     { return false; }
-
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        engine.prepare (info.sampleRate);
-        uiRate = info.sampleRate;
+        engine.prepare (spec.sampleRate);
+        uiRate = spec.sampleRate;
     }
 
     void reset() override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
         engine.reset();
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
+    void process (engine::ProcessContext& fc) override
     {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-        if (! dspGuard.isLocked() || fc.destBuffer == nullptr)
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        const int numCh = juce::jmin (2, buf.getNumChannels());
+        const int numCh = juce::jmin (2, fc.audio.numChannels);
         if (numCh == 0) return;
 
-        engine.process (buf.getWritePointer (0, fc.bufferStartSample),
-                        numCh > 1 ? buf.getWritePointer (1, fc.bufferStartSample) : nullptr,
-                        fc.bufferNumSamples, getParams());
+        engine.process (fc.audio.channels[0], numCh > 1 ? fc.audio.channels[1] : nullptr, fc.numSamples, getParams());
     }
 
     Param type, slope, frequency, resonance, drive, mix;

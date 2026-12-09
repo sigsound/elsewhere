@@ -5,6 +5,7 @@
 
 #include "DeviceBase.h"
 #include "PitchEngine.h"
+#include "../engine/NoteTranspose.h"
 
 namespace elsewhere
 {
@@ -61,48 +62,48 @@ public:
         return p;
     }
 
-    bool playsOnEngine() const override                     { return false; }
-
-    void initialise (const te::PluginInitialisationInfo& info) override
+    void prepare (const engine::ProcessSpec& spec) override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
-        engine.prepare (info.sampleRate);
+        engine.prepare (spec.sampleRate);
+        transpose.reserve (2048);
     }
 
     void reset() override
     {
-        const juce::SpinLock::ScopedLockType dspGuard (dspLock);
         engine.reset();
+        transpose.reset();
     }
 
-    void applyToBuffer (const te::PluginRenderContext& fc) override
-    {
-        const juce::SpinLock::ScopedTryLockType dspGuard (dspLock);
-        if (! dspGuard.isLocked())
-            return;
+    void allNotesOff() override     { transpose.reset(); }
 
+    void process (engine::ProcessContext& fc) override
+    {
         const auto p = getParams();
 
-        if (fc.bufferForMidiMessages != nullptr && notes.get() > 0.5f && p.semitones != 0.0f)
-            fc.bufferForMidiMessages->addToNoteNumbers (juce::roundToInt (p.semitones));
+        // Notes played into it, moved by whole semitones when it's set to
+        if (fc.midi != nullptr)
+        {
+            if (fc.midi->allNotesOff)
+                transpose.reset();
 
-        if (fc.destBuffer == nullptr)
+            transpose.process (*fc.midi, notes.get() > 0.5f ? juce::roundToInt (p.semitones) : 0);
+        }
+
+        if (! fc.audio)
             return;
 
         juce::ScopedNoDenormals noDenormals;
-        auto& buf = *fc.destBuffer;
-        const int numCh = juce::jmin (2, buf.getNumChannels());
+        const int numCh = juce::jmin (2, fc.audio.numChannels);
         if (numCh == 0) return;
 
-        engine.process (buf.getWritePointer (0, fc.bufferStartSample),
-                        numCh > 1 ? buf.getWritePointer (1, fc.bufferStartSample) : nullptr,
-                        fc.bufferNumSamples, p);
+        engine.process (fc.audio.channels[0], numCh > 1 ? fc.audio.channels[1] : nullptr, fc.numSamples, p);
     }
 
     Param semitones, cents, character, mix, notes;
 
 private:
     PitchEngine engine;
+    engine::NoteTranspose transpose;
 };
 
 //==============================================================================

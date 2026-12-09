@@ -12,6 +12,7 @@
 #include "HostedPluginState.h"
 #include "WindowPlacement.h"
 #include "PluginList.h"
+#include "NoteTranspose.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4520,6 +4521,94 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void noteTransposeChecks (Checks& c)
+    {
+        auto msg = [] (MidiBuffer& b, uint8_t status, uint8_t note, uint8_t value, double time)
+        {
+            const uint8_t bytes[] = { status, note, value };
+            b.add (bytes, 3, time);
+        };
+
+        auto describe = [] (const MidiBuffer& b)
+        {
+            std::string s;
+
+            for (auto m : b)
+            {
+                char t[48];
+                std::snprintf (t, sizeof (t), "%02x %d %d @%g; ", m.data[0], m.data[1], m.size > 2 ? m.data[2] : 0, m.time);
+                s += t;
+            }
+
+            return s;
+        };
+
+        // Moved up, and everything else left as it is
+        {
+            NoteTranspose t;
+            MidiBuffer b;
+            msg (b, 0x90, 60, 100, 0.0);
+            msg (b, 0xb0, 1, 64, 0.1);
+            msg (b, 0xa0, 60, 30, 0.2);
+            msg (b, 0x80, 60, 0, 0.3);
+            t.process (b, 7);
+            c.check ("transpose: notes, their pressure and note-offs moved, controllers left",
+                     describe (b) == "90 67 100 @0; b0 1 64 @0.1; a0 67 30 @0.2; 80 67 0 @0.3; ", describe (b));
+        }
+
+        // The amount changed while a note's held: its note-off still finds it
+        {
+            NoteTranspose t;
+            MidiBuffer a, b;
+            msg (a, 0x91, 60, 100, 0.0);
+            t.process (a, 12);
+            msg (b, 0x91, 60, 0, 0.0);      // a note-on with no velocity is a note-off
+            msg (b, 0x91, 62, 90, 0.1);
+            t.process (b, -5);
+            c.check ("transpose: a note-off goes where its note went, though the amount changed while it was held",
+                     describe (a) + describe (b) == "91 72 100 @0; 91 72 0 @0; 91 57 90 @0.1; ", describe (a) + describe (b));
+        }
+
+        // Off either end of the keyboard: left out, with its note-off, rather than coming round
+        {
+            NoteTranspose t;
+            MidiBuffer a, b;
+            msg (a, 0x90, 120, 100, 0.0);
+            msg (a, 0x90, 3, 100, 0.0);
+            t.process (a, 12);
+            msg (b, 0x80, 120, 0, 0.0);
+            msg (b, 0x80, 3, 0, 0.0);
+            t.process (b, -12);
+            c.check ("transpose: a note pushed off the keyboard is left out, and so is its note-off",
+                     describe (a) + "| " + describe (b) == "90 15 100 @0; | 80 15 0 @0; ", describe (a) + "| " + describe (b));
+        }
+
+        // Per channel, and forgotten after all notes off
+        {
+            NoteTranspose t;
+            MidiBuffer a, b;
+            msg (a, 0x90, 60, 100, 0.0);
+            msg (a, 0x92, 60, 100, 0.0);
+            t.process (a, 2);
+            t.reset();
+            msg (b, 0x80, 60, 0, 0.0);
+            t.process (b, 4);
+            c.check ("transpose: each channel's notes kept apart, and a reset forgets them",
+                     describe (a) + "| " + describe (b) == "90 62 100 @0; 92 62 100 @0; | 80 64 0 @0; ", describe (a) + "| " + describe (b));
+        }
+
+        // Nothing moved: the block left alone, not rewritten
+        {
+            NoteTranspose t;
+            MidiBuffer b;
+            msg (b, 0x90, 60, 100, 0.0);
+            msg (b, 0x80, 60, 0, 0.0);
+            const auto before = b.changes();
+            t.process (b, 0);
+            c.check ("transpose: by nothing, the block isn't rewritten", b.changes() == before && b.size() == 2);
+        }
+    }
+
     void pluginListChecks (Checks& c)
     {
         namespace pl = plugins;
@@ -5049,6 +5138,7 @@ int run (std::ostream& log)
     hostedSavedFormChecks (c);
     windowPlacementChecks (c);
     pluginListChecks (c);
+    noteTransposeChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

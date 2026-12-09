@@ -100,6 +100,9 @@ namespace
                                  &f->lowPassFrequencyParam, &f->highPassFrequencyParam })
                     add (*p);
             }
+
+            for (auto& c : controls)
+                anyAutomated = anyAutomated || c.automation != nullptr;
         }
 
         void prepare (const ProcessSpec& spec) override
@@ -123,9 +126,19 @@ namespace
         static int whole (float v) noexcept     { return (int) std::lround (v); }
 
         /** Its controls where a block (or piece) starts. */
-        void read (double seconds, const TempoMap* tempo) noexcept
+        void read (double seconds, const TempoMap* tempo, bool playingOrRendering = true) noexcept
         {
             const auto o = own (modifier->edit);
+
+            // While automation's being written, Tracktion moves its automated controls (as it
+            // does a device's), so what's set is where Tracktion has them for this block
+            if (! o && anyAutomated && modifier->edit.getAutomationRecordManager().isReadingAutomation())
+            {
+                auto& transport = modifier->edit.getTransport();
+                const auto useTransport = ! playingOrRendering && transport.isPlayContextActive();
+                modifier->updateParameterStreams (useTransport ? transport.getPosition() : te::TimePosition::fromSeconds (seconds));
+            }
+
             auto v = [&] (size_t i) { return controls[i].value (seconds, tempo, o); };
 
             isEnabled = whole (v (enabled)) == 1;
@@ -163,7 +176,7 @@ namespace
             if (state->lfo == nullptr)
                 return;
 
-            read (block.startSeconds, block.tempo);
+            read (block.startSeconds, block.tempo, block.rendering || block.playing);
             state->lfo->advance (block.startSeconds, block.numSamples, sampleRate,
                                  block.tempo != nullptr ? *block.tempo : steadyTempo(), lfo);
             state->output().time.store (block.startSeconds, std::memory_order_relaxed);
@@ -175,7 +188,7 @@ namespace
 
             if (state->follower != nullptr)
             {
-                read (ctx.startSeconds, ctx.tempo);
+                read (ctx.startSeconds, ctx.tempo, ctx.rendering || ctx.playing);
 
                 if (! isEnabled)
                     return;
@@ -206,6 +219,7 @@ namespace
         std::vector<ModulatorControl> controls;
         size_t enabled = 0;
         bool isEnabled = true;
+        bool anyAutomated = false;
         double sampleRate = 48000.0;
         Lfo::Settings lfo;
         EnvelopeFollower::Settings follower;
@@ -1135,7 +1149,7 @@ namespace
             Song::Device d;
             te::Plugin::Ptr ptr (&p);
 
-            if (auto* device = dynamic_cast<ElsewhereDevice*> (&p); device != nullptr && device->playsOnEngine())
+            if (auto* device = dynamic_cast<ElsewhereDevice*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
             else if (auto* hosted = dynamic_cast<HostedPlugin*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, *hosted, EngineDevice::controlsOf (*hosted), choices, modulation);
@@ -2095,8 +2109,8 @@ bool engineMovesControl (const te::AutomatableParameter& p)
 {
     auto* plugin = p.getPlugin();
 
-    if (auto* device = dynamic_cast<ElsewhereDevice*> (plugin))
-        return device->playsOnEngine();
+    if (dynamic_cast<ElsewhereDevice*> (plugin) != nullptr)
+        return true;
 
     if (dynamic_cast<HostedPlugin*> (plugin) != nullptr)
         return true;

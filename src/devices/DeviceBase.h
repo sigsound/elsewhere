@@ -84,20 +84,10 @@ public:
     /** Pad names, in note order, for a device played from pads; empty otherwise. */
     virtual juce::StringArray getPadNames() const                   { return {}; }
 
-    /** Whether the device makes its sound through the engine's interface (process()), so the
-        engine can play it directly. One still made on Tracktion's (its own initialise and
-        applyToBuffer) says no, and is played through that until it moves over. */
-    virtual bool playsOnEngine() const                      { return true; }
-
     //==============================================================================
     int getNumOutputChannelsGivenInputs (int n) override   { return juce::jmin (n, 2); }
     BusLayout getBusses() const override                   { return BusLayout::singleStereoInOut(); }
     void deinitialise() override                           {}
-
-    /** For a device still made on Tracktion's interface (its own initialise and applyToBuffer):
-        held while its sound-making state is rebuilt, and tried, never waited for, by the audio
-        thread. Devices made on the engine's get this from ProcessorPlugin. */
-    juce::SpinLock dspLock;
 
     /** A device's audio as a juce::AudioBuffer, for the block it's given (sample 0 is the block's
         first). It refers to the block's own memory. */
