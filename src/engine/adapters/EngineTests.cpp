@@ -5811,6 +5811,15 @@ namespace
         io::PretendAudio::disable();
     }
 
+    static void takePlansAgainstTracktion (Checks& c, int madeBefore, int differingBefore)
+    {
+        const auto made = engine::Recording::getNumTakePlansMade() - madeBefore;
+        const auto differing = engine::Recording::getNumTakePlansDiffering() - differingBefore;
+        c.check ("recording: every take planned by the engine, the same as Tracktion's plan, " + juce::String (made) + " takes",
+                 made > 10 && differing == 0,
+                 juce::String (differing) + " differ; last: " + engine::Recording::getLastTakePlanDifference());
+    }
+
     void liveInputsAndClick (Checks& c, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("live-inputs");
@@ -13878,7 +13887,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             inputThroughDeviceLayer (c, outDir);
 
         if (juce::String ("live inputs and click").contains (only))
+        {
+            const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
             liveInputsAndClick (c, outDir);
+            takePlansAgainstTracktion (c, made, differing);
+        }
 
         if (juce::String ("device lookup").contains (only))
             deviceLookup (c, engine, outDir);
@@ -13938,9 +13951,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     stretchedOnTheBeat (c, engine, outDir);
     liveChanges (c, outDir);
     liveThroughDeviceLayer (c, outDir);
+    const auto plansMade = engine::Recording::getNumTakePlansMade(), plansDiffering = engine::Recording::getNumTakePlansDiffering();
     transportThroughDeviceLayer (c, outDir);
     inputThroughDeviceLayer (c, outDir);
     liveInputsAndClick (c, outDir);
+    takePlansAgainstTracktion (c, plansMade, plansDiffering);
 
     if (haveHostedPlugins)
         c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "

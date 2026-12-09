@@ -17,6 +17,12 @@ namespace elsewhere::engine::Recording
 
     /** How many audio takes the engine has recorded since launch, and how many it's recording now. */
     int getNumTakesStarted();
+
+    /** How many takes the engine's planned, how many plans differed from Tracktion's (worked
+        out alongside, to compare), and the last difference, for tests. */
+    int getNumTakePlansMade();
+    int getNumTakePlansDiffering();
+    std::string getLastTakePlanDifference();
     int getNumTakesRecording();
 
     /** How many MIDI takes the engine has recorded since launch. */

@@ -6,6 +6,8 @@
 #include "../MidiRecorder.h"
 #include "../Recorder.h"
 #include "../TakeLayout.h"
+#include "../TakePlan.h"
+#include "InputSettings.h"
 #include "OwnEngine.h"
 
 namespace elsewhere::engine::Recording
@@ -19,6 +21,37 @@ namespace
     }
 
     std::atomic<int> takesStarted { 0 };
+    std::atomic<int> plansMade { 0 }, plansDiffering { 0 };
+    std::string lastDifference;
+
+    takePlan::Range rangeOfTime (te::TimeRange r)  { return { r.getStart().inSeconds(), r.getEnd().inSeconds() }; }
+
+    te::TimeRange timeRangeOf (takePlan::Range r)
+    {
+        return { te::TimePosition::fromSeconds (r.start), te::TimePosition::fromSeconds (r.end) };
+    }
+
+    /** Where the song is as recording starts, for the engine's plan. */
+    takePlan::Song songFor (const te::EditPlaybackContext& context, double playStart, double recordStart)
+    {
+        takePlan::Song song;
+        song.playStart = playStart;
+        song.recordStart = recordStart;
+        song.punching = context.edit.recordingPunchInOut;
+        song.loop = rangeOfTime (context.transport.getLoopRange());
+        song.looping = context.isLooping();
+        song.playLoopStart = context.getLoopTimes().getStart().inSeconds();
+        song.countIn = context.edit.getNumCountInBeats() > 0;
+        song.songEnd = te::Edit::getMaximumEditEnd().inSeconds();
+        return song;
+    }
+
+    void noteDifference (const juce::String& what)
+    {
+        ++plansDiffering;
+        lastDifference = what.toStdString();
+        DBG ("Take plan differs from Tracktion's: " << what);
+    }
 
     /** A take's file: Tracktion's writer for it, as Tracktion would have written it, and the
         waveform drawn as it records. */
@@ -342,6 +375,66 @@ namespace
 
 void install (te::Engine&)
 {
+    // What a recording keeps, and each take's plan: the engine's. Tracktion's own is worked
+    // out too and kept to compare (any difference noted), and kept on its fallback.
+    te::hostPlansPunch = [] (const te::EditPlaybackContext& context, te::TimePosition playStart, te::TimePosition punchIn, te::TimeRange& range)
+    {
+        const auto ours = takePlan::punchOf (songFor (context, playStart.inSeconds(), punchIn.inSeconds()));
+
+        if (! (ours.start == range.getStart().inSeconds() && ours.end == range.getEnd().inSeconds()))
+            noteDifference ("punch " + juce::String (ours.start) + "-" + juce::String (ours.end) + " against "
+                             + juce::String (range.getStart().inSeconds()) + "-" + juce::String (range.getEnd().inSeconds()));
+
+        if (isOwn())
+            range = timeRangeOf (ours);
+    };
+
+    te::WaveInputDevice::hostPlansTake = [] (te::WaveInputDevice& wi, te::Edit& edit, te::EditPlaybackContext& context,
+                                             te::TimeRange punchAskedFor, te::WaveInputDevice::HostTakePlan& plan)
+    {
+        const auto settings = inputSettingsOf (wi);
+
+        takePlan::Input in;
+        in.sampleRate = edit.engine.getDeviceManager().getSampleRate();
+        in.tracksOwn = wi.isTrackDevice();
+        in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
+                                                      edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
+        in.latencySamples = context.getLatencySamples();
+        in.triggerDb = settings.triggerDb;
+
+        auto song = songFor (context, 0.0, 0.0);
+        const auto ours = takePlan::takeOf (song, rangeOfTime (punchAskedFor), in);
+        ++plansMade;
+
+        takePlan::Take theirs;
+        theirs.punch = rangeOfTime (plan.punch);
+        theirs.mute = rangeOfTime (plan.mute);
+        theirs.blocks = rangeOfTime (plan.blocks);
+        theirs.adjustSamples = plan.adjustSamples;
+        theirs.adjustSecondsAtStart = plan.adjustDurationAtStart.inSeconds();
+        theirs.punched = plan.punched;
+        theirs.startsAtOnce = plan.startsAtOnce;
+
+        if (! (ours == theirs))
+            noteDifference ("take: punch " + juce::String (ours.punch.start) + "-" + juce::String (ours.punch.end)
+                             + " against " + juce::String (theirs.punch.start) + "-" + juce::String (theirs.punch.end)
+                             + ", mute " + juce::String (ours.mute.start) + "-" + juce::String (ours.mute.end)
+                             + " against " + juce::String (theirs.mute.start) + "-" + juce::String (theirs.mute.end)
+                             + ", blocks end " + juce::String (ours.blocks.end) + " against " + juce::String (theirs.blocks.end)
+                             + ", adjust " + juce::String (ours.adjustSamples) + " against " + juce::String (theirs.adjustSamples));
+
+        if (! isOwn())
+            return;
+
+        plan.punch = timeRangeOf (ours.punch);
+        plan.mute = timeRangeOf (ours.mute);
+        plan.blocks = timeRangeOf (ours.blocks);
+        plan.adjustSamples = ours.adjustSamples;
+        plan.adjustDurationAtStart = te::TimeDuration::fromSeconds (ours.adjustSecondsAtStart);
+        plan.punched = ours.punched;
+        plan.startsAtOnce = ours.startsAtOnce;
+    };
+
     te::WaveInputDevice::hostRecords = [] (te::WaveInputDevice&, te::Edit& edit, te::WaveInputDevice::HostTakeSettings& s)
         -> std::unique_ptr<te::WaveInputDevice::HostTake>
     {
@@ -397,6 +490,9 @@ void install (te::Engine&)
 }
 
 int getNumTakesStarted()    { return takesStarted.load(); }
+int getNumTakePlansMade()   { return plansMade.load(); }
+int getNumTakePlansDiffering()  { return plansDiffering.load(); }
+std::string getLastTakePlanDifference()  { return lastDifference; }
 int getNumMidiTakesStarted()        { return midiTakesStarted.load(); }
 int64_t getNumMidiMessagesKept()    { return midiHistoryKept.load(); }
 int getNumTakesRecording()  { return EngineTake::recording.load(); }

@@ -1981,6 +1981,20 @@ nothing that plays sound depends on Tracktion's objects.
     store (`CoreTests.cpp`, under the sanitizers); settings changed through the engine read
     back from it and from Tracktion's input, an input's gain heard as the engine has it, and
     every live input case still the same to the bit as Tracktion's (`EngineTests.cpp`).
+
+    15d-4b is done. Each recording's plan is the engine's (`engine/TakePlan.h`): what part of the
+    song it keeps (from where it starts, or the loop's start, or just before a punch in, to the
+    punch out or the song's end), and for each take, what's muted under it, what it keeps of
+    what comes in, how far that's moved to line up (the input's adjustment, the device's, and
+    the song's latency for an input from the audio device), and whether it waits for a trigger.
+    Tracktion asks the engine for them (`patches/tracktion_engine-host-plans-punch.patch`, and
+    `hostPlansTake` in `tracktion_engine-host-records.patch`) and records with them. Its own
+    are still worked out, to compare: any difference is noted, and they're what it records with
+    on its fallback. The plan keeps Tracktion's rules for now (half a second's run-up to a
+    punch, 0.8 s kept past its out); what to do better there comes with the engine starting
+    and stopping takes itself in 15d-4d. Tests: the plan in each case (`CoreTests.cpp`, under
+    the sanitizers); every take in the live recording cases and the record suite planned the
+    same as Tracktion's (`EngineTests.cpp`, `RecordTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

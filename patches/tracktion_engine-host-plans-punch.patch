@@ -1,0 +1,25 @@
+--- a/modules/tracktion_engine/model/edit/tracktion_EditUtilities.cpp
++++ b/modules/tracktion_engine/model/edit/tracktion_EditUtilities.cpp
+@@ -1326,6 +1326,9 @@
+         params.punchRange = params.punchRange.withStart (context.getLoopTimes().getStart());
+     }
+ 
++    if (hostPlansPunch)
++        hostPlansPunch (context, playStart, punchIn, params.punchRange);
++
+     return params;
+ }
+ 
+--- a/modules/tracktion_engine/model/edit/tracktion_EditUtilities.h
++++ b/modules/tracktion_engine/model/edit/tracktion_EditUtilities.h
+@@ -310,6 +310,10 @@
+ InputDeviceInstance::RecordingParameters getDefaultRecordingParameters (const EditPlaybackContext&,
+                                                                         TimePosition playStart,
+                                                                         TimePosition punchIn);
++
++/** If set, the host says what part of the Edit a recording keeps: it's handed the range
++    getDefaultRecordingParameters() worked out, and changes it if it says otherwise. */
++inline std::function<void (const EditPlaybackContext&, TimePosition playStart, TimePosition punchIn, TimeRange&)> hostPlansPunch;
+ 
+ /** Starts an InputDeviceInstance recording to the given target without any count-in etc.
+     N.B. The input must already be assigned to the target and armed for the punch to start.

@@ -43,6 +43,7 @@
 #include "TreeXml.h"
 #include "Values.h"
 #include "VolumeAndPan.h"
+#include "TakePlan.h"
 
 #include <algorithm>
 #include <cmath>
@@ -4527,6 +4528,56 @@ namespace
 
     void inputRoutingChecks (Checks& c)
     {
+        {
+            // Each take's plan
+            using namespace takePlan;
+            Song song;
+            song.playStart = 4.0;
+            song.recordStart = 4.0;
+            song.songEnd = 48.0 * 3600.0;
+            song.loop = { 8.0, 12.0 };
+            c.check ("a take keeps from where recording starts to the song's end",
+                     punchOf (song) == Range { 4.0, song.songEnd });
+
+            song.looping = true;
+            song.playLoopStart = 8.0;
+            c.check ("round a loop, from the loop's start", punchOf (song).start == 8.0);
+
+            song.looping = false;
+            song.punching = true;
+            c.check ("punching, from just before the punch in to its out",
+                     punchOf (song) == Range { 7.5, 12.0 });
+
+            song.playStart = song.recordStart = 11.8;
+            c.check ("starting right at the punch out, carrying on past it",
+                     punchOf (song) == Range { 11.8, song.songEnd });
+
+            song.playStart = song.recordStart = 4.0;
+            song.countIn = true;
+            song.playLoopStart = 9.0;
+            c.check ("a count-in moving the loop's start, from there", punchOf (song).start == 9.0);
+            song.countIn = false;
+
+            Input in;
+            in.sampleRate = 48000.0;
+            in.adjustSeconds = adjustSecondsOf (10.0, 2.0, false);
+            in.latencySamples = 64;
+            auto t = takeOf (song, punchOf (song), in);
+            c.check ("a punched take: muted from the punch in to its out, kept a little past it",
+                     t.punched && t.mute == Range { 8.0, 12.0 } && t.punch == Range { 7.5, 12.8 });
+            c.check ("a take's adjustment: the input's, the device's and the song's latency",
+                     t.adjustSamples == 576 + 64 && t.blocks.end == 12.8 + 0.012 && t.adjustSecondsAtStart == 640.0 / 48000.0);
+
+            in.tracksOwn = true;
+            in.adjustSeconds = adjustSecondsOf (10.0, 2.0, true);
+            t = takeOf (song, punchOf (song), in);
+            c.check ("another track played in: its own adjustment only", t.adjustSamples == 480);
+
+            in.triggerDb = -30.0f;
+            c.check ("a take with a trigger waits for it", ! takeOf (song, punchOf (song), in).startsAtOnce);
+            c.check ("adjustments are held to three seconds", adjustSecondsOf (5000.0, 0.0, false) == 3.0);
+        }
+
         {
             // The engine's store of inputs' settings
             inputs::Store store;

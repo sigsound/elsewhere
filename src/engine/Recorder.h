@@ -50,6 +50,7 @@ public:
         double start = 0.0, end = 0.0;
 
         bool overlaps (Range other) const noexcept   { return other.start < end && start < other.end; }
+        bool operator== (const Range&) const = default;
     };
 
     /** How a take records. */
