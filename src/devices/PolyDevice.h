@@ -224,12 +224,13 @@ public:
         nVib = addParameter ("nvib", "Vibrato", d.nVib, { 0.0f, 100.0f }, percentText);
 
         // Each parameter and the engine control it feeds
-        for (auto& p : engineParams)
+        for (size_t i = 0; i < getNumControls(); ++i)
         {
+            auto* p = &getEngineControl (i);
             auto* target = engine.params.find (p->getId().c_str());
             jassert (target != nullptr);
             if (target != nullptr)
-                feeds.push_back ({ p.get(), target });
+                feeds.push_back ({ p, target });
         }
     }
 
@@ -288,8 +289,8 @@ public:
 
         if (ownUndoStep)
             host().beginUndoStep ("Load Poly patch");
-        for (auto& p : params)
-            engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
+        for (size_t i = 0; i < getNumControls(); ++i)
+            engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
 
         setSetting ("patch", index, undo());
     }
@@ -302,9 +303,9 @@ public:
         if (index < 0 || index >= (int) patches().size())
             return true;
 
-        for (auto& p : params)
+        for (size_t i = 0; i < getNumControls(); ++i)
         {
-            auto& ap = p->getParameter();
+            auto& ap = getTracktionControl (i);
             const float v = patchValue (index, ap);
             if (std::abs (ap.getCurrentBaseValue() - v) > 1.0e-3f * juce::jmax (1.0f, std::abs (v)))
                 return true;

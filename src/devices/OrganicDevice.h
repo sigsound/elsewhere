@@ -173,8 +173,8 @@ public:
 
         if (ownUndoStep)
             host().beginUndoStep ("Load Organic patch");
-        for (auto& p : params)
-            engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
+        for (size_t i = 0; i < getNumControls(); ++i)
+            engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
 
         setSourceKey (0, patch.a);
         setSourceKey (1, patch.b);
@@ -209,9 +209,9 @@ public:
         const auto& patch = patches()[(size_t) index];
         if (getSourceKey (0) != patch.a || getSourceKey (1) != patch.b)
             return true;
-        for (auto& p : params)
+        for (size_t i = 0; i < getNumControls(); ++i)
         {
-            auto& ap = p->getParameter();
+            auto& ap = getTracktionControl (i);
             const float v = patchValue (index, ap);
             if (std::abs (ap.getCurrentBaseValue() - v) > 1.0e-3f * juce::jmax (1.0f, std::abs (v)))
                 return true;

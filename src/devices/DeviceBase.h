@@ -8,6 +8,7 @@
 #include "../engine/adapters/ProcessorPlugin.h"
 #include "../engine/adapters/EditSongWriter.h"
 #include "../engine/adapters/EditDeviceHost.h"
+#include "../engine/adapters/TracktionControls.h"
 #include "DeviceHost.h"
 
 namespace elsewhere
@@ -35,11 +36,7 @@ public:
     /** The setting each of the device's parameters keeps its value in. */
     juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
     {
-        for (auto& param : params)
-            if (param->parameter.get() == &p)
-                return param->value.get();
-
-        return nullptr;
+        return tracktionControls.storedValueOf (p);
     }
 
     ElsewhereDevice (te::PluginCreationInfo info) : ProcessorPlugin (info, *this) {}
@@ -47,18 +44,13 @@ public:
     ~ElsewhereDevice() override
     {
         notifyListenersOfDeletion();
-
-        for (auto& p : engineParams)
-            p->follow (nullptr);
-
-        for (auto& p : params)
-            p->reset();
     }
 
-    /** Its controls, each as Tracktion's parameter and the engine's, in the same order. */
-    size_t getNumControls() const noexcept                              { return params.size(); }
-    te::AutomatableParameter& getTracktionControl (size_t i) const      { return params[i]->getParameter(); }
-    engine::Parameter& getEngineControl (size_t i) const                { return *engineParams[i]; }
+    /** Its controls, each as its own (the engine's) and Tracktion's made to match it, in the
+        same order. */
+    size_t getNumControls() const noexcept                              { return controls.size(); }
+    engine::Parameter& getEngineControl (size_t i) const                { return *controls[i]; }
+    te::AutomatableParameter& getTracktionControl (size_t i) const      { return tracktionControls[i]; }
 
     //==============================================================================
     /** The device's panel, shown in the device chain and in its window. */
@@ -155,8 +147,7 @@ public:
 
     void restorePluginStateFromValueTree (const juce::ValueTree& v) override
     {
-        for (auto& p : params)
-            p->setFromValueTree (v);
+        tracktionControls.restore (v);
     }
 
     std::unique_ptr<EditorComponent> createEditor() override;
@@ -253,20 +244,23 @@ public:
     static inline std::function<juce::File (const juce::File&)> importFileHook;
 
     //==============================================================================
-    /** A parameter: the engine's side for the sound (get(), safe on the audio thread), and
-        Tracktion's for automation and the views (param()). */
+    /** One of its controls: its own (the engine's) for the sound (get(), safe on the audio
+        thread), and Tracktion's made to match it for automation and the views (param()). */
     struct Param
     {
-        te::ParameterWithStateValue* p = nullptr;
-        engine::Parameter* e = nullptr;
-        float get() const                           { return e->get(); }
-        te::AutomatableParameter& param() const     { return p->getParameter(); }
+        const ElsewhereDevice* device = nullptr;
+        size_t index = 0;
+        float get() const                           { return device->getEngineControl (index).get(); }
+        engine::Parameter& control() const          { return device->getEngineControl (index); }
+        te::AutomatableParameter& param() const     { return device->getTracktionControl (index); }
         operator float() const                      { return get(); }
     };
 
 protected:
     static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
 
+    /** Adds one of its controls: its own, described by its id (as projects keep its value),
+        name, default, range and how its value reads; and Tracktion's made to match it. */
     Param addParameter (const juce::String& id, const juce::String& name, float defaultValue,
                         juce::NormalisableRange<float> range,
                         std::function<juce::String (float)> toText = {})
@@ -274,18 +268,14 @@ protected:
         if (! toText)
             toText = [] (float v) { return juce::String (v, 2); };
 
-        auto p = std::make_unique<te::ParameterWithStateValue> (*this, id, juce::Identifier (id), name, defaultValue, range,
-                                                                toText, [] (const juce::String& s) { return s.getFloatValue(); });
+        auto& control = *controls.emplace_back (std::make_unique<engine::Parameter> (
+            id.toStdString(), name.toStdString(), defaultValue,
+            engine::Parameter::Range { range.start, range.end, range.interval, range.skew, range.symmetricSkew },
+            [toText] (float v) { return toText (v).toStdString(); }));
 
-        auto e = std::make_unique<engine::Parameter> (id.toStdString(), name.toStdString(), defaultValue,
-                                                      engine::Parameter::Range { range.start, range.end, range.interval, range.skew, range.symmetricSkew },
-                                                      [toText] (float v) { return toText (v).toStdString(); });
-        e->follow (&currentValueOf (p->getParameter()));
-        listParameter (*e);
-
-        params.push_back (std::move (p));
-        engineParams.push_back (std::move (e));
-        return { params.back().get(), engineParams.back().get() };
+        listParameter (control);
+        tracktionControls.add (control);
+        return { this, controls.size() - 1 };
     }
 
     // Common value formats
@@ -313,8 +303,10 @@ protected:
     static juce::NormalisableRange<float> stepped (float lo, float hi)   { return { lo, hi, 1.0f }; }
 
     EditDeviceHost deviceHost { *this };
-    std::vector<std::unique_ptr<te::ParameterWithStateValue>> params;
-    std::vector<std::unique_ptr<engine::Parameter>> engineParams;   // the same, in the same order
+
+private:
+    std::vector<std::unique_ptr<engine::Parameter>> controls;      // its own
+    TracktionControls tracktionControls { *this };                 // Tracktion's, made to match (gone first)
 };
 
 //==============================================================================

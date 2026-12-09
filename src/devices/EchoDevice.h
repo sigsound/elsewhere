@@ -128,8 +128,8 @@ public:
         index = juce::jlimit (0, (int) patches().size() - 1, index);
         const auto& patch = patches()[(size_t) index];
         host().beginUndoStep ("Load Tape Echo patch");
-        for (auto& p : params)
-            engine::edits::setParameter (p->getParameter(), patchValue (patch, p->getParameter()));
+        for (size_t i = 0; i < getNumControls(); ++i)
+            engine::edits::setParameter (getTracktionControl (i), patchValue (patch, getTracktionControl (i)));
         setSetting ("patch", index, undo());
     }
 
@@ -151,8 +151,8 @@ public:
             return "Patches";
 
         const auto& patch = patches()[(size_t) index];
-        for (auto& p : params)
-            if (std::abs (p->getParameter().getCurrentBaseValue() - patchValue (patch, p->getParameter())) > 1.0e-3f)
+        for (size_t i = 0; i < getNumControls(); ++i)
+            if (std::abs (getTracktionControl (i).getCurrentBaseValue() - patchValue (patch, getTracktionControl (i))) > 1.0e-3f)
                 return juce::String (patch.name) + " *";
         return patch.name;
     }

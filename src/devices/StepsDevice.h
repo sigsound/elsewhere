@@ -397,8 +397,8 @@ public:
     /** Back to the pattern a new Step Sequencer starts with. */
     void loadDefaults()
     {
-        for (auto& p : params)
-            engine::edits::setParameter (p->getParameter(), p->getParameter().getDefaultValue().value_or (p->getParameter().getCurrentBaseValue()));
+        for (size_t i = 0; i < getNumControls(); ++i)
+            engine::edits::setParameter (getTracktionControl (i), getTracktionControl (i).getDefaultValue().value_or (getTracktionControl (i).getCurrentBaseValue()));
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))

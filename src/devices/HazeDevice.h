@@ -210,9 +210,9 @@ public:
         index = juce::jlimit (0, (int) patches().size() - 1, index);
         if (ownUndoStep)
             host().beginUndoStep ("Load Haze patch");
-        for (auto& p : params)
-            if (! isWearRate (p->getParameter()))
-                engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
+        for (size_t i = 0; i < getNumControls(); ++i)
+            if (! isWearRate (getTracktionControl (i)))
+                engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
         setSetting ("patch", index, undo());
     }
 
@@ -240,9 +240,9 @@ public:
         const int index = getPatchIndex();
         if (index < 0 || index >= (int) patches().size())
             return true;
-        for (auto& p : params)
+        for (size_t i = 0; i < getNumControls(); ++i)
         {
-            auto& ap = p->getParameter();
+            auto& ap = getTracktionControl (i);
             if (isWearRate (ap))
                 continue;   // how fast it wears belongs to the instrument, not the patch
             const float v = patchValue (index, ap);

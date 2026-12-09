@@ -261,8 +261,8 @@ private:
 
     bool hasAnySettings() const
     {
-        for (auto& p : params)
-            if (state.hasProperty (juce::Identifier (p->getParameter().paramID)))
+        for (auto* p : parameters())
+            if (state.hasProperty (juce::Identifier (juce::String::fromUTF8 (p->getId().c_str()))))
                 return true;
         return false;
     }

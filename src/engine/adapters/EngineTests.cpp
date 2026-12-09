@@ -1112,6 +1112,62 @@ namespace
     /** Each device's kind (engine/DeviceProcessor.h) against the list the add-device menu and
         projects make it from: the same type, an instrument or MIDI effect where the list says,
         the Compressor alone taking a key, and Tracktion told the same. */
+    /** Each device's own controls, and Tracktion's parameters made to match them: the same id,
+        name, default, range and text for a value, its value kept in the device's state under its
+        id, and the control following a change made through Tracktion's. */
+    void deviceControls (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        juce::StringArray wrong;
+        int checked = 0;
+
+        for (auto& entry : DeviceRegistry::getAll())
+        {
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("controls.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto plugin = DeviceRegistry::create (*edit, entry.type);
+            te::getAudioTracks (*edit)[0]->pluginList.insertPlugin (plugin, 0, nullptr);
+            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+            if (d == nullptr)
+            {
+                wrong.add (entry.type + " not made");
+                continue;
+            }
+
+            if (d->parameters().size() != d->getNumControls())
+                wrong.add (entry.type + " listed");
+
+            for (size_t i = 0; i < d->getNumControls(); ++i)
+            {
+                auto& own = d->getEngineControl (i);
+                auto& tp = d->getTracktionControl (i);
+                const auto id = juce::String::fromUTF8 (own.getId().c_str());
+                const auto& r = own.getRange();
+                const auto tr = tp.getValueRange();
+                const auto mid = r.start + (r.end - r.start) * 0.37f;
+                const auto& name = id;
+
+                if (d->parameters()[i] != &own)                                     wrong.add (entry.type + " " + name + " order");
+                if (tp.paramID != id)                                               wrong.add (entry.type + " " + name + " id");
+                if (tp.getParameterName() != juce::String::fromUTF8 (own.getName().c_str())) wrong.add (entry.type + " " + name + " name");
+                if (tp.getDefaultValue().value_or (-12345.0f) != own.getDefault())  wrong.add (entry.type + " " + name + " default");
+                if (tr.getStart() != r.start || tr.getEnd() != r.end)               wrong.add (entry.type + " " + name + " range");
+                if (tp.valueToString (mid) != juce::String::fromUTF8 (own.toText (mid).c_str())) wrong.add (entry.type + " " + name + " text");
+
+                const float v = tp.valueRange.snapToLegalValue (mid);
+                engine::edits::setParameter (tp, v);
+                if (std::abs (own.get() - tp.getCurrentValue()) > 1.0e-6f)        wrong.add (entry.type + " " + name + " follows");
+                if (std::abs ((float) d->state.getProperty (juce::Identifier (id), -99999.0f) - tp.getCurrentBaseValue()) > 1.0e-6f)
+                    wrong.add (entry.type + " " + name + " kept");
+                ++checked;
+            }
+        }
+
+        c.check ("device controls: " + juce::String (checked) + " controls, each with Tracktion's made to match (id, name, default, range, text), kept in the device's state, and followed"
+                 + (wrong.isEmpty() ? juce::String() : " (" + wrong.joinIntoString (", ") + ")"),
+                 wrong.isEmpty() && checked > 100);
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -13137,6 +13193,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device kinds").contains (only))
             deviceKinds (c, engine, outDir);
 
+        if (juce::String ("device controls").contains (only))
+            deviceControls (c, engine, outDir);
+
         if (juce::String ("device host").contains (only))
             deviceHostChecks (c, engine, outDir);
 
@@ -13174,6 +13233,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     pitchDeviceNotes (c, engine, outDir);
     deviceKinds (c, engine, outDir);
     deviceHostChecks (c, engine, outDir);
+    deviceControls (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

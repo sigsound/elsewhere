@@ -1822,6 +1822,15 @@ nothing that plays sound depends on Tracktion's objects.
     the devices' settings changed every way against changing the tree directly, and undone and
     redone step by step the same; the host finding files where the project has them, the
     project's file, a drum track, and a change in its own undo step (`EngineTests.cpp`).
+
+    15c-6b-3 is done: a device's controls are its own (`engine::Parameter`, made from its id,
+    name, default, range and how a value reads), and Tracktion's parameters are made to match
+    them at the edge (`engine/adapters/TracktionControls.h`), keeping each value in the
+    device's state under its id as projects have it, with the control following it.
+    Automation, the views, undo and collaboration still go through Tracktion's until the song
+    is the engine's. Tests: every device's fingerprint the same as before; each of the 537
+    controls with Tracktion's matching it (id, name, default, range, text), its value kept in
+    the device's state, and the control following a change (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
