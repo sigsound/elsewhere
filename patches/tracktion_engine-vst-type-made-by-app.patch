@@ -1,0 +1,33 @@
+--- a/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
++++ b/modules/tracktion_engine/plugins/tracktion_PluginManager.cpp
+@@ -327,7 +327,15 @@
+     jassert ((type == ExternalPlugin::xmlTypeName) == type.equalsIgnoreCase (ExternalPlugin::xmlTypeName));
+ 
+     if (type.equalsIgnoreCase (ExternalPlugin::xmlTypeName))
+-        return new ExternalPlugin (PluginCreationInfo (ed, ExternalPlugin::create (ed.engine, desc), true));
++    {
++        // The app may make hosted plug-ins as a type of its own
++        auto v = ExternalPlugin::create (ed.engine, desc);
++
++        if (auto p = engine.getEngineBehaviour().createCustomPlugin (PluginCreationInfo (ed, v, true)))
++            return p;
++
++        return new ExternalPlugin (PluginCreationInfo (ed, v, true));
++    }
+ 
+     if (type.equalsIgnoreCase (RackInstance::xmlTypeName))
+     {
+@@ -437,7 +445,13 @@
+     EditItemID::readOrCreateNewID (ed, v);
+ 
+     if (type == ExternalPlugin::xmlTypeName)
++    {
++        // The app may make hosted plug-ins as a type of its own
++        if (auto p = engine.getEngineBehaviour().createCustomPlugin (info))
++            return p;
++
+         return new ExternalPlugin (info);
++    }
+ 
+     if (type == RackInstance::xmlTypeName)
+         return new RackInstance (info);

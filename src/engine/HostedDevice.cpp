@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "HostedDevice.h"
+#include "TempoMap.h"
 #include "NoDenormals.h"
 
 #include <algorithm>
@@ -257,6 +258,39 @@ void HostedDevice::playThrough (host::Plugin& plugin, float* const* channels, in
         for (int c = 0; c < numChannels; ++c)
             for (int i = 0; i < numSamples; ++i)
                 channels[c][i] += dryChannels[(size_t) c][i] * dryLevel;
+}
+
+//==============================================================================
+host::Transport HostedDevice::transportFor (const ProcessContext& ctx, double sampleRate)
+{
+    host::Transport t;
+
+    if (ctx.tempo == nullptr)
+        return t;
+
+    const auto& tempo = *ctx.tempo;
+    const auto seconds = ctx.startSeconds;
+    const auto sig = tempo.timeSignatureAt (seconds);
+
+    t.valid = true;
+    t.playing = ctx.playing;
+    t.recording = ctx.transport.recording;
+    t.looping = ctx.transport.looping;
+    t.bpm = tempo.bpmAt (seconds);
+    t.barStartBeats = tempo.quarterNotesOfBarStart (seconds);
+    t.beats = std::max (t.barStartBeats, tempo.toQuarterNotes (seconds));
+    t.seconds = seconds;
+    t.samples = toSamples (seconds, sampleRate);
+    t.timeSigNumerator = (uint16_t) std::max (1, sig.numerator);
+    t.timeSigDenominator = (uint16_t) std::max (1, sig.denominator);
+
+    if (t.looping)
+    {
+        t.loopStartBeats = tempo.toQuarterNotes (ctx.transport.loopStartSeconds);
+        t.loopEndBeats = tempo.toQuarterNotes (ctx.transport.loopEndSeconds);
+    }
+
+    return t;
 }
 
 } // namespace elsewhere::engine

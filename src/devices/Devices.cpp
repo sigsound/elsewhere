@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "../engine/adapters/HostedPlugin.h"
 #include "../Live.h"
 #include "EqDevice.h"
 #include "CompressorDevice.h"
@@ -83,6 +84,9 @@ te::Plugin::Ptr ElsewhereEngineBehaviour::createCustomPlugin (te::PluginCreation
 
     if (type == Live::tapPluginType)
         return Live::createTapPlugin (info);
+
+    if (HostedPlugin::shouldMake (info.edit.engine, info.state))
+        return new HostedPlugin (info);
 
     for (auto& d : DeviceRegistry::getAll())
         if (d.type == type)

@@ -23,6 +23,7 @@
 #include "../../OldEffects.h"
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
+#include "HostedPlugin.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "LiveMidiInputNode.h"
@@ -2204,6 +2205,173 @@ namespace
         }
     }
 
+    //==============================================================================
+    /** A hosted plug-in made as Elsewhere's own type, against Tracktion's: the same controls,
+        what it saves the same as Tracktion's saves, and each opening what the other saved with
+        every control where it was. */
+    void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        // A device's saved attributes, without its id (each edit gives its own)
+        auto attributesOf = [] (const juce::ValueTree& v)
+        {
+            std::map<juce::String, juce::String> a;
+
+            for (int i = 0; i < v.getNumProperties(); ++i)
+                if (auto name = v.getPropertyName (i); name != te::IDs::id)
+                {
+                    const auto& value = v[name];
+                    a[name.toString()] = value.isBinaryData() ? "binary " + juce::String::toHexString (value.getBinaryData()->getData(), (int) value.getBinaryData()->getSize())
+                                                              : value.toString();
+                }
+
+            return a;
+        };
+
+        auto describeDifference = [] (const std::map<juce::String, juce::String>& a, const std::map<juce::String, juce::String>& b)
+        {
+            juce::StringArray d;
+
+            for (auto& [k, v] : a)
+                if (auto i = b.find (k); i == b.end() || i->second != v)
+                    d.add (k + (i == b.end() ? " missing" : " differs"));
+
+            for (auto& [k, v] : b)
+                if (a.count (k) == 0)
+                    d.add (k + " extra");
+
+            return d.joinIntoString (", ");
+        };
+
+        for (auto& surge : findSurge (engine))
+        {
+            for (auto* d : { &surge.fx, &surge.synth })
+            {
+                engine.getPluginManager().knownPluginList.addType (*d);
+                const auto label = "own-type hosted " + d->name + " (" + surge.format + ")";
+
+                // Made, set and saved by each
+                auto make = [&] (bool own, te::Edit& edit) -> te::Plugin::Ptr
+                {
+                    HostedPlugin::setOnForTests (own);
+                    auto p = edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *d);
+                    HostedPlugin::setOnForTests (std::nullopt);
+
+                    if (p == nullptr)
+                        return {};
+
+                    auto params = p->getAutomatableParameters();
+
+                    if (params.size() > 6)
+                    {
+                        params[0]->setParameter (0.25f, juce::sendNotification);
+                        params[1]->setParameter (0.8f, juce::sendNotification);
+                        params[3]->setParameter (0.3f, juce::sendNotification);
+                        params[6]->setParameter (0.65f, juce::sendNotification);
+                    }
+
+                    p->flushPluginStateToValueTree();
+                    return p;
+                };
+
+                auto theirEdit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-type-tracktion.tracktionedit"));
+                auto ownEdit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-type-own.tracktionedit"));
+                auto theirs = make (false, *theirEdit);
+                auto ours = make (true, *ownEdit);
+                auto* own = dynamic_cast<HostedPlugin*> (ours.get());
+
+                if (! c.check (label + ": made as Elsewhere's own type, and as Tracktion's when it's off",
+                               own != nullptr && own->getHostedPlugin() != nullptr && dynamic_cast<te::ExternalPlugin*> (theirs.get()) != nullptr))
+                    continue;
+
+                // The same controls
+                auto theirParams = theirs->getAutomatableParameters();
+                auto ourParams = ours->getAutomatableParameters();
+                bool sameControls = theirParams.size() == ourParams.size();
+
+                for (int i = 0; sameControls && i < ourParams.size(); ++i)
+                    sameControls = theirParams[i]->paramID == ourParams[i]->paramID && theirParams[i]->getParameterName() == ourParams[i]->getParameterName()
+                                     && theirParams[i]->getCurrentValue() == ourParams[i]->getCurrentValue();
+
+                c.check (label + ": the same controls, ids, names and values as Tracktion's (" + juce::String (ourParams.size()) + ")", sameControls);
+
+                // What it saves
+                const auto theirSaved = attributesOf (theirs->state), ourSaved = attributesOf (ours->state);
+                c.check (label + ": saved the same as Tracktion's saves it (" + juce::String ((int) ourSaved.size()) + " attributes)",
+                         theirSaved == ourSaved, describeDifference (theirSaved, ourSaved));
+
+                // Each opening what the other saved, with every control where it was
+                auto open = [&] (bool own, te::Edit& edit, const juce::ValueTree& saved) -> te::Plugin::Ptr
+                {
+                    auto copy = saved.createCopy();
+                    copy.removeProperty (te::IDs::id, nullptr);
+                    HostedPlugin::setOnForTests (own);
+                    auto p = edit.getPluginCache().getOrCreatePluginFor (copy);
+                    HostedPlugin::setOnForTests (std::nullopt);
+                    return p;
+                };
+
+                // Which controls differ (none for the same)
+                auto differing = [] (te::Plugin* a, te::Plugin* b) -> juce::String
+                {
+                    if (a == nullptr || b == nullptr)
+                        return "not made";
+
+                    auto pa = a->getAutomatableParameters(), pb = b->getAutomatableParameters();
+
+                    if (pa.size() != pb.size())
+                        return juce::String (pa.size()) + " vs " + juce::String (pb.size()) + " controls";
+
+                    juce::StringArray d;
+
+                    for (int i = 0; i < pa.size(); ++i)
+                        if (pa[i]->getCurrentValue() != pb[i]->getCurrentValue())
+                            d.add (pa[i]->paramID + " " + juce::String (pa[i]->getCurrentValue(), 4) + "/" + juce::String (pb[i]->getCurrentValue(), 4));
+
+                    return d.size() <= 4 ? d.joinIntoString (", ") : juce::String (d.size()) + " differ, " + d[0] + ", " + d[1];
+                };
+
+                // Against what Tracktion's own type does opening its own save (a plug-in that
+                // takes its controls as it plays may not have them in what it saved yet)
+                auto ownOpened = open (true, *ownEdit, theirs->state);
+                auto theirOpened = open (false, *theirEdit, ours->state);
+                auto theirsAgain = open (false, *theirEdit, theirs->state);
+
+                const auto ownDiff = differing (ownOpened.get(), theirsAgain.get());
+                const auto theirDiff = differing (theirOpened.get(), theirsAgain.get());
+                c.check (label + ": opens what Tracktion's saved with every control where Tracktion's has it",
+                         dynamic_cast<HostedPlugin*> (ownOpened.get()) != nullptr && ownDiff.isEmpty(), ownDiff);
+                c.check (label + ": and Tracktion's opens what it saved the same way",
+                         dynamic_cast<te::ExternalPlugin*> (theirOpened.get()) != nullptr && theirDiff.isEmpty(), theirDiff);
+
+                if (ownOpened != nullptr && theirsAgain != nullptr)
+                {
+                    ownOpened->flushPluginStateToValueTree();
+                    theirsAgain->flushPluginStateToValueTree();
+                    const auto again = attributesOf (ownOpened->state), theirAgain = attributesOf (theirsAgain->state);
+                    c.check (label + ": and saves it again as Tracktion's does", again == theirAgain, describeDifference (theirAgain, again));
+                }
+
+                // Missing: kept as it was, every attribute, and saved again the same
+                {
+                    auto missingState = theirs->state.createCopy();
+                    missingState.setProperty (te::IDs::filename, "/nowhere/Gone.vst3", nullptr);
+                    missingState.setProperty (te::IDs::name, "Gone", nullptr);
+                    missingState.setProperty (te::IDs::uniqueId, "7777777", nullptr);
+                    missingState.setProperty (te::IDs::uid, "7777777", nullptr);
+                    auto missing = open (true, *ownEdit, missingState);
+                    const auto before = attributesOf (missing != nullptr ? missing->state : juce::ValueTree());
+
+                    if (missing != nullptr)
+                        missing->flushPluginStateToValueTree();
+
+                    c.check (label + ": one that's missing is shown missing, and kept as the project has it",
+                             dynamic_cast<HostedPlugin*> (missing.get()) != nullptr && missing->isMissing()
+                               && attributesOf (missing->state) == before && before.count ("state") == 1);
+                }
+            }
+        }
+    }
+
     /** For what doesn't play the same twice: checks the engine's is as loud as Tracktion's, starts
         sounding at the same time and isn't silent. */
     void checkAlike (Checks& c, const juce::String& label, const std::vector<std::vector<float>>& expected,
@@ -2682,6 +2850,7 @@ namespace
             bool stretches = false;   // audio stretched as it plays: the engine's on the beat where Tracktion's isn't, so it's the same sound, not the same to the bit
             bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
             bool freeRuns = false;    // an LFO runs on its own time, so live it's wherever it had got to by the time play starts: only its renders are compared
+            bool ownHostedType = false;   // its hosted plug-ins made as Elsewhere's own type for the engine (Tracktion's still for Tracktion)
 
             /** For one Tracktion renders wrongly: what it should sound like, made for Tracktion
                 to render in its place (otherwise Tracktion renders the song as it's made). */
@@ -3862,10 +4031,11 @@ namespace
                 auto fx = e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx);
                 t[0]->pluginList.insertPlugin (fx, 1, nullptr);
 
-                if (auto* hosted = dynamic_cast<te::ExternalPlugin*> (fx.get()))
+                // The dry and wet levels come first, on Tracktion's type and Elsewhere's own
+                if (auto levels = fx->getAutomatableParameters(); levels.size() >= 2)
                 {
-                    hosted->dryGain->setParameter (0.6f, juce::sendNotification);
-                    hosted->wetGain->setParameter (0.5f, juce::sendNotification);
+                    levels[0]->setParameter (0.6f, juce::sendNotification);
+                    levels[1]->setParameter (0.5f, juce::sendNotification);
                 }
             }, 4.0, 1.0 });
 
@@ -3873,6 +4043,19 @@ namespace
             Case partway { "a hosted instrument, from partway in (" + surge.format + ")", instrument.make, 4.0, 1.0, 1.3 };
             partway.alike = true;
             cases.push_back (partway);
+        }
+
+        // Each hosted case again, with the plug-ins made as Elsewhere's own type for the engine
+        // (and Tracktion's for Tracktion), which should sound the same
+        for (size_t i = 0, n = cases.size(); i < n; ++i)
+        {
+            if (! cases[i].name.startsWith ("a hosted"))
+                continue;
+
+            auto own = cases[i];
+            own.name = own.name.replace ("a hosted", "an own-type hosted");
+            own.ownHostedType = true;
+            cases.push_back (own);
         }
 
         juce::WavAudioFormat wav;
@@ -3894,7 +4077,9 @@ namespace
             {
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
+            HostedPlugin::setOnForTests (false);
             (k.asItShouldPlay != nullptr ? k.asItShouldPlay : k.make) (*edit);
+            HostedPlugin::setOnForTests (std::nullopt);
             makeCurvesReady (*edit);
 
             auto file = folder.getChildFile (stem + "-tracktion.wav");
@@ -3942,7 +4127,20 @@ namespace
             {
                 return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
             };
+            HostedPlugin::setOnForTests (k.ownHostedType);
             k.make (*edit);
+            HostedPlugin::setOnForTests (std::nullopt);
+
+            if (k.ownHostedType)
+            {
+                int ownType = 0;
+
+                for (auto* p : te::getAllPlugins (*edit, false))
+                    ownType += dynamic_cast<HostedPlugin*> (p) != nullptr ? 1 : 0;
+
+                c.check (label + ": made as Elsewhere's own type", ownType > 0);
+            }
+
             makeCurvesReady (*edit);
             std::unique_ptr<engine::EditHistory> history;
 
@@ -4206,9 +4404,20 @@ namespace
             if (k.asItPlays != nullptr)
                 extras.feed = [&k] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&) { k.asItPlays (block); };
 
-            auto expected = rig.play (k.make, folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
+            // Hosted plug-ins made as Tracktion's type for Tracktion, and for the engine as the case says
+            auto makeAs = [&k] (bool ownType)
+            {
+                return [&k, ownType] (te::Edit& e)
+                {
+                    HostedPlugin::setOnForTests (ownType);
+                    k.make (e);
+                    HostedPlugin::setOnForTests (std::nullopt);
+                };
+            };
+
+            auto expected = rig.play (makeAs (false), folder.getChildFile (stem + "-tracktion.tracktionedit"), folder.getChildFile ("audio"),
                                       k.start, seconds, false, tracktionUsedEngine, ignored, extras);
-            auto got = rig.play (k.make, folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
+            auto got = rig.play (makeAs (k.ownHostedType), folder.getChildFile (stem + "-engine.tracktionedit"), folder.getChildFile ("audio"),
                                  k.start, seconds, true, engineUsedEngine, whyNot, extras);
 
             c.check (label + ": Tracktion plays it when the engine's off", ! tracktionUsedEngine);
@@ -12595,6 +12804,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     {
         if (juce::String ("hosted saved form").contains (only))
             hostedSavedFormAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("own-type hosted saved").contains (only))
+            hostedTypeAgainstTracktion (c, engine, outDir);
+    hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);
         std::cout << log.str();

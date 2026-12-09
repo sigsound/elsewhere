@@ -1692,6 +1692,25 @@ nothing that plays sound depends on Tracktion's objects.
     the same ids and names as Tracktion's in CLAP, VST3 and Audio Unit. One difference: a byte
     count that's negative reads as no bytes, where JUCE runs out of memory trying to make room
     for it.
+
+    15c-3b-2 is done: `adapters/HostedPlugin.h` is Elsewhere's own device type for hosted
+    plug-ins. It opens a project's `type="vst"` device by finding it in the plug-in list through
+    15c-3b-1 and creating it through Elsewhere's own hosts, keeps the dry and wet levels and every
+    control with Tracktion's ids, and saves exactly what Tracktion's type saves, so a project goes
+    back and forth between the two unchanged. The engine plays it as one of its own devices,
+    through `HostedDevice`, with its controls moved by automation and modulators on the engine's
+    side. It's made in place of Tracktion's only behind `--own-hosted-type` or
+    `ELSEWHERE_OWN_HOSTED_TYPE` (and only with the engine and Elsewhere's own hosts on) until
+    15c-3b-3 moves the app onto it; `patches/tracktion_engine-vst-type-made-by-app.patch` lets the
+    app make `type="vst"` devices. One difference: before a render Tracktion plays its hosted
+    plug-ins silence until they're quiet, up to 20 seconds, which starts the render somewhere
+    else for one whose controls leave it sounding from silence; the own type clears what was left
+    sounding instead. Tests: in `EngineTests.cpp`, every hosted case played again with the own
+    type, rendered and live, the same to the bit as Tracktion's type (instruments as loud and as
+    timely), and for Surge XT and Surge XT Effects in each format the same controls, ids and
+    values, the same saved attributes, each type opening what the other saved with its controls
+    where Tracktion's has them and saving it again the same, and a missing plug-in kept as the
+    project has it.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

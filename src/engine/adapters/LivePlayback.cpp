@@ -17,6 +17,7 @@
 #include "../Transport.h"
 #include "../../devices/DeviceBase.h"
 #include "VolumeAndPanPlugin.h"
+#include "HostedPlugin.h"
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
@@ -1128,8 +1129,9 @@ namespace
         auto* device = dynamic_cast<ElsewhereDevice*> (p.getPlugin());
         auto* fader = dynamic_cast<VolumeAndPanPlugin*> (p.getPlugin());
         auto* hosted = dynamic_cast<te::ExternalPlugin*> (p.getPlugin());
+        auto* ownHosted = dynamic_cast<HostedPlugin*> (p.getPlugin());
 
-        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr && hosted == nullptr)
+        if ((device == nullptr || ! device->playsOnEngine()) && fader == nullptr && hosted == nullptr && ownHosted == nullptr)
             return {};
 
         // A hosted plug-in's control the engine moves: where the plug-in has it
@@ -1164,12 +1166,17 @@ namespace
             return {};
         }
 
-        for (size_t i = 0; i < device->getNumControls(); ++i)
-            if (&device->getTracktionControl (i) == &p)
-                if (auto& control = device->getEngineControl (i); control.isAutomated())
-                    return control.get();
+        auto automatedIn = [&p] (auto& d) -> std::optional<float>
+        {
+            for (size_t i = 0; i < d.getNumControls(); ++i)
+                if (&d.getTracktionControl (i) == &p)
+                    if (auto& control = d.getEngineControl (i); control.isAutomated())
+                        return control.get();
 
-        return {};
+            return {};
+        };
+
+        return ownHosted != nullptr ? automatedIn (*ownHosted) : automatedIn (*device);
     }
 
     std::optional<std::pair<float, float>> shownModulatorOf (const te::Modifier& m)

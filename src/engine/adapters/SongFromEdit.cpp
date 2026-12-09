@@ -15,6 +15,7 @@
 #include "../../HostedFormat.h"
 #include "../../devices/DeviceBase.h"
 #include "VolumeAndPanPlugin.h"
+#include "HostedPlugin.h"
 #include "../../host/HostPlugin.h"
 
 #include <optional>
@@ -26,38 +27,6 @@ namespace
 {
     /** Where the song is for a block, as a hosted plug-in is told: the engine's time and tempo
         map, put the way plug-ins have always been given them. */
-    host::Transport hostTransportFor (const ProcessContext& ctx, double sampleRate)
-    {
-        host::Transport t;
-
-        if (ctx.tempo == nullptr)
-            return t;
-
-        const auto& tempo = *ctx.tempo;
-        const auto seconds = ctx.startSeconds;
-        const auto sig = tempo.timeSignatureAt (seconds);
-
-        t.valid = true;
-        t.playing = ctx.playing;
-        t.recording = ctx.transport.recording;
-        t.looping = ctx.transport.looping;
-        t.bpm = tempo.bpmAt (seconds);
-        t.barStartBeats = tempo.quarterNotesOfBarStart (seconds);
-        t.beats = std::max (t.barStartBeats, tempo.toQuarterNotes (seconds));
-        t.seconds = seconds;
-        t.samples = toSamples (seconds, sampleRate);
-        t.timeSigNumerator = (uint16_t) std::max (1, sig.numerator);
-        t.timeSigDenominator = (uint16_t) std::max (1, sig.denominator);
-
-        if (t.looping)
-        {
-            t.loopStartBeats = tempo.toQuarterNotes (ctx.transport.loopStartSeconds);
-            t.loopEndBeats = tempo.toQuarterNotes (ctx.transport.loopEndSeconds);
-        }
-
-        return t;
-    }
-
     /** The tempo map a block is given when it has none. */
     const TempoMap& steadyTempo()
     {
@@ -477,8 +446,10 @@ namespace
             }
         }
 
-        /** The controls of one of Elsewhere's devices. */
-        static Controls controlsOf (ElsewhereDevice& device)
+        /** The controls of one of Elsewhere's devices, or of a hosted plug-in made as
+            Elsewhere's own type (its dry and wet levels, then the plug-in's). */
+        template <typename Device>
+        static Controls controlsOf (Device& device)
         {
             Controls c;
 
@@ -600,7 +571,7 @@ namespace
             }
 
             // A plug-in hosted by Elsewhere is told where the song is by the engine
-            const auto transport = hostTransportFor (ctx, sampleRate);
+            const auto transport = HostedDevice::transportFor (ctx, sampleRate);
             const HostedTransport::Scoped given (transport);
 
             const te::PluginRenderContext rc { &buffer, 0, ctx.numSamples, &midi, 0.0,
@@ -684,7 +655,7 @@ namespace
                 return;
             }
 
-            const auto transport = hostTransportFor (ctx, sampleRate);
+            const auto transport = HostedDevice::transportFor (ctx, sampleRate);
 
             // Its play head kept where the block is, as Tracktion's plug-in keeps it (some
             // plug-ins ask it from other threads), and in tests, checked against what's given
@@ -1166,6 +1137,8 @@ namespace
 
             if (auto* device = dynamic_cast<ElsewhereDevice*> (&p); device != nullptr && device->playsOnEngine())
                 d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
+            else if (auto* hosted = dynamic_cast<HostedPlugin*> (&p))
+                d.processor = std::make_shared<EngineDevice> (ptr, *hosted, EngineDevice::controlsOf (*hosted), choices, modulation);
             else if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, fader->getPlayedByEngine(),
                                                               EngineDevice::Controls { { fader->volParam.get(), &fader->getProcessor().volume },
@@ -2125,6 +2098,9 @@ bool engineMovesControl (const te::AutomatableParameter& p)
     if (auto* device = dynamic_cast<ElsewhereDevice*> (plugin))
         return device->playsOnEngine();
 
+    if (dynamic_cast<HostedPlugin*> (plugin) != nullptr)
+        return true;
+
     if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (plugin))
         return &p == fader->volParam.get() || &p == fader->panParam.get();
 
@@ -2213,6 +2189,12 @@ te::Plugin::Array hostedPluginsIn (const Song& song)
             if (auto* device = dynamic_cast<TracktionDevice*> (d.processor.get()))
                 if (dynamic_cast<te::ExternalPlugin*> (device->plugin.get()) != nullptr)
                     plugins.addIfNotAlreadyThere (device->plugin);
+
+        // And those made as Elsewhere's own type, which the engine plays directly
+        for (auto& d : devices)
+            if (auto* device = dynamic_cast<EngineDevice*> (d.processor.get()))
+                if (dynamic_cast<HostedPlugin*> (device->plugin.get()) != nullptr)
+                    plugins.addIfNotAlreadyThere (device->plugin);
     };
 
     for (auto& t : song.tracks)
@@ -2241,6 +2223,10 @@ void HostedPluginsRendering::finish()
 void HostedPluginsRendering::flush (double sampleRate, int blockSize)
 {
     te::Renderer::RenderTask::flushAllPlugins (plugins, sampleRate, blockSize);
+
+    for (auto* p : plugins)
+        if (auto* hosted = dynamic_cast<HostedPlugin*> (p))
+            hosted->flushToSilence();
 }
 
 } // namespace elsewhere::engine

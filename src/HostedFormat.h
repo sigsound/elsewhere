@@ -7,7 +7,7 @@
 
 namespace elsewhere
 {
-namespace host { class Format; class Plugin; struct Transport; }
+namespace host { class Format; class Plugin; struct Transport; struct Description; }
 
 //==============================================================================
 /**
@@ -25,6 +25,9 @@ public:
     ~HostedPluginFormat() override;
 
     juce::String getName() const override;
+
+    /** The host itself, for Elsewhere's own device type for hosted plug-ins to make them with. */
+    host::Format& getHostFormat() noexcept      { return *format; }
 
     void findAllTypesForFile (juce::OwnedArray<juce::PluginDescription>&, const juce::String& fileOrIdentifier) override;
     bool fileMightContainThisPluginType (const juce::String& fileOrIdentifier) override;
@@ -70,6 +73,13 @@ namespace HostedTransport
     juce::int64 getNumDiffering() noexcept;
     juce::String getFirstDifference();
 }
+
+/** A plug-in list's description as the hosts keep it, and back. */
+host::Description toHostDescription (const juce::PluginDescription&);
+juce::PluginDescription fromHostDescription (const host::Description&, bool fileBased);
+
+/** The channel set a hosted plug-in with this many channels on its main bus has. */
+juce::AudioChannelSet channelSetForHosted (uint32_t channels);
 
 /** The plug-in one of Elsewhere's own hosts plays inside an instance, for the engine to play
     it directly; nullptr for any other instance (one of JUCE's hosts, say). */

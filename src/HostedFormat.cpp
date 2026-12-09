@@ -558,6 +558,10 @@ namespace
 
 
 //==============================================================================
+host::Description toHostDescription (const juce::PluginDescription& d)                 { return toHost (d); }
+juce::PluginDescription fromHostDescription (const host::Description& d, bool fileBased) { return fromHost (d, fileBased); }
+juce::AudioChannelSet channelSetForHosted (uint32_t channels)                           { return channelSetFor (channels); }
+
 host::Plugin* hostedPluginOf (juce::AudioPluginInstance* instance) noexcept
 {
     if (auto* hosted = dynamic_cast<HostedInstance*> (instance))

@@ -50,6 +50,10 @@ public:
     /** The block silenced, for one played while its plug-in can't be (being changed, say). */
     static void silence (ProcessContext&);
 
+    /** Where the song is for a block, for the plug-in: from the block's tempo map (none, and
+        it's told there's no timeline). */
+    static host::Transport transportFor (const ProcessContext&, double sampleRate);
+
     /** Notes still sounding, as notes on (channel 1-16, note 0-127), forgotten. */
     void forgetNotes() noexcept         { active.fill (0); }
 
