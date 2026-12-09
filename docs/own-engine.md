@@ -1649,6 +1649,26 @@ nothing that plays sound depends on Tracktion's objects.
     rendered and live, and Surge XT playing notes from the start and from partway in, as loud
     and in time with Tracktion's, in each format; and different when the engine's path is
     switched off (`EngineTests.cpp`).
+
+    15c-3 is the engine owning hosted plug-ins, in two parts. 15c-3a moves how the engine plays
+    one into a core without JUCE or Tracktion types; 15c-3b makes hosted plug-ins one of
+    Elsewhere's own device types in place of Tracktion's (its loading, saved state, parameters
+    and their ids kept as projects have them), so `te::ExternalPlugin` and JUCE's plug-in
+    instance wrapper drop out of playing them. The windows and the plug-in list follow (15c-4,
+    15c-5), then Elsewhere's devices as plain processors (15c-6).
+
+    15c-3a is done: `engine/HostedDevice.h` plays a `host::Plugin` over the engine's blocks
+    (its notes, channels, and dry and wet levels, as 15c-2 describes), plain C++ with no JUCE
+    or Tracktion types; the adapter (`HostedSound`) only takes the plug-in's lock, finds it,
+    and keeps its play head where the block is. One difference from Tracktion: on Intel Macs,
+    Tracktion cleaned up very small values after a plug-in played when the processor flagged
+    them; the engine plays every plug-in with them flushed to zero (`NoDenormals`), so there's
+    nothing to clean. Tests: a stand-in plug-in in `CoreTests.cpp` (a panic, notes in time
+    order and rounded to the nearest sample, a note started twice passed on once, what's
+    sounding let go of at a jump playing and stopped, mono and stereo plug-ins on stereo and
+    mono tracks, an instrument, the dry and wet levels, what it plays out, silence while it
+    can't be played), and every hosted case in `EngineTests.cpp` still the same to the bit as
+    Tracktion.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

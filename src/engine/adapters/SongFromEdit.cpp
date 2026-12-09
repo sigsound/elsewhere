@@ -11,6 +11,7 @@
 #include "../Session.h"
 #include "../Song.h"
 #include "../TempoMap.h"
+#include "../HostedDevice.h"
 #include "../../HostedFormat.h"
 #include "../../devices/DeviceBase.h"
 #include "VolumeAndPanPlugin.h"
@@ -637,25 +638,21 @@ namespace
     //==============================================================================
     /**
         A plug-in hosted by one of Elsewhere's own hosts, played by the engine straight through
-        host::Plugin: the notes it's given (a panic asked for, and the notes still sounding let
-        go at a jump; a note started twice passed on once), its channels made to fit, its dry
-        and wet levels, and where the song is. Brought up and put away through Tracktion's
-        plug-in (TracktionDevice), which also plays one that isn't Elsewhere's own or takes MPE.
+        host::Plugin by HostedDevice (its notes, channels, dry and wet levels), told where the
+        song is. Brought up and put away through Tracktion's plug-in (TracktionDevice), which
+        also plays one that isn't Elsewhere's own or takes MPE.
     */
     struct HostedSound : TracktionDevice
     {
         HostedSound (te::Plugin::Ptr p, te::ExternalPlugin& e) : TracktionDevice (std::move (p)), external (e)
         {
             controlsMovedByEngine = true;
-            midiIn.reserve (4096);
-            midiOut.reserve (4096);
         }
 
         void prepare (const ProcessSpec& spec) override
         {
             TracktionDevice::prepare (spec);
-            scratch.setSize (2, spec.maxBlockSize, false, false, true);
-            dry.setSize (2, spec.maxBlockSize, false, false, true);
+            device.prepare (spec.sampleRate, spec.maxBlockSize);
         }
 
         void process (ProcessContext& ctx) override
@@ -674,7 +671,7 @@ namespace
 
             if (! lock.isLocked())
             {
-                silence (ctx);
+                HostedDevice::silence (ctx);
                 return;
             }
 
@@ -687,219 +684,25 @@ namespace
                 return;
             }
 
-            const juce::ScopedNoDenormals noDenormals;
-            const auto numSamples = ctx.numSamples;
-
-            midiIn.clear();
-
-            if (ctx.midi != nullptr)
-                notesIn (*ctx.midi, numSamples, ctx.playing);
-
             const auto transport = hostTransportFor (ctx, sampleRate);
 
             // Its play head kept where the block is, as Tracktion's plug-in keeps it (some
             // plug-ins ask it from other threads), and in tests, checked against what's given
-            const te::PluginRenderContext rc { nullptr, 0, numSamples, nullptr, 0.0,
+            const te::PluginRenderContext rc { nullptr, 0, ctx.numSamples, nullptr, 0.0,
                                                { te::TimePosition::fromSeconds (ctx.startSeconds), te::TimePosition::fromSeconds (ctx.endSeconds) },
                                                ctx.playing, false, ctx.rendering, false };
             external.updatePlayHead (rc);
             checkAgainstPlayHead (instance, transport);
 
-            const auto destChannels = ctx.audio.numChannels;
-            const auto inputs = (int) plugin->getMainInputChannels(), outputs = (int) plugin->getMainOutputChannels();
-            const auto channels = std::max (std::max (1, inputs), outputs);
+            // A panic waits for a block with MIDI, as it does on Tracktion's
+            const auto panic = ctx.midi != nullptr && external.takeMidiPanic();
 
-            if (destChannels == channels)
-            {
-                juce::AudioBuffer<float> buffer (ctx.audio.channels, destChannels, numSamples);
-                play (*plugin, buffer, transport);
-            }
-            else
-            {
-                if (scratch.getNumChannels() < channels || scratch.getNumSamples() < numSamples)
-                    scratch.setSize (channels, std::max (numSamples, scratch.getNumSamples()), false, false, true);
-
-                juce::AudioBuffer<float> buffer (scratch.getArrayOfWritePointers(), channels, numSamples);
-
-                for (int c = 0; c < channels; ++c)
-                {
-                    if (c < destChannels)
-                        buffer.copyFrom (c, 0, ctx.audio.channels[c], numSamples);
-                    else
-                        buffer.clear (c, 0, numSamples);
-                }
-
-                // A mono input given stereo, or stereo given to a mono input
-                if (destChannels == 1 && inputs == 2)
-                {
-                    buffer.copyFrom (1, 0, buffer, 0, 0, numSamples);
-                }
-                else if (destChannels == 2 && inputs == 1)
-                {
-                    buffer.addFrom (0, 0, ctx.audio.channels[1], numSamples);
-                    buffer.applyGain (0, 0, numSamples, 0.5f);
-                }
-
-                play (*plugin, buffer, transport);
-
-                // Back, a mono output to both sides for what follows
-                for (int c = 0; c < destChannels; ++c)
-                {
-                    auto* out = ctx.audio.channels[c];
-
-                    if (c < channels)
-                        std::copy (buffer.getReadPointer (c), buffer.getReadPointer (c) + numSamples, out);
-                    else if (c < 2)
-                        std::copy (buffer.getReadPointer (0), buffer.getReadPointer (0) + numSamples, out);
-                    else
-                        std::fill (out, out + numSamples, 0.0f);
-                }
-            }
-
-            if (ctx.midi != nullptr)
-            {
-                ctx.midi->clear();
-                ctx.midi->allNotesOff = false;
-
-                std::stable_sort (midiOut.begin(), midiOut.end(), [] (const auto& a, const auto& b) { return a.time < b.time; });
-
-                for (auto& m : midiOut)
-                    ctx.midi->add (m.bytes, m.size, m.time / sampleRate, external.getMidiSourceID());
-            }
-        }
-
-        void silence (ProcessContext& ctx)
-        {
-            for (int c = 0; c < ctx.audio.numChannels; ++c)
-                std::fill (ctx.audio.channels[c], ctx.audio.channels[c] + ctx.numSamples, 0.0f);
-
-            if (ctx.midi != nullptr)
-            {
-                ctx.midi->clear();
-                ctx.midi->allNotesOff = false;
-            }
-        }
-
-        /** As Tracktion's plug-in hands notes on: what's asked for first, at the block's start. */
-        void notesIn (const MidiBuffer& incoming, int numSamples, bool playing)
-        {
-            auto add = [this] (uint32_t time, std::initializer_list<uint8_t> bytes)
-            {
-                host::MidiMessage m;
-                m.time = time;
-                m.size = (uint8_t) bytes.size();
-                std::copy (bytes.begin(), bytes.end(), m.bytes);
-                midiIn.push_back (m);
-            };
-
-            if (external.takeMidiPanic())
-            {
-                for (int chan = 1; chan <= 16; ++chan)
-                {
-                    add (0, { (uint8_t) (0xb0 | (chan - 1)), 123, 0 });     // all notes off
-                    add (0, { (uint8_t) (0xb0 | (chan - 1)), 0x40, 0 });    // sustain off
-                }
-            }
-
-            if (incoming.allNotesOff)
-            {
-                uint32_t sentOnChannel = 0;
-
-                activeNotes.iterate ([&] (int chan, int note)
-                {
-                    add (0, { (uint8_t) (0x80 | (chan - 1)), (uint8_t) note, 0 });
-
-                    if ((sentOnChannel & (1u << chan)) == 0)
-                    {
-                        sentOnChannel |= (1u << chan);
-                        add (0, { (uint8_t) (0xb0 | (chan - 1)), 66, 0 });     // sostenuto off
-                        add (0, { (uint8_t) (0xb0 | (chan - 1)), 64, 0 });     // sustain off
-
-                        // Not while playing: some plug-ins ignore the notes after one
-                        if (! playing)
-                            add (0, { (uint8_t) (0xb0 | (chan - 1)), 123, 0 });
-                    }
-                });
-
-                activeNotes.reset();
-            }
-
-            const auto first = midiIn.size();
-
-            for (auto m : incoming)
-            {
-                if (m.size < 1 || m.size > 3)
-                    continue;
-
-                const auto status = m.data[0] & 0xf0;
-                const auto chan = (m.data[0] & 0x0f) + 1;
-                const auto note = m.size > 1 ? m.data[1] : 0;
-                const auto velocity = m.size > 2 ? m.data[2] : 0;
-
-                if (status == 0x90 && velocity > 0)
-                {
-                    if (activeNotes.isNoteActive (chan, note))
-                        continue;
-
-                    activeNotes.startNote (chan, note);
-                }
-                else if (status == 0x80 || status == 0x90)
-                {
-                    activeNotes.clearNote (chan, note);
-                }
-
-                host::MidiMessage h;
-                h.time = (uint32_t) std::clamp (juce::roundToInt (m.time * sampleRate), 0, numSamples - 1);
-                h.size = (uint8_t) m.size;
-                std::copy (m.data, m.data + m.size, h.bytes);
-                midiIn.push_back (h);
-            }
-
-            // In time order, those at the same time as they came
-            std::stable_sort (midiIn.begin() + (std::ptrdiff_t) first, midiIn.end(), [] (const auto& a, const auto& b) { return a.time < b.time; });
-        }
-
-        /** The plug-in played over a buffer, with its dry and wet levels. */
-        void play (host::Plugin& plugin, juce::AudioBuffer<float>& buffer, const host::Transport& transport)
-        {
-            const auto numSamples = buffer.getNumSamples();
-            const auto dryLevel = external.dryGain->getCurrentValue();
-            const auto wetLevel = external.wetGain->getCurrentValue();
-            const auto keepDry = dryLevel > 0.00004f;
-
-            if (keepDry)
-            {
-                if (dry.getNumChannels() < buffer.getNumChannels() || dry.getNumSamples() < numSamples)
-                    dry.setSize (buffer.getNumChannels(), std::max (numSamples, dry.getNumSamples()), false, false, true);
-
-                for (int c = 0; c < buffer.getNumChannels(); ++c)
-                    dry.copyFrom (c, 0, buffer, c, 0, numSamples);
-            }
-
-            midiOut.clear();
-            const auto numIn = std::min ((int) plugin.getMainInputChannels(), buffer.getNumChannels());
-            const auto numOut = std::min ((int) plugin.getMainOutputChannels(), buffer.getNumChannels());
-
-            plugin.process (buffer.getArrayOfReadPointers(), (uint32_t) numIn, buffer.getArrayOfWritePointers(), (uint32_t) numOut,
-                            (uint32_t) numSamples, midiIn.data(), midiIn.size(), midiOut, transport);
-
-            for (int c = numOut; c < buffer.getNumChannels(); ++c)
-                buffer.clear (c, 0, numSamples);
-
-            te::zeroDenormalisedValuesIfNeeded (buffer);
-
-            if (wetLevel < 0.999f)
-                buffer.applyGain (0, numSamples, wetLevel);
-
-            if (keepDry)
-                for (int c = 0; c < buffer.getNumChannels(); ++c)
-                    buffer.addFrom (c, 0, dry.getReadPointer (c), numSamples, dryLevel);
+            device.play (*plugin, ctx, transport, external.dryGain->getCurrentValue(), external.wetGain->getCurrentValue(),
+                         panic, (uint32_t) external.getMidiSourceID());
         }
 
         te::ExternalPlugin& external;
-        te::ActiveNoteList activeNotes;
-        std::vector<host::MidiMessage> midiIn, midiOut;
-        juce::AudioBuffer<float> scratch, dry;
+        HostedDevice device;
     };
 
     //==============================================================================

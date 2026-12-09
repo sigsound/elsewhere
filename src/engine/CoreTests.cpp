@@ -8,6 +8,7 @@
 #include "FoldDown.h"
 #include "Collaboration.h"
 #include "History.h"
+#include "HostedDevice.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4423,6 +4424,192 @@ namespace
         }
     }
 
+    /** A stand-in for a hosted plug-in: doubles what comes in on each output (silence for an
+        output with no input), keeps what it's given, and plays out two notes, later first. */
+    struct FakeHosted : host::Plugin
+    {
+        FakeHosted (uint32_t ins, uint32_t outs) : inputs (ins), outputs (outs) {}
+
+        uint32_t getMainInputChannels() const override      { return inputs; }
+        uint32_t getMainOutputChannels() const override     { return outputs; }
+        bool acceptsMidi() const override                   { return true; }
+        bool producesMidi() const override                  { return true; }
+        bool isInstrument() const override                  { return inputs == 0; }
+        bool activate (double, uint32_t) override           { return true; }
+        void deactivate() override                          {}
+        bool isActive() const override                      { return true; }
+        void idle() override                                {}
+        void reset() override                               {}
+
+        void process (const float* const* in, uint32_t numIn, float* const* out, uint32_t numOut, uint32_t numFrames,
+                      const host::MidiMessage* midi, size_t numMidi, std::vector<host::MidiMessage>& midiOut, const host::Transport& t) override
+        {
+            given.assign (midi, midi + numMidi);
+            givenIn = numIn;
+            givenOut = numOut;
+            transport = t;
+
+            for (uint32_t c = 0; c < numOut; ++c)
+                for (uint32_t i = 0; i < numFrames; ++i)
+                    out[c][i] = c < numIn ? in[c][i] * 2.0f : 0.0f;
+
+            host::MidiMessage a, b;
+            a.time = 5; a.size = 3; a.bytes[0] = 0x90; a.bytes[1] = 70; a.bytes[2] = 90;
+            b.time = 2; b.size = 3; b.bytes[0] = 0x90; b.bytes[1] = 71; b.bytes[2] = 91;
+            midiOut.push_back (a);
+            midiOut.push_back (b);
+        }
+
+        void setParamValue (size_t, double) override                                    {}
+        std::string paramValueToText (size_t, double) const override                    { return {}; }
+        std::optional<double> paramTextToValue (size_t, const std::string&) const override  { return {}; }
+        bool saveState (std::vector<uint8_t>&) override                                 { return false; }
+        bool loadState (const void*, size_t) override                                   { return false; }
+        uint32_t getLatency() const override                                            { return 0; }
+        uint32_t getTail() const override                                               { return 0; }
+        bool hasEditor() const override                                                 { return false; }
+        bool editorCreate (double) override                                             { return false; }
+        bool editorAttach (void*) override                                              { return false; }
+        bool editorGetSize (uint32_t&, uint32_t&) const override                        { return false; }
+        bool editorCanResize() const override                                           { return false; }
+        bool editorSetSize (uint32_t&, uint32_t&) override                              { return false; }
+        void editorDestroy() override                                                   {}
+        bool isEditorOpen() const override                                              { return false; }
+
+        uint32_t inputs, outputs, givenIn = 0, givenOut = 0;
+        std::vector<host::MidiMessage> given;
+        host::Transport transport;
+    };
+
+    void hostedDeviceChecks (Checks& c)
+    {
+        constexpr int n = 8;
+        constexpr double rate = 1000.0;     // a sample a millisecond, so times are easy to read
+
+        auto describe = [] (const std::vector<host::MidiMessage>& ms)
+        {
+            std::string s;
+
+            for (auto& m : ms)
+                s += std::to_string (m.time) + ":" + std::to_string (m.bytes[0]) + "/" + std::to_string (m.bytes[1]) + " ";
+
+            return s;
+        };
+
+        struct Block
+        {
+            std::vector<float> left = std::vector<float> (n, 0.25f), right = std::vector<float> (n, 0.75f);
+            float* channels[2] { left.data(), right.data() };
+            MidiBuffer midi;
+            ProcessContext ctx;
+
+            explicit Block (int numChannels)
+            {
+                ctx.numSamples = n;
+                ctx.audio = { channels, numChannels, n };
+                ctx.midi = &midi;
+                ctx.playing = true;
+            }
+        };
+
+        // Notes: a panic first, then in time order, a second note-on of a sounding note dropped,
+        // times rounded to the nearest sample (halves to even) and kept inside the block
+        {
+            HostedDevice d;
+            d.prepare (rate, n);
+            FakeHosted p (2, 2);
+            Block b (2);
+            const uint8_t on[] { 0x90, 60, 100 }, again[] { 0x90, 60, 101 }, off[] { 0x80, 62, 0 }, cc[] { 0xb1, 7, 50 }, sysex[] { 0xf0, 1, 2, 3, 0xf7 };
+            b.midi.add (on, 3, 0.0035);         // 3.5 rounds to 4
+            b.midi.add (again, 3, 0.0040);      // dropped: still sounding
+            b.midi.add (cc, 3, 0.0025);         // 2.5 rounds to 2
+            b.midi.add (off, 3, 0.020);         // past the block: its last sample
+            b.midi.add (sysex, 5, 0.001);       // too long: not passed on
+            d.play (p, b.ctx, {}, 0.0f, 1.0f, true, 9);
+
+            const auto& g = p.given;
+            bool panicFirst = g.size() >= 32;
+
+            for (size_t i = 0; panicFirst && i < 32; ++i)
+                panicFirst = g[i].time == 0 && g[i].bytes[0] == (0xb0 | (i / 2)) && g[i].bytes[1] == (i % 2 == 0 ? 123 : 64);
+
+            const auto rest = std::vector<host::MidiMessage> (g.begin() + std::min<std::ptrdiff_t> (32, (std::ptrdiff_t) g.size()), g.end());
+            c.check ("hosted device: a panic first, then the notes in time order, rounded to the nearest sample, a note started twice passed on once",
+                     panicFirst && describe (rest) == "2:177/7 4:144/60 7:128/62 ", describe (rest));
+
+            // What it plays out, in time order, from where it says
+            std::string out;
+
+            for (auto m : *b.ctx.midi)
+                out += std::to_string ((int) std::lround (m.time * rate)) + ":" + std::to_string (m.data[1]) + "@" + std::to_string (m.source) + " ";
+
+            c.check ("hosted device: what it plays out takes the block's place, in time order", out == "2:71@9 5:70@9 ", out);
+
+            // A jump while playing: each note still sounding let go of, with its pedals, then the new notes
+            Block jump (2);
+            jump.midi.allNotesOff = true;
+            const uint8_t on2[] { 0x92, 40, 80 };
+            jump.midi.add (on2, 3, 0.001);
+            d.play (p, jump.ctx, {}, 0.0f, 1.0f, false, 9);
+            c.check ("hosted device: at a jump while playing, what's sounding is let go of, with the pedals",
+                     describe (p.given) == "0:128/60 0:176/66 0:176/64 1:146/40 ", describe (p.given));
+
+            // Stopped: all notes off as well
+            Block stopped (2);
+            stopped.ctx.playing = false;
+            stopped.midi.allNotesOff = true;
+            d.play (p, stopped.ctx, {}, 0.0f, 1.0f, false, 9);
+            c.check ("hosted device: and stopped, all notes off as well",
+                     describe (p.given) == "0:130/40 0:178/66 0:178/64 0:178/123 ", describe (p.given));
+        }
+
+        // Channels: a mono effect on a stereo block hears the two averaged and fills both sides
+        {
+            HostedDevice d;
+            d.prepare (rate, n);
+            FakeHosted p (1, 1);
+            Block b (2);
+            d.play (p, b.ctx, {}, 0.0f, 1.0f, false, 0);
+            c.check ("hosted device: a mono plug-in on a stereo track hears the two averaged and fills both sides",
+                     p.givenIn == 1 && b.left[3] == 1.0f && b.right[3] == 1.0f,
+                     std::to_string (b.left[3]) + " " + std::to_string (b.right[3]));
+
+            // A stereo one on a mono block hears it on both sides, and the block gets the first
+            FakeHosted s (2, 2);
+            Block m (1);
+            d.play (s, m.ctx, {}, 0.0f, 1.0f, false, 0);
+            c.check ("hosted device: a stereo plug-in on a mono track hears it on both sides", s.givenIn == 2 && m.left[0] == 0.5f,
+                     std::to_string (m.left[0]));
+
+            // An instrument (no inputs) on a stereo block is played in place
+            FakeHosted i (0, 2);
+            Block st (2);
+            d.play (i, st.ctx, {}, 0.0f, 1.0f, false, 0);
+            c.check ("hosted device: an instrument makes its own sound, from nothing going in", i.givenIn == 0 && st.left[0] == 0.0f && st.right[0] == 0.0f);
+        }
+
+        // Levels: wet scaled, dry added back
+        {
+            HostedDevice d;
+            d.prepare (rate, n);
+            FakeHosted p (2, 2);
+            Block b (2);
+            d.play (p, b.ctx, {}, 0.5f, 0.25f, false, 0);
+            c.check ("hosted device: what comes out at its wet level, with what went in added at its dry level",
+                     b.left[0] == 0.25f * 0.5f + 0.25f * 0.5f && b.right[0] == 1.5f * 0.25f + 0.75f * 0.5f,
+                     std::to_string (b.left[0]) + " " + std::to_string (b.right[0]));
+        }
+
+        // Silenced while its plug-in can't be played
+        {
+            Block b (2);
+            const uint8_t on[] { 0x90, 60, 100 };
+            b.midi.add (on, 3, 0.0);
+            HostedDevice::silence (b.ctx);
+            c.check ("hosted device: silent, with no notes, for a block it can't be played", b.left[0] == 0.0f && b.right[7] == 0.0f && b.midi.size() == 0);
+        }
+    }
+
     void modulationChecks (Checks& c)
     {
         auto near = [] (float a, float b, float tolerance = 1.0e-5f) { return std::abs (a - b) < tolerance; };
@@ -4600,6 +4787,7 @@ int run (std::ostream& log)
     foldDownChecks (c);
     automationChecks (c);
     modulationChecks (c);
+    hostedDeviceChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);
