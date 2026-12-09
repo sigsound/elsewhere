@@ -15,6 +15,7 @@
 #include "NoteTranspose.h"
 #include "LiveCallback.h"
 #include "LiveInputs.h"
+#include "InputRouting.h"
 #include "SongTransport.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
@@ -4524,6 +4525,42 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void inputRoutingChecks (Checks& c)
+    {
+        Node devices ("INPUTDEVICES");
+        auto& byId = devices.insert (std::make_unique<Node> ("INPUTDEVICE"));
+        byId.set ("deviceID", "in-1");
+        byId.set ("name", "Input 1");
+        auto& d1 = byId.insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION"));
+        d1.set ("targetID", "1001");
+        d1.set ("armed", "0");
+        auto& d2 = byId.insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION"));
+        d2.set ("targetID", "1002");
+        d2.set ("armed", "1");
+        auto& byName = devices.insert (std::make_unique<Node> ("INPUTDEVICE"));
+        byName.set ("name", "Old Input");
+
+        c.check ("input routing: an input found by its id", inputs::find (devices, "in-1", "Something Else") == &byId);
+        c.check ("input routing: one saved before inputs had ids found by its name", inputs::find (devices, "new-id", "Old Input") == &byName);
+        c.check ("input routing: one the song doesn't have", inputs::find (devices, "x", "y") == nullptr);
+        c.check ("input routing: where it goes", inputs::goesTo (byId, "1001") && inputs::goesTo (byId, "1002") && ! inputs::goesTo (byId, "1003"));
+        c.check ("input routing: armed where it's armed", ! inputs::isArmed (byId, "1001") && inputs::isArmed (byId, "1002"));
+
+        inputs::Settings s;
+        s.monitor = inputs::Monitor::automatic;
+        c.check ("input routing: monitored automatically, heard where it's armed and not where it isn't",
+                 inputs::heardOn (byId, "1002", s, true) && ! inputs::heardOn (byId, "1001", s, true));
+        s.monitor = inputs::Monitor::on;
+        c.check ("input routing: monitored always, heard wherever it goes",
+                 inputs::heardOn (byId, "1001", s, true) && inputs::heardOn (byId, "1002", s, true) && ! inputs::heardOn (byId, "1003", s, true));
+        s.monitor = inputs::Monitor::off;
+        c.check ("input routing: not monitored, heard nowhere", ! inputs::heardOn (byId, "1002", s, true));
+        s.monitor = inputs::Monitor::on;
+        c.check ("input routing: not on a track that doesn't take input", ! inputs::heardOn (byId, "1001", s, false));
+        s.enabled = false;
+        c.check ("input routing: not when it's switched off", ! inputs::heardOn (byId, "1001", s, true));
+    }
+
     void liveInputsChecks (Checks& c)
     {
         LiveInputs live;
@@ -5483,6 +5520,7 @@ int run (std::ostream& log)
     liveCallbackChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);
+    inputRoutingChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

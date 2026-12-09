@@ -1931,6 +1931,21 @@ nothing that plays sound depends on Tracktion's objects.
     same to the bit as Tracktion's, from the second block of input (`EngineTests.cpp`); and an
     input monitored through the device layer and the pretend device, the whole real path,
     heard every block in order and at its gain (`EngineTests.cpp`).
+
+    15d-3b is done. `engine/InputRouting.h` reads where the song's inputs go from the song (each
+    INPUTDEVICE's destinations, found by the input's id or, for songs saved before inputs had
+    ids, its name, and whether each is armed), and an input's settings (how it's monitored,
+    its gain, how far its recordings are moved to line up, whether it's switched on) as their
+    own, apart from the song. Whether a track hears one of the device's inputs is the engine's
+    to say from those: the track takes input, the input's on and goes to it, and it's
+    monitored always or, automatically, while it's armed there. The settings are still kept
+    where Tracktion keeps them (by input, in the app's settings) and read from there, and a
+    change to them or to where an input goes still has Tracktion build a new graph, which the
+    engine's is built with; both go to the engine with Tracktion's input instances in 15d-4.
+    Tests: finding inputs, where they go, arming and being heard in every mode
+    (`CoreTests.cpp`, under the sanitizers); every live input case still the same to the bit as
+    Tracktion's; and an input through the device layer and the pretend device heard, or not,
+    in each mode, armed and not (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

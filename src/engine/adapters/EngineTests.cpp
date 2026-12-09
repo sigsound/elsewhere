@@ -5606,6 +5606,56 @@ namespace
                     gains.push_back (gain);
                 }
 
+                // Heard, or not, as the song (where it goes, armed or not) and how it's monitored say
+                struct Mode { const char* name; te::InputDevice::MonitorMode mode; bool armed, heard; };
+
+                for (auto m : { Mode { "monitored always", te::InputDevice::MonitorMode::on, false, true },
+                                Mode { "monitored automatically, not armed", te::InputDevice::MonitorMode::automatic, false, false },
+                                Mode { "monitored automatically, armed", te::InputDevice::MonitorMode::automatic, true, true },
+                                Mode { "not monitored, armed", te::InputDevice::MonitorMode::off, true, false } })
+                {
+                    float peak = 0.0f;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("monitor.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                        for (auto* in : edit->getAllInputDevices())
+                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                                if (! wave->isTrackDevice() && wave->getChannels().getNumChannels() == 1
+                                     && (*wave->getChannels().begin()).indexInDevice == 0)
+                                {
+                                    wave->setMonitorMode (m.mode);
+                                    [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
+                                    in->setRecordingEnabled (track->itemID, m.armed);
+                                }
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        io::PretendAudio::keep (1.0);
+                        playback.play();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+                        const auto out = io::PretendAudio::kept();
+                        playback.stopAndDisconnect();
+
+                        for (auto& ch : out)
+                            for (auto x : ch)
+                                peak = std::max (peak, std::abs (x));
+
+                        for (auto* in : edit->getAllInputDevices())
+                        {
+                            in->setRecordingEnabled (track->itemID, false);
+                            in->getInputDevice().setMonitorMode (te::InputDevice::MonitorMode::automatic);
+                        }
+                    }
+
+                    c.check (juce::String ("input through the device layer, ") + m.name + (m.heard ? ": heard" : ": not heard"),
+                             m.heard ? peak > 0.0f : peak == 0.0f, "peak " + juce::String (peak, 4));
+                }
+
                 c.check ("input through the device layer: heard at its gain",
                          gains.size() == 2 && gains[0] > 0.0f
                            && std::abs (gains[1] / gains[0] - std::pow (10.0f, -6.0f / 20.0f)) < 1.0e-5f,

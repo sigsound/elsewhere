@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LivePlayback.h"
+#include "EditSongWriter.h"
 #include "OwnEngine.h"
 #include "Recording.h"
 #include "Launching.h"
@@ -13,6 +14,7 @@
 #include "../Click.h"
 #include "../Graph.h"
 #include "../LiveInputs.h"
+#include "../InputRouting.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 #include "../Transport.h"
@@ -1121,6 +1123,31 @@ namespace
         return false;
     }
 
+    /** An input's settings, as Tracktion keeps them for now. */
+    inputs::Settings settingsOf (te::InputDevice& device)
+    {
+        inputs::Settings s;
+        s.enabled = device.isEnabled();
+
+        switch (device.getMonitorMode())
+        {
+            case te::InputDevice::MonitorMode::on:          s.monitor = inputs::Monitor::on; break;
+            case te::InputDevice::MonitorMode::automatic:   s.monitor = inputs::Monitor::automatic; break;
+            case te::InputDevice::MonitorMode::off:         s.monitor = inputs::Monitor::off; break;
+        }
+
+        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&device))
+        {
+            s.gainDb = wave->getInputGainDb();
+            s.adjustSeconds = wave->getRecordAdjustmentMs() / 1000.0;
+        }
+        else if (auto* midi = dynamic_cast<te::MidiInputDevice*> (&device))
+        {
+            s.adjustSeconds = midi->getManualAdjustmentMs() / 1000.0;
+        }
+        return s;
+    }
+
     /** The audio device's channels an input reads, in its own order (-1 where it has none). */
     std::vector<int> deviceChannelsOf (te::WaveInputDevice& wave)
     {
@@ -1163,55 +1190,82 @@ namespace
 
         if (whyNotLive (edit).isEmpty())
         {
+            // The song's inputs, and where they go, as the song has them
+            EditSongWriter songNow (edit);
+            const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
+
             for (auto t : te::getAudioTracks (edit))
             {
-                // The inputs those nodes are for, in the same order
-                juce::Array<te::InputDeviceInstance*> ins;
+                // The inputs Tracktion's nodes are for, in the same order
+                juce::Array<te::InputDeviceInstance*> all, ins;
 
                 if (! params.forRendering)
                     if (auto context = edit.getCurrentPlaybackContext())
                         for (auto in : context->getAllInputs())
+                        {
+                            all.add (in);
+
                             if ((in->isLivePlayEnabled (*t) || in->getInputDevice().isTrackDevice()) && in->getTargets().contains (t->itemID))
                                 ins.add (in);
+                        }
 
                 auto nodes = te::createLiveInputNodesForTrack (*t, params.processState.playHeadState, params);
+                const bool aligned = (int) nodes.size() == ins.size();
+                auto& list = channels[t->itemID];
+                size_t next = 0;
 
-                // MIDI inputs played through the engine in place of Tracktion's node for them
-                if ((int) nodes.size() == ins.size())
-                    for (size_t i = 0; i < nodes.size(); ++i)
-                        if (isTracktionLiveMidiInputNode (*nodes[i]))
-                            if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&ins[(int) i]->getInputDevice()))
-                                nodes[i] = makeLiveMidiInputNode (*ins[(int) i], *midiIn, params.processState.playHeadState, t->itemID);
-
-                for (size_t i = 0; i < nodes.size(); ++i)
+                for (auto* in : (aligned ? all : ins))
                 {
-                    auto& list = channels[t->itemID];
+                    const bool tracktions = ins.contains (in);
+                    std::unique_ptr<tracktion::graph::Node> node;
 
-                    // Another track played into it is played by the engine, from that track
-                    if ((int) nodes.size() == ins.size() && ins[(int) i]->getInputDevice().isTrackDevice())
-                    {
-                        LiveSong::Input in;
-                        in.fromTrack = trackPlaying (edit, ins[(int) i]->getInputDevice());
-                        in.monitored = monitorsTrack (*ins[(int) i]);
-                        list.push_back (in);
-                        continue;
-                    }
+                    if (tracktions && next < nodes.size())
+                        node = std::move (nodes[next++]);
 
-                    // One from the audio device is read by the engine, in place of Tracktion's node
-                    // for it (its input goes on taking the device's sound, for recording)
-                    if ((int) nodes.size() == ins.size())
-                        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&ins[(int) i]->getInputDevice()))
+                    auto& device = in->getInputDevice();
+
+                    // One from the audio device: heard as the song and its settings say, and read
+                    // by the engine (its input goes on taking the device's sound, for recording)
+                    if (aligned && ! device.isTrackDevice())
+                        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&device))
                         {
-                            LiveSong::Input in;
-                            in.channels = (int) nodes[i]->getNodeProperties().numberOfChannels;
-                            in.device = wave;
-                            in.deviceChannels = deviceChannelsOf (*wave);
-                            list.push_back (in);
+                            const auto* inputNode = songInputs == nullptr ? nullptr
+                                : inputs::find (*songInputs, wave->getDeviceID().toStdString(), wave->getName().toStdString());
+
+                            if (inputNode != nullptr
+                                 && inputs::heardOn (*inputNode, t->itemID.toString().toStdString(), settingsOf (*wave), t->acceptsInput()))
+                            {
+                                LiveSong::Input heard;
+                                heard.channels = node != nullptr ? (int) node->getNodeProperties().numberOfChannels
+                                                                 : std::max (1, wave->getChannelSet().size());
+                                heard.device = wave;
+                                heard.deviceChannels = deviceChannelsOf (*wave);
+                                list.push_back (heard);
+                            }
+
                             continue;
                         }
 
-                    made.emplace_back (t->itemID, list.size(), std::move (nodes[i]));
-                    list.push_back ({ std::get<2> (made.back())->getNodeProperties().numberOfChannels });
+                    if (! tracktions || node == nullptr)
+                        continue;
+
+                    // MIDI inputs played through the engine in place of Tracktion's node for them
+                    if (aligned && isTracktionLiveMidiInputNode (*node))
+                        if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&device))
+                            node = makeLiveMidiInputNode (*in, *midiIn, params.processState.playHeadState, t->itemID);
+
+                    // Another track played into it is played by the engine, from that track
+                    if (aligned && device.isTrackDevice())
+                    {
+                        LiveSong::Input from;
+                        from.fromTrack = trackPlaying (edit, device);
+                        from.monitored = monitorsTrack (*in);
+                        list.push_back (from);
+                        continue;
+                    }
+
+                    made.emplace_back (t->itemID, list.size(), std::move (node));
+                    list.push_back ({ (int) std::get<2> (made.back())->getNodeProperties().numberOfChannels });
                 }
             }
         }
