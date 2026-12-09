@@ -4,6 +4,7 @@
 #include "EngineTests.h"
 #include "ValueTreeMirror.h"
 #include "../CoreTests.h"
+#include "../HostedPluginState.h"
 #include "../Processor.h"
 #include "../TempoMap.h"
 #include "../Transport.h"
@@ -1924,6 +1925,283 @@ namespace
         }
 
         return found;
+    }
+
+    //==============================================================================
+    /** A hosted plug-in's saved form (engine/HostedPluginState) against JUCE's encodings and
+        Tracktion's hosted plug-in: the text its state is kept as, the hash and hex its ids are
+        kept in, the changed values, which plug-in in the list a project's device is found as,
+        and the ids and names of a real plug-in's controls in each format. */
+    void hostedSavedFormAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        namespace hs = engine::hosted;
+        juce::Random r (151);
+
+        // The text state is kept as, both ways, every length up to 300 and some odd text
+        {
+            int differ = 0;
+            juce::String first;
+
+            for (int n = 0; n <= 300; ++n)
+            {
+                juce::MemoryBlock mb ((size_t) n);
+
+                for (int i = 0; i < n; ++i)
+                    static_cast<uint8_t*> (mb.getData())[i] = (uint8_t) r.nextInt (256);
+
+                const auto ours = hs::toBase64 (mb.getData(), mb.getSize());
+                std::vector<uint8_t> back;
+                const auto read = hs::fromBase64 (ours, back);
+
+                if (juce::String (ours) != mb.toBase64Encoding() || ! read || back.size() != mb.getSize()
+                     || (n > 0 && std::memcmp (back.data(), mb.getData(), mb.getSize()) != 0))
+                    if (differ++ == 0)
+                        first = juce::String (n) + " bytes";
+            }
+
+            for (auto odd : { "12.abc!!d ef", "3.", " 7.xyzXYZ..+9", "5", "", "2.\xc3\xa9+.A", "0.", "10.ABCDEFGHIJKLMNOP" })
+            {
+                juce::MemoryBlock theirs;
+                const auto text = juce::String::fromUTF8 (odd);
+                const auto theyRead = theirs.fromBase64Encoding (text);
+                std::vector<uint8_t> ours;
+                const auto weRead = hs::fromBase64 (text.toStdString(), ours);
+
+                if (theyRead != weRead
+                     || (theyRead && (ours.size() != theirs.getSize() || (! ours.empty() && std::memcmp (ours.data(), theirs.getData(), ours.size()) != 0))))
+                    if (differ++ == 0)
+                        first = "\"" + text + "\"";
+            }
+
+            c.check ("hosted saved form: state kept as text the same as JUCE keeps it, and read back the same", differ == 0,
+                     juce::String (differ) + " differ, first " + first);
+        }
+
+        // The hash and hex ids are kept in
+        {
+            int differ = 0;
+            juce::String first;
+
+            for (auto t : { "", "/Library/Audio/Plug-Ins/VST3/Surge XT.vst3", "AudioUnit:Effects/aufx,SrgF,VmbA",
+                            "/Library/Audio/Plug-Ins/CLAP/S\xc3\xbc\xc3\x9f" "er Klang \xe2\x9c\xa8.clap",
+                            "C:\\Program Files\\Common Files\\VST3\\x.vst3", "\xe6\x97\xa5\xe6\x9c\xac\xe8\xaa\x9e" })
+            {
+                const auto text = juce::String::fromUTF8 (t);
+
+                if (hs::stringHash (text.toStdString()) != text.hashCode())
+                    if (differ++ == 0)
+                        first = text;
+            }
+
+            for (int i = 0; i < 2000; ++i)
+            {
+                const int fixed[] { 0, -1, 0x7fffffff, (int) 0x80000000 };
+                const auto v = i < 4 ? fixed[i] : r.nextInt();
+                const auto hex = juce::String::toHexString (v);
+
+                if (juce::String (hs::toHex (v)) != hex || hs::fromHex (hex.toStdString()) != (int) hex.getHexValue64())
+                    if (differ++ == 0)
+                        first = hex;
+            }
+
+            for (auto t : { "0x1A", "  zz12", "fffffffff1", "-5", "AbC", "", "12 34", "\xef\xbd\x86" "1" })
+            {
+                const auto text = juce::String::fromUTF8 (t);
+
+                if (hs::fromHex (text.toStdString()) != (int) text.getHexValue64())
+                    if (differ++ == 0)
+                        first = text;
+            }
+
+            c.check ("hosted saved form: files hashed and ids written and read as hex the same as Tracktion", differ == 0,
+                     juce::String (differ) + " differ, first " + first);
+        }
+
+        // The changed values, written and read (including cut short)
+        {
+            int differ = 0;
+
+            for (int trial = 0; trial < 200; ++trial)
+            {
+                std::vector<std::pair<std::string, float>> values;
+                juce::MemoryOutputStream theirs;
+
+                for (int i = r.nextInt (6); --i >= 0;)
+                {
+                    values.emplace_back (trial % 7 == 0 ? std::string ("dry level") : std::to_string (r.nextInt (900)), r.nextFloat() * 2.0f - 0.5f);
+                    theirs.writeString (juce::String (values.back().first));
+                    theirs.writeFloat (values.back().second);
+                }
+
+                const auto ours = hs::encodeChanged (values);
+                bool same = ours.size() == theirs.getDataSize() && (ours.empty() || std::memcmp (ours.data(), theirs.getData(), ours.size()) == 0);
+
+                // Read back, cut at any length
+                const auto cut = ours.empty() ? (size_t) 0 : (size_t) r.nextInt ((int) ours.size() + 1);
+                juce::MemoryInputStream in (ours.data(), cut, false);
+                std::vector<std::pair<std::string, float>> read;
+
+                while (! in.isExhausted())
+                {
+                    auto id = in.readString();
+                    auto v = in.readFloat();
+                    read.emplace_back (id.toStdString(), v);
+                }
+
+                same = same && hs::decodeChanged (ours.data(), cut) == read;
+                differ += same ? 0 : 1;
+            }
+
+            c.check ("hosted saved form: changed values written and read the same as Tracktion, 200 sets", differ == 0, juce::String (differ) + " differ");
+        }
+
+        // Which plug-in a project's device is found as, against Tracktion finding it, in a list
+        // with near misses: the same names in other formats, " (64 bit)" names, ids shared by
+        // other files, a file named like another plug-in
+        {
+            auto& list = engine.getPluginManager().knownPluginList;
+            const auto savedList = list.createXml();
+            list.clear();
+
+            std::vector<host::Description> known;
+
+            auto add = [&] (juce::String format, juce::String name, juce::String file, int uid, int oldUid)
+            {
+                juce::PluginDescription d;
+                d.pluginFormatName = format;
+                d.name = name;
+                d.descriptiveName = name;
+                d.manufacturerName = "Maker";
+                d.fileOrIdentifier = file;
+                d.uniqueId = uid;
+                d.deprecatedUid = oldUid;
+                list.addType (d);
+
+                host::Description h;
+                h.format = format.toStdString();
+                h.name = name.toStdString();
+                h.vendor = "Maker";
+                h.identifier = file.toStdString();
+                h.uniqueId = uid;
+                h.deprecatedUid = oldUid;
+                known.push_back (h);
+            };
+
+            const auto dir = juce::String ("/nowhere/Plug-Ins/");
+            const auto sweet = juce::String::fromUTF8 ("S\xc3\xbc\xc3\x9f");
+            add ("VST3", "Echo", dir + "VST3/Echo.vst3", 0x1111, 0x2222);
+            add ("CLAP", "Echo", dir + "CLAP/Echo.clap", 0x1111, 0x3333);
+            add ("AudioUnit", "Echo", "AudioUnit:Effects/aufx,Echo,Mkr1", 0x4444, 0x2222);
+            add ("VST3", "Grain (64 bit)", dir + "VST3/Grain.vst3", 0x5555, 0x6666);
+            add ("CLAP", "Grain", dir + "CLAP/Grain.clap", 0x7777, 0x6666);
+            add ("VST3", "Tape", dir + "VST3/Tape Machine.vst3", 0x8888, 0x9999);
+            add ("CLAP", "Machine", dir + "CLAP/Tape.clap", 0xaaaa, 0xbbbb);
+            add ("VST3", sweet, dir + "VST3/" + sweet + ".vst3", 0xcccc, 0xdddd);
+            add ("VST", "Old", dir + "VST/Old.vst", 0, 0xeeee);
+            add ("AudioUnit", "Ring (64-bit)", "AudioUnit:Effects/aufx,Ring,Mkr1", 0, 0);
+
+            // The list keeps the latest added first
+            std::reverse (known.begin(), known.end());
+
+            const auto names = juce::StringArray { "Echo", "Grain", "Tape", "Machine", sweet, "Old", "Ring", "Nothing", "" };
+            const auto files = juce::StringArray { dir + "VST3/Echo.vst3", dir + "CLAP/Echo.clap", "AudioUnit:Effects/aufx,Echo,Mkr1", dir + "VST3/Grain.vst3",
+                                                   dir + "VST3/Tape Machine.vst3", dir + "CLAP/Tape.clap", dir + "VST/Old.vst", dir + "elsewhere/Echo.vst3",
+                                                   "AudioUnit:Effects/aufx,Ring,Mkr1", dir + "x.dll", "" };
+            const int ids[] { 0, 0x1111, 0x2222, 0x3333, 0x4444, 0x6666, 0x8888, 0x9999, 0xeeee, 0x1234 };
+
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-matching.tracktionedit"));
+            int differ = 0, found = 0, missing = 0;
+            juce::String first;
+
+            for (int trial = 0; trial < 400; ++trial)
+            {
+                hs::SavedPlugin saved;
+                saved.name = names[r.nextInt (names.size())].toStdString();
+                saved.identifier = files[r.nextInt (files.size())].toStdString();
+                saved.uniqueId = ids[r.nextInt (10)];
+                saved.deprecatedUid = ids[r.nextInt (10)];
+
+                auto state = te::createValueTree (te::IDs::PLUGIN,
+                                                  te::IDs::type, te::ExternalPlugin::xmlTypeName,
+                                                  te::IDs::uniqueId, juce::String (hs::toHex (saved.uniqueId)),
+                                                  te::IDs::uid, juce::String (hs::toHex (saved.deprecatedUid)),
+                                                  te::IDs::filename, juce::String::fromUTF8 (saved.identifier.c_str()),
+                                                  te::IDs::name, juce::String::fromUTF8 (saved.name.c_str()),
+                                                  te::IDs::manufacturer, "Maker");
+
+                // Tracktion finds it as it's made (none of these can load, so nothing more happens)
+                te::ExternalPlugin::Ptr theirs = new te::ExternalPlugin (te::PluginCreationInfo (*edit, state, true));
+                const bool theyFound = theirs->desc.pluginFormatName.isNotEmpty();
+                const auto ours = hs::findMatching (saved, known);
+
+                const bool same = ours.has_value() == theyFound
+                                    && (! theyFound || (theirs->desc.fileOrIdentifier.toStdString() == known[*ours].identifier
+                                                         && theirs->desc.pluginFormatName.toStdString() == known[*ours].format
+                                                         && theirs->desc.name.toStdString() == known[*ours].name));
+                found += theyFound ? 1 : 0;
+                missing += theyFound ? 0 : 1;
+
+                if (! same && differ++ == 0)
+                    first = juce::String::fromUTF8 (saved.name.c_str()) + " / " + juce::String::fromUTF8 (saved.identifier.c_str()) + " / "
+                              + hs::toHex (saved.uniqueId) + " / " + hs::toHex (saved.deprecatedUid) + ": theirs "
+                              + (theyFound ? theirs->desc.pluginFormatName + " " + theirs->desc.name : juce::String ("missing")) + ", ours "
+                              + (ours ? juce::String (known[*ours].format) + " " + juce::String::fromUTF8 (known[*ours].name.c_str()) : juce::String ("missing"));
+            }
+
+            edit.reset();
+            list.clear();
+
+            if (savedList != nullptr)
+                list.recreateFromXml (*savedList);
+
+            c.check ("hosted saved form: a project's plug-in found in the list as Tracktion finds it, 400 tries ("
+                       + juce::String (found) + " found, " + juce::String (missing) + " missing)",
+                     differ == 0 && found > 100 && missing >= 10, juce::String (differ) + " differ, first " + first);
+        }
+
+        // A real plug-in's controls, in each format: the same ids and names as Tracktion gives them
+        for (auto& surge : findSurge (engine))
+        {
+            for (auto* d : { &surge.fx, &surge.synth })
+            {
+                engine.getPluginManager().knownPluginList.addType (*d);
+                auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-controls.tracktionedit"));
+                auto plugin = edit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, *d);
+                auto* ep = dynamic_cast<te::ExternalPlugin*> (plugin.get());
+                auto* hosted = ep != nullptr ? hostedPluginOf (ep->getAudioPluginInstance()) : nullptr;
+                const auto label = "hosted saved form: " + d->name + "'s controls (" + surge.format + ")";
+
+                if (hosted == nullptr)
+                {
+                    c.log << "SKIP " << label << ": not hosted by Elsewhere's own hosts" << std::endl;
+                    continue;
+                }
+
+                std::vector<host::Param> params;
+
+                for (size_t i = 0; i < hosted->getNumParams(); ++i)
+                    params.push_back (hosted->getParam (i));
+
+                const auto ours = hs::controlsOf (params);
+                const auto theirs = ep->getAutomatableParameters();
+                bool same = theirs.size() == (int) ours.size() + 2
+                              && theirs[0]->paramID == "dry level" && theirs[1]->paramID == "wet level";
+                juce::String first;
+
+                for (size_t i = 0; same && i < ours.size(); ++i)
+                {
+                    auto* p = theirs[(int) i + 2];
+                    same = p->paramID.toStdString() == ours[i].id && p->getParameterName().toStdString() == ours[i].name
+                             && ep->getHostedParameterIndexFor (*p) == (int) ours[i].index;
+
+                    if (! same)
+                        first = p->paramID + " " + p->getParameterName() + " vs " + juce::String (ours[i].id) + " " + juce::String::fromUTF8 (ours[i].name.c_str());
+                }
+
+                c.check (label + ": the same ids and names as Tracktion's, " + juce::String (ours.size()) + " controls", same && ours.size() > 10,
+                         juce::String (theirs.size()) + " vs " + juce::String (ours.size() + 2) + (first.isEmpty() ? juce::String() : ", " + first));
+            }
+        }
     }
 
     /** For what doesn't play the same twice: checks the engine's is as loud as Tracktion's, starts
@@ -12313,8 +12591,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     Checks c { log, outDir };
 
     // While working on one of them: only the songs whose names hold this
-    if (std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY") != nullptr)
+    if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"))
     {
+        if (juce::String ("hosted saved form").contains (only))
+            hostedSavedFormAgainstTracktion (c, engine, outDir);
+
         songsAgainstTracktion (c, engine, outDir);
         std::cout << log.str();
         return c.failures;
@@ -12345,6 +12626,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);
+    hostedSavedFormAgainstTracktion (c, engine, outDir);
     // Every block a hosted plug-in plays on the engine from here on, rendered or live, is told
     // where the song is by the engine, and checked against what Tracktion would have told it
     HostedTransport::setChecking (true);

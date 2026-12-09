@@ -9,6 +9,7 @@
 #include "Collaboration.h"
 #include "History.h"
 #include "HostedDevice.h"
+#include "HostedPluginState.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4481,6 +4482,103 @@ namespace
         host::Transport transport;
     };
 
+    void hostedSavedFormChecks (Checks& c)
+    {
+        namespace hs = hosted;
+
+        // Known values, as projects have them
+        {
+            const uint8_t bytes[] { 0x00, 0xff, 0x10, 0x80, 0x7f };
+            std::vector<uint8_t> back;
+            const auto text = hs::toBase64 (bytes, sizeof (bytes));
+            const bool read = hs::fromBase64 (text, back);
+            std::vector<uint8_t> none;
+            const bool noCount = hs::fromBase64 ("ABCD", none);
+            std::vector<uint8_t> negative { 1, 2 };
+            const bool negativeRead = hs::fromBase64 ("-4.AB", negative);
+
+            c.check ("hosted saved form: bytes as text and back, a count needed, a negative count read as nothing",
+                     text.rfind ("5.", 0) == 0 && read && back == std::vector<uint8_t> (bytes, bytes + 5)
+                       && ! noCount && negativeRead && negative.empty() && hs::toBase64 (nullptr, 0) == "0.",
+                     text);
+
+            c.check ("hosted saved form: hex as ids are kept", hs::toHex (0) == "0" && hs::toHex (-1) == "ffffffff" && hs::toHex (0x1a2b) == "1a2b"
+                       && hs::fromHex ("0x1A") == 0x1a && hs::fromHex ("fffffffff1") == (int32_t) 0xfffffff1 && hs::fromHex ("") == 0);
+
+            c.check ("hosted saved form: a file's hash", hs::stringHash ("") == 0 && hs::stringHash ("ab") == 31 * 'a' + 'b'
+                       && hs::stringHash ("\xc3\xa9") == 0xe9);
+        }
+
+        // Controls: only the automatable, named and numbered as shown
+        {
+            std::vector<host::Param> params (7);
+            params[0].name = "Cutoff";
+            params[1].name = "Cutoff";
+            params[2].name = "";
+            params[3].name = "Hidden";
+            params[3].hidden = true;
+            params[4].name = "Unnamed";
+            params[5].name = "Cutoff";
+            params[6].name = "";
+
+            std::string got;
+
+            for (auto& ctl : hs::controlsOf (params))
+                got += ctl.id + "=" + ctl.name + "; ";
+
+            c.check ("hosted saved form: controls keyed by their parameter's number, a name used again numbered, one with no name numbered by its parameter",
+                     got == "0=Cutoff; 1=Cutoff (2); 2=Unnamed 3; 4=Unnamed (2); 5=Cutoff (3); 6=Unnamed 7; ", got);
+        }
+
+        // The changed values both ways
+        {
+            const std::vector<std::pair<std::string, float>> values { { "dry level", 0.25f }, { "12", -1.5f } };
+            const auto bytes = hs::encodeChanged (values);
+            const auto back = hs::decodeChanged (bytes);
+            const auto cut = hs::decodeChanged (bytes.data(), bytes.size() - 2);
+
+            c.check ("hosted saved form: changed values both ways, one cut short read as 0",
+                     bytes.size() == 10 + 4 + 3 + 4 && back == values && cut.size() == 2 && cut[1].second == 0.0f);
+        }
+
+        // Finding a project's plug-in: its file and older id first, the name in the file's format,
+        // then in any, then a file named after it
+        {
+            auto d = [] (std::string format, std::string name, std::string file, int32_t uid, int32_t old)
+            {
+                host::Description h;
+                h.format = format; h.name = name; h.identifier = file; h.uniqueId = uid; h.deprecatedUid = old;
+                return h;
+            };
+
+            const std::vector<host::Description> known {
+                d ("CLAP", "Echo", "/p/Echo.clap", 1, 2),
+                d ("VST3", "Echo", "/p/Echo.vst3", 3, 4),
+                d ("VST3", "Grain (64 bit)", "/p/Grain.vst3", 5, 6),
+                d ("CLAP", "Other", "/p/Tape.clap", 7, 8),
+            };
+
+            auto find = [&] (std::string name, std::string file, int32_t uid, int32_t old)
+            {
+                const auto i = hs::findMatching ({ name, "", file, uid, old }, known);
+                return i ? (int) *i : -1;
+            };
+
+            c.check ("hosted saved form: a project's plug-in found by its file and either id, its ids, its file, its name, or a file named after it",
+                     find ("x", "/p/Echo.vst3", 0, 3) == 1             // file and the listed one's id
+                       && find ("x", "/p/Echo.vst3", 0, 4) == 1         // file and older id
+                       && find ("x", "/q/Echo.clap", 1, 0) == -1        // its id, but another file
+                       && find ("x", "", 1, 0) == 0                     // its id, no file
+                       && find ("x", "/q/z", 0, 8) == 3                 // older id
+                       && find ("x", "/p/Tape.clap", 0, 0) == 3         // file
+                       && find ("Echo", "/q/Echo.vst3", 0, 0) == 1      // name, in the file's format
+                       && find ("Grain", "/q/Grain.vst3", 0, 0) == 2    // with " (64 bit)"
+                       && find ("Echo", "/q/Echo.clap", 0, 0) == 0      // name, any format
+                       && find ("Tape", "", 0, 0) == 3                  // a file named after it
+                       && find ("Nothing", "/q/x", 9, 9) == -1);
+        }
+    }
+
     void hostedDeviceChecks (Checks& c)
     {
         constexpr int n = 8;
@@ -4788,6 +4886,7 @@ int run (std::ostream& log)
     automationChecks (c);
     modulationChecks (c);
     hostedDeviceChecks (c);
+    hostedSavedFormChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

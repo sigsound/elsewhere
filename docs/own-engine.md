@@ -1669,6 +1669,29 @@ nothing that plays sound depends on Tracktion's objects.
     mono tracks, an instrument, the dry and wet levels, what it plays out, silence while it
     can't be played), and every hosted case in `EngineTests.cpp` still the same to the bit as
     Tracktion.
+
+    15c-3b goes in three parts, since Tracktion keeps the song (and so its list of devices) until
+    15f. 15c-3b-1, a hosted plug-in's saved form as a core; 15c-3b-2, Elsewhere's own device type
+    for hosted plug-ins built on it and on `HostedDevice`, made for a project's `type="vst"`
+    devices in place of Tracktion's, with Tracktion's kept behind the fallback; 15c-3b-3, the
+    app's plug-in window, presets, device view, control surface and plug-in menu moved onto it.
+
+    15c-3b-1 is done: `engine/HostedPluginState.h` is a hosted plug-in as a project keeps it, in
+    plain C++: the text its state and changed values are kept as (`toBase64`, the byte count, a
+    dot, then six bits a character, not RFC 4648), the hash and hex of its file and ids, how a
+    project's device is found again in the plug-in list (its file and either id, its id and file,
+    its older id, its file, its name in its file's format and with " (64 bit)" after it, its name
+    in any format, then a file named after it, the first in the list's order each time), and its
+    controls' ids and names (the parameter's number as its id, a name used again numbered, one
+    with no name called "Unnamed" and its number). Tests: in `CoreTests.cpp`, each of those on
+    known values; in `EngineTests.cpp`, against JUCE and Tracktion: every length of state up to
+    300 bytes and odd text both ways, hashes of files with accents and other scripts, 2,000 ids
+    in hex, 200 sets of changed values (read back cut short too), 400 projects' plug-ins found in
+    a list of near misses (the same name in other formats, ids shared between files) the same as
+    Tracktion finds them, and Surge XT's and Surge XT Effects' controls (774 and 13 or 14) with
+    the same ids and names as Tracktion's in CLAP, VST3 and Audio Unit. One difference: a byte
+    count that's negative reads as no bytes, where JUCE runs out of memory trying to make room
+    for it.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
