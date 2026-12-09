@@ -67,7 +67,7 @@ public:
         return { "Triangle", osc == 2 ? "Reverse Saw" : "Shark Tooth", "Sawtooth", "Square", "Wide Pulse", "Narrow Pulse" };
     }
 
-    MonoDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    MonoDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         auto secs = [] (float v) { return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s"; };
         auto tenths = [] (float v) { return juce::String (v, 1); };

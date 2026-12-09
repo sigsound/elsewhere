@@ -42,7 +42,7 @@ public:
     static juce::StringArray waveNames()    { return { "Saw", "Square", "Triangle", "Soft" }; }
     static juce::StringArray chromaNames()  { return { "Off", "I", "II", "I+II" }; }
 
-    HazeDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    HazeDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         auto secs = [] (float v) { return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s"; };
         auto cents = [] (float v) { return juce::String (juce::roundToInt (v)) + " ct"; };
@@ -167,15 +167,13 @@ public:
         }
     }
 
-    void flushPluginStateToValueTree() override
+    void saveState() override
     {
-        ElsewhereDevice::flushPluginStateToValueTree();
         saveWear();
     }
 
-    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
+    void restoreFrom (const juce::ValueTree& v) override
     {
-        ElsewhereDevice::restorePluginStateFromValueTree (v);
         if (v.hasProperty (wearProp))
             setSetting (wearProp, v[wearProp], nullptr);
         loadWear();

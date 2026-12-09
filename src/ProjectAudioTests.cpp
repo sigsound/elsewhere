@@ -373,7 +373,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             log.check (r.drums != nullptr && r.drums->isMuted (false) && r.stems.size() == 3
                        && ! r.stems[0]->isMuted (false) && ! r.stems[1]->isMuted (false), "then the drum stems play and the drum track is muted");
 
-            auto* drums = r.drums != nullptr ? r.drums->pluginList.findFirstPluginOfType<DrumsDevice>() : nullptr;
+            auto* drums = r.drums != nullptr ? findDevice<DrumsDevice> (r.drums->pluginList) : nullptr;
             log.check (drums != nullptr && drums->padHasUserSample (0) && drums->getPadDisplayName (0) == "Kick" && ! drums->padHasUserSample (1),
                        "the kick pad has the phone's kick");
 
@@ -455,7 +455,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 auto r = SomewhereBeat::build (p->getEdit(), *b, stems, {}, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
                 return std::make_pair (std::move (p), r);
             };
-            auto hazeOn = [] (te::AudioTrack* t) { return t != nullptr ? t->pluginList.findFirstPluginOfType<HazeDevice>() : nullptr; };
+            auto hazeOn = [] (te::AudioTrack* t) { return t != nullptr ? findDevice<HazeDevice> (t->pluginList) : nullptr; };
 
             auto alone = sender.getChildFile ("Beats/2026-11-27 09.00.00 Beat P3 90bpm");
             writeSine (alone.getChildFile ("17 Keys Haze Marine Layer.wav"));
@@ -506,10 +506,10 @@ int run (te::Engine& engine, const juce::File& outDir)
                 MonoDevice* mono = nullptr;
                 for (auto* t : r.keysBySound)
                 {
-                    if (auto* d = t->pluginList.findFirstPluginOfType<PolyDevice>()) poly = d;
-                    if (auto* d = t->pluginList.findFirstPluginOfType<MonoDevice>()) mono = d;
+                    if (auto* d = findDevice<PolyDevice> (t->pluginList)) poly = d;
+                    if (auto* d = findDevice<MonoDevice> (t->pluginList)) mono = d;
                 }
-                auto vol = poly != nullptr ? poly->getAutomatableParameterByID ("volume") : nullptr;
+                auto vol = poly != nullptr ? poly->plugin().getAutomatableParameterByID ("volume") : nullptr;
                 log.check (r.keysBySound.size() == 2 && poly != nullptr && mono != nullptr && vol != nullptr
                            && juce::approximatelyEqual (vol->getCurrentValue(), -12.5f) && mono->getPatchIndex() == 2 && r.keysPlay
                            && r.stems.getLast()->isMuted (false),

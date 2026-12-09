@@ -1831,6 +1831,19 @@ nothing that plays sound depends on Tracktion's objects.
     is the engine's. Tests: every device's fingerprint the same as before; each of the 537
     controls with Tracktion's matching it (id, name, default, range, text), its value kept in
     the device's state, and the control following a change (`EngineTests.cpp`).
+
+    15c-6b-4 is done: Elsewhere's devices are no longer Tracktion's plug-ins. `ElsewhereDevice`
+    is a plain `engine::DeviceProcessor` with the tree it keeps its settings in, its host and its
+    own controls. One adapter, `engine/adapters/DevicePlugin.h`, shows any of them to Tracktion:
+    it makes the device (the registry gives each type's maker), answers Tracktion from the
+    device's kind, plays it through `ProcessorPlugin`, gives it a host over the edit and makes
+    Tracktion's parameters to match its controls. A device restores what it keeps beyond its
+    controls in `restoreFrom` and writes it back in `saveState`. The app finds a device in one of
+    Tracktion's plug-ins with `deviceOf<Type>` (or `findDevice<Type>` in a track's list) and
+    reaches the plug-in from a device with `plugin()`, in place of casting one to the other.
+    Tests: every device's fingerprint the same as before; every device found in its plug-in as
+    its own type and leading back to it, by type in a track's list, and none in another plug-in
+    (`EngineTests.cpp`); the device, routing and other suites through the adapter.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

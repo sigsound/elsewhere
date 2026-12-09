@@ -38,7 +38,7 @@ public:
 
     struct Band { Param on, freq, gain, q, slope; };
 
-    EqDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    EqDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         for (int i = 0; i < numBands; ++i)
         {
@@ -993,10 +993,10 @@ private:
         }
 
         juce::PopupMenu mine;
-        for (auto f : Library::getPresets (eq))
+        for (auto f : Library::getPresets (eq.plugin()))
             mine.addItem (f.getFileNameWithoutExtension(), [this, f]
             {
-                Library::loadPreset (eq, f);
+                Library::loadPreset (eq.plugin(), f);
                 eq.setSetting (EqDevice::presetNameID, f.getFileNameWithoutExtension(), nullptr);
             });
 
@@ -1012,7 +1012,7 @@ private:
 
     void savePreset()
     {
-        te::Plugin::Ptr p = &eq;
+        te::Plugin::Ptr p = &eq.plugin();
         auto* aw = Theme::newAlertWindow ("Save Preset", "Name this EQ preset:");
         Theme::addTextField (*aw, "name", eq.getPresetName().isNotEmpty() ? eq.getPresetName() : juce::String ("My EQ"));
         aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
@@ -1022,7 +1022,8 @@ private:
             auto name = aw->getTextEditorContents ("name").trim();
 
             if (r == 1 && name.isNotEmpty() && Library::savePreset (*p, name))
-                static_cast<EqDevice&> (*p).setSetting (EqDevice::presetNameID, name, nullptr);
+                if (auto* e = deviceOf<EqDevice> (p))
+                    e->setSetting (EqDevice::presetNameID, name, nullptr);
         }), true);
     }
 };

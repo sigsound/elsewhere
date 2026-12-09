@@ -7,50 +7,57 @@
 #include "../engine/DeviceProcessor.h"
 #include "../engine/adapters/ProcessorPlugin.h"
 #include "../engine/adapters/EditSongWriter.h"
-#include "../engine/adapters/EditDeviceHost.h"
-#include "../engine/adapters/TracktionControls.h"
 #include "DeviceHost.h"
 
 namespace elsewhere
 {
+class DevicePlugin;
+
 //==============================================================================
 /**
     Base class for Elsewhere's own devices (EQ, compressor, reverb, drums ...).
 
-    A device is an engine::Processor: it makes its sound in prepare(), process(), reset() and
-    allNotesOff(), with the engine's blocks, MIDI and parameters. While Tracktion plays the song
-    it reaches Tracktion through ProcessorPlugin.
+    A device is an engine::DeviceProcessor: it says what it is (kind()) and makes its sound in
+    prepare(), process(), reset() and allNotesOff(), with the engine's blocks, MIDI and
+    controls. It isn't one of Tracktion's plug-ins: while Tracktion keeps the song, the
+    DevicePlugin it's made by (engine/adapters/DevicePlugin.h) shows it to Tracktion, and finds
+    its own device again with deviceOf().
 
-    Parameters are declared with addParameter(); each is a normal Tracktion automatable
-    parameter backed by a property on the plugin's state, so automation, MIDI mapping,
-    presets, undo and collaboration sync all work without any extra code. The sound reads the
-    engine's side of it (Param::get()), which always has the same value.
+    Its settings are kept in its state tree and changed through its host (DeviceHost.h). Its
+    controls are declared with addParameter(); each is its own engine::Parameter, with a
+    Tracktion parameter made to match it, so automation, MIDI mapping, presets, undo and
+    collaboration work without any extra code. The sound reads its own (Param::get()).
 
     Each device also provides its own view for the device chain (and plugin window).
 */
-class ElsewhereDevice : public ProcessorPlugin,
-                        public engine::DeviceProcessor,
-                        public engine::edits::StoredParameters
+class ElsewhereDevice : public engine::DeviceProcessor
 {
 public:
-    /** The setting each of the device's parameters keeps its value in. */
-    juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
-    {
-        return tracktionControls.storedValueOf (p);
-    }
+    /** Made by its DevicePlugin (in DeviceRegistry), with the state it keeps its settings in. */
+    explicit ElsewhereDevice (DevicePlugin&);
+    ~ElsewhereDevice() override = default;
 
-    ElsewhereDevice (te::PluginCreationInfo info) : ProcessorPlugin (info, *this) {}
+    /** The settings it keeps (a project's tree for it). */
+    juce::ValueTree state;
 
-    ~ElsewhereDevice() override
-    {
-        notifyListenersOfDeletion();
-    }
+    /** The plug-in Tracktion knows it as, while Tracktion keeps the song. */
+    DevicePlugin& plugin() const noexcept           { return owner; }
+
+    /** Its name, as its kind gives it. */
+    juce::String getName() const                    { return str (kind().name); }
 
     /** Its controls, each as its own (the engine's) and Tracktion's made to match it, in the
         same order. */
     size_t getNumControls() const noexcept                              { return controls.size(); }
     engine::Parameter& getEngineControl (size_t i) const                { return *controls[i]; }
-    te::AutomatableParameter& getTracktionControl (size_t i) const      { return tracktionControls[i]; }
+    te::AutomatableParameter& getTracktionControl (size_t i) const;
+
+    /** A saved state (a preset, or a project being opened) put back: after its controls are
+        set from it, the rest of what the device keeps. */
+    virtual void restoreFrom (const juce::ValueTree&)              {}
+
+    /** Before its state is saved: anything it keeps outside the tree written into it. */
+    virtual void saveState()                                        {}
 
     //==============================================================================
     /** The device's panel, shown in the device chain and in its window. */
@@ -78,60 +85,6 @@ public:
     /** Pad names, in note order, for a device played from pads; empty otherwise. */
     virtual juce::StringArray getPadNames() const                   { return {}; }
 
-    //==============================================================================
-    // What it is, as Tracktion asks, from its kind() and how it's set (engine/DeviceProcessor.h)
-    juce::String getName() const override                   { return str (kind().name); }
-    juce::String getPluginType() override                   { return str (kind().type); }
-    juce::String getSelectableDescription() override        { return str (kind().describedAs()); }
-    bool isSynth() override                                 { return kind().isInstrument(); }
-    bool takesMidiInput() override                          { return kind().takesNotes(); }
-    bool producesAudioWhenNoAudioInput() override
-    {
-        // A MIDI effect never; otherwise as Tracktion has it (while it's automated) if not always
-        return ! kind().isMidiEffect() && (kind().soundsWithoutInput || isAutomationNeeded());
-    }
-    bool noTail() override                                  { return ! kind().rings; }
-    double getTailLength() const override                   { return tailSeconds(); }
-    double getLatencySeconds() override                     { return latencySeconds(); }
-    int getNumOutputChannelsGivenInputs (int n) override    { return outputChannels (n); }
-
-    BusLayout getBusses() const override
-    {
-        if (! kind().keyed)
-            return BusLayout::singleStereoInOut();
-
-        BusLayout b;
-        b.inputs.push_back (te::ChannelConfiguration::stereo());
-        b.inputs.push_back (te::ChannelConfiguration::stereo());     // the key
-        b.outputs.push_back (te::ChannelConfiguration::stereo());
-        return b;
-    }
-
-    void getChannelNames (juce::StringArray* ins, juce::StringArray* outs) override
-    {
-        if (! kind().keyed)
-        {
-            te::Plugin::getChannelNames (ins, outs);
-            return;
-        }
-
-        if (ins != nullptr)  *ins = { "Left", "Right", "Key Left", "Key Right" };
-        if (outs != nullptr) *outs = { "Left", "Right" };
-    }
-
-    bool hasNameForMidiNoteNumber (int note, int, juce::String& name) override
-    {
-        auto n = noteName (note);
-
-        if (n.empty())
-            return false;
-
-        name = str (n);
-        return true;
-    }
-
-    void deinitialise() override                            {}
-
     /** A device's audio as a juce::AudioBuffer, for the block it's given (sample 0 is the block's
         first). It refers to the block's own memory. */
     static juce::AudioBuffer<float> bufferOf (const engine::ProcessContext& c)
@@ -145,18 +98,10 @@ public:
         return { m.data, (int) m.size, m.time };
     }
 
-    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
-    {
-        tracktionControls.restore (v);
-    }
-
-    std::unique_ptr<EditorComponent> createEditor() override;
-
     //==============================================================================
     /** Where the device is: its settings changed and undone through it, the files it uses
         found, and its place (DeviceHost.h). */
-    DeviceHost& host() noexcept                     { return deviceHost; }
-    const DeviceHost& host() const noexcept         { return deviceHost; }
+    DeviceHost& host() const noexcept;
 
     /** For a change that can be undone. */
     static constexpr Undo undo() noexcept           { return Undo::yes(); }
@@ -274,7 +219,7 @@ protected:
             [toText] (float v) { return toText (v).toStdString(); }));
 
         listParameter (control);
-        tracktionControls.add (control);
+        madeControl (control);
         return { this, controls.size() - 1 };
     }
 
@@ -302,11 +247,14 @@ protected:
 
     static juce::NormalisableRange<float> stepped (float lo, float hi)   { return { lo, hi, 1.0f }; }
 
-    EditDeviceHost deviceHost { *this };
+    /** Whether it's new (just put in), not one from a project or a copy. */
+    bool isNew() const noexcept;
 
 private:
+    void madeControl (engine::Parameter&);
+
+    DevicePlugin& owner;
     std::vector<std::unique_ptr<engine::Parameter>> controls;      // its own
-    TracktionControls tracktionControls { *this };                 // Tracktion's, made to match (gone first)
 };
 
 //==============================================================================
@@ -317,7 +265,7 @@ namespace DeviceRegistry
     {
         juce::String type, name, description;
         bool isInstrument = false;
-        std::function<te::Plugin::Ptr (te::PluginCreationInfo)> create;
+        std::function<std::unique_ptr<ElsewhereDevice> (DevicePlugin&)> create;
         bool isMidiEffect = false;
         bool hidden = false;    // still loads in old projects, but not offered in the menu
     };
@@ -701,9 +649,6 @@ private:
     }
 };
 
-inline std::unique_ptr<te::Plugin::EditorComponent> ElsewhereDevice::createEditor()
-{
-    return std::make_unique<ElsewhereDeviceEditor> (*this);
-}
-
 } // namespace elsewhere
+
+#include "../engine/adapters/DevicePlugin.h"

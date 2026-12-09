@@ -33,7 +33,7 @@ public:
     static juce::StringArray syncNames()            { return { "Free", "1/64", "1/32", "1/16", "1/8", "1/4" }; }
     static juce::StringArray shimmerNames()         { return { "-12", "+7", "+12", "+19" }; }
 
-    ReverbDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    ReverbDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         predelay  = addParameter ("predelay", "Predelay", 10.0f, skewed (0.0f, 250.0f, 40.0f), msText);
         size      = addParameter ("size", "Size", 60.0f, { 5.0f, 100.0f }, percentText);

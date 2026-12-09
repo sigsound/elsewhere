@@ -1126,7 +1126,7 @@ namespace
 
     std::optional<float> shownValueOf (const te::AutomatableParameter& p)
     {
-        auto* device = dynamic_cast<ElsewhereDevice*> (p.getPlugin());
+        auto* device = deviceOf<ElsewhereDevice> (p.getPlugin());
         auto* fader = dynamic_cast<VolumeAndPanPlugin*> (p.getPlugin());
         auto* hosted = dynamic_cast<te::ExternalPlugin*> (p.getPlugin());
         auto* ownHosted = dynamic_cast<HostedPlugin*> (p.getPlugin());

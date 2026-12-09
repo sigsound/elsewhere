@@ -144,7 +144,7 @@ public:
         std::array<Row, maxRows> rows;
     };
 
-    StepsDevice (te::PluginCreationInfo info) : MidiEffectDevice (info)
+    StepsDevice (DevicePlugin& owner) : MidiEffectDevice (owner)
     {
         auto wholeText = [] (float v) { return juce::String (juce::roundToInt (v)); };
 
@@ -185,9 +185,8 @@ public:
         MidiEffectDevice::prepare (spec);
     }
 
-    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
+    void restoreFrom (const juce::ValueTree& v) override
     {
-        ElsewhereDevice::restorePluginStateFromValueTree (v);
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))

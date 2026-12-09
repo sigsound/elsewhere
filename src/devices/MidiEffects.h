@@ -19,7 +19,7 @@ namespace elsewhere
 class MidiEffectDevice : public ElsewhereDevice
 {
 public:
-    MidiEffectDevice (te::PluginCreationInfo info) : ElsewhereDevice (info) {}
+    MidiEffectDevice (DevicePlugin& owner) : ElsewhereDevice (owner) {}
 
     static juce::StringArray rateNames()    { return { "1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32" }; }
     static double rateInBeats (float v)
@@ -188,7 +188,7 @@ public:
     enum Mode { up, down, upDown, converge, played, random, chord, numModes };
     static juce::StringArray modeNames()    { return { "Up", "Down", "Up/Down", "Converge", "As Played", "Random", "Chord" }; }
 
-    ArpDevice (te::PluginCreationInfo info) : MidiEffectDevice (info)
+    ArpDevice (DevicePlugin& owner) : MidiEffectDevice (owner)
     {
         mode     = addParameter ("mode", "Pattern", (float) up, stepped (0, numModes - 1),
                                  [] (float v) { return modeNames()[juce::jlimit (0, numModes - 1, juce::roundToInt (v))]; });

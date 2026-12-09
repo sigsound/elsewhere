@@ -58,13 +58,13 @@ public:
     static EqDevice* findEq (te::Track& t)
     {
         for (auto p : EngineHelpers::getUserPlugins (t))
-            if (auto eq = dynamic_cast<EqDevice*> (p))
+            if (auto eq = deviceOf<EqDevice> (p))
                 return eq;
 
         return nullptr;
     }
 
-    EqDevice* getEq() const     { return eq.get(); }
+    EqDevice* getEq() const     { return eq; }
 
     std::function<void (te::Plugin&)> onMenu;
 
@@ -84,8 +84,8 @@ public:
         g.setColour (Led::grid());
         g.fillRect (juce::Rectangle<float> (plot.getWidth(), 0.75f).withPosition (plot.getX(), plot.getCentreY()));
 
-        auto* e = eq.get();
-        const bool live = e != nullptr && e->isEnabled() && ! e->isFlat();
+        auto* e = eq;
+        const bool live = e != nullptr && e->plugin().isEnabled() && ! e->isFlat();
 
         if (! live)
         {
@@ -113,7 +113,7 @@ public:
         if (e.mods.isPopupMenu())
         {
             if (eq != nullptr && onMenu)
-                onMenu (*eq);
+                onMenu (eq->plugin());
 
             return;
         }
@@ -156,27 +156,29 @@ public:
         }
 
         if (eq != nullptr)
-            PluginWindows::show (*eq);
+            PluginWindows::show (eq->plugin());
     }
 
 private:
     te::Track::Ptr track;
-    juce::ReferenceCountedObjectPtr<EqDevice> eq;
+    EqDevice* eq = nullptr;
+    te::Plugin::Ptr eqKept;     // keeps the EQ while this shows it
     juce::String lastState;
 
     void update()
     {
         eq = findEq (*track);
+        eqKept = eq != nullptr ? &eq->plugin() : nullptr;
         setTooltip (eq == nullptr ? "Add an EQ" : "EQ" + (eq->getPresetName().isNotEmpty() ? ": " + eq->getPresetName() : juce::String())
                                                    + ". Click to open, right-click for more");
-        setDescription (eq == nullptr ? "none" : ! eq->isEnabled() ? "bypassed" : eq->isFlat() ? "flat" : "on");
+        setDescription (eq == nullptr ? "none" : ! eq->plugin().isEnabled() ? "bypassed" : eq->isFlat() ? "flat" : "on");
     }
 
     void timerCallback() override
     {
         // Repaint only when the EQ (or which EQ) has changed
         update();
-        auto now = eq == nullptr ? juce::String() : juce::String ((juce::pointer_sized_int) eq.get()) + eq->state.toXmlString();
+        auto now = eq == nullptr ? juce::String() : juce::String ((juce::pointer_sized_int) eq) + eq->state.toXmlString();
 
         if (now != lastState)
         {
@@ -295,7 +297,7 @@ public:
 
         for (auto p : EngineHelpers::getUserPlugins (t))
         {
-            if (p == firstEq)
+            if (firstEq != nullptr && p == &firstEq->plugin())
                 continue;
 
             auto* b = insertButtons.add (new juce::TextButton (p->getName()));
@@ -619,7 +621,7 @@ private:
     void openPlugin (te::Plugin& p)
     {
         // Elsewhere's own devices show in the panel below; plug-ins open their window
-        if (dynamic_cast<ElsewhereDevice*> (&p) != nullptr)
+        if (deviceOf<ElsewhereDevice> (&p) != nullptr)
             showDevices();
         else
             PluginWindows::show (p);
@@ -641,7 +643,7 @@ private:
     {
         auto ref = te::Plugin::Ptr (&p);
         juce::PopupMenu m;
-        m.addItem ("Open", [this, ref] { if (dynamic_cast<EqDevice*> (ref.get()) != nullptr) PluginWindows::show (*ref); else openPlugin (*ref); });
+        m.addItem ("Open", [this, ref] { if (deviceOf<EqDevice> (ref.get()) != nullptr) PluginWindows::show (*ref); else openPlugin (*ref); });
         m.addItem (p.isEnabled() ? "Bypass" : "Turn On", [ref] { engine::edits::setDeviceEnabled (*ref, ! ref->isEnabled()); });
 
         if (! p.isSynth())

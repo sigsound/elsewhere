@@ -264,7 +264,7 @@ namespace Showcase
         if (tr.keys != nullptr)
         {
             addDevice (*tr.keys, "elsewherePoly");
-            if (auto poly = dynamic_cast<PolyDevice*> (tr.keys->pluginList[0]))
+            if (auto poly = deviceOf<PolyDevice> (tr.keys->pluginList[0]))
                 poly->loadPatch (0);   // Prism Pad
             addDevice (*tr.keys, "elsewhereEQ");
             addDevice (*tr.keys, "elsewhereReverb");
@@ -276,7 +276,7 @@ namespace Showcase
         if (tr.bass != nullptr)
         {
             addDevice (*tr.bass, "elsewhereMono");
-            if (auto mono = dynamic_cast<MonoDevice*> (tr.bass->pluginList[0]))
+            if (auto mono = deviceOf<MonoDevice> (tr.bass->pluginList[0]))
                 mono->loadPatch (0);
             if (auto c = engine::edits::insertMIDIClip (*tr.bass, "Bass", bars (edit, 5, 20)))
                 addBassline (*c, 16);

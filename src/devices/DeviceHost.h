@@ -57,6 +57,9 @@ public:
 
     /** Whether the device is on a drum track. */
     virtual bool onDrumTrack() const = 0;
+
+    /** Whether a track keys the device (feeds its key input). */
+    virtual bool keyed() const = 0;
 };
 
 } // namespace elsewhere

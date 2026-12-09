@@ -125,7 +125,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     // A compressor on the bass, set to clamp down hard on anything it hears
     auto plugin = DeviceRegistry::create (edit, CompressorDevice::xmlTypeName);
-    auto comp = dynamic_cast<CompressorDevice*> (plugin.get());
+    auto comp = deviceOf<CompressorDevice> (plugin.get());
     log.check (comp != nullptr, "a compressor to key");
 
     if (comp == nullptr)
@@ -140,15 +140,15 @@ int run (te::Engine& engine, const juce::File& outDir)
     set (comp->model, (float) CompressorDevice::clean);
 
     // Which routes are offered
-    log.check (Routing::canSidechain (*comp), "the compressor takes a key");
-    log.check (Routing::canSidechainFrom (*comp, kick), "the bass can hear the kick");
-    log.check (! Routing::canSidechainFrom (*comp, bass), "but not itself");
-    log.check (ret != nullptr && ! Routing::canSidechainFrom (*comp, *ret), "nor a return, which the bass sends into");
+    log.check (Routing::canSidechain (*plugin), "the compressor takes a key");
+    log.check (Routing::canSidechainFrom (*plugin, kick), "the bass can hear the kick");
+    log.check (! Routing::canSidechainFrom (*plugin, bass), "but not itself");
+    log.check (ret != nullptr && ! Routing::canSidechainFrom (*plugin, *ret), "nor a return, which the bass sends into");
 
     um.beginNewTransaction();
-    Routing::setSidechain (*comp, &kick);
-    log.check (Routing::getSidechainSource (*comp) == &kick && comp->getNumWires() == 4, "keyed from the kick, its channels wired in (" + juce::String (comp->getNumWires()) + " wires)");
-    log.check (Routing::getSidechainTargets (kick).contains (comp), "and the kick knows what it keys");
+    Routing::setSidechain (*plugin, &kick);
+    log.check (Routing::getSidechainSource (*plugin) == &kick && plugin->getNumWires() == 4, "keyed from the kick, its channels wired in (" + juce::String (plugin->getNumWires()) + " wires)");
+    log.check (Routing::getSidechainTargets (kick).contains (plugin.get()), "and the kick knows what it keys");
 
     auto kickComp = DeviceRegistry::create (edit, CompressorDevice::xmlTypeName);
     kick.pluginList.insertPlugin (kickComp, 0, nullptr);
@@ -175,8 +175,8 @@ int run (te::Engine& engine, const juce::File& outDir)
     set (comp->listen, 0.0f);
 
     um.beginNewTransaction();
-    Routing::setSidechain (*comp, nullptr);
-    log.check (Routing::getSidechainSource (*comp) == nullptr && comp->getNumWires() == 0, "the key comes off");
+    Routing::setSidechain (*plugin, nullptr);
+    log.check (Routing::getSidechainSource (*plugin) == nullptr && plugin->getNumWires() == 0, "the key comes off");
     {
         auto mix = renderMix (edit, renders, "unkeyed");
         auto first = levelDb (mix, 0.2, 0.9), second = levelDb (mix, 1.3, 1.9);
@@ -184,8 +184,8 @@ int run (te::Engine& engine, const juce::File& outDir)
     }
 
     um.undo();
-    log.check (Routing::getSidechainSource (*comp) == &kick, "undo puts the key back");
-    comp->setEnabled (false);
+    log.check (Routing::getSidechainSource (*plugin) == &kick, "undo puts the key back");
+    plugin->setEnabled (false);
 
     // Buses
     pad.setMute (false);

@@ -194,7 +194,7 @@ namespace Mastering
     inline MasterDevice* chainOf (te::Track& t)
     {
         for (auto p : t.pluginList)
-            if (auto m = dynamic_cast<MasterDevice*> (p))
+            if (auto m = deviceOf<MasterDevice> (p))
                 return m;
 
         return nullptr;
@@ -203,7 +203,7 @@ namespace Mastering
     inline MasterDevice* albumChainOf (te::Edit& edit)
     {
         for (auto p : edit.getMasterPluginList())
-            if (auto m = dynamic_cast<MasterDevice*> (p))
+            if (auto m = deviceOf<MasterDevice> (p))
                 return m;
 
         return nullptr;
@@ -341,7 +341,7 @@ namespace Mastering
         {
             engine::edits::insertDevice (track->pluginList, chain, 0, nullptr);
 
-            if (auto m = dynamic_cast<MasterDevice*> (chain.get()))
+            if (auto m = deviceOf<MasterDevice> (chain.get()))
                 engine::edits::setParameter (m->target.param(), (float) juce::jlimit (-20.0, -6.0, targetOf (edit)));
         }
 

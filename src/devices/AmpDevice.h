@@ -33,7 +33,7 @@ public:
     static juce::StringArray cabNames()     { juce::StringArray a; for (int c = 0; c < numCabs; ++c) a.add (AmpCore::cabName (c)); return a; }
     static inline const juce::Identifier customIrProp { "cabIr" }, presetNameID { "presetName" }, captureProp { "capture" };
 
-    AmpDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    AmpDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         auto knobText = [this] (float v) { return juce::String (AmpCore::knobText (currentModel(), v)); };
         auto switchText = [] (const char* off, const char* on) { return [off, on] (float v) { return juce::String (v > 0.5f ? on : off); }; };
@@ -77,7 +77,7 @@ public:
         depth     = addParameter ("depth", "Depth", 5.0f, knob, knobText);
 
         // A new Amp (not one being loaded, pasted or undone back) starts on the first of the new models
-        if (info.isNewPlugin && ! hasAnySettings())
+        if (isNew() && ! hasAnySettings())
             applySettings (AmpCore::homePreset (AmpCore::defaultModel), nullptr);
 
         startTimerHz (10);    // rebuilds the cabinet IR when the cab, mic or IR file changes

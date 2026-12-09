@@ -31,7 +31,7 @@ public:
 
     static juce::StringArray modelNames()   { return { "Clean", "VCA", "FET", "Opto", "Vintage", "Limiter" }; }
 
-    CompressorDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    CompressorDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         model     = addParameter ("model", "Model", (float) vca, stepped (0, numModels - 1),
                                   [] (float v) { return modelNames()[juce::jlimit (0, numModels - 1, juce::roundToInt (v))]; });
@@ -50,7 +50,7 @@ public:
         listen    = addParameter ("sclisten", "Listen", 0.0f, stepped (0, 1), onOffText);
     }
 
-    bool isKeyed() const    { return getSidechainSourceID().isValid(); }
+    bool isKeyed() const    { return host().keyed(); }
 
     const engine::DeviceKind& kind() const override
     {

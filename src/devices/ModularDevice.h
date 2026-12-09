@@ -69,7 +69,7 @@ class ModularDevice : public ElsewhereDevice,
 public:
     static constexpr const char* xmlTypeName = "elsewhereModular";
 
-    ModularDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    ModularDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         voices = addParameter ("voices", "Voices", 1.0f, stepped (1, Modular::maxVoices), [] (float v) { return juce::String (juce::roundToInt (v)); });
         volume = addParameter ("volume", "Volume", -6.0f, { -60.0f, 6.0f }, dbText);
@@ -107,9 +107,8 @@ public:
     Undo getUndo()                        { return undo(); }
 
     /** Presets copy the patch too, not just the parameters. */
-    void restorePluginStateFromValueTree (const juce::ValueTree& v) override
+    void restoreFrom (const juce::ValueTree& v) override
     {
-        ElsewhereDevice::restorePluginStateFromValueTree (v);
         auto incoming = v.getChildWithName (Modular::patchId);
         if (incoming.isValid())
             copyPart (getPatch(), incoming, getUndo());

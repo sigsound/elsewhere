@@ -69,7 +69,7 @@ public:
         }
     }
 
-    SomewhereControlDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    SomewhereControlDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         effect = addParameter ("effect", "Effect", 0.0f, stepped (0.0f, (float) PerformanceFx::numEffects - 1.0f),
                                [] (float v) { return effectNames()[juce::jlimit (0, effectNames().size() - 1, juce::roundToInt (v))]; });
@@ -85,7 +85,7 @@ public:
     static SomewhereControlDevice* findOn (te::Track& t)
     {
         for (auto* p : t.pluginList)
-            if (auto* d = dynamic_cast<SomewhereControlDevice*> (p))
+            if (auto* d = deviceOf<SomewhereControlDevice> (p))
                 return d;
         return nullptr;
     }
@@ -111,7 +111,7 @@ public:
             return nullptr;
 
         engine::edits::insertDevice (list, p, index, nullptr);
-        return dynamic_cast<SomewhereControlDevice*> (p.get());
+        return deviceOf<SomewhereControlDevice> (p.get());
     }
 
     const engine::DeviceKind& kind() const override

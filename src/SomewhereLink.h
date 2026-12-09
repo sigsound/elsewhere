@@ -961,7 +961,7 @@ private:
                 continue;
 
             for (auto* p : t->pluginList)
-                if (auto* haze = dynamic_cast<HazeDevice*> (p))
+                if (auto* haze = deviceOf<HazeDevice> (p))
                     if (const int pad = haze->state[HazeDevice::somewherePadProp]; pad > 0)
                         fn (*haze, song.substring (prefix.length()), pad);
         }
@@ -972,7 +972,7 @@ private:
     {
         forEachSentHaze (c.tag, [&] (HazeDevice& haze, const juce::String& song, int pad)
         {
-            const auto key = haze.itemID.toString();
+            const auto key = haze.plugin().itemID.toString();
             auto text = haze.getWearText();
             const int version = haze.getWearVersion();
             if (auto it = c.wearSent.find (key); it != c.wearSent.end() && it->second == version)
@@ -998,7 +998,7 @@ private:
         forEachSentHaze (c.tag, [&] (HazeDevice& haze, const juce::String& s, int p)
         {
             if (s == song && p == pad && haze.takeWear (text))
-                c.wearSent[haze.itemID.toString()] = haze.getWearVersion();     // no need to send it back
+                c.wearSent[haze.plugin().itemID.toString()] = haze.getWearVersion();     // no need to send it back
         });
     }
 
@@ -1110,7 +1110,7 @@ private:
     /** patch { device, step }: the next (1) or previous (-1) patch or kit, as the device's own arrows do. */
     void stepPatch (const juce::var& msg)
     {
-        if (auto* own = dynamic_cast<ElsewhereDevice*> (findDevice (msg["device"])))
+        if (auto* own = deviceOf<ElsewhereDevice> (findDevice (msg["device"])))
             own->stepPatch ((int) msg["step"] < 0 ? -1 : 1);
     }
 
@@ -1223,7 +1223,7 @@ private:
             d->setProperty ("name", p->getName());
             d->setProperty ("on", p->isEnabled());
 
-            if (auto* own = dynamic_cast<ElsewhereDevice*> (p))
+            if (auto* own = deviceOf<ElsewhereDevice> (p))
             {
                 if (auto patch = own->getPatchName(); patch.isNotEmpty())
                     d->setProperty ("patch", patch);
@@ -1549,11 +1549,11 @@ private:
 
             for (auto* t : tracks)
             {
-                te::Plugin* d = SomewhereControlDevice::findOn (*t);
+                auto* d = SomewhereControlDevice::findOn (*t);
                 if (d == nullptr && on && ! all)
                     d = SomewhereControlDevice::findOrAddTo (*t);
                 if (d != nullptr)
-                    devices.add (d);
+                    devices.add (&d->plugin());
             }
 
             if (devices.isEmpty())
@@ -1566,7 +1566,7 @@ private:
                 c.fxPlaying = true;
 
                 for (auto* p : devices)
-                    if (auto* d = dynamic_cast<SomewhereControlDevice*> (p))
+                    if (auto* d = deviceOf<SomewhereControlDevice> (p))
                         for (auto* ap : { &d->effect.param(), &d->x.param(), &d->y.param(), &d->on.param() })
                             ap->parameterChangeGestureBegin();
             }
@@ -1580,7 +1580,7 @@ private:
 
         for (auto* p : devices)
         {
-            auto* d = dynamic_cast<SomewhereControlDevice*> (p);
+            auto* d = deviceOf<SomewhereControlDevice> (p);
             if (d == nullptr)
                 continue;
 
@@ -1601,7 +1601,7 @@ private:
     {
         for (auto* p : c.fx)
         {
-            if (auto* d = dynamic_cast<SomewhereControlDevice*> (p))
+            if (auto* d = deviceOf<SomewhereControlDevice> (p))
             {
                 if (d->on.get() > 0.5f)
                     engine::edits::setParameter (d->on.param(), 0.0f);

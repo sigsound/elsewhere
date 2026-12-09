@@ -47,7 +47,7 @@ public:
         return b[juce::jlimit (0, 5, index)];
     }
 
-    EchoDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    EchoDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         auto shelfText = [] (float v) { return (v > 0.05f ? "+" : "") + juce::String (v, 1) + " dB"; };
 

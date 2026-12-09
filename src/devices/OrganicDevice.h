@@ -32,7 +32,7 @@ public:
     static constexpr const char* xmlTypeName = "elsewhereOrganic";
     static constexpr int maxVoices = OrganicEngine::maxVoices;
 
-    OrganicDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    OrganicDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         auto secs = [] (float v) { return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s"; };
         auto semis = [] (float v) { return (v > 0.0f ? "+" : "") + juce::String (juce::roundToInt (v)) + " st"; };

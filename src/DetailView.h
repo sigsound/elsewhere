@@ -76,7 +76,7 @@ public:
         }
 
         // Elsewhere's own devices bring their full panel into the chain
-        if (auto device = dynamic_cast<ElsewhereDevice*> (&p))
+        if (auto device = deviceOf<ElsewhereDevice> (&p))
         {
             deviceView = device->createDeviceView();
             deviceWidth = device->getDeviceViewWidth();
@@ -374,7 +374,7 @@ public:
                 PluginMenu::showForTrack (*t, -1, &addButton, [] (te::Plugin& p)
                 {
                     // Elsewhere devices show inline in the chain; plug-ins open their window
-                    if (dynamic_cast<ElsewhereDevice*> (&p) == nullptr)
+                    if (deviceOf<ElsewhereDevice> (&p) == nullptr)
                         PluginWindows::show (p);
                 });
         };

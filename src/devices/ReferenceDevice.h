@@ -29,7 +29,7 @@ class ReferenceDevice : public ElsewhereDevice,
 public:
     static constexpr const char* xmlTypeName = "elsewhereReference";
 
-    ReferenceDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    ReferenceDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         listen = addParameter ("listen", "Listen", 0.0f, stepped (0.0f, 1.0f),
                                [] (float v) { return v > 0.5f ? juce::String ("Reference") : juce::String ("Mix"); });
@@ -387,10 +387,10 @@ private:
     {
         chooser = std::make_unique<juce::FileChooser> ("Choose a song to compare with", device.getFile(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [d = te::Plugin::Ptr (&device)] (const juce::FileChooser& fc)
+                              [d = te::Plugin::Ptr (&device.plugin())] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                if (auto* ref = dynamic_cast<ReferenceDevice*> (d.get()))
+                if (auto* ref = deviceOf<ReferenceDevice> (d.get()))
                 {
                     ref->host().beginUndoStep ("Choose Reference");
                     ref->setFile (fc.getResult());

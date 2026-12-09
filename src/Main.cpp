@@ -2005,7 +2005,7 @@ private:
         if (auto sc = DeviceRegistry::create (vocal.edit, SomewhereControlDevice::xmlTypeName))
         {
             engine::edits::insertDevice (vocal.pluginList, sc, 0, nullptr);
-            if (auto* d = dynamic_cast<SomewhereControlDevice*> (sc.get()))
+            if (auto* d = deviceOf<SomewhereControlDevice> (sc.get()))
             {
                 engine::edits::setParameter (d->effect.param(), 1.0f);
                 engine::edits::setParameter (d->x.param(), 0.62f);
@@ -2740,9 +2740,9 @@ private:
         if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_ROUTING", {}).isNotEmpty() && mainComponent != nullptr)
         {
             if (auto first = te::getAudioTracks (mainComponent->getProject().getEdit()).getFirst())
-                if (auto comp = first->pluginList.findFirstPluginOfType<CompressorDevice>())
+                if (auto comp = findDevice<CompressorDevice> (first->pluginList))
                 {
-                    DevicePanel panel (*comp);
+                    DevicePanel panel (comp->plugin());
                     panel.setSize (panel.getIdealWidth(), 230);
                     auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f);
                     juce::FileOutputStream out (dir.getChildFile ("routing_device.png"));

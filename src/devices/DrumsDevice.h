@@ -28,7 +28,8 @@ namespace elsewhere
     a hit's level is simply its velocity, with no darkening, so the pads play as on the phone.
 */
 class DrumsDevice : public ElsewhereDevice,
-                    private juce::AsyncUpdater
+                    private juce::AsyncUpdater,
+                    private juce::ValueTree::Listener
 {
 public:
     static constexpr const char* xmlTypeName = "elsewhereDrums";
@@ -57,8 +58,10 @@ public:
         const juce::AudioBuffer<float>& take (int i) const      { return i <= 0 || i > (int) variations.size() ? audio : variations[(size_t) i - 1]; }
     };
 
-    DrumsDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    DrumsDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
+        state.addListener (this);
+
         for (int i = 0; i < numPads; ++i)
         {
             auto id = "p" + juce::String (i + 1);
@@ -99,7 +102,7 @@ public:
                 triggerAsyncUpdate();
     }
 
-    ~DrumsDevice() override     { cancelPendingUpdate(); }
+    ~DrumsDevice() override     { state.removeListener (this); cancelPendingUpdate(); }
 
     const engine::DeviceKind& kind() const override
     {
@@ -649,8 +652,6 @@ private:
 
     void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& prop) override
     {
-        ElsewhereDevice::valueTreePropertyChanged (v, prop);
-
         if (v != state)
             return;
 

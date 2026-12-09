@@ -1255,7 +1255,7 @@ void MainComponent::showVersionHistory()
 ReferenceDevice* MainComponent::findReference() const
 {
     for (auto* p : project->getEdit().getMasterPluginList().getPlugins())
-        if (auto* ref = dynamic_cast<ReferenceDevice*> (p))
+        if (auto* ref = deviceOf<ReferenceDevice> (p))
             return ref;
 
     return nullptr;
@@ -1294,7 +1294,7 @@ void MainComponent::chooseReference()
 
             auto p = DeviceRegistry::create (edit, ReferenceDevice::xmlTypeName);
             engine::edits::insertDevice (list, p, index, nullptr);
-            ref = dynamic_cast<ReferenceDevice*> (p.get());
+            ref = deviceOf<ReferenceDevice> (p.get());
         }
 
         if (ref != nullptr)

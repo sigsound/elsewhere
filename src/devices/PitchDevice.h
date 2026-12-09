@@ -29,7 +29,7 @@ public:
 
     static juce::StringArray characterNames()  { return { "Tight", "Smooth", "Wide" }; }
 
-    PitchDevice (te::PluginCreationInfo info) : ElsewhereDevice (info)
+    PitchDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
     {
         const auto maxSt = PitchEngine::maxSemitones;
         semitones = addParameter ("semitones", "Semitones", 0.0f, stepped (-maxSt, maxSt),

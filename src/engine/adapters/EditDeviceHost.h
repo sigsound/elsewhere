@@ -59,6 +59,11 @@ public:
         return t != nullptr && (bool) t->state.getProperty ("elsewhereDrumTrack", false);
     }
 
+    bool keyed() const override
+    {
+        return plugin.getSidechainSourceID().isValid();
+    }
+
 private:
     te::Plugin& plugin;
 };

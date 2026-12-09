@@ -18,6 +18,8 @@
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
+#include "../../devices/EqDevice.h"
+#include "../../devices/CompressorDevice.h"
 #include "OwnEngine.h"
 #include "../../Modulators.h"
 #include "../../OldEffects.h"
@@ -1126,7 +1128,7 @@ namespace
             edit->ensureNumberOfAudioTracks (1);
             auto plugin = DeviceRegistry::create (*edit, entry.type);
             te::getAudioTracks (*edit)[0]->pluginList.insertPlugin (plugin, 0, nullptr);
-            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+            auto* d = deviceOf<ElsewhereDevice> (plugin.get());
 
             if (d == nullptr)
             {
@@ -1168,6 +1170,42 @@ namespace
                  wrong.isEmpty() && checked > 100);
     }
 
+    /** Each device in the plug-in Tracktion knows it as (DevicePlugin.h): found from the plug-in
+        and in its track's list, as its own type and no other, leading back to the same plug-in;
+        nothing found in a plug-in that isn't one of Elsewhere's devices. */
+    void deviceLookup (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        juce::StringArray wrong;
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("lookup.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+
+        for (auto& entry : DeviceRegistry::getAll())
+        {
+            auto plugin = DeviceRegistry::create (*edit, entry.type);
+            track->pluginList.insertPlugin (plugin, 0, nullptr);
+            auto* d = deviceOf (plugin);
+
+            if (d == nullptr)                                               { wrong.add (entry.type + " not found"); continue; }
+            if (&d->plugin() != plugin.get())                               wrong.add (entry.type + " plug-in");
+            if (juce::String (d->kind().type) != entry.type)                wrong.add (entry.type + " type");
+            if (d->state != plugin->state)                                  wrong.add (entry.type + " state");
+            if (dynamic_cast<engine::Processor*> (d) == nullptr)            wrong.add (entry.type + " processor");
+            plugin->deleteFromParent();
+        }
+
+        auto eq = DeviceRegistry::create (*edit, EqDevice::xmlTypeName);
+        track->pluginList.insertPlugin (eq, 0, nullptr);
+        const bool typed = deviceOf<EqDevice> (eq) != nullptr && deviceOf<CompressorDevice> (eq) == nullptr
+                            && findDevice<EqDevice> (track->pluginList) == deviceOf<EqDevice> (eq)
+                            && findDevice<CompressorDevice> (track->pluginList) == nullptr;
+        const bool others = deviceOf (track->getVolumePlugin()) == nullptr && deviceOf (static_cast<te::Plugin*> (nullptr)) == nullptr;
+
+        c.check ("device lookup: every device found in its plug-in, as its own type, leading back to it"
+                 + (wrong.isEmpty() ? juce::String() : " (" + wrong.joinIntoString (", ") + ")"), wrong.isEmpty());
+        c.check ("device lookup: by type, in a track's list, and none in another plug-in", typed && others);
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -1177,7 +1215,7 @@ namespace
         {
             auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("kinds.tracktionedit"));
             auto plugin = DeviceRegistry::create (*edit, entry.type);
-            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+            auto* d = deviceOf<ElsewhereDevice> (plugin.get());
 
             if (d == nullptr)
             {
@@ -1216,7 +1254,7 @@ namespace
 
         auto plugin = DeviceRegistry::create (*edit, "elsewhereDrums");
         track->pluginList.insertPlugin (plugin, 0, nullptr);
-        auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+        auto* d = deviceOf<ElsewhereDevice> (plugin.get());
 
         if (d == nullptr)
         {
@@ -1248,7 +1286,7 @@ namespace
     {
         auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("pitch-notes.tracktionedit"));
         auto plugin = DeviceRegistry::create (*edit, "elsewherePitch");
-        auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+        auto* d = deviceOf<ElsewhereDevice> (plugin.get());
 
         if (d == nullptr)
         {
@@ -1258,7 +1296,7 @@ namespace
 
         auto param = [&] (const juce::String& id) -> te::AutomatableParameter*
         {
-            for (auto* p : d->getAutomatableParameters())
+            for (auto* p : d->plugin().getAutomatableParameters())
                 if (p->paramID == id)
                     return p;
             return nullptr;
@@ -1274,7 +1312,7 @@ namespace
         }
 
         notes->setParameter (1.0f, juce::sendNotificationSync);
-        d->initialise ({ te::TimePosition(), 48000.0, 256 });
+        d->plugin().initialise ({ te::TimePosition(), 48000.0, 256 });
         juce::AudioBuffer<float> buf (2, 256);
 
         auto play = [&] (float semitones, std::initializer_list<juce::MidiMessage> in)
@@ -1288,7 +1326,7 @@ namespace
             buf.clear();
             te::PluginRenderContext rc (&buf, 0, 256, &midi, 0.0, te::TimeRange (te::TimePosition(), te::TimePosition::fromSeconds (256 / 48000.0)),
                                         true, false, false, false);
-            d->applyToBuffer (rc);
+            d->plugin().applyToBuffer (rc);
 
             juce::String out;
             for (auto& m : midi)
@@ -1306,7 +1344,7 @@ namespace
         c.check ("pitch device: a note pushed off the top of the keyboard is left out, and its note-off too",
                  high == "off 67; " && highOff.isEmpty(), high + "| " + highOff);
 
-        d->deinitialise();
+        d->plugin().deinitialise();
     }
 
     void deviceFingerprints (Checks& c, te::Engine& engine, const juce::File& outDir, const juce::File& baseline)
@@ -1319,7 +1357,7 @@ namespace
         {
             auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("devices.tracktionedit"));
             auto plugin = DeviceRegistry::create (*edit, entry.type);
-            auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+            auto* d = deviceOf<ElsewhereDevice> (plugin.get());
 
             if (d == nullptr)
             {
@@ -1333,20 +1371,20 @@ namespace
 
             auto setUp = [&] (int blockSize)
             {
-                d->initialise ({ te::TimePosition(), sr, blockSize });
-                fp.add (d->getLatencySeconds());
-                fp.add (d->getTailLength());
-                fp.add (d->getNumOutputChannelsGivenInputs (2));
+                d->plugin().initialise ({ te::TimePosition(), sr, blockSize });
+                fp.add (d->plugin().getLatencySeconds());
+                fp.add (d->plugin().getTailLength());
+                fp.add (d->plugin().getNumOutputChannelsGivenInputs (2));
             };
 
             setUp (maxBlock);
-            fp.add (d->isSynth());
-            fp.add (d->takesMidiInput());
-            fp.add (d->producesAudioWhenNoAudioInput());
-            fp.add (d->noTail());
+            fp.add (d->plugin().isSynth());
+            fp.add (d->plugin().takesMidiInput());
+            fp.add (d->plugin().producesAudioWhenNoAudioInput());
+            fp.add (d->plugin().noTail());
 
             // Some parameters are left alone: those that load files or patches, or whole presets
-            const auto params = d->getAutomatableParameters();
+            const auto params = d->plugin().getAutomatableParameters();
             const int sizes[] = { 256, 100, 37, 512, 1, 64 };
             juce::AudioBuffer<float> stereo (2, maxBlock + 2 * offset), mono (1, maxBlock + 2 * offset);
             int64_t sample = 0;
@@ -1428,7 +1466,7 @@ namespace
                 te::PluginRenderContext rc (&buf, offset, n, &midi, 0.0,
                                             te::TimeRange (te::TimePosition::fromSeconds (t0), te::TimePosition::fromSeconds (t0 + n / sr)),
                                             playing, false, rendering, false);
-                d->applyToBuffer (rc);
+                d->plugin().applyToBuffer (rc);
 
                 for (int ch = 0; ch < buf.getNumChannels(); ++ch)
                 {
@@ -1448,8 +1486,8 @@ namespace
                 sample += n;
             }
 
-            fp.add (d->getLatencySeconds());
-            fp.add (d->getTailLength());
+            fp.add (d->plugin().getLatencySeconds());
+            fp.add (d->plugin().getTailLength());
             lines.add (entry.type + " " + fp.text() + " peak " + juce::String (peak, 4) + " midi " + juce::String (midiOut));
         }
 
@@ -1801,7 +1839,7 @@ namespace
             newIds.add (p != nullptr ? p->itemID.toString() : juce::String());
 
         if (! c.check ("old effects: 4OSC, the EQ, compressor, reverb and delay open as Poly, EQ, Compressor, Reverb and Tape Echo, in their places with their ids",
-                       newIds == ids && dynamic_cast<ElsewhereDevice*> (newEq) != nullptr, newIds.joinIntoString (" ") + " vs " + ids.joinIntoString (" ")))
+                       newIds == ids && deviceOf<ElsewhereDevice> (newEq) != nullptr, newIds.joinIntoString (" ") + " vs " + ids.joinIntoString (" ")))
             return;
 
         auto near = [] (te::Plugin* p, const char* id, float expected, float tolerance = 0.01f)
@@ -10130,7 +10168,7 @@ namespace
             juce::Array<ElsewhereDevice*> own;
 
             for (auto* p : devices)
-                if (auto* d = dynamic_cast<ElsewhereDevice*> (p))
+                if (auto* d = elsewhere::deviceOf<ElsewhereDevice> (p))
                     own.add (d);
 
             return own[pick % juce::jmax (1, own.size())];
@@ -10551,7 +10589,7 @@ namespace
 
             for (auto t : te::getAudioTracks (e))
                 for (auto p : t->pluginList)
-                    if (dynamic_cast<ElsewhereDevice*> (p) != nullptr)
+                    if (deviceOf<ElsewhereDevice> (p) != nullptr)
                         for (auto* ap : p->getAutomatableParameters())
                             params.add (ap);
 
@@ -10874,7 +10912,7 @@ namespace
 
             for (auto t : te::getAudioTracks (e))
                 for (auto p : t->pluginList)
-                    if (dynamic_cast<ElsewhereDevice*> (p) != nullptr)
+                    if (deviceOf<ElsewhereDevice> (p) != nullptr)
                         for (auto* ap : p->getAutomatableParameters())
                             params.add (ap);
 
@@ -11521,8 +11559,8 @@ namespace
                                 if (auto mv = e.getMasterVolumePlugin())
                                     mv->setSliderPos (v);
                                 for (auto p : te::getAllPlugins (e, false))
-                                    if (auto* d = dynamic_cast<ElsewhereDevice*> (p))
-                                        if (auto params = d->getAutomatableParameters(); ! params.isEmpty())
+                                    if (auto* d = deviceOf<ElsewhereDevice> (p))
+                                        if (auto params = d->plugin().getAutomatableParameters(); ! params.isEmpty())
                                             params[pick % params.size()]->setParameter (v, juce::sendNotification);
                                 said = "the master volume and devices' parameters";
                                 break;
@@ -13193,6 +13231,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device kinds").contains (only))
             deviceKinds (c, engine, outDir);
 
+        if (juce::String ("device lookup").contains (only))
+            deviceLookup (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -13234,6 +13275,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceKinds (c, engine, outDir);
     deviceHostChecks (c, engine, outDir);
     deviceControls (c, engine, outDir);
+    deviceLookup (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

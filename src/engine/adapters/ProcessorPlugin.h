@@ -36,32 +36,32 @@ class ProcessorPlugin : public te::Plugin
 {
 public:
     ProcessorPlugin (te::PluginCreationInfo info, engine::Processor& p)
-        : te::Plugin (info), processor (p)
+        : ProcessorPlugin (info)
     {
-        channels.reserve (32);
+        setProcessor (p);
     }
 
     void initialise (const te::PluginInitialisationInfo& info) override
     {
         const juce::SpinLock::ScopedLockType guard (processLock);
         position = std::make_unique<te::tempo::Sequence::Position> (te::createPosition (edit.tempoSequence));
-        processor.prepare ({ info.sampleRate, info.blockSizeSamples });
+        processor->prepare ({ info.sampleRate, info.blockSizeSamples });
     }
 
     void deinitialise() override
     {
         const juce::SpinLock::ScopedLockType guard (processLock);
         position.reset();
-        processor.release();
+        processor->release();
     }
 
     void reset() override
     {
         const juce::SpinLock::ScopedLockType guard (processLock);
-        processor.reset();
+        processor->reset();
     }
 
-    void midiPanic() override   { processor.allNotesOff(); }
+    void midiPanic() override   { processor->allNotesOff(); }
 
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
@@ -110,7 +110,7 @@ public:
             context.midi = &midi;
         }
 
-        processor.process (context);
+        processor->process (context);
 
         // The MIDI the processor rewrote goes on in its place
         if (auto* midiOut = fc.bufferForMidiMessages; midiOut != nullptr && midi.changes() != midiBefore)
@@ -125,7 +125,17 @@ public:
     }
 
 protected:
-    engine::Processor& processor;
+    /** For a plug-in that makes its processor once it's made itself (setProcessor), before
+        Tracktion sets it up. */
+    explicit ProcessorPlugin (te::PluginCreationInfo info)
+        : te::Plugin (info)
+    {
+        channels.reserve (32);
+    }
+
+    void setProcessor (engine::Processor& p) noexcept       { processor = &p; }
+
+    engine::Processor* processor = nullptr;
 
 private:
     juce::SpinLock processLock;

@@ -141,15 +141,15 @@ namespace SomewhereBeat
                 if (auto p = DeviceRegistry::create (edit, Device::xmlTypeName))
                 {
                     engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
-                    if (auto* d = dynamic_cast<Device*> (p.get()))
+                    if (auto* d = deviceOf<Device> (p))
                     {
                         d->loadPatch (synth.patch, false);      // part of the import
                         for (auto& [id, value] : synth.params)
-                            if (auto ap = d->getAutomatableParameterByID (id))
+                            if (auto ap = d->plugin().getAutomatableParameterByID (id))
                                 engine::edits::setParameter (*ap, ap->getValueRange().clipValue (value));
 
                         // The phone's pad, so wear can go back and forth with it; and Haze's wear itself
-                        engine::edits::setProperty (d->edit, d->state, HazeDevice::somewherePadProp, synth.pad + 1, false);
+                        engine::edits::setProperty (d->plugin().edit, d->state, HazeDevice::somewherePadProp, synth.pad + 1, false);
                         if constexpr (std::is_same_v<Device, HazeDevice>)
                             if (synth.wear.isNotEmpty())
                                 d->takeWear (synth.wear);
@@ -454,7 +454,7 @@ namespace SomewhereBeat
 
 
 
-                    if (auto* d = dynamic_cast<DrumsDevice*> (p.get()))
+                    if (auto* d = deviceOf<DrumsDevice> (p.get()))
                     {
                         d->setPlainVelocity (true);     // soft and hard steps as loud as on the phone
 

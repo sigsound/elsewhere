@@ -1149,7 +1149,7 @@ namespace
             Song::Device d;
             te::Plugin::Ptr ptr (&p);
 
-            if (auto* device = dynamic_cast<ElsewhereDevice*> (&p))
+            if (auto* device = deviceOf<ElsewhereDevice> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
             else if (auto* hosted = dynamic_cast<HostedPlugin*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, *hosted, EngineDevice::controlsOf (*hosted), choices, modulation);
@@ -2109,7 +2109,7 @@ bool engineMovesControl (const te::AutomatableParameter& p)
 {
     auto* plugin = p.getPlugin();
 
-    if (dynamic_cast<ElsewhereDevice*> (plugin) != nullptr)
+    if (deviceOf<ElsewhereDevice> (plugin) != nullptr)
         return true;
 
     if (dynamic_cast<HostedPlugin*> (plugin) != nullptr)

@@ -54,10 +54,21 @@ namespace
         if (! ok) ++r.failures;
     }
 
+    te::Plugin& pluginOf (te::Plugin& p)            { return p; }
+    te::Plugin& pluginOf (ElsewhereDevice& d)       { return d.plugin(); }
+
     void setParam (ElsewhereDevice::Param p, float v)     { p.param().setParameter (v, juce::sendNotification); }
 
+    void process (te::Plugin& p, juce::AudioBuffer<float>& buf, std::vector<std::pair<int, juce::MidiMessage>> midi = {}, double startSeconds = 0.0);
+
+    /** Runs a buffer through a device (as Tracktion plays it) in blocks. */
+    void process (ElsewhereDevice& d, juce::AudioBuffer<float>& buf, std::vector<std::pair<int, juce::MidiMessage>> midi = {}, double startSeconds = 0.0)
+    {
+        process (d.plugin(), buf, std::move (midi), startSeconds);
+    }
+
     /** Runs a buffer through a device in blocks (with optional MIDI at the first sample). */
-    void process (te::Plugin& p, juce::AudioBuffer<float>& buf, std::vector<std::pair<int, juce::MidiMessage>> midi = {}, double startSeconds = 0.0)
+    void process (te::Plugin& p, juce::AudioBuffer<float>& buf, std::vector<std::pair<int, juce::MidiMessage>> midi, double startSeconds)
     {
         for (int start = 0; start < buf.getNumSamples(); start += block)
         {
@@ -102,6 +113,13 @@ namespace
                 result.push_back ({ start + juce::roundToInt (m.getTimeStamp() * sr), m });
         }
         return result;
+    }
+
+    std::vector<std::pair<int, juce::MidiMessage>> processMidi (ElsewhereDevice& d, int numSamples, bool playing,
+                                                                 std::vector<std::pair<int, juce::MidiMessage>> midi, int startSample = 0,
+                                                                 bool mixingDown = true)
+    {
+        return processMidi (d.plugin(), numSamples, playing, std::move (midi), startSample, mixingDown);
     }
 
     std::vector<std::pair<int, int>> noteOns (const std::vector<std::pair<int, juce::MidiMessage>>& events)
@@ -368,8 +386,8 @@ juce::AudioBuffer<float> guitarRiff (double sr)
         auto p = DeviceRegistry::create (edit, type);
         jassert (p != nullptr);
         keepAlive.push_back (p);
-        auto& d = *dynamic_cast<T*> (p.get());
-        d.initialise ({ te::TimePosition(), sr, block });
+        auto& d = *deviceOf<T> (p);
+        p->initialise ({ te::TimePosition(), sr, block });
         return d;
     }
 }
@@ -661,7 +679,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             SynthCore::Noise noise;
             noise.rng.setSeed (seed);
             juce::Random rng (seed);
-            rv.initialise ({ te::TimePosition(), sr, block });
+            rv.plugin().initialise ({ te::TimePosition(), sr, block });
             setParam (rv.space, (float) space); setParam (rv.shimmer, shim); setParam (rv.shimmerInterval, (float) interval);
             setParam (rv.decay, 30.0f); setParam (rv.size, 100.0f); setParam (rv.diffusion, 100.0f); setParam (rv.modDepth, 100.0f);
             setParam (rv.lowDecay, 2.5f); setParam (rv.highDecay, 1.5f); setParam (rv.mix, 100.0f); setParam (rv.early, 100.0f);
@@ -739,7 +757,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         auto flush = [&]
         {
-            drums.midiPanic();
+            drums.plugin().midiPanic();
             juce::AudioBuffer<float> b (2, block * 4);
             process (drums, b);
         };
@@ -937,7 +955,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             setParam (amp.gain, gainKnob);
             setParam (amp.cab, (float) cabinet);
             setParam (amp.room, 0.0f);
-            amp.initialise ({ te::TimePosition(), sr, block });   // rebuild the cab IR (the app does this on a timer)
+            amp.plugin().initialise ({ te::TimePosition(), sr, block });   // rebuild the cab IR (the app does this on a timer)
             auto b = sine (freq, amp_, 1.0);
             process (amp, b);
             return b;
@@ -965,8 +983,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto withCab = run (AmpDevice::clean, 2.0f, AmpDevice::cab4x12, 9000.0, 0.05f);
         auto cabCut = tailRmsDb (withCab) - tailRmsDb (noCab);
         check (r, cabCut < -20.0f, "4x12 cab rolls off 9 kHz (" + juce::String (cabCut, 1) + " dB)");
-        check (r, amp.getLatencySeconds() > 0.0 && amp.getLatencySeconds() < 0.005, "reports its oversampling latency ("
-                     + juce::String (amp.getLatencySeconds() * 1000.0, 2) + " ms)");
+        check (r, amp.plugin().getLatencySeconds() > 0.0 && amp.plugin().getLatencySeconds() < 0.005, "reports its oversampling latency ("
+                     + juce::String (amp.plugin().getLatencySeconds() * 1000.0, 2) + " ms)");
 
         setParam (amp.model, (float) AmpDevice::crunch);
         setParam (amp.gain, 6.0f);
@@ -1059,7 +1077,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             check (r, isFinite (b) && b.getMagnitude (0, b.getNumSamples()) < 1.0f && b.getRMSLevel (0, 0, b.getNumSamples()) > 0.001f, "plays through the custom IR");
 
             setParam (amp.cab, (float) AmpDevice::cab4x12);
-            amp.initialise ({ te::TimePosition(), sr, block });
+            amp.plugin().initialise ({ te::TimePosition(), sr, block });
             snapshot (amp, outDir.getChildFile ("amp.png"));
             snapshotWindow (amp, outDir.getChildFile ("amp-window.png"));
             Theme::apply (Themes::light); refreshLookAndFeel();
@@ -1074,7 +1092,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         // A new Amp starts on the first new model, set its home way, with its own cabinet
         {
             auto fresh = DeviceRegistry::create (*edit, AmpDevice::xmlTypeName);
-            auto* a = dynamic_cast<AmpDevice*> (fresh.get());
+            auto* a = deviceOf<AmpDevice> (fresh.get());
             check (r, a != nullptr && a->currentModel() == AmpCore::defaultModel && a->currentCab() == AmpCore::info (AmpCore::defaultModel).cab,
                    "a new Amp starts on " + juce::String (AmpCore::info (AmpCore::defaultModel).name) + " with its cabinet");
         }
@@ -1083,7 +1101,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             juce::ValueTree untouched (te::IDs::PLUGIN);
             untouched.setProperty (te::IDs::type, AmpDevice::xmlTypeName, nullptr);
-            juce::ReferenceCountedObjectPtr<AmpDevice> oldDefault (new AmpDevice (te::PluginCreationInfo (*edit, untouched, false)));
+            te::Plugin::Ptr oldDefaultPlugin (new DevicePlugin (te::PluginCreationInfo (*edit, untouched, false), makeDevice<AmpDevice>));
+            auto* oldDefault = deviceOf<AmpDevice> (oldDefaultPlugin);
             check (r, oldDefault->currentModel() == AmpDevice::crunch && oldDefault->currentCab() == AmpDevice::cab2x12
                         && std::abs (oldDefault->gain.get() - 5.0f) < 1.0e-6f && std::abs (oldDefault->room.get() - 15.0f) < 1.0e-6f,
                    "an old project's untouched Amp opens as it was (Crunch, 2x12, gain 5)");
@@ -1092,13 +1111,15 @@ int run (te::Engine& engine, const juce::File& outDir)
             saved.setProperty (te::IDs::type, AmpDevice::xmlTypeName, nullptr);
             saved.setProperty ("model", 3, nullptr); saved.setProperty ("gain", 7.5f, nullptr); saved.setProperty ("cab", 4, nullptr);
             saved.setProperty ("treble", 8.0f, nullptr); saved.setProperty ("mic", 60.0f, nullptr);
-            juce::ReferenceCountedObjectPtr<AmpDevice> oldSaved (new AmpDevice (te::PluginCreationInfo (*edit, saved, false)));
+            te::Plugin::Ptr oldSavedPlugin (new DevicePlugin (te::PluginCreationInfo (*edit, saved, false), makeDevice<AmpDevice>));
+            auto* oldSaved = deviceOf<AmpDevice> (oldSavedPlugin);
             check (r, oldSaved->currentModel() == AmpDevice::heavy && oldSaved->currentCab() == AmpDevice::cabBass
                         && std::abs (oldSaved->gain.get() - 7.5f) < 1.0e-6f && std::abs (oldSaved->treble.get() - 8.0f) < 1.0e-6f,
                    "an old project's Amp keeps its model, cabinet and settings");
 
             // ...and a copy of it pasted as a new device keeps them too
-            juce::ReferenceCountedObjectPtr<AmpDevice> pasted (new AmpDevice (te::PluginCreationInfo (*edit, saved.createCopy(), true)));
+            te::Plugin::Ptr pastedPlugin (new DevicePlugin (te::PluginCreationInfo (*edit, saved.createCopy(), true), makeDevice<AmpDevice>));
+            auto* pasted = deviceOf<AmpDevice> (pastedPlugin);
             check (r, pasted->currentModel() == AmpDevice::heavy && pasted->currentCab() == AmpDevice::cabBass, "a pasted old Amp keeps its model");
         }
 
@@ -1127,7 +1148,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                     setParam (amp.model, (float) m); setParam (amp.gain, g); setParam (amp.bassK, 6.0f); setParam (amp.mid, 4.0f);
                     setParam (amp.treble, 7.0f); setParam (amp.presence, 6.0f); setParam (amp.master, 6.0f); setParam (amp.cab, (float) AmpDevice::cabOff);
                     setParam (amp.gate, -80.0f);
-                    amp.initialise ({ te::TimePosition(), sr, block });
+                    amp.plugin().initialise ({ te::TimePosition(), sr, block });
                     process (amp, in);
 
                     worstLevel = juce::jmax (worstLevel, (double) std::abs (tailRmsDb (in) - tailRmsDb (ref)));
@@ -1149,7 +1170,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             for (auto& p : AmpCore::presets())
             {
                 amp.loadPreset (p);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto b = sine (110.0, 0.3f, 1.0);
                 process (amp, b);
                 allFinite = allFinite && isFinite (b);
@@ -1188,7 +1209,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                         setParam (*p, 10.0f);
                     setParam (amp.bright, 1.0f); setParam (amp.effect, 1.0f); setParam (amp.deep, 1.0f); setParam (amp.edge, 1.0f); setParam (amp.cut, 0.0f);
                     setParam (amp.cab, (float) c); setParam (amp.room, 0.0f);
-                    amp.initialise ({ te::TimePosition(), sr, block });
+                    amp.plugin().initialise ({ te::TimePosition(), sr, block });
                     auto b = sine (82.4, 0.9f, 1.0);
                     process (amp, b);
                     ok = ok && isFinite (b);
@@ -1204,9 +1225,9 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // Latency doesn't move with the model
         {
-            auto first = amp.getLatencySeconds();
+            auto first = amp.plugin().getLatencySeconds();
             bool same = true;
-            for (int m = 0; m < AmpCore::numModels; ++m) { setParam (amp.model, (float) m); same = same && std::abs (amp.getLatencySeconds() - first) < 1.0e-12; }
+            for (int m = 0; m < AmpCore::numModels; ++m) { setParam (amp.model, (float) m); same = same && std::abs (amp.plugin().getLatencySeconds() - first) < 1.0e-12; }
             check (r, same && first > 0.0 && first < 0.005, "the same latency for every model (" + juce::String (first * 1000.0, 2) + " ms)");
         }
 
@@ -1218,7 +1239,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 amp.selectModel ((AmpDevice::Model) m);
                 setParam (amp.reverb, 5.0f); setParam (amp.intensity, 5.0f);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto b = sine (110.0, 0.3f, 10.0);
                 const auto t0 = juce::Time::getMillisecondCounterHiRes();
                 process (amp, b);
@@ -1235,7 +1256,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 amp.loadPreset (p);
                 for (auto& [id, v] : extra) setParam (*amp.findParam (id), v);
                 setParam (amp.cab, (float) AmpDevice::cabOff); setParam (amp.room, 0.0f);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto b = sine (hz, level, seconds);
                 process (amp, b);
                 return b;
@@ -1328,7 +1349,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 amp.loadPreset (preset (AmpCore::reverb4x10, "Drip"));
                 setParam (amp.channel, channel); setParam (amp.cab, (float) AmpDevice::cabOff); setParam (amp.room, 0.0f);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 juce::AudioBuffer<float> b (2, (int) sr);
                 b.clear();
                 for (int i = 0; i < 2400; ++i)
@@ -1410,9 +1431,9 @@ int run (te::Engine& engine, const juce::File& outDir)
                          + " dB, 96 kHz " + juce::String (at96.first - at48.first, 2) + " dB)");
 
                 // Through the device: chosen as the capture model, with the delay every other model has
-                const auto latencyBefore = amp.getLatencySeconds();
+                const auto latencyBefore = amp.plugin().getLatencySeconds();
                 amp.loadCapture (namFile);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto b = guitarRiff (sr);
                 process (amp, b);
                 LoudnessMeter meter;
@@ -1422,7 +1443,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                             && amp.getCaptureProblem().isEmpty(),
                        "loading a .nam file plays it as Your capture (" + amp.getCaptureName() + ", riff at "
                          + juce::String (meter.getIntegrated(), 1) + " LUFS)");
-                check (r, std::abs (amp.getLatencySeconds() - latencyBefore) < 1.0e-12, "the capture model keeps the same delay as the others");
+                check (r, std::abs (amp.plugin().getLatencySeconds() - latencyBefore) < 1.0e-12, "the capture model keeps the same delay as the others");
                 writeWav (outDir.getChildFile ("amp-your-capture.wav"), b);
 
                 // A file that's gone, and one that isn't a capture: silence and a note, not a crash
@@ -1446,7 +1467,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 for (int m = AmpCore::firstNewModel; m < AmpCore::capture; ++m)
                 {
                     amp.selectModel ((AmpDevice::Model) m);
-                    amp.initialise ({ te::TimePosition(), sr, block });
+                    amp.plugin().initialise ({ te::TimePosition(), sr, block });
                     auto b = guitarRiff (sr);
                     process (amp, b);
                     LoudnessMeter meter;
@@ -1470,7 +1491,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 amp.selectModel (m);
                 amp.loadPreset (AmpCore::homePreset (m));
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 const auto tag = juce::String (AmpCore::info (m).name).toLowerCase().replaceCharacter (' ', '-');
                 snapshot (amp, outDir.getChildFile ("amp2-" + tag + ".png"));
                 snapshotWindow (amp, outDir.getChildFile ("amp2-window-" + tag + ".png"));
@@ -1484,7 +1505,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             for (int m = AmpCore::firstNewModel; m < AmpCore::numModels; ++m)
             {
                 amp.selectModel ((AmpDevice::Model) m);
-                amp.initialise ({ te::TimePosition(), sr, block });
+                amp.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto riff = guitarRiff (sr);
                 process (amp, riff);
                 writeWav (outDir.getChildFile ("amp-" + juce::String (AmpCore::info (m).name).toLowerCase().replaceCharacter (' ', '-') + ".wav"), riff);
@@ -1896,7 +1917,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto& md = make<MonoDevice> (*edit, MonoDevice::xmlTypeName);
         auto on  = [] (int note, int vel = 100) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) vel); };
         auto off = [] (int note) { return juce::MidiMessage::noteOff (1, note); };
-        auto reset = [&] { md.initialise ({ te::TimePosition(), sr, block }); };
+        auto reset = [&] { md.plugin().initialise ({ te::TimePosition(), sr, block }); };
         const int s1 = (int) sr;
 
         auto renderEngine = [&] (MonoEngine& e, const std::vector<std::pair<int, juce::MidiMessage>>& midi, int numSamples)
@@ -2010,7 +2031,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 ids.insert (c.id);
                 auto* v = p.find (c.id);
-                auto ap = md.getAutomatableParameterByID (c.id);
+                auto ap = md.plugin().getAutomatableParameterByID (c.id);
                 if (v == nullptr || ap == nullptr) { bad << c.id << " (missing) "; continue; }
                 const auto range = ap->getValueRange();
                 if (std::abs (range.getStart() - c.min) > 1.0e-4f || std::abs (range.getEnd() - c.max) > 1.0e-4f
@@ -2261,7 +2282,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto& pd = make<PolyDevice> (*edit, PolyDevice::xmlTypeName);
         auto on  = [] (int note, int vel = 100) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) vel); };
         auto off = [] (int note) { return juce::MidiMessage::noteOff (1, note); };
-        auto reset = [&] { pd.initialise ({ te::TimePosition(), sr, block }); };
+        auto reset = [&] { pd.plugin().initialise ({ te::TimePosition(), sr, block }); };
         auto patchNamed = [] (const char* name)
         {
             for (int i = 0; i < PolyEngine::patchCount(); ++i)
@@ -2369,7 +2390,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             pd.loadPatch (patchNamed ("Rain Pad"));
             bool loaded = true;
             for (auto& [id, member] : PolyEngine::Params::table())
-                if (auto ap = pd.getAutomatableParameterByID (id))
+                if (auto ap = pd.plugin().getAutomatableParameterByID (id))
                     loaded = loaded && std::abs (ap->getCurrentBaseValue() - PolyEngine::patchValue (patchNamed ("Rain Pad"), id)) < 1.0e-4f;
             check (r, loaded && pd.getModel() == PolyDevice::nova && ! pd.isPatchModified(), "loadPatch sets every parameter to the engine's patch");
 
@@ -2381,7 +2402,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             {
                 ids.insert (c.id);
                 if (p.find (c.id) == nullptr) ++unresolved;
-                auto ap = pd.getAutomatableParameterByID (c.id);
+                auto ap = pd.plugin().getAutomatableParameterByID (c.id);
                 if (ap == nullptr) { mismatched << c.id << " "; continue; }
                 const auto range = ap->getValueRange();
                 const bool menuOk = c.choices.empty() || (int) c.choices.size() == juce::roundToInt (c.max - c.min) + 1;
@@ -2390,7 +2411,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                     mismatched << c.id << " ";
             }
             check (r, unresolved == 0 && ids.size() == PolyEngine::controls().size() && ids.size() == PolyEngine::Params::table().size()
-                      && (int) ids.size() == pd.getAutomatableParameters().size() && mismatched.isEmpty(),
+                      && (int) ids.size() == pd.plugin().getAutomatableParameters().size() && mismatched.isEmpty(),
                    "PolyEngine::controls(): all " + juce::String ((int) ids.size()) + " resolve through Params::find, once each, with the device's ranges and defaults"
                    + (mismatched.isEmpty() ? juce::String() : ": " + mismatched));
 
@@ -2460,7 +2481,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             e.prepare (sr);
             reset();
             const double latency = e.latencySamples();
-            check (r, latency > 0.0 && latency < 8.0 && std::abs (pd.getLatencySeconds() - latency / sr) < 1.0e-12,
+            check (r, latency > 0.0 && latency < 8.0 && std::abs (pd.plugin().getLatencySeconds() - latency / sr) < 1.0e-12,
                    "the device's latency is the engine's downsampling delay (" + juce::String (latency, 3) + " samples)");
         }
     }
@@ -2707,7 +2728,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             for (int i = 0; i < (int) ModularDevice::patches().size(); ++i)
             {
                 md.loadPatch (i);
-                md.initialise ({ te::TimePosition(), sr, block });
+                md.plugin().initialise ({ te::TimePosition(), sr, block });
                 juce::AudioBuffer<float> b (2, (int) (sr * 3.0));
                 b.clear();
                 std::vector<std::pair<int, juce::MidiMessage>> midi { { 0, juce::MidiMessage::noteOn (1, 57, (juce::uint8) 100) },
@@ -2724,7 +2745,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
             // The hover scope: point at a VCO's saw output while the patch plays
             md.loadPatch (0);
-            md.initialise ({ te::TimePosition(), sr, block });
+            md.plugin().initialise ({ te::TimePosition(), sr, block });
             auto view = md.createDeviceView();
             juce::Component holder;
             holder.setSize (md.getDeviceViewWidth() + 16, 190);
@@ -2811,7 +2832,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             setParam (md.voices, voiceCount);
             setParam (md.volume, -3.0f);
             setParam (md.macros[0], 0.8f); setParam (md.macros[1], 0.25f); setParam (md.macros[2], 0.65f); setParam (md.macros[3], 0.1f);
-            md.initialise ({ te::TimePosition(), sr, block });
+            md.plugin().initialise ({ te::TimePosition(), sr, block });
             juce::AudioBuffer<float> viaDevice (2, 3 * s1);
             viaDevice.clear();
             process (md, viaDevice, phrase);
@@ -2885,7 +2906,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             for (auto& c : ModularEngine::controls())
             {
                 auto* v = defaults.find (c.id);
-                auto ap = md.getAutomatableParameterByID (c.id);
+                auto ap = md.plugin().getAutomatableParameterByID (c.id);
                 if (v == nullptr || ap == nullptr || *v != c.defaultValue
                     || std::abs (ap->getValueRange().getStart() - c.min) > 1.0e-4f || std::abs (ap->getValueRange().getEnd() - c.max) > 1.0e-4f
                     || std::abs (ap->getDefaultValue().value_or (-1000.0f) - c.defaultValue) > 1.0e-4f)
@@ -2923,7 +2944,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto& od = make<OrganicDevice> (*edit, OrganicDevice::xmlTypeName);
         auto on  = [] (int note, int vel = 100) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) vel); };
         auto off = [] (int note) { return juce::MidiMessage::noteOff (1, note); };
-        auto reset = [&] { od.initialise ({ te::TimePosition(), sr, block }); };
+        auto reset = [&] { od.plugin().initialise ({ te::TimePosition(), sr, block }); };
         auto play = [&] (std::vector<std::pair<int, juce::MidiMessage>> midi, double seconds)
         {
             juce::AudioBuffer<float> b (2, (int) (sr * seconds));
@@ -3335,7 +3356,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 for (auto& c : OrganicEngine::controls())
                 {
                     auto* v = defaults.find (c.id);
-                    auto ap = od.getAutomatableParameterByID (c.id);
+                    auto ap = od.plugin().getAutomatableParameterByID (c.id);
                     if (v == nullptr || ap == nullptr) { allFound = false; wrong << c.id << " "; continue; }
                     auto range = ap->getValueRange();
                     if (*v != c.defaultValue || std::abs (range.getStart() - c.min) > 1.0e-4f || std::abs (range.getEnd() - c.max) > 1.0e-4f
@@ -3344,7 +3365,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                     { rangesMatch = false; wrong << c.id << " "; }
                 }
                 check (r, allFound && rangesMatch && OrganicEngine::controls().size() == OrganicEngine::Params::table().size()
-                          && (int) OrganicEngine::controls().size() == (int) od.getAutomatableParameters().size(),
+                          && (int) OrganicEngine::controls().size() == (int) od.plugin().getAutomatableParameters().size(),
                        "every Organic control is a parameter, with its range and default" + (wrong.isEmpty() ? juce::String() : " (not: " + wrong + ")"));
             }
 
@@ -3407,7 +3428,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto& hz = make<HazeDevice> (*edit, HazeDevice::xmlTypeName);
         auto on  = [] (int note, int vel = 100) { return juce::MidiMessage::noteOn (1, note, (juce::uint8) vel); };
         auto off = [] (int note) { return juce::MidiMessage::noteOff (1, note); };
-        auto reset = [&] { hz.initialise ({ te::TimePosition(), sr, block }); };
+        auto reset = [&] { hz.plugin().initialise ({ te::TimePosition(), sr, block }); };
         auto play = [&] (std::vector<std::pair<int, juce::MidiMessage>> midi, double seconds)
         {
             juce::AudioBuffer<float> b (2, (int) (sr * seconds));
@@ -3677,7 +3698,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 for (auto& c : HazeEngine::controls())
                 {
                     auto* v = defaults.find (c.id);
-                    auto ap = hz.getAutomatableParameterByID (c.id);
+                    auto ap = hz.plugin().getAutomatableParameterByID (c.id);
                     if (v == nullptr || ap == nullptr) { allFound = false; wrong << c.id << " "; continue; }
                     auto range = ap->getValueRange();
                     if (*v != c.defaultValue || std::abs (range.getStart() - c.min) > 1.0e-4f || std::abs (range.getEnd() - c.max) > 1.0e-4f
@@ -3860,7 +3881,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 hz.engine.played[60] = 1800.0f;
                 hz.takePlaying();
                 const float worn = hz.getWear().amount (60);
-                hz.flushPluginStateToValueTree();
+                hz.plugin().flushPluginStateToValueTree();
                 HazeWear fromState;
                 const bool saved = fromState.load (hz.state[HazeDevice::wearProp].toString().toStdString()) && fromState.amount (60) == worn;
                 check (r, worn > 0.1f && saved, "live playing wears the device's tape, and it's saved with the device (" + juce::String (worn, 2) + ")");
@@ -3879,21 +3900,21 @@ int run (te::Engine& engine, const juce::File& outDir)
 
                 hz.freshTape();
                 edit->getUndoManager().undo();
-                hz.restorePluginStateFromValueTree (hz.state);
+                hz.plugin().restorePluginStateFromValueTree (hz.state);
                 const bool undoneToNow = hz.getWear().amount (60) == wornNow;
-                hz.flushPluginStateToValueTree();
+                hz.plugin().flushPluginStateToValueTree();
                 const auto before = hz.state[HazeDevice::wearProp].toString();
                 hz.freshTape();
                 const bool fresh = hz.getWear().isFresh() && hz.getWear().getSerial() != fromState.getSerial();
                 edit->getUndoManager().undo();
-                hz.restorePluginStateFromValueTree (hz.state);
+                hz.plugin().restorePluginStateFromValueTree (hz.state);
                 check (r, undoneToNow && fresh && hz.state[HazeDevice::wearProp].toString() == before && hz.getWear().amount (60) == wornNow,
                        "Fresh Tape starts again on a new tape, and undo brings the worn one back");
 
                 hz.tune();
                 const bool tuned = hz.getWear().isInTune() && hz.getWear().amount (60) == wornNow;
                 edit->getUndoManager().undo();
-                hz.restorePluginStateFromValueTree (hz.state);
+                hz.plugin().restorePluginStateFromValueTree (hz.state);
                 check (r, tuned && hz.state[HazeDevice::wearProp].toString() == before,
                        "Tune on the device tunes it and keeps the wear, as one undo step");
 
@@ -3917,11 +3938,11 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             auto p = DeviceRegistry::create (*edit, type);
             keepAlive.push_back (p);
-            auto& d = *dynamic_cast<ElsewhereDevice*> (p.get());
-            d.initialise ({ te::TimePosition(), sr, block });
+            auto& d = *deviceOf<ElsewhereDevice> (p.get());
+            d.plugin().initialise ({ te::TimePosition(), sr, block });
             const auto name = d.getName().fromFirstOccurrenceOf ("Elsewhere ", false, false);
             const auto open = d.getWindowViewSize();
-            auto editor = d.createEditor();
+            auto editor = d.plugin().createEditor();
 
             // One panel (no rows), at the size the device asks for, which fits a laptop screen
             juce::Component* view = editor->getNumChildComponents() == 1 ? editor->getChildComponent (0) : nullptr;
@@ -4093,7 +4114,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             setParam (seq.length, 4.0f);
             for (int i = 0; i < S::numSteps; ++i) seq.setOn (0, i, true);
             for (int l = 0; l < S::numLanes; ++l) seq.resetRow (0, l);
-            seq.initialise ({ te::TimePosition(), sr, block });
+            seq.plugin().initialise ({ te::TimePosition(), sr, block });
         };
         auto pitches = [] (const std::vector<std::pair<int, int>>& v, size_t count)
         {
@@ -4125,9 +4146,9 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, pitches (ons, 8) == std::vector<int> { 48, 49, 50, 51, 50, 49, 48, 49 }, "Bounce: " + describe (ons, 8));
         setParam (seq.direction, (float) S::randomOrder);
         {
-            seq.initialise ({ te::TimePosition(), sr, block });
+            seq.plugin().initialise ({ te::TimePosition(), sr, block });
             auto a = pitches (noteOns (processMidi (seq, 192000, true, {})), 32);
-            seq.initialise ({ te::TimePosition(), sr, block });
+            seq.plugin().initialise ({ te::TimePosition(), sr, block });
             auto again = pitches (noteOns (processMidi (seq, 192000, true, {})), 32);
             std::set<int> seen (a.begin(), a.end());
             check (r, a.size() == 32 && seen.size() == 4 && a != std::vector<int> (a.size(), a[0]) && a == again,
@@ -4232,9 +4253,9 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, ons.empty(), "Chance 0 % never plays");
         seq.setStep (0, S::chanceLane, 0, 50);
         {
-            seq.initialise ({ te::TimePosition(), sr, block });
+            seq.plugin().initialise ({ te::TimePosition(), sr, block });
             auto a = noteOns (processMidi (seq, 6000 * 400, true, {}));
-            seq.initialise ({ te::TimePosition(), sr, block });
+            seq.plugin().initialise ({ te::TimePosition(), sr, block });
             auto again = noteOns (processMidi (seq, 6000 * 400, true, {}));
             check (r, a.size() > 160 && a.size() < 240, "Chance 50 % plays about half the time (" + juce::String ((int) a.size()) + " of 400)");
             check (r, a == again, "and a mixdown comes out the same twice");
@@ -4317,8 +4338,8 @@ int run (te::Engine& engine, const juce::File& outDir)
             old.setProperty ("s3rep", 2.0f, nullptr);
             auto p = edit->getPluginCache().createNewPlugin (old);
             keepAlive.push_back (p);
-            auto& loaded = *dynamic_cast<StepsDevice*> (p.get());
-            loaded.initialise ({ te::TimePosition(), sr, block });
+            auto& loaded = *deviceOf<StepsDevice> (p.get());
+            loaded.plugin().initialise ({ te::TimePosition(), sr, block });
             ons = noteOns (processMidi (loaded, 96000, true, {}));
             check (r, loaded.getNumRows() == 1 && ons.size() >= 8 && ons[1] == std::pair<int, int> { 6000, 51 } && ons[2] == std::pair<int, int> { 12000, 55 }
                        && ons[3] == std::pair<int, int> { 15000, 55 } && ons[7] == std::pair<int, int> { 48000, 48 },
@@ -4330,7 +4351,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             auto saved = loaded.state.createCopy();
             auto q = edit->getPluginCache().createNewPlugin (saved);
             keepAlive.push_back (q);
-            auto& reopened = *dynamic_cast<StepsDevice*> (q.get());
+            auto& reopened = *deviceOf<StepsDevice> (q.get());
             check (r, reopened.getNumRows() == 2 && reopened.getRowName (1) == "Top" && reopened.getPattern().rows[1].on[0] && reopened.getPattern().rows[1].note == 84,
                    "rows are saved with the project and come back");
         }
@@ -4366,7 +4387,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 te::PluginRenderContext rc (&buf, start, n, &mma, 0.0,
                                             te::TimeRange (te::TimePosition::fromSeconds (from + start / sr), te::TimePosition::fromSeconds (from + (start + n) / sr)),
                                             true, false, rendering, false);
-                ref.applyToBuffer (rc);
+                ref.plugin().applyToBuffer (rc);
             }
         };
 
@@ -4401,8 +4422,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             setParam (sc.effect, (float) effect); setParam (sc.x, x); setParam (sc.y, y);
             setParam (sc.on, 0.0f); setParam (sc.latch, 0.0f);
-            sc.initialise ({ te::TimePosition(), sr + 1.0, block });   // a new rate starts it afresh
-            sc.initialise ({ te::TimePosition(), sr, block });
+            sc.plugin().initialise ({ te::TimePosition(), sr + 1.0, block });   // a new rate starts it afresh
+            sc.plugin().initialise ({ te::TimePosition(), sr, block });
         };
         auto same = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
         {
@@ -4536,7 +4557,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             auto* again = SomewhereControlDevice::findOrAddTo (*t);
             juce::StringArray order;
             for (auto p : t->pluginList)
-                order.add (dynamic_cast<SomewhereControlDevice*> (p) ? "control" : dynamic_cast<EqDevice*> (p) ? "eq"
+                order.add (deviceOf<SomewhereControlDevice> (p) ? "control" : deviceOf<EqDevice> (p) ? "eq"
                            : EngineHelpers::isMixerPlugin (*p) ? "mixer" : "other");
             check (r, added != nullptr && added == again, "a track gets one Somewhere Control, found again after");
             check (r, order.joinIntoString (" ").startsWith ("eq control mixer"), "it goes after the track's devices, before the fader (" + order.joinIntoString (" ") + ")");
@@ -4561,7 +4582,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             setParam (ec.echo, 100.0f);
             setParam (ec.time, 200.0f);
             setParam (ec.heads[0], 1.0f); setParam (ec.heads[1], 0.0f); setParam (ec.heads[2], 0.0f);
-            ec.initialise ({ te::TimePosition(), rateToUse, block });
+            ec.plugin().initialise ({ te::TimePosition(), rateToUse, block });
         };
 
         // Short clicks (1 ms) at the given times
@@ -4603,7 +4624,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             fresh();
             setParam (ec.heads[0], 0.0f);
             setParam (ec.heads[(size_t) h], 1.0f);
-            ec.initialise ({ te::TimePosition(), sr, block });
+            ec.plugin().initialise ({ te::TimePosition(), sr, block });
             b = clicks (1.0, { 0.0 });
             process (ec, b);
             const auto pk = peakIn (b, 0, 0.0, 1.0);
@@ -4642,7 +4663,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             fresh();
             setParam (ec.time, 100.0f);
-            ec.initialise ({ te::TimePosition(), sr, block });
+            ec.plugin().initialise ({ te::TimePosition(), sr, block });
             auto a = sine (1000.0, 0.2f, 1.0);
             process (ec, a);
             const double before = yinPitch (a, (int) (0.6 * sr));
@@ -4759,7 +4780,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         // In time with the song: 1/8 at 120 bpm is 250 ms
         fresh();
         setParam (ec.sync, 3.0f);
-        ec.initialise ({ te::TimePosition(), sr, block });
+        ec.plugin().initialise ({ te::TimePosition(), sr, block });
         b = clicks (1.0, { 0.0 });
         process (ec, b);
         check (r, std::abs (peakIn (b, 0, 0.0, 1.0).first - (12000 + 24)) <= 60, "Sync 1/8 at 120 bpm: " + juce::String (peakIn (b, 0, 0.0, 1.0).first / sr * 1000.0, 1) + " ms");
@@ -4768,14 +4789,14 @@ int run (te::Engine& engine, const juce::File& outDir)
         fresh();
         setParam (ec.spread, 100.0f);
         setParam (ec.heads[0], 0.0f); setParam (ec.heads[1], 1.0f);
-        ec.initialise ({ te::TimePosition(), sr, block });
+        ec.plugin().initialise ({ te::TimePosition(), sr, block });
         b = clicks (1.0, { 0.0 });
         process (ec, b);
         check (r, peakIn (b, 1, 0.0, 1.0).second < peakIn (b, 0, 0.0, 1.0).second * 0.05f, "Spread puts Head 2 on the left");
         fresh();
         setParam (ec.spread, 100.0f);
         setParam (ec.heads[0], 0.0f); setParam (ec.heads[2], 1.0f);
-        ec.initialise ({ te::TimePosition(), sr, block });
+        ec.plugin().initialise ({ te::TimePosition(), sr, block });
         b = clicks (1.0, { 0.0 });
         process (ec, b);
         check (r, peakIn (b, 0, 0.0, 1.0).second < peakIn (b, 1, 0.0, 1.0).second * 0.05f, "and Head 3 on the right");
@@ -4790,7 +4811,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         fresh();
         setParam (ec.dry, 1.0f);
         setParam (ec.echo, 0.0f);
-        ec.initialise ({ te::TimePosition(), sr, block });
+        ec.plugin().initialise ({ te::TimePosition(), sr, block });
         auto through = sine (440.0, 0.5f, 0.5);
         process (ec, through);
         check (r, std::abs (tailRmsDb (through) - tailRmsDb (sine (440.0, 0.5f, 0.5))) < 0.01f, "with Echo at 0 the sound passes unchanged");
@@ -4798,7 +4819,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         for (int i = 0; i < (int) EchoDevice::patches().size(); ++i)
         {
             ec.loadPatch (i);
-            ec.initialise ({ te::TimePosition(), sr, block });
+            ec.plugin().initialise ({ te::TimePosition(), sr, block });
             auto s = sine (220.0, 0.9f, 4.0);
             s.applyGain ((int) (1.0 * sr), s.getNumSamples() - (int) (1.0 * sr), 0.0f);
             process (ec, s);
@@ -4806,7 +4827,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         }
 
         ec.loadPatch (2);
-        ec.initialise ({ te::TimePosition(), sr, block });
+        ec.plugin().initialise ({ te::TimePosition(), sr, block });
         {
             // (some notes on the tape, so the picture has something to show)
             auto notes = sine (330.0, 0.6f, 0.75);
@@ -4831,7 +4852,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         keepAlive.push_back (p);
         if (p == nullptr || p->getPluginType() != juce::String (type))
             return false;
-        auto before = d.getAutomatableParameters(), after = p->getAutomatableParameters();
+        auto before = d.plugin().getAutomatableParameters(), after = p->getAutomatableParameters();
         if (before.size() != after.size())
             return false;
         bool same = true;
@@ -4846,10 +4867,10 @@ int run (te::Engine& engine, const juce::File& outDir)
     };
 
     /** Gain of a sine at a frequency through a device, in dB (from the second half). */
-    auto gainAt = [&] (te::Plugin& d, double hz, double seconds = 1.0)
+    auto gainAt = [&] (auto& d, double hz, double seconds = 1.0)
     {
         auto b = sine (hz, 0.25f, seconds);
-        d.reset();
+        pluginOf (d).reset();
         process (d, b);
         return tailRmsDb (b) - tailRmsDb (sine (hz, 0.25f, seconds));
     };
@@ -4879,7 +4900,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // One voice, no swing, nothing but the voice: a click comes back Delay later
         setParam (ch.mix, 100.0f); setParam (ch.voices, 1.0f); setParam (ch.depth, 0.0f); setParam (ch.delay, 10.0f);
-        ch.initialise ({ te::TimePosition(), sr, block });
+        ch.plugin().initialise ({ te::TimePosition(), sr, block });
         juce::AudioBuffer<float> click (2, (int) (0.1 * sr));
         click.clear();
         click.setSample (0, 100, 1.0f); click.setSample (1, 100, 1.0f);
@@ -4890,7 +4911,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, std::abs (at - (100 + 480)) <= 1, "one voice reads back Delay (10 ms) later: " + juce::String ((at - 100) / sr * 1000.0, 2) + " ms");
 
         // The voices swing in pitch: a steady sine comes out moving
-        ch.initialise ({ te::TimePosition(), sr, block });
+        ch.plugin().initialise ({ te::TimePosition(), sr, block });
         setParam (ch.voices, 1.0f); setParam (ch.depth, 6.0f); setParam (ch.rate, 2.0f);
         auto swung = sine (1000.0, 0.5f, 1.0);
         process (ch, swung);
@@ -4898,7 +4919,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, std::abs (p1 - p2) > 5.0, "the voice drifts in pitch as it swings (" + juce::String (p1, 1) + " Hz, then " + juce::String (p2, 1) + " Hz)");
 
         // Width: the same sound into both sides comes out different on each
-        ch.initialise ({ te::TimePosition(), sr, block });
+        ch.plugin().initialise ({ te::TimePosition(), sr, block });
         setParam (ch.voices, 2.0f); setParam (ch.mix, 50.0f); setParam (ch.width, 100.0f); setParam (ch.depth, 4.0f); setParam (ch.rate, 0.8f);
         auto wide = sine (300.0, 0.5f, 1.0);
         process (ch, wide);
@@ -4937,7 +4958,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             setParam (ph.mode, (float) m); setParam (ph.hold, 1.0f); setParam (ph.mix, 50.0f); setParam (ph.colour, 0.0f);
             setParam (ph.manual, 40.0f); setParam (ph.stages, 0.0f); setParam (ph.output, 0.0f);
-            ph.initialise ({ te::TimePosition(), sr, block });
+            ph.plugin().initialise ({ te::TimePosition(), sr, block });
             const auto p = ph.getParams();
             const double pos = 0.4;
 
@@ -5013,7 +5034,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             setParam (fl.type, (float) type); setParam (fl.slope, (float) slope);
             setParam (fl.frequency, hz); setParam (fl.resonance, q);
             setParam (fl.drive, 0.0f); setParam (fl.mix, 100.0f);
-            fl.initialise ({ te::TimePosition(), sr, block });
+            fl.plugin().initialise ({ te::TimePosition(), sr, block });
         };
 
         set (FilterEngine::lowPass, FilterEngine::slope12, 1000.0f, FilterEngine::defaultQ);
@@ -5092,7 +5113,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             for (auto [st, ct] : { std::pair<int, int> { 12, 0 }, { -12, 0 }, { 7, 0 }, { -5, 0 }, { 0, 50 }, { 24, 0 } })
             {
                 setParam (pi.semitones, (float) st); setParam (pi.cents, (float) ct); setParam (pi.mix, 100.0f);
-                pi.initialise ({ te::TimePosition(), sr, block });
+                pi.plugin().initialise ({ te::TimePosition(), sr, block });
                 auto b = sine (220.0, 0.5f, 1.5);
                 process (pi, b);
                 const double expect = 220.0 * std::pow (2.0, (st + ct * 0.01) / 12.0);
@@ -5108,7 +5129,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // A chord, shifted, stays clean enough to be heard as a chord: no runaway, no silence
         setParam (pi.character, (float) PitchEngine::wide); setParam (pi.semitones, 3.0f); setParam (pi.cents, 0.0f);
-        pi.initialise ({ te::TimePosition(), sr, block });
+        pi.plugin().initialise ({ te::TimePosition(), sr, block });
         auto chord = sine (220.0, 0.3f, 1.0);
         auto third = sine (277.18, 0.3f, 1.0), fifth = sine (329.63, 0.3f, 1.0);
         for (int chn = 0; chn < 2; ++chn) { chord.addFrom (chn, 0, third, chn, 0, chord.getNumSamples()); chord.addFrom (chn, 0, fifth, chn, 0, chord.getNumSamples()); }
@@ -5217,7 +5238,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             };
             const auto effects = effectsOf (*track);
             auto at = [&] (int i) { return effects[i]; };
-            auto value = [] (te::Plugin* p, const char* id) { auto a = p->getAutomatableParameterByID (id); return a != nullptr ? a->getCurrentValue() : -999.0f; };
+            auto value = [] (auto* p, const char* id) { auto a = pluginOf (*p).getAutomatableParameterByID (id); return a != nullptr ? a->getCurrentValue() : -999.0f; };
             auto near = [] (float a, float b) { return std::abs (a - b) < 0.01f; };
 
             check (r, effects.size() == 5
@@ -5228,7 +5249,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                         && at (4)->getPluginType() == juce::String (PitchDevice::xmlTypeName),
                    "each old effect is now the matching Elsewhere device, in the same place in the chain");
 
-            if (effects.size() == 5 && dynamic_cast<PitchDevice*> (at (4)) != nullptr)
+            if (effects.size() == 5 && deviceOf<PitchDevice> (at (4)) != nullptr)
             {
                 auto* ch = at (0);
                 check (r, near (value (ch, "depth"), 6.0f) && near (value (ch, "rate"), 2.5f) && near (value (ch, "delay"), 20.0f)
@@ -5247,16 +5268,16 @@ int run (te::Engine& engine, const juce::File& outDir)
                        "Phaser: Phase mode with 4 stages, Range, Rate and Colour from depth, rate and feedback, mixed at full level");
                 check (r, std::abs (lowest - 100.0) < 1.0, "Phaser: the sweep starts at 100 Hz, as it did (" + juce::String (lowest, 1) + " Hz)");
 
-                auto* fl = dynamic_cast<FilterDevice*> (at (3));
+                auto* fl = deviceOf<FilterDevice> (at (3));
                 auto& curve = fl->frequency.param().getCurve();
                 check (r, near (value (fl, "filterType"), 1.0f) && near (value (fl, "slope"), 0.0f)
                             && near (value (fl, "resonance"), FilterEngine::defaultQ) && near (value (fl, "mix"), 100.0f),
                        "Filter: high pass, 12 dB an octave, Resonance where it starts");
                 check (r, curve.getNumPoints() == 2 && near (curve.getPointValue (0), 200.0f) && near (curve.getPointValue (1), 5000.0f),
                        "Filter: the frequency's automation comes across to Frequency");
-                check (r, ! fl->isEnabled(), "Filter: switched off, as the old one was");
+                check (r, ! fl->plugin().isEnabled(), "Filter: switched off, as the old one was");
 
-                auto* pi = dynamic_cast<PitchDevice*> (at (4));
+                auto* pi = deviceOf<PitchDevice> (at (4));
                 auto& pc = pi->semitones.param().getCurve();
                 // (the saved values: Semitones is automated, so it plays its curve)
                 check (r, near ((float) pi->state["semitones"], -4.0f) && near ((float) pi->state["cents"], -30.0f) && near (value (pi, "character"), 0.0f)
@@ -5309,8 +5330,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         track->pluginList.insertPlugin (synP, 0, nullptr);
         track->pluginList.insertPlugin (seqP, 0, nullptr);
 
-        auto& seq = *dynamic_cast<StepsDevice*> (seqP.get());
-        auto& ec = *dynamic_cast<EchoDevice*> (echoP.get());
+        auto& seq = *deviceOf<StepsDevice> (seqP.get());
+        auto& ec = *deviceOf<EchoDevice> (echoP.get());
         for (int l = 0; l < StepsDevice::numLanes; ++l) seq.randomiseRow (0, l);
         seq.setStep (0, StepsDevice::chanceLane, 0, 100);
         seq.setStep (0, StepsDevice::chanceLane, 3, 50);
@@ -5365,7 +5386,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         track->pluginList.insertPlugin (synP, 0, nullptr);
         track->pluginList.insertPlugin (arpP, 0, nullptr);
 
-        auto& syn = *dynamic_cast<PolyDevice*> (synP.get());
+        auto& syn = *deviceOf<PolyDevice> (synP.get());
         setParam (syn.model, (float) PolyDevice::prism);
         setParam (syn.voiceMode, (float) PolyDevice::mono);
         setParam (syn.pWave1, 0.0f);
@@ -5375,7 +5396,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         setParam (syn.pAR, 0.01f);
         setParam (syn.drift, 0.0f);
         setParam (syn.chorus, 0.0f);
-        setParam (dynamic_cast<ArpDevice*> (arpP.get())->gate, 90.0f);
+        setParam (deviceOf<ArpDevice> (arpP.get())->gate, 90.0f);
 
         auto out = outDir.getChildFile ("arp-synth-render.wav");
         out.deleteFile();
@@ -5428,7 +5449,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         auto synP = DeviceRegistry::create (*edit, PolyDevice::xmlTypeName);
         track->pluginList.insertPlugin (synP, 0, nullptr);
-        auto& syn = *dynamic_cast<PolyDevice*> (synP.get());
+        auto& syn = *deviceOf<PolyDevice> (synP.get());
         setParam (syn.model, (float) PolyDevice::prism);
         setParam (syn.pWave1, 2.0f);
         setParam (syn.pMix2, 0.0f);
@@ -5915,7 +5936,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                     w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
             }
 
-            auto& drumsDev = *dynamic_cast<DrumsDevice*> (kit2.get());
+            auto& drumsDev = *deviceOf<DrumsDevice> (kit2.get());
             auto files = folder.findChildFiles (juce::File::findFiles, false, "*.wav");
             files.sort();
             auto changed = drumsDev.assignByName (files);
