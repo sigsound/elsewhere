@@ -14,6 +14,7 @@
 #include "PluginList.h"
 #include "NoteTranspose.h"
 #include "LiveCallback.h"
+#include "LiveInputs.h"
 #include "SongTransport.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
@@ -4523,6 +4524,93 @@ namespace
         c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
     }
 
+    void liveInputsChecks (Checks& c)
+    {
+        LiveInputs live;
+        std::vector<float> a (64), b (64), scratch (64);
+        for (int i = 0; i < 64; ++i) { a[(size_t) i] = 0.5f; b[(size_t) i] = -0.25f; }
+        float* device[] = { a.data(), b.data() };
+        std::vector<float> l (64, 0.0f), r (64, 0.0f);
+        float* track[] = { l.data(), r.data() };
+
+        LiveInputs::Input first ({ 0 }), pair ({ 0, 1 }), missing ({ 5 });
+        c.check ("live inputs: nothing read before a block", live.addInto (first, track, 2, 64, scratch.data()) == 0 && l[0] == 0.0f);
+
+        live.setBlock (device, 2, 64);
+
+        // A device that hands over its inputs in the buffers its outputs go in, cleared before
+        // the song plays: what was handed over is still read
+        std::fill (a.begin(), a.end(), 0.0f);
+        std::fill (b.begin(), b.end(), 0.0f);
+
+        live.addInto (pair, track, 2, 64, scratch.data());
+        c.check ("live inputs: a pair into a stereo track, kept from when it was handed over", l[10] == 0.5f && r[10] == -0.25f);
+
+        std::fill (l.begin(), l.end(), 0.0f); std::fill (r.begin(), r.end(), 0.0f);
+        live.addInto (first, track, 2, 64, scratch.data());
+        c.check ("live inputs: one channel into a stereo track is heard in both", l[63] == 0.5f && r[63] == 0.5f);
+
+        std::fill (l.begin(), l.end(), 0.1f);
+        live.addInto (first, track, 1, 64, scratch.data());
+        c.check ("live inputs: added to what's there", l[0] == 0.1f + 0.5f);
+
+        std::fill (l.begin(), l.end(), 0.0f);
+        first.gainDb = -6.0f;
+        live.addInto (first, track, 1, 64, scratch.data());
+        c.check ("live inputs: at its gain", l[5] == 0.5f * std::pow (10.0f, -6.0f / 20.0f));
+
+        std::fill (l.begin(), l.end(), 0.0f);
+        first.gainDb = 0.005f;
+        live.addInto (first, track, 1, 64, scratch.data());
+        c.check ("live inputs: within a hundredth of a decibel of none, left as it is", l[5] == 0.5f);
+
+        std::fill (l.begin(), l.end(), 0.0f);
+        c.check ("live inputs: a channel the device doesn't have is silent",
+                 live.addInto (missing, track, 1, 64, scratch.data()) == 64 && l[5] == 0.0f);
+
+        c.check ("live inputs: no more read than the block", live.addInto (pair, track, 1, 128, scratch.data()) == 64);
+
+        // A block played in two pieces (round a loop): the second reads on from the first
+        {
+            std::vector<float> ramp (64);
+            for (int i = 0; i < 64; ++i) ramp[(size_t) i] = (float) i;
+            const float* rp[] = { ramp.data() };
+            LiveInputs pieces;
+            LiveInputs::Reader reader, other;
+            pieces.setBlock (rp, 1, 64);
+            std::vector<float> out (64, 0.0f);
+            float* op[] = { out.data() };
+            first.gainDb = 0.0f;
+            const int at1 = pieces.pieceStart (reader);
+            pieces.addInto (first, op, 1, 40, scratch.data(), at1);
+            LiveInputs::pieceEnd (reader, 40);
+            const int at2 = pieces.pieceStart (reader);
+            float* op2[] = { out.data() + 40 };
+            const int n2 = pieces.addInto (first, op2, 1, 40, scratch.data(), at2);
+            LiveInputs::pieceEnd (reader, n2);
+            c.check ("live inputs: a block played in pieces reads on from where the last piece left off",
+                     at1 == 0 && at2 == 40 && n2 == 24 && out[39] == 39.0f && out[40] == 40.0f && out[63] == 63.0f);
+            c.check ("live inputs: another reader starts the block from its start", pieces.pieceStart (other) == 0);
+            pieces.setBlock (rp, 1, 64);
+            c.check ("live inputs: the next block starts again", pieces.pieceStart (reader) == 0);
+        }
+
+        live.setBlock (nullptr, 0, 0);
+        c.check ("live inputs: nothing read once the block's played", live.addInto (first, track, 1, 64, scratch.data()) == 0);
+
+        // A device bigger than it made room for
+        std::vector<std::vector<float>> many (12, std::vector<float> (8192, 0.25f));
+        std::vector<const float*> ptrs;
+        for (auto& m : many) ptrs.push_back (m.data());
+        many[11][8191] = 0.75f;
+        live.setBlock (ptrs.data(), 12, 8192);
+        LiveInputs::Input last ({ 11 });
+        std::vector<float> big (8192, 0.0f), bigScratch (8192);
+        float* bigTrack[] = { big.data() };
+        c.check ("live inputs: a device with more channels and longer blocks than it made room for",
+                 live.addInto (last, bigTrack, 1, 8192, bigScratch.data()) == 8192 && big[8191] == 0.75f && big[0] == 0.25f);
+    }
+
     void songTransportChecks (Checks& c)
     {
         // What plays the song, pretended: it does as it's told, unless told to refuse
@@ -5394,6 +5482,7 @@ int run (std::ostream& log)
     noteTransposeChecks (c);
     liveCallbackChecks (c);
     songTransportChecks (c);
+    liveInputsChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

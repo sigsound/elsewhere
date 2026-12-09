@@ -1,0 +1,44 @@
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.h
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.h
+@@ -67,6 +67,19 @@
+     // the processing will be muted to keep the system running. Defaults to 0.98
+     void setCpuLimitBeforeMuting (double newLimit)      { jassert (newLimit > 0); cpuLimitBeforeMuting = newLimit; }
+ 
++    /** Told the device's input channels for each block (or each piece of one, when the device
++        asks for more than its buffer size) on the audio thread, just before the wave inputs
++        take them and the edits play: what the host reads its inputs from. Once the edits
++        have played it's told there are none (null channels), as they're no longer good. */
++    struct InputListener
++    {
++        virtual ~InputListener() = default;
++        virtual void inputBlock (const float* const* channels, int numChannels, int numSamples) = 0;
++    };
++
++    /** May be set (or cleared) while the device runs; the listener must outlive its use. */
++    std::atomic<InputListener*> inputListener { nullptr };
++
+     PerformanceMeasurement::Statistics getCPUStatistics() const;
+     void restCPUStatistics();
+ 
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
+@@ -1402,6 +1402,9 @@
+ 
+                 for (auto c : activeContexts)
+                     c->nextBlockStarted();
++
++                if (auto* listener = inputListener.load (std::memory_order_acquire))
++                    listener->inputBlock (inputChannelData, numInputChannels, numSamples);
+ 
+                 for (auto wi : waveInputs)
+                     wi->consumeNextAudioBlock (inputChannelData, numInputChannels, numSamples, streamTime);
+@@ -1417,6 +1420,9 @@
+                 for (auto c : activeContexts)
+                     c->fillNextNodeBlock (outputChannelData, totalNumOutputChannels, numSamples);
+ 
++                if (auto* listener = inputListener.load (std::memory_order_acquire))
++                    listener->inputBlock (nullptr, 0, 0);
++
+                 for (auto chan : activeOutputChannels)
+                     if (chan >= 0 && chan < totalNumOutputChannels)
+                         if (auto* dest = outputChannelData[chan])

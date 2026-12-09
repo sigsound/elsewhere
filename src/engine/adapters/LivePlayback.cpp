@@ -12,6 +12,7 @@
 #include "SongFromEdit.h"
 #include "../Click.h"
 #include "../Graph.h"
+#include "../LiveInputs.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 #include "../Transport.h"
@@ -148,6 +149,64 @@ namespace
     };
 
     //==============================================================================
+    /** The device's input channels as the engine reads them, handed over by Tracktion's
+        device manager for each block, one for each engine (kept, as the device manager may
+        tell it at any time while it runs). */
+    struct EngineInputs final : public te::DeviceManager::InputListener
+    {
+        LiveInputs inputs;
+
+        void inputBlock (const float* const* channels, int numChannels, int numSamples) override
+        {
+            inputs.setBlock (channels, numChannels, numSamples);
+        }
+    };
+
+    LiveInputs& liveInputsFor (te::Engine& engine)
+    {
+        static std::map<te::Engine*, std::unique_ptr<EngineInputs>> all;
+        auto& kept = all[&engine];
+
+        if (kept == nullptr)
+            kept = std::make_unique<EngineInputs>();
+
+        engine.getDeviceManager().inputListener.store (kept.get(), std::memory_order_release);
+        return kept->inputs;
+    }
+
+    /** One of a track's inputs from the audio device in the engine's graph: the device's
+        channels it reads, with the input's gain, read by the engine in the block they came in. */
+    class DeviceInputSource final : public Processor
+    {
+    public:
+        DeviceInputSource (const LiveInputs& l, const std::atomic<int>& from, te::WaveInputDevice& d,
+                           std::vector<int> deviceChannels, int numChannels, int blockSize)
+            : live (l), offset (from), device (d), input (std::move (deviceChannels)), channels (numChannels),
+              scratch ((size_t) std::max (1, blockSize))
+        {
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            if (ctx.audio.channels == nullptr)
+                return;
+
+            input.gainDb.store (device.getInputGainDb(), std::memory_order_relaxed);
+            live.addInto (input, ctx.audio.channels, std::min (ctx.audio.numChannels, channels),
+                          std::min (ctx.numSamples, (int) scratch.size()), scratch.data(),
+                          offset.load (std::memory_order_relaxed));
+        }
+
+    private:
+        const LiveInputs& live;
+        const std::atomic<int>& offset;     // where in the device's block the piece playing starts
+        te::WaveInputDevice& device;
+        LiveInputs::Input input;
+        int channels;
+        std::vector<float> scratch;
+    };
+
+    //==============================================================================
     /** One song as the engine plays it live: the player that runs on the audio thread, and
         the song and graph it was last given. Kept while any of Tracktion's graphs for the
         edit holds it, so a new graph (Tracktion rebuilds often) carries on where the last one
@@ -157,7 +216,7 @@ namespace
                      private juce::Timer
     {
     public:
-        explicit LiveSong (te::Edit& e) : edit (e), state (e.state), player (workersFor (e, *this))
+        explicit LiveSong (te::Edit& e) : edit (e), state (e.state), liveInputs (liveInputsFor (e.engine)), player (workersFor (e, *this))
         {
             state.addListener (this);
             startTimer (500);
@@ -178,6 +237,8 @@ namespace
             int channels = 0;
             te::AudioTrack* fromTrack = nullptr;
             bool monitored = false;
+            te::WaveInputDevice* device = nullptr;  ///< one from the audio device, read by the engine
+            std::vector<int> deviceChannels;        ///< the device's channels it reads, in its order
         };
 
         using Inputs = std::map<te::EditItemID, std::vector<Input>>;
@@ -356,6 +417,11 @@ namespace
             returns its number. */
         int64_t beginBlock() noexcept               { return block.fetch_add (1, std::memory_order_relaxed) + 1; }
 
+        /** A piece of a block about to play, and played: where in the device's block its
+            inputs are read from (audio thread). */
+        void beginInputPiece() noexcept             { inputOffset.store (liveInputs.pieceStart (inputReader), std::memory_order_relaxed); }
+        void endInputPiece (int numSamples) noexcept { LiveInputs::pieceEnd (inputReader, numSamples); }
+
         /** Plays a block on the audio thread. */
         void process (float* const* channels, int numChannels, int numSamples, int64_t startSample,
                       te::TimeRange editTime, bool playing, bool jumped, bool firstOfLoop, bool lastOfLoop,
@@ -384,6 +450,9 @@ namespace
     private:
         te::Edit& edit;
         juce::ValueTree state;
+        LiveInputs& liveInputs;                 // the device's inputs, read by the song's tracks
+        LiveInputs::Reader inputReader;         // where the song is in the device's block (audio thread)
+        std::atomic<int> inputOffset { 0 };     // where the piece playing starts in it
 
         // Each control kept with the device or modulator it belongs to, so it's never kept past it
         struct KeptAutomation
@@ -542,6 +611,14 @@ namespace
                         if (fromTrack.fromTrack != 0)
                             track.liveInputs.push_back (fromTrack);
 
+                        continue;
+                    }
+
+                    if (in.device != nullptr)
+                    {
+                        track.liveInputs.push_back ({ std::make_shared<DeviceInputSource> (liveInputs, inputOffset, *in.device, in.deviceChannels,
+                                                                                           in.channels, blockSize),
+                                                      in.channels });
                         continue;
                     }
 
@@ -800,12 +877,14 @@ namespace
                 tapArgs[t].audio.numSamples = taps[t]->numSamples;
             }
 
+            song->beginInputPiece();
             song->process (buffer.getArrayOfWritePointers(), buffer.getNumChannels(), numSamples,
                            getTimelineSampleRange().getStart(), getEditTimeRange(),
                            playHead.isPlaying(), getPlayHeadState().didPlayheadJump(),
                            getPlayHeadState().isFirstBlockOfLoop(), getPlayHeadState().isLastBlockOfLoop(),
                            getProcessState().getSyncRange().start.monotonicBeat.v.inBeats(),
                            tapArgs.data(), (int) tapArgs.size());
+            song->endInputPiece (numSamples);
         }
 
         /** Plays what the song sends to another output into a buffer each block, for the node
@@ -1042,6 +1121,23 @@ namespace
         return false;
     }
 
+    /** The audio device's channels an input reads, in its own order (-1 where it has none). */
+    std::vector<int> deviceChannelsOf (te::WaveInputDevice& wave)
+    {
+        auto& set = wave.getChannelSet();
+        std::vector<int> channels ((size_t) set.size(), -1);
+
+        for (const auto& ci : wave.getChannels())
+        {
+            const auto index = set.getChannelIndexForType (ci.channel);
+
+            if (juce::isPositiveAndBelow (index, (int) channels.size()))
+                channels[(size_t) index] = ci.indexInDevice;
+        }
+
+        return channels;
+    }
+
     std::shared_ptr<LiveSong> liveSongFor (te::Edit& edit)
     {
         auto& songs = liveSongs();
@@ -1100,6 +1196,19 @@ namespace
                         list.push_back (in);
                         continue;
                     }
+
+                    // One from the audio device is read by the engine, in place of Tracktion's node
+                    // for it (its input goes on taking the device's sound, for recording)
+                    if ((int) nodes.size() == ins.size())
+                        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&ins[(int) i]->getInputDevice()))
+                        {
+                            LiveSong::Input in;
+                            in.channels = (int) nodes[i]->getNodeProperties().numberOfChannels;
+                            in.device = wave;
+                            in.deviceChannels = deviceChannelsOf (*wave);
+                            list.push_back (in);
+                            continue;
+                        }
 
                     made.emplace_back (t->itemID, list.size(), std::move (nodes[i]));
                     list.push_back ({ std::get<2> (made.back())->getNodeProperties().numberOfChannels });

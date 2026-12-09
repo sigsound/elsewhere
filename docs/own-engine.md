@@ -1861,10 +1861,15 @@ nothing that plays sound depends on Tracktion's objects.
       and count-in, dragging and scrubbing, where it started, the sync point and the changes
       `Playback::Watch` hears, from `engine::Transport`, with Tracktion's transport told by
       the engine rather than the other way round.
-    - 15d-3, inputs as the engine's: the inputs from the device layer, their targets and arming
-      read from the song, monitor mode, gain and adjustment as settings, the input channels
-      read by the engine's graph and each MIDI input played into the tracks it feeds, without
-      Tracktion's input instances.
+    - 15d-3, inputs as the engine's, in three parts (Tracktion's input instances go on
+      taking the device's sound and MIDI for recording, the meters and the clips muted while
+      they're recorded over, until 15d-4):
+      - 15d-3a, the input channels read by the engine's graph: the device's channels for each
+        block handed to the engine, and each input's channels, with its gain, read into the
+        tracks it feeds, in place of Tracktion's nodes for them.
+      - 15d-3b, targets, arming and monitoring read from the song, and monitor mode, gain and
+        adjustment as settings.
+      - 15d-3c, each MIDI input played by the engine into the tracks it feeds.
     - 15d-4, recording started, stopped and put in by the engine: punch, mute and the latency
       adjustment worked out by the engine, files named and opened, audio clips put in through
       the song, and what's recorded told to the app by the engine.
@@ -1909,6 +1914,23 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's own transport through the pretend device, where playing and recording start
     and whether it's playing and recording, the same in every case, and catching up when
     Tracktion's starts and stops on its own (`EngineTests.cpp`).
+
+    15d-3a is done. `engine/LiveInputs.h` is the audio device's inputs as the engine reads them
+    live: Tracktion's device manager hands it the device's input channels for each block (a
+    small patch, `patches/tracktion_engine-host-reads-inputs.patch`, until the engine's own
+    callback takes them in 15d-6), and it keeps a copy, as a device may hand its inputs over
+    in the buffers its outputs go in, which are cleared before the song plays into them (as
+    Tracktion's hosted interface does). Each of a track's inputs from the device is read by the
+    engine's graph, its channels at its gain, a track with more channels than it has hearing
+    its last one again, in place of Tracktion's node for it; a song played a block in pieces
+    (round a loop) reads each piece on from where the last left off. Tracktion's node threw
+    away the block it was handed when it hadn't played for a while, which it never has when
+    playing starts, so the first moment of a monitored input was lost every time; the engine
+    hears it. Tests: reading, gain, channels, pieces, and a device that hands its inputs over
+    in its output buffers (`CoreTests.cpp`, under the sanitizers); every live input case the
+    same to the bit as Tracktion's, from the second block of input (`EngineTests.cpp`); and an
+    input monitored through the device layer and the pretend device, the whole real path,
+    heard every block in order and at its gain (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

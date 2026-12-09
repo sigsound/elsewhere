@@ -5490,6 +5490,134 @@ namespace
         io::PretendAudio::disable();
     }
 
+    /** An input monitored through the device layer and the pretend device (the whole real
+        path), on the engine: heard every block, in order, at its gain. */
+    void inputThroughDeviceLayer (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        // A level that changes every block of the device's, so a block heard late or lost shows
+        const int block = 512;
+        auto levelAt = [block] (std::uint64_t position) { return 0.01f * (float) (1 + (position / (std::uint64_t) block) % 7); };
+
+        io::PretendAudio::Settings settings;
+        settings.bufferSize = block;
+        io::PretendAudio::enable (settings);
+        io::PretendAudio::setInput ([levelAt] (int channel, float* dest, int n, std::uint64_t position)
+        {
+            for (int i = 0; i < n; ++i)
+                dest[i] = channel == 0 ? levelAt (position + (std::uint64_t) i) : 0.0f;
+        });
+
+        {
+            DeviceRig rig (settings.sampleRate, block);
+
+            if (c.check ("input through the device layer: the pretend device opens", rig.isOpen(), rig.describe()))
+            {
+                const bool wasOwn = engine::isOwn();
+                std::vector<float> gains;
+                engine::setOwn (true);
+                auto folder = outDir.getChildFile ("device-input");
+                folder.createDirectory();
+
+                for (const float gainDb : { 0.0f, -6.0f })
+                {
+                    const juce::String at = gainDb == 0.0f ? juce::String() : " at -6 dB";
+                    std::vector<std::vector<float>> out;
+                    bool onEngine = false;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("input.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                        // The device's first channel alone into the track, always heard
+                        for (auto* in : edit->getAllInputDevices())
+                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                            {
+                                const auto chans = wave->getChannels();
+                                const bool first = ! wave->isTrackDevice() && chans.getNumChannels() == 1
+                                                    && (*chans.begin()).indexInDevice == 0;
+
+                                if (! first)
+                                    continue;
+
+                                wave->setMonitorMode (te::InputDevice::MonitorMode::on);
+                                wave->setInputGainDb (gainDb);
+                                [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
+                            }
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        io::PretendAudio::keep (1.5);
+                        playback.play();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+                        out = io::PretendAudio::kept();
+                        onEngine = engine::LivePlayback::playsOnEngine (*edit);
+                        playback.stopAndDisconnect();
+
+                        for (auto* in : edit->getAllInputDevices())
+                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                                wave->setInputGainDb (0.0f);
+                    }
+
+                    // Each block of what came out: one level, and from one block to the next the
+                    // levels went in at (the kept blocks are the device's)
+                    std::vector<float> levels;
+                    bool flat = ! out.empty();
+
+                    for (size_t b = 0; ! out.empty() && (b + 1) * (size_t) block <= out[0].size(); ++b)
+                    {
+                        const auto v = out[0][b * (size_t) block];
+
+                        for (size_t i = 0; i < (size_t) block; ++i)
+                            flat = flat && out[0][b * (size_t) block + i] == v;
+
+                        if (v != 0.0f)
+                            levels.push_back (v);
+                    }
+
+                    // Heard from some block on, one after another: the ratios between them those of
+                    // the levels that went in, one block apart, from one of the seven to start
+                    bool inStep = false;
+                    float gain = 0.0f;
+
+                    for (int start = 0; start < 7 && ! inStep && levels.size() > 10; ++start)
+                    {
+                        const float g = levels[0] / (0.01f * (float) (1 + start));
+                        bool all = true;
+
+                        for (size_t k = 0; k < levels.size() && all; ++k)
+                            all = std::abs (levels[k] - g * 0.01f * (float) (1 + (start + (int) k) % 7)) < 1.0e-6f;
+
+                        if (all)
+                        {
+                            inStep = true;
+                            gain = g;
+                        }
+                    }
+
+                    c.check ("input through the device layer" + at + ": played by the engine", onEngine);
+                    c.check ("input through the device layer" + at + ": heard every block, in order, none lost or repeated",
+                             flat && inStep, juce::String ((int) levels.size()) + " blocks heard");
+                    gains.push_back (gain);
+                }
+
+                c.check ("input through the device layer: heard at its gain",
+                         gains.size() == 2 && gains[0] > 0.0f
+                           && std::abs (gains[1] / gains[0] - std::pow (10.0f, -6.0f / 20.0f)) < 1.0e-5f,
+                         gains.size() == 2 ? juce::String (gains[1] / gains[0], 6) : juce::String());
+                engine::setOwn (wasOwn);
+            }
+        }
+
+        io::PretendAudio::setInput (nullptr);
+        io::PretendAudio::disable();
+    }
+
     /** The song's transport (engine/SongTransport.h) against Tracktion's own, telling it what to
         do through the device layer and the pretend device: where playing and recording start,
         and whether it's playing and recording, the same; and when Tracktion's starts or stops
@@ -5677,9 +5805,15 @@ namespace
             };
         };
 
-        // A sound into the inputs, and notes played on the MIDI input
+        // A sound into the inputs, and notes played on the MIDI input. The sound starts in the
+        // second block: Tracktion's input throws away the block it's handed when it hasn't
+        // played for a while, which it hasn't when playing starts, so it never hears the
+        // first; the engine does (checked through the device layer, with the pretend device)
         auto sound = [&rig] (int block, juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
         {
+            if (block == 0)
+                return;
+
             for (int i = 0; i < buffer.getNumSamples(); ++i)
             {
                 const auto n = (double) (block * rig.blockSize + i);
@@ -13653,6 +13787,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("song transport").contains (only))
             transportThroughDeviceLayer (c, outDir);
 
+        if (juce::String ("input through the device layer").contains (only))
+            inputThroughDeviceLayer (c, outDir);
+
+        if (juce::String ("live inputs and click").contains (only))
+            liveInputsAndClick (c, outDir);
+
         if (juce::String ("device lookup").contains (only))
             deviceLookup (c, engine, outDir);
 
@@ -13712,6 +13852,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     liveChanges (c, outDir);
     liveThroughDeviceLayer (c, outDir);
     transportThroughDeviceLayer (c, outDir);
+    inputThroughDeviceLayer (c, outDir);
     liveInputsAndClick (c, outDir);
 
     if (haveHostedPlugins)
