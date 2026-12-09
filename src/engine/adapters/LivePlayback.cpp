@@ -241,6 +241,8 @@ namespace
             bool monitored = false;
             te::WaveInputDevice* device = nullptr;  ///< one from the audio device, read by the engine
             std::vector<int> deviceChannels;        ///< the device's channels it reads, in its order
+            std::shared_ptr<LiveMidiInputShare> midi;   ///< a MIDI input, played by the engine
+            std::string midiInputId;                ///< which, to carry it on in the next graph
         };
 
         using Inputs = std::map<te::EditItemID, std::vector<Input>>;
@@ -390,8 +392,27 @@ namespace
             return plan != nullptr ? plan->getTapLatencySamples (key) : -1;
         }
 
-        /** Notes the live inputs of the graph Tracktion is building, before build(). */
-        void setInputs (Inputs i)                   { inputs = std::move (i); }
+        /** Notes the live inputs of the graph Tracktion is building, before build(), keeping
+            each MIDI input's state to carry on with in the next. */
+        void setInputs (Inputs i)
+        {
+            inputs = std::move (i);
+            std::map<std::pair<te::EditItemID, std::string>, std::shared_ptr<LiveMidiInput>> kept;
+
+            for (auto& [track, list] : inputs)
+                for (auto& in : list)
+                    if (in.midi != nullptr)
+                        kept[{ track, in.midiInputId }] = inputOf (*in.midi);
+
+            midiInputs = std::move (kept);
+        }
+
+        /** The MIDI input a track last played from an input, to carry on with. */
+        std::shared_ptr<LiveMidiInput> carriedMidiInput (te::EditItemID track, const std::string& inputId) const
+        {
+            auto i = midiInputs.find ({ track, inputId });
+            return i != midiInputs.end() ? i->second : nullptr;
+        }
 
         /** The slot one of a track's live inputs is handed over in (made if it's new). */
         std::shared_ptr<LiveInputSlot> slotFor (te::EditItemID track, size_t index, int channels, int blockSize)
@@ -453,6 +474,7 @@ namespace
         te::Edit& edit;
         juce::ValueTree state;
         LiveInputs& liveInputs;                 // the device's inputs, read by the song's tracks
+        std::map<std::pair<te::EditItemID, std::string>, std::shared_ptr<LiveMidiInput>> midiInputs;
         LiveInputs::Reader inputReader;         // where the song is in the device's block (audio thread)
         std::atomic<int> inputOffset { 0 };     // where the piece playing starts in it
 
@@ -613,6 +635,12 @@ namespace
                         if (fromTrack.fromTrack != 0)
                             track.liveInputs.push_back (fromTrack);
 
+                        continue;
+                    }
+
+                    if (in.midi != nullptr)
+                    {
+                        track.liveInputs.push_back ({ makeLiveMidiInputPlayer (in.midi), 0 });
                         continue;
                     }
 
@@ -847,6 +875,9 @@ namespace
 
             for (auto& i : inputs)
             {
+                if (i.slot == nullptr)
+                    continue;   // a MIDI input's receiver: the engine plays it
+
                 auto out = i.node->getProcessedOutput();
                 auto& slot = *i.slot;
                 slot.numChannels = std::min ((int) out.audio.getNumChannels(), (int) slot.audio.size());
@@ -1186,6 +1217,7 @@ namespace
 
         // Each track's live inputs, as Tracktion would play them
         std::vector<std::tuple<te::EditItemID, size_t, std::unique_ptr<tracktion::graph::Node>>> made;
+        std::vector<std::unique_ptr<tracktion::graph::Node>> receivers;     // MIDI inputs' receivers
         LiveSong::Inputs channels;
 
         if (whyNotLive (edit).isEmpty())
@@ -1246,6 +1278,31 @@ namespace
                             continue;
                         }
 
+                    // A MIDI input (not one of Tracktion's hosted ones, nor a track's): heard as
+                    // the song and its settings say, and played by the engine; Tracktion's input
+                    // goes on taking its messages, for recording, handing them to the receiver
+                    if (aligned && ! device.isTrackDevice())
+                        if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&device))
+                            if (! te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midiIn))
+                            {
+                                const auto* inputNode = songInputs == nullptr ? nullptr
+                                    : inputs::find (*songInputs, midiIn->getDeviceID().toStdString(), midiIn->getName().toStdString());
+
+                                if (inputNode != nullptr
+                                     && inputs::heardOn (*inputNode, t->itemID.toString().toStdString(), settingsOf (*midiIn), t->acceptsInput()))
+                                {
+                                    LiveSong::Input heard;
+                                    heard.midiInputId = midiIn->getDeviceID().toStdString();
+                                    auto parts = makeLiveMidiInput (*in, *midiIn, params.processState.playHeadState, t->itemID,
+                                                                    song->carriedMidiInput (t->itemID, heard.midiInputId));
+                                    heard.midi = parts.share;
+                                    receivers.push_back (std::move (parts.receiver));
+                                    list.push_back (heard);
+                                }
+
+                                continue;
+                            }
+
                     if (! tracktions || node == nullptr)
                         continue;
 
@@ -1280,6 +1337,9 @@ namespace
 
         for (auto& [id, index, n] : made)
             inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index].channels, params.blockSize) });
+
+        for (auto& r : receivers)
+            inputs.push_back ({ std::move (r), nullptr });
 
         auto node = std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
                                                     (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);

@@ -22,6 +22,39 @@ namespace elsewhere::engine
     std::unique_ptr<tracktion::graph::Node> makeLiveMidiInputNode (te::InputDeviceInstance&, te::MidiInputDevice&,
                                                                    tracktion::graph::PlayHeadState&, te::EditItemID target);
 
+    class LiveMidiInput;
+    class Processor;
+
+    /** What a MIDI input's two halves share: the input itself (carried on from one graph to the
+        next) and what the receiver last read of the input's settings. */
+    struct LiveMidiInputShare;
+
+    /**
+        A MIDI input playing live into a track, in two halves: a receiver in Tracktion's graph,
+        which takes the messages Tracktion's input hands its listeners (as long as Tracktion's
+        input instances take them, for recording) and keeps up with the input's settings; and
+        a player in the engine's graph, which plays them into the track at the engine's own
+        time for each block. Main thread.
+    */
+    struct LiveMidiInputParts
+    {
+        std::unique_ptr<tracktion::graph::Node> receiver;
+        std::shared_ptr<LiveMidiInputShare> share;
+    };
+
+    LiveMidiInputParts makeLiveMidiInput (te::InputDeviceInstance&, te::MidiInputDevice&,
+                                          tracktion::graph::PlayHeadState&, te::EditItemID target,
+                                          std::shared_ptr<LiveMidiInput> carriedOn);
+
+    /** The player, for the engine's graph (a new one for each graph the engine builds). */
+    std::shared_ptr<Processor> makeLiveMidiInputPlayer (std::shared_ptr<LiveMidiInputShare>);
+
+    /** How many blocks the engine's MIDI input players have played, for tests. */
+    int64_t getNumLiveMidiInputBlocksPlayed() noexcept;
+
+    /** The input a share plays, to carry on with in the next graph. */
+    std::shared_ptr<LiveMidiInput> inputOf (const LiveMidiInputShare&);
+
     /** Whether a node made for one of a track's live inputs is Tracktion's for a MIDI input
         that makeLiveMidiInputNode() plays in its place. */
     bool isTracktionLiveMidiInputNode (tracktion::graph::Node&);

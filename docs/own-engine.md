@@ -1946,6 +1946,19 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`, under the sanitizers); every live input case still the same to the bit as
     Tracktion's; and an input through the device layer and the pretend device heard, or not,
     in each mode, armed and not (`EngineTests.cpp`).
+
+    15d-3c is done. A MIDI input playing live into a track is in two halves
+    (`engine/adapters/LiveMidiInputNode.cpp`): a receiver in Tracktion's graph, which takes the
+    messages Tracktion's input hands its listeners (Tracktion's input instances take them first,
+    for recording, until 15d-4) and keeps up with the input's settings; and a player in the
+    engine's graph, which plays them into the track at the engine's own time for the block,
+    in place of Tracktion's node and the slot it was handed over in. The song keeps each
+    input's state from one graph to the next, so a new graph carries on with what's waiting and
+    what's been overdubbed. Whether a track hears a MIDI input is the engine's to say, from the
+    song and the input's settings, as for the device's audio inputs. Tracktion's hosted MIDI
+    inputs (a plug-in host's) and other tracks played into a track keep the way they're played
+    now. Tests: every live input case still the same to the bit as Tracktion's, and the
+    virtual MIDI input's (as the phone's) played by the engine's own player (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

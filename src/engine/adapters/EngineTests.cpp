@@ -6597,8 +6597,14 @@ namespace
                 c.check (label + ": Tracktion keeps what's played on MIDI inputs when the engine's off",
                          rig.engineMidiTakes == 0 && rig.engineMidiKept == 0,
                          juce::String (rig.engineMidiTakes) + " takes, " + juce::String (rig.engineMidiKept) + " kept");
+            const auto midiPlayerBlocksBefore = engine::getNumLiveMidiInputBlocksPlayed();
             auto got = rig.play (k.make, folder.getChildFile (stem).getChildFile ("engine").getChildFile ("song.tracktionedit"),
                                  folder.getChildFile ("audio"), 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
+
+            // A virtual MIDI input (as the phone's) is played by the engine's own player for it
+            if (k.name.contains ("virtual MIDI input"))
+                c.check (label + ": the engine plays the MIDI input itself",
+                         engine::getNumLiveMidiInputBlocksPlayed() > midiPlayerBlocksBefore);
             const auto clickBlocks = rig.clickBlocks;
             const auto timedBlocks = rig.timedBlocks;
             const auto workers = rig.workers;
