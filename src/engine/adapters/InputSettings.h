@@ -33,6 +33,9 @@ namespace elsewhere::engine
     void setInputGainDb (te::InputDevice&, float);
     void setInputEnabled (te::InputDevice&, bool);
 
+    /** The audio device's channels an input reads, in its own order (-1 where it has none). */
+    std::vector<int> deviceChannelsOf (te::WaveInputDevice&);
+
     /** Tracktion's monitor mode and the engine's, each way. */
     inputs::Monitor monitorOf (te::InputDevice::MonitorMode) noexcept;
     te::InputDevice::MonitorMode tracktionMonitorOf (inputs::Monitor) noexcept;

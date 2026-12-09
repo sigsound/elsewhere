@@ -165,7 +165,7 @@ namespace
         }
     };
 
-    LiveInputs& liveInputsFor (te::Engine& engine)
+    LiveInputs& liveInputsForEngine (te::Engine& engine)
     {
         static std::map<te::Engine*, std::unique_ptr<EngineInputs>> all;
         auto& kept = all[&engine];
@@ -220,7 +220,7 @@ namespace
                      private juce::Timer
     {
     public:
-        explicit LiveSong (te::Edit& e) : edit (e), state (e.state), liveInputs (liveInputsFor (e.engine)), player (workersFor (e, *this))
+        explicit LiveSong (te::Edit& e) : edit (e), state (e.state), liveInputs (liveInputsForEngine (e.engine)), player (workersFor (e, *this))
         {
             state.addListener (this);
             startTimer (500);
@@ -1162,23 +1162,6 @@ namespace
         return inputSettingsOf (device);
     }
 
-    /** The audio device's channels an input reads, in its own order (-1 where it has none). */
-    std::vector<int> deviceChannelsOf (te::WaveInputDevice& wave)
-    {
-        auto& set = wave.getChannelSet();
-        std::vector<int> channels ((size_t) set.size(), -1);
-
-        for (const auto& ci : wave.getChannels())
-        {
-            const auto index = set.getChannelIndexForType (ci.channel);
-
-            if (juce::isPositiveAndBelow (index, (int) channels.size()))
-                channels[(size_t) index] = ci.indexInDevice;
-        }
-
-        return channels;
-    }
-
     std::shared_ptr<LiveSong> liveSongFor (te::Edit& edit)
     {
         auto& songs = liveSongs();
@@ -1605,3 +1588,11 @@ int64_t LivePlayback::getNumClickBlocksPlayed() noexcept
 }
 
 } // namespace elsewhere::engine
+
+namespace elsewhere::engine
+{
+LiveInputs& liveInputsFor (te::Engine& engine)
+{
+    return liveInputsForEngine (engine);
+}
+}

@@ -10,6 +10,8 @@
 #include "../RecordingNames.h"
 #include "../WavFile.h"
 #include "InputSettings.h"
+#include "LivePlayback.h"
+#include "../LiveInputs.h"
 #include "OwnEngine.h"
 
 namespace elsewhere::engine::Recording
@@ -237,6 +239,8 @@ namespace
         return std::make_unique<Unwritable> (engine);
     }
 
+    std::atomic<int64_t> blocksFed { 0 };
+
     class EngineTake final : public te::WaveInputDevice::HostTake
     {
     public:
@@ -246,10 +250,59 @@ namespace
             ++recording;
         }
 
+        /** Reads what comes in from the engine's own reading of the inputs, rather than being
+            handed Tracktion's copy. */
+        void readFrom (const LiveInputs& inputs, te::WaveInputDevice& device, int numChannels)
+        {
+            live = &inputs;
+            settings = inputSettingsEntryOf (device);
+            input.deviceChannels = deviceChannelsOf (device);
+            channels.assign ((size_t) std::max (1, numChannels), std::vector<float> (8192));
+            pointers.resize (channels.size());
+            scratch.resize (8192);
+        }
+
         ~EngineTake() override
         {
             take->finish();
             --recording;
+        }
+
+        bool takesBlocksItself() const override     { return live != nullptr; }
+
+        /** The block Tracktion's input would have handed over, read from the engine's own
+            reading of it (audio thread). */
+        bool addBlockFromHost (te::TimePosition blockStart, int numSamples) override
+        {
+            if (numSamples <= 0)
+                return false;
+
+            if ((int) scratch.size() < numSamples)
+            {
+                // (a device's block bigger than was made room for: rare)
+                for (auto& ch : channels)
+                    ch.resize ((size_t) numSamples);
+
+                scratch.resize ((size_t) numSamples);
+            }
+
+            for (size_t c = 0; c < channels.size(); ++c)
+            {
+                std::fill (channels[c].begin(), channels[c].begin() + numSamples, 0.0f);
+                pointers[c] = channels[c].data();
+            }
+
+            input.gainDb.store (settings->gainDb.load (std::memory_order_relaxed), std::memory_order_relaxed);
+            live->addInto (input, pointers.data(), (int) pointers.size(), numSamples, scratch.data());
+            blocksFed.fetch_add (1, std::memory_order_relaxed);
+
+            const bool hadHit = take->hasHitThreshold();
+            const bool mute = take->addBlock (blockStart.inSeconds(), pointers.data(), numSamples);
+
+            if (! hadHit && take->hasHitThreshold() && thumbnail != nullptr)
+                thumbnail->punchInTime = getPunchIn();
+
+            return mute;
         }
 
         bool addBlock (te::TimePosition blockStart, const juce::AudioBuffer<float>& buffer, int numSamples) override
@@ -283,6 +336,13 @@ namespace
     private:
         std::unique_ptr<Recorder::Take> take;
         te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
+
+        const LiveInputs* live = nullptr;
+        std::shared_ptr<inputs::Store::Entry> settings;
+        LiveInputs::Input input;
+        std::vector<std::vector<float>> channels;
+        std::vector<float*> pointers;
+        std::vector<float> scratch;
     };
 
     Recorder::Range rangeOf (te::TimeRange r)
@@ -667,7 +727,7 @@ void install (te::Engine&)
         plan.startsAtOnce = ours.startsAtOnce;
     };
 
-    te::WaveInputDevice::hostRecords = [] (te::WaveInputDevice&, te::Edit& edit, te::WaveInputDevice::HostTakeSettings& s)
+    te::WaveInputDevice::hostRecords = [] (te::WaveInputDevice& device, te::Edit& edit, te::WaveInputDevice::HostTakeSettings& s)
         -> std::unique_ptr<te::WaveInputDevice::HostTake>
     {
         if (! isOwn() || s.writer == nullptr)
@@ -688,7 +748,12 @@ void install (te::Engine&)
             file = std::make_unique<TakeFile> (edit.engine, std::move (s.writer), s.thumbnail);
 
         ++takesStarted;
-        return std::make_unique<EngineTake> (recorder().startTake (settings, std::move (file)), s.thumbnail);
+        auto take = std::make_unique<EngineTake> (recorder().startTake (settings, std::move (file)), s.thumbnail);
+
+        // What comes in, read by the engine itself
+        take->readFrom (liveInputsFor (edit.engine), device, s.numChannels);
+
+        return take;
     };
 
     te::MidiInputDevice::hostRecordsMidi = [] (te::MidiInputDevice&, te::Edit&) -> std::unique_ptr<te::MidiInputDevice::HostMidiTake>
@@ -726,6 +791,7 @@ void install (te::Engine&)
 }
 
 int getNumTakesStarted()    { return takesStarted.load(); }
+int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int getNumTakePlansMade()   { return plansMade.load(); }
 int getNumTakeFilesWritten()    { return filesWritten.load(); }
 uint32_t channelMaskOf (const juce::AudioChannelSet& layout)    { return maskOfLayout (layout); }

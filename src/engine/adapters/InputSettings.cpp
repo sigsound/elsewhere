@@ -147,4 +147,20 @@ void setInputEnabled (te::InputDevice& device, bool on)
     s.enabled = on;
     setInputSettings (device, s);
 }
+
+std::vector<int> deviceChannelsOf (te::WaveInputDevice& wave)
+{
+    auto& set = wave.getChannelSet();
+    std::vector<int> channels ((size_t) set.size(), -1);
+
+    for (const auto& ci : wave.getChannels())
+    {
+        const auto index = set.getChannelIndexForType (ci.channel);
+
+        if (juce::isPositiveAndBelow (index, (int) channels.size()))
+            channels[(size_t) index] = ci.indexInDevice;
+    }
+
+    return channels;
+}
 }

@@ -9,6 +9,12 @@
 
 namespace elsewhere::engine
 {
+    class LiveInputs;
+
+    /** The engine's own reading of an engine's audio inputs, each block (made the first time
+        it's asked for, on the main thread). */
+    LiveInputs& liveInputsFor (te::Engine&);
+
     /**
         Songs playing live, through the audio devices, on the engine.
 

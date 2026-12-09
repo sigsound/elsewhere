@@ -257,12 +257,10 @@ index 98763b221db..479ece2aff9 100644
                  if (edit.engine.getUIBehaviour().shouldGenerateLiveWaveformsWhenRecording())
                  {
                      if ((rc->thumbnail = edit.engine.getRecordingThumbnailManager().getThumbnailFor (recordedFile)))
-@@ -440,6 +463,30 @@
-                         rc->thumbnail->reset ((int) wi.getChannels().getNumChannels(), rc->sampleRate);
-                         rc->thumbnail->punchInTime = punchRange.getStart();
+@@ -442,6 +465,30 @@
                      }
-+                }
-+
+                 }
+ 
 +                if (WaveInputDevice::hostRecords)
 +                {
 +                    WaveInputDevice::HostTakeSettings settings;
@@ -285,9 +283,11 @@ index 98763b221db..479ece2aff9 100644
 +
 +                    if (rc->hostTake == nullptr)
 +                        rc->fileWriter = std::move (settings.writer);
-                 }
- 
++                }
++
                  return rc;
+             }
+             else
 @@ -521,7 +568,8 @@
  
              for (auto& recContext : recordingContexts)
@@ -368,10 +368,12 @@ index 98763b221db..479ece2aff9 100644
          auto recordedFileLength = TimeDuration::fromSeconds (recordedFile.getLength());
  
          if (recordedFileLength <= 1ms)
-@@ -853,6 +935,70 @@
-                                     recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
-     }
+@@ -851,6 +933,70 @@
  
+         return applyLastRecording (rc, nullptr, recordedFile, destClipOwner,
+                                     recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
++    }
++
 +    /** Puts a take where the host said it goes. */
 +    tl::expected<Clip::Array, juce::String> applyHostLayout (const WaveRecordingContext& rc, const AudioFile& recordedFile,
 +                                                             ClipOwner& destClipOwner, const WaveInputDevice::HostTakeLayout& layout)
@@ -434,18 +436,18 @@ index 98763b221db..479ece2aff9 100644
 +        Clip::Array clips;
 +        clips.add (newClip.get());
 +        return clips;
-+    }
-+
+     }
+ 
      tl::expected<Clip::Array, juce::String> applyLastRecording (const WaveRecordingContext& rc, const ProjectItem::Ptr projectItem,
-                                                                 const AudioFile& recordedFile, ClipOwner& destClipOwner,
-                                                                 TimeDuration recordedFileLength, TimeDuration newClipLen,
-@@ -1242,6 +1388,12 @@
+@@ -1242,6 +1388,14 @@
  
              for (auto& recordingContext : recordingContexts)
              {
 +                if (recordingContext->hostTake != nullptr)
 +                {
-+                    recordingContext->muteTargetNow = recordingContext->hostTake->addBlock (blockStart, inputBuffer, numSamples);
++                    recordingContext->muteTargetNow = recordingContext->hostTake->takesBlocksItself()
++                                                        ? recordingContext->hostTake->addBlockFromHost (blockStart, numSamples)
++                                                        : recordingContext->hostTake->addBlock (blockStart, inputBuffer, numSamples);
 +                    continue;
 +                }
 +
@@ -454,7 +456,7 @@ index 98763b221db..479ece2aff9 100644
                  recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-@@ -92,6 +92,100 @@
+@@ -92,6 +92,106 @@
      void updateRetrospectiveBufferLength (double length) override;
  
      //==============================================================================
@@ -481,6 +483,12 @@ index 98763b221db..479ece2aff9 100644
 +
 +        /** Blocks until everything kept is written, then closes the file. */
 +        virtual void finish() = 0;
++
++        /** If true, the take reads the input's blocks itself, from the host's own reading of the
++            device: addBlockFromHost() is called in place of addBlock(), when and where the
++            device would have handed it the block. */
++        virtual bool takesBlocksItself() const      { return false; }
++        virtual bool addBlockFromHost (TimePosition blockStart, int numSamples)    { (void) blockStart; (void) numSamples; return false; }
 +    };
 +
 +    /** What a take is to record, as the device would have recorded it. */

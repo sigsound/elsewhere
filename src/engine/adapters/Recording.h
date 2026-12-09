@@ -18,6 +18,9 @@ namespace elsewhere::engine::Recording
     /** How many audio takes the engine has recorded since launch, and how many it's recording now. */
     int getNumTakesStarted();
 
+    /** How many blocks the engine's takes have read from its own reading of the inputs, for tests. */
+    int64_t getNumTakeBlocksFed();
+
     /** How many takes the engine's planned, how many plans differed from Tracktion's (worked
         out alongside, to compare), and the last difference, for tests. */
     /** How many recordings' files the engine's named, and how many names differed from

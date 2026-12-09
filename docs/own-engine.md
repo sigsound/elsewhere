@@ -1882,7 +1882,12 @@ nothing that plays sound depends on Tracktion's objects.
         same names as now, apart from where they were wrong;
       - 15d-4d, audio recording started, stopped and put in the song by the engine, from the
         inputs it reads, into tracks and slots, with Tracktion's input instances no longer
-        recording, and the change to an input's settings rebuilding the engine's graph alone;
+        recording, and the change to an input's settings rebuilding the engine's graph alone:
+        what's recorded read from the engine's own reading of the inputs (4d-1); takes stopped
+        by the engine, at the punch out or where playing stops (4d-2); recorded clips put in
+        the song, and told to the app, by the engine (4d-3); recording started by the engine
+        for the inputs armed, into tracks and slots, Tracktion's input instances no longer
+        recording (4d-4);
       - 15d-4e, MIDI recording (quantised and MPE takes too) and capture by the engine, and
         what's recorded told to the app by the engine alone.
     - 15d-5, Session slots and scenes as the engine's, launched through the engine's own
@@ -2026,6 +2031,14 @@ nothing that plays sound depends on Tracktion's objects.
     every live recording case's files the same byte for byte, but for who wrote them and when
     (`EngineTests.cpp`); every take in the record suite written by the engine
     (`RecordTests.cpp`).
+
+    15d-4d-1 is done. What a take records is read from the engine's own reading of the inputs
+    (`engine/LiveInputs.h`, the same as it plays them from): Tracktion's input still says when a
+    block belongs to a take and where it is in the song, and the take reads that block's
+    channels, with the gain the engine has for the input, itself
+    (`addBlockFromHost` in `tracktion_engine-host-records.patch`). Tests: every live recording
+    case's takes read from the engine's reading, and their files the same byte for byte as
+    before (`EngineTests.cpp`); every take in the record suite too (`RecordTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

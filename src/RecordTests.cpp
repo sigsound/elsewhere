@@ -751,6 +751,9 @@ int run (const juce::StringArray& args)
     log.check (engine::isOwn() ? engine::Recording::getNumTakesStarted() > 0 : engine::Recording::getNumTakesStarted() == 0,
                engine::isOwn() ? juce::String (engine::Recording::getNumTakesStarted()) + " takes recorded by the engine"
                                : juce::String ("none recorded by the engine"));
+    log.check (engine::isOwn() ? engine::Recording::getNumTakeBlocksFed() > 0 : engine::Recording::getNumTakeBlocksFed() == 0,
+               engine::isOwn() ? juce::String ((juce::int64) engine::Recording::getNumTakeBlocksFed()) + " blocks taken from the engine's own reading of the inputs"
+                               : juce::String ("none taken from the engine's reading of the inputs"));
     log.check (engine::isOwn() ? engine::Recording::getNumTakeFilesWritten() > 0 : engine::Recording::getNumTakeFilesWritten() == 0,
                engine::isOwn() ? juce::String (engine::Recording::getNumTakeFilesWritten()) + " takes' files written by the engine's own"
                                : juce::String ("none written by the engine's own files"));
