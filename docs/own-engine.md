@@ -1633,6 +1633,22 @@ nothing that plays sound depends on Tracktion's objects.
     at two tempos, the same to the bit as Tracktion rendered and live, in each format
     (CLAP, VST3, Audio Unit), and different when the engine leaves them where they're set
     (`EngineTests.cpp`).
+
+    15c-2 is done: the engine plays a plug-in hosted by Elsewhere's own hosts straight through
+    `host::Plugin` (`HostedSound` in `SongFromEdit.cpp`), where Tracktion's plug-in did: the
+    notes it's given (a panic asked for, the notes still sounding let go at a jump, a note
+    started twice passed on once), its channels made to fit (stereo going into a mono input
+    is averaged, mono into a stereo one is doubled, and a mono output fills both sides), its
+    dry and wet levels, where the
+    song is, and the notes it makes, passed on. Tracktion's plug-in still brings it up and
+    puts it away, and still plays one hosted by JUCE (`--juce-plugins`), one that takes MPE,
+    and one whose dry or wet level is automated or modulated. Better than Tracktion: the audio
+    thread never waits for the plug-in while it's being changed; the plug-in is silent for
+    that block instead. Tests: Surge XT Effects after a device and on the song's output, with
+    its controls moved, and with its dry and wet levels set, the same to the bit as Tracktion
+    rendered and live, and Surge XT playing notes from the start and from partway in, as loud
+    and in time with Tracktion's, in each format; and different when the engine's path is
+    switched off (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

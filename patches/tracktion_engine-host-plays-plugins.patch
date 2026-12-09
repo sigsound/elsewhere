@@ -1,11 +1,17 @@
 diff --git a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
-index ba77f68642a..f9df643c6c4 100644
+index ba77f68642a..1c5ffc0bf69 100644
 --- a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
 +++ b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.cpp
-@@ -2038,6 +2038,15 @@ void ExternalPlugin::deleteFromParent()
+@@ -2038,6 +2038,21 @@ void ExternalPlugin::deleteFromParent()
      Plugin::deleteFromParent();
  }
  
++void ExternalPlugin::updatePlayHead (const PluginRenderContext& fc)
++{
++    if (playhead != nullptr)
++        playhead->setCurrentContext (&fc);
++}
++
 +int ExternalPlugin::getHostedParameterIndexFor (const AutomatableParameter& p) const
 +{
 +    for (int i = 0; i < autoParamForParamNumbers.size(); ++i)
@@ -19,16 +25,28 @@ index ba77f68642a..f9df643c6c4 100644
  {
      if (! hasLoadedInstance)
 diff --git a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
-index 4ecc96d73ca..64b5c11efd9 100644
+index 4ecc96d73ca..3d353003c65 100644
 --- a/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
 +++ b/modules/tracktion_engine/plugins/external/tracktion_ExternalPlugin.h
-@@ -158,6 +158,10 @@ public:
+@@ -158,6 +158,22 @@ public:
      /** Returns the underlying juce::AudioPluginInstance, or nullptr if not yet loaded. */
      juce::AudioPluginInstance* getAudioPluginInstance() const;
  
 +    /** The index in the plug-in's own parameters of the one one of this plug-in's controls
 +        moves, or -1 (for its dry and wet levels, say): for a host that moves it itself. */
 +    int getHostedParameterIndexFor (const AutomatableParameter&) const;
++
++    //==============================================================================
++    /** For a host that plays the plug-in itself: the lock held while it's played or changed,
++        whether it's loaded and prepared, a MIDI panic asked for (taken), whether it takes
++        MPE, and the source its MIDI out is marked with. */
++    juce::CriticalSection& getProcessLock() noexcept        { return processMutex; }
++    bool isReadyToPlay() const noexcept                     { return hasLoadedInstance.load (std::memory_order_acquire) && isInstancePrepared.load (std::memory_order_acquire); }
++    bool takeMidiPanic() noexcept                           { return midiPanicNeeded.exchange (false); }
++    bool takesMpe() const noexcept                          { return supportsMPE; }
++    MPESourceID getMidiSourceID() const noexcept            { return midiSourceID; }
++    /** Tells the plug-in's play head where a block it's about to play is. */
++    void updatePlayHead (const PluginRenderContext&);
 +
      /** If enabled, the wrapped juce::AudioPluginInstance is destroyed synchronously when
          this plugin is deleted rather than via the shared asynchronous deleter. ARA-bound

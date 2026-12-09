@@ -7,7 +7,7 @@
 
 namespace elsewhere
 {
-namespace host { class Format; struct Transport; }
+namespace host { class Format; class Plugin; struct Transport; }
 
 //==============================================================================
 /**
@@ -70,6 +70,14 @@ namespace HostedTransport
     juce::int64 getNumDiffering() noexcept;
     juce::String getFirstDifference();
 }
+
+/** The plug-in one of Elsewhere's own hosts plays inside an instance, for the engine to play
+    it directly; nullptr for any other instance (one of JUCE's hosts, say). */
+host::Plugin* hostedPluginOf (juce::AudioPluginInstance*) noexcept;
+
+/** For tests (while HostedTransport is checking): counts a block where the transport the
+    engine gives a plug-in it plays directly differs from what its play head would give. */
+void checkAgainstPlayHead (juce::AudioPluginInstance*, const host::Transport&);
 
 //==============================================================================
 namespace PluginFormats

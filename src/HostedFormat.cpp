@@ -471,6 +471,9 @@ namespace
             return e.release();
         }
 
+        host::Plugin& getHostedPlugin() noexcept        { return *plugin; }
+        host::Transport playHeadTransport()             { return fromPlayHead(); }
+
     private:
         juce::HostedAudioProcessorParameter* parameter (size_t index) const
         {
@@ -553,6 +556,21 @@ namespace
     };
 }
 
+
+//==============================================================================
+host::Plugin* hostedPluginOf (juce::AudioPluginInstance* instance) noexcept
+{
+    if (auto* hosted = dynamic_cast<HostedInstance*> (instance))
+        return &hosted->getHostedPlugin();
+
+    return nullptr;
+}
+
+void checkAgainstPlayHead (juce::AudioPluginInstance* instance, const host::Transport& given)
+{
+    if (auto* hosted = dynamic_cast<HostedInstance*> (instance); hosted != nullptr && HostedTransport::isChecking())
+        HostedTransport::check (given, hosted->playHeadTransport());
+}
 
 //==============================================================================
 HostedPluginFormat::HostedPluginFormat (std::unique_ptr<host::Format> f)

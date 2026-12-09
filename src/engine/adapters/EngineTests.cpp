@@ -3573,6 +3573,28 @@ namespace
             }, 4.0, 1.0 };
             instrument.alike = true;
             cases.push_back (instrument);
+
+            // Its dry and wet levels set, so some of what goes in comes through as it was
+            cases.push_back ({ "a hosted effect with its dry and wet levels set (" + surge.format + ")", [&, surge] (te::Edit& e)
+            {
+                e.engine.getPluginManager().knownPluginList.addType (surge.fx);
+                auto t = tracks (e, 1);
+                notes (*t[0], 0.0, 3.5, 50, 25, true);
+                addAtStart (*t[0], "elsewherePoly");
+                auto fx = e.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx);
+                t[0]->pluginList.insertPlugin (fx, 1, nullptr);
+
+                if (auto* hosted = dynamic_cast<te::ExternalPlugin*> (fx.get()))
+                {
+                    hosted->dryGain->setParameter (0.6f, juce::sendNotification);
+                    hosted->wetGain->setParameter (0.5f, juce::sendNotification);
+                }
+            }, 4.0, 1.0 });
+
+            // An instrument played from partway in, its held notes let go at the jump
+            Case partway { "a hosted instrument, from partway in (" + surge.format + ")", instrument.make, 4.0, 1.0, 1.3 };
+            partway.alike = true;
+            cases.push_back (partway);
         }
 
         juce::WavAudioFormat wav;
