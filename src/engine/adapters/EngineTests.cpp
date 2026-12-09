@@ -32,6 +32,7 @@
 #include "LivePlayback.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
+#include "../WavFile.h"
 #include "MidiIntakeHost.h"
 #include "RecordedMidiPlacement.h"
 #include "MidiSendingHost.h"
@@ -3125,6 +3126,7 @@ namespace
             recordedNotes.clear();
             songNotes.clear();
             recordings.clear();
+            recordingBytes.clear();
 
             for (auto t : te::getAudioTracks (*edit))
                 for (auto* clip : t->getClips())
@@ -3162,6 +3164,9 @@ namespace
                 }
 
                 recordings.push_back ({ f.getRelativePathFrom (file.getParentDirectory()), std::move (samples) });
+                juce::MemoryBlock bytes;
+                f.loadFileAsData (bytes);
+                recordingBytes.push_back (std::move (bytes));
             }
             }
 
@@ -3187,6 +3192,7 @@ namespace
         std::vector<Note> songNotes;    ///< the notes in the clips that were there before, the last time
         juce::StringArray recordedClips;    ///< the recorded clips, described, the last time
         std::vector<std::pair<juce::String, std::vector<std::vector<float>>>> recordings;  ///< the recorded files, the last time
+        std::vector<juce::MemoryBlock> recordingBytes;     ///< and what's in them
         te::Engine engine;
         te::HostedAudioDeviceInterface& hosted;
     };
@@ -5811,6 +5817,166 @@ namespace
         io::PretendAudio::disable();
     }
 
+    /** A WAV file without the sampler chunk Tracktion's writer puts in every take (saying,
+        for no reason, that it's a sample of middle C), and its RIFF size to match: what the
+        engine writes, which leaves it out. */
+    static juce::MemoryBlock withoutSamplerChunk (const juce::MemoryBlock& file)
+    {
+        auto* d = static_cast<const uint8_t*> (file.getData());
+        const auto size = file.getSize();
+
+        if (size < 12)
+            return file;
+
+        for (size_t at = 12; at + 8 <= size;)
+        {
+            const auto chunkSize = (size_t) d[at + 4] | ((size_t) d[at + 5] << 8) | ((size_t) d[at + 6] << 16) | ((size_t) d[at + 7] << 24);
+
+            if (std::memcmp (d + at, "data", 4) == 0)
+                break;
+
+            if (std::memcmp (d + at, "smpl", 4) == 0)
+            {
+                const auto cut = 8 + chunkSize + (chunkSize & 1);
+                juce::MemoryBlock out (d, at);
+                out.append (d + at + cut, size - at - cut);
+
+                if (std::memcmp (d, "RIFF", 4) == 0)
+                {
+                    auto riff = (uint32_t) (d[4] | (d[5] << 8) | (d[6] << 16) | ((uint32_t) d[7] << 24)) - (uint32_t) cut;
+
+                    for (int i = 0; i < 4; ++i)
+                        out[(size_t) (4 + i)] = (char) (riff >> (8 * i));
+                }
+
+                return out;
+            }
+
+            at += 8 + chunkSize + (chunkSize & 1);
+        }
+
+        return file;
+    }
+
+    /** Where two WAV files differ, apart from the broadcast extension's originator, date and
+        time; empty if they don't. */
+    static juce::String differentBytes (const juce::MemoryBlock& ours, const juce::MemoryBlock& theirsAsWritten)
+    {
+        const auto theirs = withoutSamplerChunk (theirsAsWritten);
+
+        if (ours.getSize() != theirs.getSize())
+            return juce::String ((juce::int64) ours.getSize()) + " bytes, not " + juce::String ((juce::int64) theirs.getSize());
+
+        auto* a = static_cast<const uint8_t*> (ours.getData());
+        auto* b = static_cast<const uint8_t*> (theirs.getData());
+        const auto size = ours.getSize();
+        size_t bext = size;
+
+        for (size_t i = 12; i + 8 <= std::min (size, (size_t) 512); ++i)
+            if (std::memcmp (a + i, "bext", 4) == 0)
+            {
+                bext = i + 8;
+                break;
+            }
+
+        for (size_t i = 0; i < size; ++i)
+        {
+            const bool whoOrWhen = bext < size && i >= bext + 256 && i < bext + 288        // originator
+                                    || bext < size && i >= bext + 320 && i < bext + 338;   // date and time
+
+            if (a[i] != b[i] && ! whoOrWhen)
+                return "byte " + juce::String ((juce::int64) i) + " differs";
+        }
+
+        return {};
+    }
+
+    /** Takes written by the engine's own WAV file, against the same written by Tracktion's
+        writer: every byte the same, in every format a take's written in. */
+    static void takeFilesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Case { const char* name; int channels, bits; juce::AudioChannelSet layout; int seconds, odd; };
+        const Case cases[] = { { "mono, 24-bit", 1, 24, juce::AudioChannelSet::mono(), 2, 1 },
+                               { "stereo, 24-bit, longer than the header's kept up to date", 2, 24, juce::AudioChannelSet::stereo(), 13, 0 },
+                               { "stereo, 16-bit", 2, 16, juce::AudioChannelSet::stereo(), 2, 3 },
+                               { "stereo, 32-bit floating point", 2, 32, juce::AudioChannelSet::stereo(), 2, 0 },
+                               { "5.1, 24-bit, its speakers named", 6, 24, juce::AudioChannelSet::create5point1(), 1, 0 },
+                               { "three numbered channels, 24-bit", 3, 24, juce::AudioChannelSet::discreteChannels (3), 1, 7 },
+                               { "an empty take", 2, 24, juce::AudioChannelSet::stereo(), 0, 0 } };
+
+        auto folder = outDir.getChildFile ("take files");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        juce::Random random (1234);
+        const double rate = 48000.0;
+
+        for (auto& k : cases)
+        {
+            const auto numSamples = (int) (k.seconds * rate) + k.odd;
+            juce::AudioBuffer<float> audio (k.channels, std::max (1, numSamples));
+
+            for (int ch = 0; ch < k.channels; ++ch)
+                for (int i = 0; i < numSamples; ++i)
+                {
+                    // Quiet and loud, past full scale, and exactly halfway between two steps
+                    const auto r = random.nextFloat();
+                    audio.setSample (ch, i, r < 0.02f ? (random.nextBool() ? 1.3f : -1.0f)
+                                          : r < 0.04f ? (float) ((random.nextInt (2000) - 1000) + 0.5) / 8388608.0f
+                                                      : random.nextFloat() * 2.0f - 1.0f);
+                }
+
+            juce::StringPairArray metadata;
+            metadata.addArray (juce::WavAudioFormat::createBWAVMetadata ({}, "Elsewhere", {}, juce::Time (2026, 11, 9, 14, 30, 5), 123456789, {}));
+
+            const auto theirsFile = folder.getChildFile (juce::String (k.name).replace (",", "") + " tracktion.wav");
+            const auto oursFile = folder.getChildFile (juce::String (k.name).replace (",", "") + " engine.wav");
+
+            engine::WavFile::Format f;
+            f.sampleRate = rate;
+            f.numChannels = k.channels;
+            f.bitsPerSample = k.bits;
+            f.channelMask = engine::Recording::channelMaskOf (k.layout);
+            f.bext.originator = "Elsewhere";
+            f.bext.date = "2026-12-09";
+            f.bext.time = "14:30:05";
+            f.bext.timeReference = 123456789;
+
+            {
+                juce::WavAudioFormat wav;
+                te::AudioFileWriter theirs (te::AudioFile (engine, theirsFile), &wav, k.channels, rate, k.bits, metadata, 0, k.layout);
+                auto ours = engine::WavFile::create (oursFile.getFullPathName().toStdString(), f);
+
+                // In blocks of all sizes, as an input brings them
+                for (int at = 0; at < numSamples;)
+                {
+                    const int n = std::min (numSamples - at, 1 + random.nextInt (700));
+                    juce::AudioBuffer<float> block (audio.getArrayOfWritePointers(), k.channels, at, n);
+                    theirs.appendBuffer (block, n);
+                    ours->write (block.getArrayOfReadPointers(), k.channels, n);
+                    at += n;
+                }
+
+                theirs.closeForWriting();
+                ours->close();
+            }
+
+            juce::MemoryBlock a, written;
+            oursFile.loadFileAsData (a);
+            theirsFile.loadFileAsData (written);
+            const auto b = withoutSamplerChunk (written);
+            size_t at = 0;
+
+            while (at < std::min (a.getSize(), b.getSize()) && a[at] == b[at])
+                ++at;
+
+            c.check ("take files: " + juce::String (k.name) + ", written by the engine byte for byte as Tracktion writes it, without its sampler chunk ("
+                       + juce::String ((juce::int64) a.getSize()) + " bytes)",
+                     a.getSize() > 0 && a == b,
+                     juce::String ((juce::int64) a.getSize()) + " bytes against " + juce::String ((juce::int64) b.getSize())
+                       + ", first differing at " + juce::String ((juce::int64) at));
+        }
+    }
+
     static void takePlansAgainstTracktion (Checks& c, int madeBefore, int differingBefore, int namedBefore, int namesDifferingBefore)
     {
         const auto made = engine::Recording::getNumTakePlansMade() - madeBefore;
@@ -6661,6 +6827,7 @@ namespace
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
             const auto expectedClips = rig.recordedClips;
             const auto expectedRecordings = rig.recordings;
+            const auto expectedBytes = rig.recordingBytes;
             const auto expectedNotes = k.mergesIn ? rig.songNotes : rig.recordedNotes;
             const auto expectedCaptured = rig.capturedNotes;
 
@@ -6797,6 +6964,17 @@ namespace
                 c.check (label + ": the same " + juce::String ((int) expectedRecordings.size()) + " files as Tracktion's, to the sample (longest "
                            + juce::String (longest, 2) + " s, peak " + juce::String (loudest, 3) + ")",
                          differences.isEmpty() && loudest > 0.1f, differences);
+
+                // Written by the engine's own files: the same, byte for byte, but for who wrote
+                // them and when, in the broadcast extension
+                juce::String byteDifferences;
+
+                for (size_t f = 0; f < std::min (rig.recordingBytes.size(), expectedBytes.size()); ++f)
+                    if (auto why = differentBytes (rig.recordingBytes[f], expectedBytes[f]); why.isNotEmpty())
+                        byteDifferences << " " << rig.recordings[f].first << ": " << why;
+
+                c.check (label + ": the same files as Tracktion's, byte for byte, but for who wrote them and when, and its sampler chunk",
+                         rig.recordingBytes.size() == expectedBytes.size() && byteDifferences.isEmpty(), byteDifferences);
             }
 
             // MIDI recorded: the engine kept what was played, and the same notes landed in the
@@ -13924,6 +14102,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             liveInputsAndClick (c, outDir);
             takePlansAgainstTracktion (c, made, differing, named, namesDiffering);
             recordingNamesDoneBetter (c, engine, outDir);
+            takeFilesAgainstTracktion (c, engine, outDir);
         }
 
         if (juce::String ("device lookup").contains (only))
@@ -13991,6 +14170,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     liveInputsAndClick (c, outDir);
     takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
     recordingNamesDoneBetter (c, engine, outDir);
+    takeFilesAgainstTracktion (c, engine, outDir);
 
     if (haveHostedPlugins)
         c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "

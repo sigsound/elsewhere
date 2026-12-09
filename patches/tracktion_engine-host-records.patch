@@ -257,10 +257,12 @@ index 98763b221db..479ece2aff9 100644
                  if (edit.engine.getUIBehaviour().shouldGenerateLiveWaveformsWhenRecording())
                  {
                      if ((rc->thumbnail = edit.engine.getRecordingThumbnailManager().getThumbnailFor (recordedFile)))
-@@ -442,6 +465,25 @@
+@@ -440,6 +463,30 @@
+                         rc->thumbnail->reset ((int) wi.getChannels().getNumChannels(), rc->sampleRate);
+                         rc->thumbnail->punchInTime = punchRange.getStart();
                      }
-                 }
- 
++                }
++
 +                if (WaveInputDevice::hostRecords)
 +                {
 +                    WaveInputDevice::HostTakeSettings settings;
@@ -273,17 +275,20 @@ index 98763b221db..479ece2aff9 100644
 +                    settings.triggerDb = wi.recordTriggerDb;
 +                    settings.writer = std::move (rc->fileWriter);
 +                    settings.thumbnail = rc->thumbnail;
++                    settings.file = recordedFile;
++                    settings.formatName = format->getFormatName();
++                    settings.bitDepth = wi.bitDepth;
++                    settings.channelSet = wi.getChannelSet();
++                    settings.timeReference = (SampleCount) tracktion::toSamples (punchAskedFor.getStart(), rc->sampleRate);
 +
 +                    rc->hostTake = WaveInputDevice::hostRecords (wi, edit, settings);
 +
 +                    if (rc->hostTake == nullptr)
 +                        rc->fileWriter = std::move (settings.writer);
-+                }
-+
+                 }
+ 
                  return rc;
-             }
-             else
-@@ -521,7 +563,8 @@
+@@ -521,7 +568,8 @@
  
              for (auto& recContext : recordingContexts)
                  if (recContext->targetID == targetID)
@@ -293,7 +298,7 @@ index 98763b221db..479ece2aff9 100644
          }
  
          return edit.getTransport().getTimeWhenStarted();
-@@ -652,6 +695,9 @@
+@@ -652,6 +700,9 @@
                  recContext->recordingBlockRange = recContext->recordingBlockRange.withEnd (recContext->unloopedStopTime
                                                                                             + recContext->adjustDurationAtStart);
  
@@ -303,7 +308,7 @@ index 98763b221db..479ece2aff9 100644
                  // Unlock whilst doing potentially allocating ops to avoid priority inversion
                  {
                      contextLock.unlock();
-@@ -703,6 +749,7 @@
+@@ -703,6 +754,7 @@
  
          std::mutex fileWriterLock;
          std::unique_ptr<AudioFileWriter> fileWriter;
@@ -311,7 +316,7 @@ index 98763b221db..479ece2aff9 100644
  
          DiskSpaceCheckTask diskSpaceChecker { engine, file };
          RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
-@@ -728,6 +775,9 @@
+@@ -728,6 +780,9 @@
          {
              assert (! isWaitingToClose.load (std::memory_order_acquire));
              isWaitingToClose.store (true, std::memory_order_release);
@@ -321,7 +326,7 @@ index 98763b221db..479ece2aff9 100644
          }
  
          /** Blocks until there are no more pending samples to be written to this context.
-@@ -738,6 +788,15 @@
+@@ -738,6 +793,15 @@
              assert (isWaitingToClose);
  
              CRASH_TRACER
@@ -337,10 +342,11 @@ index 98763b221db..479ece2aff9 100644
              auto extractedFileWriter = [this]
              {
                  std::scoped_lock sl (fileWriterLock);
-@@ -805,6 +864,24 @@
+@@ -804,7 +868,25 @@
+         auto& engine = edit.engine;
          auto& afm = engine.getAudioFileManager();
          afm.forceFileUpdate (recordedFile);
- 
++
 +        if (WaveInputDevice::hostLaysOutTake && getProjectForEdit (edit) == nullptr)
 +        {
 +            WaveInputDevice::HostTakeFacts facts;
@@ -354,7 +360,7 @@ index 98763b221db..479ece2aff9 100644
 +            facts.punching = isPunching;
 +            facts.replacing = getWaveInput().mergeMode == 1;
 +            facts.loop = { edit.getTransport().getLoopRange().getStart(), loopEnd };
-+
+ 
 +            if (auto layout = WaveInputDevice::hostLaysOutTake (getWaveInput(), facts))
 +                return applyHostLayout (rc, recordedFile, destClipOwner, *layout);
 +        }
@@ -362,7 +368,7 @@ index 98763b221db..479ece2aff9 100644
          auto recordedFileLength = TimeDuration::fromSeconds (recordedFile.getLength());
  
          if (recordedFileLength <= 1ms)
-@@ -853,6 +930,70 @@
+@@ -853,6 +935,70 @@
                                      recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
      }
  
@@ -433,7 +439,7 @@ index 98763b221db..479ece2aff9 100644
      tl::expected<Clip::Array, juce::String> applyLastRecording (const WaveRecordingContext& rc, const ProjectItem::Ptr projectItem,
                                                                  const AudioFile& recordedFile, ClipOwner& destClipOwner,
                                                                  TimeDuration recordedFileLength, TimeDuration newClipLen,
-@@ -1242,6 +1383,12 @@
+@@ -1242,6 +1388,12 @@
  
              for (auto& recordingContext : recordingContexts)
              {
@@ -448,7 +454,7 @@ index 98763b221db..479ece2aff9 100644
                  recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-@@ -92,6 +92,93 @@
+@@ -92,6 +92,100 @@
      void updateRetrospectiveBufferLength (double length) override;
  
      //==============================================================================
@@ -487,6 +493,13 @@ index 98763b221db..479ece2aff9 100644
 +        float triggerDb = 0.0f;
 +        std::unique_ptr<AudioFileWriter> writer;
 +        RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
++
++        // What the writer was opened with, for a host that writes the file itself
++        juce::File file;
++        juce::String formatName;
++        int bitDepth = 24;
++        juce::AudioChannelSet channelSet;
++        SampleCount timeReference = 0;      ///< the broadcast extension's start, in samples
 +    };
 +
 +    /** A take's plan: what part of the Edit it keeps, what it keeps of what comes in, what's

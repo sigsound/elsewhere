@@ -45,6 +45,9 @@
 #include "VolumeAndPan.h"
 #include "TakePlan.h"
 #include "RecordingNames.h"
+#include "WavFile.h"
+#include <filesystem>
+#include <cstring>
 
 #include <algorithm>
 #include <cmath>
@@ -4529,6 +4532,60 @@ namespace
 
     void inputRoutingChecks (Checks& c)
     {
+        {
+            // Recordings' WAV files
+            c.check ("wav: samples rounded to the nearest step, halves to even, as always",
+                     WavFile::toInt32 (0.0f) == 0 && WavFile::toInt32 (1.0f) == 2147483647 && WavFile::toInt32 (-1.0f) == (-2147483647 - 1)
+                      && WavFile::toInt32 (1.5f) == 2147483647 && WavFile::toInt32 (-3.0f) == (-2147483647 - 1)
+                      && WavFile::toInt32 (0.5f) == 1073741824);
+
+            WavFile::Broadcast b;
+            b.originator = "Elsewhere";
+            b.date = "2026-12-09";
+            b.time = "14:30:05";
+            b.timeReference = 0x0102030405LL;
+            const auto bext = WavFile::broadcastChunk (b);
+            c.check ("wav: the broadcast extension, laid out as it's read",
+                     bext.size() == 604 && std::string ((const char*) bext.data() + 256) == "Elsewhere"
+                      && std::string ((const char*) bext.data() + 320, 10) == "2026-12-09"
+                      && std::string ((const char*) bext.data() + 330, 8) == "14:30:05"
+                      && bext[338] == 0x05 && bext[339] == 0x04 && bext[342] == 0x01 && bext[343] == 0);
+            c.check ("wav: no extension when there's nothing to say", WavFile::broadcastChunk ({}).empty());
+
+            const auto path = (std::filesystem::temp_directory_path() / "elsewhere-core-wav.wav").string();
+            WavFile::Format f;
+            f.numChannels = 1;
+            f.bitsPerSample = 24;
+            f.bext = b;
+
+            {
+                auto w = WavFile::create (path, f);
+                const float block[] = { 0.25f, -0.25f, 0.5f };
+                const float* chans[] = { block };
+                c.check ("wav: a take's file opened and written", w != nullptr && w->write (chans, 1, 3) && w->close());
+            }
+
+            std::vector<uint8_t> bytes;
+
+            if (auto* fp = std::fopen (path.c_str(), "rb"))
+            {
+                int ch;
+                while ((ch = std::fgetc (fp)) != EOF)
+                    bytes.push_back ((uint8_t) ch);
+                std::fclose (fp);
+            }
+
+            // RIFF 12, JUNK 60, fmt 24, bext 612, data 8, then 9 bytes and one to pad
+            const auto dataAt = (size_t) (12 + 60 + 24 + 612 + 8);
+            c.check ("wav: header, samples and the byte padding them to an even length",
+                     bytes.size() == dataAt + 10 && std::memcmp (bytes.data(), "RIFF", 4) == 0
+                      && bytes[4] == (uint8_t) (bytes.size() - 8) && std::memcmp (bytes.data() + dataAt - 8, "data", 4) == 0
+                      && bytes[dataAt - 4] == 9 && bytes[dataAt + 2] == 0x20 && bytes[dataAt + 9] == 0, std::to_string (bytes.size()));
+            std::remove (path.c_str());
+
+            c.check ("wav: a file that can't be opened isn't", WavFile::create ("/nowhere/at/all/take.wav", f) == nullptr);
+        }
+
         {
             // Recordings' file names
             recordingNames::Facts f;

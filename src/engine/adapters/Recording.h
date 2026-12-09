@@ -26,6 +26,12 @@ namespace elsewhere::engine::Recording
     int getNumRecordingNamesDiffering();
     std::string getLastRecordingNameDifference();
 
+    /** How many takes the engine's own files have written, for tests. */
+    int getNumTakeFilesWritten();
+
+    /** Which speakers a layout's channels are, as a WAV file says it. */
+    uint32_t channelMaskOf (const juce::AudioChannelSet&);
+
     int getNumTakePlansMade();
     int getNumTakePlansDiffering();
     std::string getLastTakePlanDifference();

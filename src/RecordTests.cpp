@@ -751,6 +751,9 @@ int run (const juce::StringArray& args)
     log.check (engine::isOwn() ? engine::Recording::getNumTakesStarted() > 0 : engine::Recording::getNumTakesStarted() == 0,
                engine::isOwn() ? juce::String (engine::Recording::getNumTakesStarted()) + " takes recorded by the engine"
                                : juce::String ("none recorded by the engine"));
+    log.check (engine::isOwn() ? engine::Recording::getNumTakeFilesWritten() > 0 : engine::Recording::getNumTakeFilesWritten() == 0,
+               engine::isOwn() ? juce::String (engine::Recording::getNumTakeFilesWritten()) + " takes' files written by the engine's own"
+                               : juce::String ("none written by the engine's own files"));
     log.check (engine::Recording::getNumRecordingsNamed() > 0 && engine::Recording::getNumRecordingNamesDiffering() == 0,
                juce::String (engine::Recording::getNumRecordingsNamed()) + " takes' files named by the engine as Tracktion names them"
                 + (engine::Recording::getNumRecordingNamesDiffering() == 0 ? juce::String()

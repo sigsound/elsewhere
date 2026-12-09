@@ -8,6 +8,7 @@
 #include "../TakeLayout.h"
 #include "../TakePlan.h"
 #include "../RecordingNames.h"
+#include "../WavFile.h"
 #include "InputSettings.h"
 #include "OwnEngine.h"
 
@@ -115,6 +116,126 @@ namespace
         te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
         bool warned = false;
     };
+
+    std::atomic<int> filesWritten { 0 };
+
+    /** Which speakers a layout's channels are, as a WAV file says it (none for mono, stereo,
+        or channels that are just numbered). */
+    uint32_t maskOfLayout (const juce::AudioChannelSet& layout)
+    {
+        if (layout.isDiscreteLayout() || layout == juce::AudioChannelSet::mono() || layout == juce::AudioChannelSet::stereo())
+            return 0;
+
+        uint32_t mask = 0;
+
+        for (auto channel : layout.getChannelTypes())
+            if (const int bit = (int) channel - 1; bit >= 0 && bit <= 31)
+                mask |= 1u << bit;
+
+        return mask;
+    }
+
+    /** A take written by the engine's own file, and drawn as it comes in. */
+    class EngineTakeFile final : public RecordingFile
+    {
+    public:
+        EngineTakeFile (te::Engine& e, juce::File f, std::unique_ptr<WavFile> w, te::RecordingThumbnailManager::Thumbnail::Ptr t)
+            : engine (e), file (std::move (f)), wav (std::move (w)), thumbnail (std::move (t))
+        {
+            ++filesWritten;
+        }
+
+        ~EngineTakeFile() override
+        {
+            wav->close();
+
+            // What's cached of the file is out of date now
+            te::AudioFile audioFile (engine, file);
+            engine.getAudioFileManager().releaseFile (audioFile);
+            engine.getAudioFileManager().checkFileForChanges (audioFile);
+        }
+
+        bool write (const float* const* channels, int numChannels, int numSamples) override
+        {
+            const bool ok = wav->write (channels, numChannels, numSamples);
+
+            if (! ok && ! warned)
+            {
+                // As before: a recording that can't be written stops everything
+                warned = true;
+                DBG ("Audio recording failed to write to disk!");
+                juce::MessageManager::callAsync ([&e = engine] { te::TransportControl::stopAllTransports (e, false, false); });
+            }
+
+            if (thumbnail != nullptr)
+            {
+                juce::AudioBuffer<float> buffer (const_cast<float* const*> (channels), numChannels, numSamples);
+                thumbnail->addBlock (buffer, 0, numSamples);
+            }
+
+            return ok;
+        }
+
+    private:
+        te::Engine& engine;
+        juce::File file;
+        std::unique_ptr<WavFile> wav;
+        te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
+        bool warned = false;
+    };
+
+    /** The engine's own file for a take, in place of Tracktion's writer (closed first); null
+        where it doesn't write that kind of file, to leave it to Tracktion's. */
+    std::unique_ptr<RecordingFile> openTakeFile (te::Engine& engine, te::WaveInputDevice::HostTakeSettings& s)
+    {
+        if (s.formatName != juce::WavAudioFormat().getFormatName() || ! (s.bitDepth == 16 || s.bitDepth == 24 || s.bitDepth == 32)
+             || s.file == juce::File())
+            return {};
+
+        WavFile::Format format;
+        format.sampleRate = s.sampleRate;
+        format.numChannels = s.numChannels;
+        format.bitsPerSample = s.bitDepth;
+        format.channelMask = maskOfLayout (s.channelSet);
+
+        const auto now = juce::Time::getCurrentTime();
+        format.bext.originator = "Elsewhere";
+        format.bext.date = now.formatted ("%Y-%m-%d").toStdString();
+        format.bext.time = now.formatted ("%H:%M:%S").toStdString();
+        format.bext.timeReference = (int64_t) s.timeReference;
+
+        s.writer.reset();   // (Tracktion's, opened at the same place)
+
+        te::AudioFile audioFile (engine, s.file);
+        engine.getAudioFileManager().releaseFile (audioFile);
+
+        if (auto wav = WavFile::create (s.file.getFullPathName().toStdString(), format))
+            return std::make_unique<EngineTakeFile> (engine, s.file, std::move (wav), s.thumbnail);
+
+        // Opened a moment ago by Tracktion, and now not: as a disk that stops taking what's
+        // written does, everything stops
+        struct Unwritable final : public RecordingFile
+        {
+            explicit Unwritable (te::Engine& e) : engine (e) {}
+
+            bool write (const float* const*, int, int) override
+            {
+                if (! warned)
+                {
+                    warned = true;
+                    juce::MessageManager::callAsync ([&e = engine] { te::TransportControl::stopAllTransports (e, false, false); });
+                }
+
+                return false;
+            }
+
+            te::Engine& engine;
+            bool warned = false;
+        };
+
+        DBG ("Couldn't open the recording's file: " << s.file.getFullPathName());
+        return std::make_unique<Unwritable> (engine);
+    }
 
     class EngineTake final : public te::WaveInputDevice::HostTake
     {
@@ -257,6 +378,53 @@ namespace
         std::unique_ptr<juce::AudioFormatWriter> writer;
     };
 
+    /** A file written by the engine's own WAV file, closed when it's let go. */
+    struct OwnedWavFile final : public RecordingFile
+    {
+        explicit OwnedWavFile (std::unique_ptr<WavFile> w) : wav (std::move (w)) {}
+        ~OwnedWavFile() override     { wav->close(); }
+
+        bool write (const float* const* channels, int numChannels, int numSamples) override
+        {
+            return wav->write (channels, numChannels, numSamples);
+        }
+
+        std::unique_ptr<WavFile> wav;
+    };
+
+    /** A pass of a loop recording cut into its own file, by the engine's WAV file, written as
+        the recording was (its channels' layout, and its broadcast extension); null where the
+        engine doesn't write that kind of file. */
+    std::unique_ptr<RecordingFile> openCutTake (const juce::File& to, juce::AudioFormatReader& r)
+    {
+        const auto bits = (int) r.bitsPerSample;
+
+        if (! isOwn() || r.getFormatName() != juce::WavAudioFormat().getFormatName()
+             || ! (bits == 16 || bits == 24 || (bits == 32 && r.usesFloatingPointData)))
+            return {};
+
+        WavFile::Format f;
+        f.sampleRate = r.sampleRate;
+        f.numChannels = (int) r.numChannels;
+        f.bitsPerSample = bits;
+        f.channelMask = maskOfLayout (r.getChannelLayout());
+
+        auto& m = r.metadataValues;
+        f.broadcast = m.containsKey (juce::WavAudioFormat::bwavTimeReference);
+        f.bext.description = m[juce::WavAudioFormat::bwavDescription].toStdString();
+        f.bext.originator = m[juce::WavAudioFormat::bwavOriginator].toStdString();
+        f.bext.originatorRef = m[juce::WavAudioFormat::bwavOriginatorRef].toStdString();
+        f.bext.date = m[juce::WavAudioFormat::bwavOriginationDate].toStdString();
+        f.bext.time = m[juce::WavAudioFormat::bwavOriginationTime].toStdString();
+        f.bext.timeReference = m[juce::WavAudioFormat::bwavTimeReference].getLargeIntValue();
+        f.bext.codingHistory = m[juce::WavAudioFormat::bwavCodingHistory].toStdString();
+
+        if (auto wav = WavFile::create (to.getFullPathName().toStdString(), f))
+            return std::make_unique<OwnedWavFile> (std::move (wav));
+
+        return {};
+    }
+
     /** Cuts a loop recording into a take for each pass: a file for each pass after the first, and
         the recorded file cut down to the first. Adds the take files after the recorded file. */
     bool cutIntoTakes (te::Engine& engine, const juce::File& file, const std::vector<TakeLayout::Samples>& passes,
@@ -290,6 +458,9 @@ namespace
                          .getNonexistentSibling (false);
                 takes.add (to);
             }
+
+            if (auto wav = openCutTake (to, r))
+                return wav;
 
             std::unique_ptr<juce::AudioFormatWriter> w (te::AudioFileUtils::createWriterFor (engine, to, r.sampleRate, r.numChannels,
                                                                                              (int) r.bitsPerSample, r.metadataValues, 0));
@@ -511,7 +682,11 @@ void install (te::Engine&)
         settings.adjustSamples = s.adjustSamples;
         settings.triggerDb = s.triggerDb;
 
-        auto file = std::make_unique<TakeFile> (edit.engine, std::move (s.writer), s.thumbnail);
+        std::unique_ptr<RecordingFile> file = openTakeFile (edit.engine, s);
+
+        if (file == nullptr)
+            file = std::make_unique<TakeFile> (edit.engine, std::move (s.writer), s.thumbnail);
+
         ++takesStarted;
         return std::make_unique<EngineTake> (recorder().startTake (settings, std::move (file)), s.thumbnail);
     };
@@ -552,6 +727,8 @@ void install (te::Engine&)
 
 int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumTakePlansMade()   { return plansMade.load(); }
+int getNumTakeFilesWritten()    { return filesWritten.load(); }
+uint32_t channelMaskOf (const juce::AudioChannelSet& layout)    { return maskOfLayout (layout); }
 int getNumRecordingsNamed()     { return namesMade.load(); }
 int getNumRecordingNamesDiffering()  { return namesDiffering.load(); }
 std::string getLastRecordingNameDifference()  { return lastNameDifference; }

@@ -2009,6 +2009,23 @@ nothing that plays sound depends on Tracktion's objects.
     sanitizers); every take in the live recording cases and the record suite named as Tracktion
     names it, where its name was right, and the two cases it got wrong done right
     (`EngineTests.cpp`, `RecordTests.cpp`).
+
+    15d-4c-2 is done. Takes are written by the engine's own WAV file (`engine/WavFile.h`):
+    16- or 24-bit, or 32-bit floating point, with the broadcast extension saying where in the
+    song it starts, which speakers a layout's channels are, a header with room to become RF64
+    past 4 GB, brought up to date every six seconds so a recording cut off is still a file, and
+    samples rounded as they always were. So are the files a loop recording's passes are cut
+    into, written as the recording was. Tracktion opens its writer and the engine takes its
+    place (Tracktion's is closed; what it was opened with is handed over in
+    `tracktion_engine-host-records.patch`); other formats keep Tracktion's writer. Two things
+    are different: the extension names Elsewhere as what wrote it, and there's no sampler chunk,
+    which Tracktion's writer put in every take, saying for no reason that it was a sample of
+    middle C. Tests: rounding, the extension, padding, a file that can't be opened
+    (`CoreTests.cpp`, under the sanitizers); takes in each format, odd lengths and past a header
+    update, written byte for byte as Tracktion's writer writes them, without its sampler chunk;
+    every live recording case's files the same byte for byte, but for who wrote them and when
+    (`EngineTests.cpp`); every take in the record suite written by the engine
+    (`RecordTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
