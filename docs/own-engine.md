@@ -1812,6 +1812,16 @@ nothing that plays sound depends on Tracktion's objects.
     answers, once, from them. Tests: every device's fingerprint the same as before; each
     device's kind the same as the list the menu and projects make it from, and as Tracktion is
     told (`EngineTests.cpp`).
+
+    15c-6b-2 is done: a device changes its settings and parts, starts undo steps, finds the
+    files it uses, finds the project's file and asks whether it's on a drum track through a
+    `DeviceHost` it's given (`devices/DeviceHost.h`), in place of reaching into Tracktion's
+    edit; whether a change can be undone is an `Undo`, not the edit's UndoManager handed
+    round. While the song is Tracktion's edit the host is `EditDeviceHost`, which changes it
+    through the engine's song as before. Tests: every device's fingerprint the same as before;
+    the devices' settings changed every way against changing the tree directly, and undone and
+    redone step by step the same; the host finding files where the project has them, the
+    project's file, a drum track, and a change in its own undo step (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

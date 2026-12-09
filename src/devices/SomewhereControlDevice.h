@@ -250,7 +250,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        device.edit.getUndoManager().beginNewTransaction ("Play Somewhere Control");
+        device.host().beginUndoStep ("Play Somewhere Control");
 
         for (auto* p : { &device.x.param(), &device.y.param(), &device.on.param() })
             p->parameterChangeGestureBegin();

@@ -73,11 +73,11 @@ public:
     {
         juce::String path = f.getFullPathName();
 
-        if (auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File(); editFile != juce::File())
+        if (auto editFile = host().projectFile(); editFile != juce::File())
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        setSetting (fileProp, path, getUndoManager());
+        setSetting (fileProp, path, undo());
         loadFile();
     }
 
@@ -91,7 +91,7 @@ public:
         if (juce::File::isAbsolutePath (path))
             return juce::File (path);
 
-        auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File();
+        auto editFile = host().projectFile();
         return editFile.getParentDirectory().getChildFile (path);
     }
 
@@ -392,7 +392,7 @@ private:
             if (fc.getResult() != juce::File())
                 if (auto* ref = dynamic_cast<ReferenceDevice*> (d.get()))
                 {
-                    ref->edit.getUndoManager().beginNewTransaction ("Choose Reference");
+                    ref->host().beginUndoStep ("Choose Reference");
                     ref->setFile (fc.getResult());
                 }
         });

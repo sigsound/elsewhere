@@ -95,7 +95,7 @@ public:
     /** Sets every band (and the output, to 0 dB) from a preset, as one undoable step. */
     void loadPreset (const Preset& p)
     {
-        edit.getUndoManager().beginNewTransaction ("Load " + p.name);
+        host().beginUndoStep ("Load " + p.name);
 
         auto set = [] (Param& prm, float v)
         {

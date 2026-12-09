@@ -104,7 +104,7 @@ public:
     double tailSeconds() const override               { return 4.0; }
 
     juce::ValueTree getPatch()                          { return partNamed (state, Modular::patchId, nullptr); }
-    juce::UndoManager* getUndo()                        { return &edit.getUndoManager(); }
+    Undo getUndo()                        { return undo(); }
 
     /** Presets copy the patch too, not just the parameters. */
     void restorePluginStateFromValueTree (const juce::ValueTree& v) override
@@ -127,7 +127,7 @@ public:
         return id;
     }
 
-    juce::ValueTree addModule (const juce::String& type, juce::UndoManager* um)
+    juce::ValueTree addModule (const juce::String& type, Undo um)
     {
         auto* spec = Modular::findSpec (type);
         if (spec == nullptr) return {};
@@ -149,7 +149,7 @@ public:
         return m;
     }
 
-    void removeModule (int id, juce::UndoManager* um)
+    void removeModule (int id, Undo um)
     {
         auto patch = getPatch();
         for (int i = patch.getNumChildren(); --i >= 0;)
@@ -162,7 +162,7 @@ public:
         normalisePositions (um);
     }
 
-    void connect (int fromId, const juce::String& out, int toId, const juce::String& in, juce::UndoManager* um)
+    void connect (int fromId, const juce::String& out, int toId, const juce::String& in, Undo um)
     {
         disconnectInput (toId, in, um);
         juce::ValueTree c (Modular::cableId);
@@ -173,7 +173,7 @@ public:
         addPart (getPatch(), c, -1, um);
     }
 
-    void disconnectInput (int toId, const juce::String& in, juce::UndoManager* um)
+    void disconnectInput (int toId, const juce::String& in, Undo um)
     {
         auto patch = getPatch();
         for (int i = patch.getNumChildren(); --i >= 0;)
@@ -195,7 +195,7 @@ public:
         return list;
     }
 
-    void normalisePositions (juce::UndoManager* um)
+    void normalisePositions (Undo um)
     {
         int i = 0;
         for (auto& m : modulesInOrder())
@@ -206,7 +206,7 @@ public:
     }
 
     /** Moves a module to a new place in the rack. */
-    void moveModule (int id, int newIndex, juce::UndoManager* um)
+    void moveModule (int id, int newIndex, Undo um)
     {
         auto list = modulesInOrder();
         auto it = std::find_if (list.begin(), list.end(), [id] (const juce::ValueTree& m) { return (int) m["id"] == id; });
@@ -228,7 +228,7 @@ public:
     {
         index = juce::jlimit (0, (int) patches().size() - 1, index);
         if (ownUndoStep)
-            edit.getUndoManager().beginNewTransaction ("Load Modular patch");
+            host().beginUndoStep ("Load Modular patch");
         buildPatch (patches()[(size_t) index], getUndo());
         engine::edits::setParameter (voices.param(), (float) patches()[(size_t) index].voices);
         setSetting ("patch", index, getUndo());
@@ -303,7 +303,7 @@ private:
     static juce::String percentFromUnit (float v)  { return juce::String (juce::roundToInt (v * 100.0f)) + " %"; }
 
     /** A factory patch into the tree, its macros patched in: just as ModularEngine::setPatch builds it. */
-    void buildPatch (const Modular::FactoryPatch& fp, juce::UndoManager* um)
+    void buildPatch (const Modular::FactoryPatch& fp, Undo um)
     {
         auto patch = partNamed (state, Modular::patchId, um);
         removeAllParts (patch, um);
@@ -443,14 +443,14 @@ namespace ModularUI
     public:
         std::function<void (const juce::String&, const juce::String&, float)> onTouch;
 
-        ModKnob (ElsewhereDevice& device, juce::ValueTree module, const Modular::ParamSpec& p, juce::UndoManager* um, juce::Colour colour)
+        ModKnob (ElsewhereDevice& device, juce::ValueTree module, const Modular::ParamSpec& p, Undo um, juce::Colour colour)
             : juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::NoTextBox), spec (p), undo (um)
         {
             setNormalisableRange (Modular::rangeFor (p));
             setDoubleClickReturnValue (true, p.def);
             setColour (juce::Slider::rotarySliderFillColourId, colour);
             getValueObject().referTo (device.settingAsValue (module, Modular::paramProperty (p), um));
-            onDragStart = [this] { if (undo != nullptr) undo->beginNewTransaction ("Modular knob"); report(); };
+            onDragStart = [this, &device] { if (undo.undoable()) device.host().beginUndoStep ("Modular knob"); report(); };
             onValueChange = [this] { report(); };
         }
 
@@ -462,7 +462,7 @@ namespace ModularUI
 
     private:
         Modular::ParamSpec spec;
-        juce::UndoManager* undo;
+        Undo undo;
     };
 
     struct JackRef
@@ -487,7 +487,7 @@ namespace ModularUI
     public:
         static constexpr int colW = 44, knobH = 42, jackH = 30, titleH = 18;
 
-        ModulePanel (Rack& r, juce::ValueTree m, juce::UndoManager* um);
+        ModulePanel (Rack& r, juce::ValueTree m, Undo um);
 
         static int widthFor (const Modular::Spec& s)    { return s.columns * colW + 8; }
 
@@ -692,13 +692,13 @@ namespace ModularUI
                     if (c.hasType (Modular::cableId) && (int) c["to"] == jack.moduleId && inIndex (c) == jack.index)
                     {
                         dragFrom = JackRef { (int) c["from"], false, outIndex (c) };
-                        device.getUndo()->beginNewTransaction ("Patch cable");
+                        device.host().beginUndoStep ("Patch cable");
                         device.disconnectInput (jack.moduleId, c["in"].toString(), device.getUndo());
                         return;
                     }
             }
             dragFrom = jack;
-            device.getUndo()->beginNewTransaction ("Patch cable");
+            device.host().beginUndoStep ("Patch cable");
         }
 
         void dragCable (juce::Point<float> rackPos)
@@ -745,7 +745,7 @@ namespace ModularUI
                 const bool rowAbove = wrapWidth > 0 && rackPos.y >= b.getBottom() + (float) rowGap;
                 if (rowAbove || (sameRow && rackPos.x > b.getCentreX())) ++index;
             }
-            device.getUndo()->beginNewTransaction ("Move module");
+            device.host().beginUndoStep ("Move module");
             auto list = device.modulesInOrder();
             auto it = std::find_if (list.begin(), list.end(), [id] (const juce::ValueTree& m) { return (int) m["id"] == id; });
             const int current = (int) (it - list.begin());
@@ -882,7 +882,7 @@ namespace ModularUI
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&addButton), [safe = juce::Component::SafePointer<Rack> (this)] (int result)
             {
                 if (safe == nullptr || result <= 0) return;
-                safe->device.getUndo()->beginNewTransaction ("Add module");
+                safe->device.host().beginUndoStep ("Add module");
                 safe->device.addModule (Modular::catalogue()[(size_t) result - 1].type, safe->device.getUndo());
             });
         }
@@ -937,7 +937,7 @@ namespace ModularUI
         return Colours::textDim;
     }
 
-    inline ModulePanel::ModulePanel (Rack& r, juce::ValueTree m, juce::UndoManager* um)
+    inline ModulePanel::ModulePanel (Rack& r, juce::ValueTree m, Undo um)
         : rack (r), tree (m), spec (Modular::findSpec (m["type"].toString()))
     {
         for (auto& p : spec->params)
@@ -1043,7 +1043,7 @@ namespace ModularUI
                 {
                     if (safe == nullptr || result != 1) return;
                     auto& dev = safe->rack.getDevice();
-                    dev.getUndo()->beginNewTransaction ("Delete module");
+                    dev.host().beginUndoStep ("Delete module");
                     dev.removeModule (safe->getModuleId(), dev.getUndo());
                 });
                 return;

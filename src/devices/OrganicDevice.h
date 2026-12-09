@@ -114,7 +114,7 @@ public:
 
     void setSourceKey (int layer, const juce::String& key)
     {
-        setSetting (layer == 0 ? "srcA" : "srcB", key, &edit.getUndoManager());
+        setSetting (layer == 0 ? "srcA" : "srcB", key, undo());
     }
 
     /** The playing source's name (or the wanted one, if its pack isn't installed). */
@@ -172,13 +172,13 @@ public:
         const auto& patch = patches()[(size_t) index];
 
         if (ownUndoStep)
-            edit.getUndoManager().beginNewTransaction ("Load Organic patch");
+            host().beginUndoStep ("Load Organic patch");
         for (auto& p : params)
             engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
 
         setSourceKey (0, patch.a);
         setSourceKey (1, patch.b);
-        setSetting ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, undo());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }

@@ -245,7 +245,7 @@ public:
     //==============================================================================
     // Changing the pattern (on the message thread). Each change can be undone; call beginEdit
     // first to name what a run of changes is.
-    void beginEdit (const juce::String& what)       { edit.getUndoManager().beginNewTransaction (what); }
+    void beginEdit (const juce::String& what)       { host().beginUndoStep (what); }
 
     void setOn (int row, int step, bool shouldBeOn)
     {
@@ -439,7 +439,7 @@ private:
     static const juce::Identifier& stepsId()    { static const juce::Identifier i ("steps"); return i; }
     static const juce::Identifier& onId()       { static const juce::Identifier i ("on"); return i; }
 
-    juce::UndoManager* um()     { return &edit.getUndoManager(); }
+    Undo um()     { return undo(); }
     bool isRow (int row) const  { return juce::isPositiveAndBelow (row, getNumRows()); }
 
     int getNumRowTrees() const

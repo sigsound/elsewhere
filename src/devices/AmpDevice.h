@@ -120,8 +120,8 @@ public:
     /** Switches to a model, set the way it comes (its first preset and its own cabinet), as one undoable step. */
     void selectModel (Model m)
     {
-        edit.getUndoManager().beginNewTransaction ("Choose " + juce::String (AmpCore::info (m).name));
-        applySettings (AmpCore::homePreset (m), &edit.getUndoManager());
+        host().beginUndoStep ("Choose " + juce::String (AmpCore::info (m).name));
+        applySettings (AmpCore::homePreset (m), undo());
         if (m < AmpCore::firstNewModel)
             setValue (model, (float) m);
         removeSetting (presetNameID, nullptr);
@@ -130,8 +130,8 @@ public:
     /** Loads a factory preset, as one undoable step. */
     void loadPreset (const AmpCore::Preset& p)
     {
-        edit.getUndoManager().beginNewTransaction ("Load " + juce::String (p.name));
-        applySettings (p, &edit.getUndoManager());
+        host().beginUndoStep ("Load " + juce::String (p.name));
+        applySettings (p, undo());
         setSetting (presetNameID, getPresetFullName (p), nullptr);
     }
 
@@ -150,11 +150,11 @@ public:
         auto f = importFileHook ? importFileHook (file) : file;
         juce::String path = f.getFullPathName();
 
-        if (auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File(); editFile != juce::File())
+        if (auto editFile = host().projectFile(); editFile != juce::File())
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        setSetting (customIrProp, path, getUndoManager());
+        setSetting (customIrProp, path, undo());
         engine::edits::setParameter (cab.param(), (float) cabCustom);
         rebuildIrIfNeeded (false);
     }
@@ -175,15 +175,14 @@ public:
         auto f = importFileHook ? importFileHook (file) : file;
         juce::String path = f.getFullPathName();
 
-        if (auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File(); editFile != juce::File())
+        if (auto editFile = host().projectFile(); editFile != juce::File())
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        auto& um = edit.getUndoManager();
-        um.beginNewTransaction ("Load capture");
+        host().beginUndoStep ("Load capture");
         if (currentModel() != AmpCore::capture)
-            applySettings (AmpCore::homePreset (AmpCore::capture), &um);
-        setSetting (captureProp, path, &um);
+            applySettings (AmpCore::homePreset (AmpCore::capture), undo());
+        setSetting (captureProp, path, undo());
         removeSetting (presetNameID, nullptr);
         rebuildCaptureIfNeeded (false);
 
@@ -277,7 +276,7 @@ private:
     }
 
     /** A model's home settings, then the preset's own, and the model's cabinet. um null: straight into the state. */
-    void applySettings (const AmpCore::Preset& preset, juce::UndoManager* um)
+    void applySettings (const AmpCore::Preset& preset, Undo um)
     {
         std::vector<std::pair<juce::String, float>> values { { "model", (float) preset.model }, { "cab", (float) AmpCore::info (preset.model).cab } };
         for (auto& [id, v] : AmpCore::homePreset (preset.model).values) values.push_back ({ id, v });
@@ -340,7 +339,7 @@ private:
         juce::String name, problem;
         if (key.file.isNotEmpty())
         {
-            auto file = edit.filePathResolver ? edit.filePathResolver (key.file) : juce::File (key.file);
+            auto file = host().resolveFile (key.file);
             if (! file.existsAsFile())
             {
                 name = file.getFileNameWithoutExtension();
@@ -427,7 +426,7 @@ private:
         if (path.isEmpty())
             return false;
 
-        auto file = edit.filePathResolver ? edit.filePathResolver (path) : juce::File (path);
+        auto file = host().resolveFile (path);
         juce::AudioFormatManager fm;
         fm.registerBasicFormats();
         std::unique_ptr<juce::AudioFormatReader> reader (file.existsAsFile() ? fm.createReaderFor (file) : nullptr);

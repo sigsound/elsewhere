@@ -1147,6 +1147,43 @@ namespace
                  wrong.isEmpty() && checked >= 20, wrong.joinIntoString (", "));
     }
 
+    /** A device's host (DeviceHost.h) over Tracktion's edit: files found as the edit finds
+        them, the project's file, whether it's on a drum track, and an undo step started. */
+    void deviceHostChecks (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("host.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+        const auto project = outDir.getChildFile ("Host Project/song.tracktionedit");
+        edit->editFileRetriever = [project] { return project; };
+        edit->filePathResolver = [project] (const juce::String& p) { return project.getParentDirectory().getChildFile (p); };
+
+        auto plugin = DeviceRegistry::create (*edit, "elsewhereDrums");
+        track->pluginList.insertPlugin (plugin, 0, nullptr);
+        auto* d = dynamic_cast<ElsewhereDevice*> (plugin.get());
+
+        if (d == nullptr)
+        {
+            c.check ("device host: made", false);
+            return;
+        }
+
+        auto& host = d->host();
+        const bool files = host.resolveFile ("Samples/kick.wav") == project.getParentDirectory().getChildFile ("Samples/kick.wav")
+                            && host.projectFile() == project;
+        const bool notDrums = ! host.onDrumTrack();
+        track->state.setProperty ("elsewhereDrumTrack", true, nullptr);
+        const bool drums = host.onDrumTrack();
+
+        host.beginUndoStep ("Host step");
+        d->setSetting ("hostCheck", 1, ElsewhereDevice::undo());
+        const bool undone = edit->getUndoManager().undo() && ! d->state.hasProperty ("hostCheck");
+
+        c.check ("device host: files found where the project has them, and the project's file", files);
+        c.check ("device host: on a drum track or not", notDrums && drums);
+        c.check ("device host: a setting changed in its own undo step, and undone", undone);
+    }
+
     /** The Pitch device moving the notes played into it: a note-off finds its note though the
         amount changed while it was held, and a note pushed off the keyboard is left out with its
         note-off (where Tracktion's left the first sounding, and brought the second round to the
@@ -10081,19 +10118,20 @@ namespace
                 auto* d = deviceOf (*e, pick);
                 auto tree = treeIn (*d, which);
                 auto* um = undoable ? &e->getUndoManager() : nullptr;
+                const auto du = undoable ? Undo::yes() : Undo::no();
                 auto part = juce::ValueTree (partType, { { "pos", step } });
 
                 switch (what)
                 {
-                    case 0:  if (before) tree.setProperty (name, value, um);    else d->setSetting (tree, name, value, um);   break;
-                    case 1:  if (before) tree.removeProperty (name, um);        else d->removeSetting (tree, name, um);       break;
-                    case 2:  if (before) tree.addChild (part, index, um);       else d->addPart (tree, part, index, um);      break;
+                    case 0:  if (before) tree.setProperty (name, value, um);    else d->setSetting (tree, name, value, du);   break;
+                    case 1:  if (before) tree.removeProperty (name, um);        else d->removeSetting (tree, name, du);       break;
+                    case 2:  if (before) tree.addChild (part, index, um);       else d->addPart (tree, part, index, du);      break;
 
                     case 3:
                         if (! tree.hasType ("TESTPART"))
                         {
                             if (before) tree.getParent().removeChild (tree, um);
-                            else        d->removePart (tree, um);
+                            else        d->removePart (tree, du);
                         }
                         break;
 
@@ -10101,23 +10139,23 @@ namespace
                         if (! tree.hasType ("TESTPART"))
                         {
                             if (before) tree.removeAllChildren (um);
-                            else        d->removeAllParts (tree, um);
+                            else        d->removeAllParts (tree, du);
                         }
                         break;
 
-                    case 5:  if (before) tree.getOrCreateChildWithName (named, um);    else d->partNamed (tree, named, um);    break;
+                    case 5:  if (before) tree.getOrCreateChildWithName (named, um);    else d->partNamed (tree, named, du);    break;
 
                     case 6:
                         if (! tree.hasType ("TESTPART"))
                         {
                             if (before) tree.copyPropertiesAndChildrenFrom (source, &e->getUndoManager());
-                            else        d->copyPart (tree, source, &e->getUndoManager());
+                            else        d->copyPart (tree, source, du);
                         }
                         break;
 
                     default:
                         if (before) tree.getPropertyAsValue (name, um) = value;
-                        else        d->settingAsValue (tree, name, um) = value;
+                        else        d->settingAsValue (tree, name, du) = value;
                         break;
                 }
             }
@@ -13098,6 +13136,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("device kinds").contains (only))
             deviceKinds (c, engine, outDir);
+
+        if (juce::String ("device host").contains (only))
+            deviceHostChecks (c, engine, outDir);
+
+        if (juce::String ("device settings").contains (only))
+            deviceSettingsAgainstTheOldWay (c, engine, outDir);
     hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);
@@ -13129,6 +13173,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceFingerprints (c, engine, outDir, deviceBaseline);
     pitchDeviceNotes (c, engine, outDir);
     deviceKinds (c, engine, outDir);
+    deviceHostChecks (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

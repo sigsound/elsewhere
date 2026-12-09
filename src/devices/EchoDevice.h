@@ -127,10 +127,10 @@ public:
     {
         index = juce::jlimit (0, (int) patches().size() - 1, index);
         const auto& patch = patches()[(size_t) index];
-        edit.getUndoManager().beginNewTransaction ("Load Tape Echo patch");
+        host().beginUndoStep ("Load Tape Echo patch");
         for (auto& p : params)
             engine::edits::setParameter (p->getParameter(), patchValue (patch, p->getParameter()));
-        setSetting ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, undo());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", 0); }

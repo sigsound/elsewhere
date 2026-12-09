@@ -140,7 +140,7 @@ public:
     bool stepPatch (int delta) override
     {
         const int count = (int) DrumKits::kits().size();
-        edit.getUndoManager().beginNewTransaction ("Change drum kit");
+        host().beginUndoStep ("Change drum kit");
         setKit ((getKitIndex() + delta + count) % count);
         return true;
     }
@@ -156,7 +156,7 @@ public:
     void setKit (int index)
     {
         index = juce::jlimit (0, (int) DrumKits::kits().size() - 1, index);
-        setSetting ("kit", DrumKits::kits()[(size_t) index].id, getUndoManager());
+        setSetting ("kit", DrumKits::kits()[(size_t) index].id, undo());
     }
 
     void allNotesOff() override
@@ -185,25 +185,25 @@ public:
     static inline const juce::Identifier plainVelocityProp { "plainVelocity" };
 
     bool hasPlainVelocity() const           { return plainVelocity.load(); }
-    void setPlainVelocity (bool on)         { setSetting (plainVelocityProp, on, getUndoManager()); }
+    void setPlainVelocity (bool on)         { setSetting (plainVelocityProp, on, undo()); }
 
     /** Replaces a pad's sound with an audio file (copied into the project), or restores the built-in one. */
     void setPadSample (int pad, const juce::File& file)
     {
         if (file == juce::File())
         {
-            removeSetting (sampleProp (pad), getUndoManager());
+            removeSetting (sampleProp (pad), undo());
             return;
         }
 
         auto f = importFileHook ? importFileHook (file) : file;
         juce::String path = f.getFullPathName();
 
-        if (auto editFile = edit.editFileRetriever ? edit.editFileRetriever() : juce::File(); editFile != juce::File())
+        if (auto editFile = host().projectFile(); editFile != juce::File())
             if (f.isAChildOf (editFile.getParentDirectory()))
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
-        setSetting (sampleProp (pad), path, getUndoManager());
+        setSetting (sampleProp (pad), path, undo());
     }
 
     /**
@@ -618,7 +618,7 @@ private:
 
     DrumSound::Ptr loadFile (const juce::String& path)
     {
-        auto file = edit.filePathResolver ? edit.filePathResolver (path) : juce::File (path);
+        auto file = host().resolveFile (path);
 
         if (! file.existsAsFile())
             return {};
@@ -955,8 +955,7 @@ public:
         // Kit view by default on drum tracks, pads elsewhere; remembered per instance
         auto view = drums.state.getProperty ("view").toString();
         if (view.isEmpty())
-            if (auto t = drums.getOwnerTrack())
-                view = (bool) t->state.getProperty ("elsewhereDrumTrack", false) ? "kit" : "pads";
+            view = drums.host().onDrumTrack() ? "kit" : "pads";
         kitMode = view == "kit";
 
         oled.drawBody = [this] (juce::Graphics& g, juce::Rectangle<float> r) { drawWaveform (g, r); };
@@ -1550,7 +1549,7 @@ private:
     void stepKit (int delta)
     {
         const int count = (int) DrumKits::kits().size();
-        drums.edit.getUndoManager().beginNewTransaction ("Change drum kit");
+        drums.host().beginUndoStep ("Change drum kit");
         drums.setKit ((drums.getKitIndex() + delta + count) % count);
         updateDisplay();
         repaint();
@@ -1571,7 +1570,7 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kitMenu), [safe = juce::Component::SafePointer<DrumsView> (this)] (int result)
         {
             if (safe == nullptr || result <= 0) return;
-            safe->drums.edit.getUndoManager().beginNewTransaction ("Change drum kit");
+            safe->drums.host().beginUndoStep ("Change drum kit");
             safe->drums.setKit (result - 1);
             safe->updateDisplay();
             safe->repaint();

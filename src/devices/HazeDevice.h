@@ -132,8 +132,8 @@ public:
         wearModel.reset (newSerial());
         wearModel.publish (wornSound);
         ++wearVersion;
-        edit.getUndoManager().beginNewTransaction ("Fresh tape");
-        writeWear (&edit.getUndoManager());
+        host().beginUndoStep ("Fresh tape");
+        writeWear (undo());
     }
 
     /** Tunes every key back to pitch, near enough, as by hand; the rest of the wear stays, and the
@@ -145,8 +145,8 @@ public:
         wearModel.tune();
         wearModel.publish (wornSound);
         ++wearVersion;
-        edit.getUndoManager().beginNewTransaction ("Tune Haze");
-        writeWear (&edit.getUndoManager());
+        host().beginUndoStep ("Tune Haze");
+        writeWear (undo());
     }
 
     /** Wears the instrument with what's been played live since last time (the device does this
@@ -209,11 +209,11 @@ public:
     {
         index = juce::jlimit (0, (int) patches().size() - 1, index);
         if (ownUndoStep)
-            edit.getUndoManager().beginNewTransaction ("Load Haze patch");
+            host().beginUndoStep ("Load Haze patch");
         for (auto& p : params)
             if (! isWearRate (p->getParameter()))
                 engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
-        setSetting ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, undo());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }
@@ -350,7 +350,7 @@ private:
             writeWear (nullptr);
     }
 
-    void writeWear (juce::UndoManager* um)
+    void writeWear (Undo um)
     {
         savedWear = juce::String (wearModel.save());
         setSetting (wearProp, savedWear, um);

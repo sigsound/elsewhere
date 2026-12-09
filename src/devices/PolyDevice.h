@@ -287,11 +287,11 @@ public:
         index = juce::jlimit (0, (int) patches().size() - 1, index);
 
         if (ownUndoStep)
-            edit.getUndoManager().beginNewTransaction ("Load Poly patch");
+            host().beginUndoStep ("Load Poly patch");
         for (auto& p : params)
             engine::edits::setParameter (p->getParameter(), patchValue (index, p->getParameter()));
 
-        setSetting ("patch", index, &edit.getUndoManager());
+        setSetting ("patch", index, undo());
     }
 
     int getPatchIndex() const       { return (int) state.getProperty ("patch", -1); }
