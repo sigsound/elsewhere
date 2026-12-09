@@ -6,6 +6,7 @@
 #include "ArrangementView.h"
 #include "AudioEditor.h"
 #include "Presets.h"
+#include "PluginWindows.h"
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
 #include "MidiLanes.h"
@@ -42,7 +43,7 @@ public:
         // Screen readers see a group named after the device (its name is painted), holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
 
-        editButton.onClick = [this] { plugin->showWindowExplicitly(); };
+        editButton.onClick = [this] { PluginWindows::show (*plugin); };
         editButton.setTitle ("Open Plug-in Window");
         editButton.setTooltip ("Open plugin window");
         addAndMakeVisible (editButton);
@@ -291,7 +292,7 @@ private:
         auto p = plugin;
         auto* list = p->getOwnerList();
 
-        m.addItem ("Open Editor", [p] { p->showWindowExplicitly(); });
+        m.addItem ("Open Editor", [p] { PluginWindows::show (*p); });
 
         if (! p->isSynth())
             m.addItem ("Match Level", true, p->isGainMatched(), [this] { setGainMatched (! plugin->isGainMatched()); });
@@ -374,7 +375,7 @@ public:
                 {
                     // Elsewhere devices show inline in the chain; plug-ins open their window
                     if (dynamic_cast<ElsewhereDevice*> (&p) == nullptr)
-                        p.showWindowExplicitly();
+                        PluginWindows::show (p);
                 });
         };
         content.addAndMakeVisible (addButton);

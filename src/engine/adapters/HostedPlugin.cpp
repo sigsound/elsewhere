@@ -5,6 +5,7 @@
 #include "OwnEngine.h"
 #include "../TempoMap.h"
 #include "../../HostedFormat.h"
+#include "../../PluginWindows.h"
 #include "../../host/HostFormat.h"
 
 namespace elsewhere
@@ -245,7 +246,7 @@ HostedPlugin::HostedPlugin (te::PluginCreationInfo info)
 HostedPlugin::~HostedPlugin()
 {
     notifyListenersOfDeletion();
-    windowState->hideWindowForShutdown();   // its editor goes before the plug-in
+    PluginWindows::close (*this);           // its editor goes before the plug-in (as it's told above)
     stopTimer();
 
     for (auto& e : engineParams)

@@ -6,6 +6,7 @@
 #include "TrackHeader.h"
 #include "devices/DeviceBase.h"
 #include "devices/EqDevice.h"
+#include "PluginWindows.h"
 
 namespace elsewhere
 {
@@ -155,7 +156,7 @@ public:
         }
 
         if (eq != nullptr)
-            eq->showWindowExplicitly();
+            PluginWindows::show (*eq);
     }
 
 private:
@@ -621,7 +622,7 @@ private:
         if (dynamic_cast<ElsewhereDevice*> (&p) != nullptr)
             showDevices();
         else
-            p.showWindowExplicitly();
+            PluginWindows::show (p);
     }
 
     void showDevices()
@@ -640,7 +641,7 @@ private:
     {
         auto ref = te::Plugin::Ptr (&p);
         juce::PopupMenu m;
-        m.addItem ("Open", [this, ref] { if (dynamic_cast<EqDevice*> (ref.get()) != nullptr) ref->showWindowExplicitly(); else openPlugin (*ref); });
+        m.addItem ("Open", [this, ref] { if (dynamic_cast<EqDevice*> (ref.get()) != nullptr) PluginWindows::show (*ref); else openPlugin (*ref); });
         m.addItem (p.isEnabled() ? "Bypass" : "Turn On", [ref] { engine::edits::setDeviceEnabled (*ref, ! ref->isEnabled()); });
 
         if (! p.isSynth())

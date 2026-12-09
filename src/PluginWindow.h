@@ -6,6 +6,7 @@
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "Hosted.h"
+#include "PluginWindows.h"
 
 namespace elsewhere
 {
@@ -75,117 +76,45 @@ struct GenericParameterEditor : public te::Plugin::EditorComponent
 };
 
 //==============================================================================
-class PluginWindow : public juce::DocumentWindow
+/** A device's window: kept by PluginWindows, which opens and closes them. */
+class PluginWindow : public juce::DocumentWindow,
+                     private te::SelectableListener,
+                     private juce::ValueTree::Listener
 {
 public:
-    PluginWindow (te::Plugin& p)
-        : DocumentWindow (p.getName(), juce::Colours::black, DocumentWindow::closeButton, true),
-          plugin (p)
-    {
-        getConstrainer()->setMinimumOnscreenAmounts (0x10000, 50, 30, 50);
-        setResizeLimits (100, 50, 4000, 4000);
-        setUsingNativeTitleBar (true);
+    /** nullptr for a hosted plug-in that isn't loaded, or a device with nothing to show. */
+    static std::unique_ptr<PluginWindow> create (te::Plugin&, std::function<void (te::Plugin&)> closed);
 
-        recreateEditor();
+    ~PluginWindow() override;
 
-        setBoundsConstrained (getLocalBounds() + plugin.windowState->choosePositionForPluginWindow());
-        updateStoredBounds = true;
-
-        // A plug-in's window floats above the project while Elsewhere is in front, so clicking
-        // the arrangement doesn't send it behind; it stops floating when another app is in front
-        keepInFront();
-        floatTimer.startTimer (250);
-    }
-
-    ~PluginWindow() override
-    {
-        updateStoredBounds = false;
-        plugin.edit.flushPluginStateIfNeeded (plugin);
-        setEditor (nullptr);
-    }
-
-    static std::unique_ptr<juce::Component> create (te::Plugin& plugin)
-    {
-        if (hosted::isHosted (plugin) && ! hosted::isLoaded (plugin))
-            return {};
-
-        auto w = std::make_unique<PluginWindow> (plugin);
-
-        if (w->editor == nullptr)
-            return {};
-
-        w->setVisible (true);
-        w->toFront (true);
-        return w;
-    }
-
-    void setEditor (std::unique_ptr<te::Plugin::EditorComponent> newEditor)
-    {
-        JUCE_AUTORELEASEPOOL
-        {
-            setConstrainer (nullptr);
-            editor.reset();
-
-            if (newEditor != nullptr)
-            {
-                editor = std::move (newEditor);
-                setContentNonOwned (editor.get(), true);
-            }
-
-            setResizable (editor == nullptr || editor->allowWindowResizing(), false);
-
-            if (editor != nullptr && editor->allowWindowResizing())
-                setConstrainer (editor->getBoundsConstrainer());
-        }
-    }
-
-    void recreateEditor()
-    {
-        setEditor (nullptr);
-
-        if (hosted::isHosted (plugin))
-            setEditor (hosted::createEditor (plugin));
-        else if (auto e = plugin.createEditor())
-            setEditor (std::move (e));
-        else
-            setEditor (std::make_unique<GenericParameterEditor> (plugin));
-    }
-
-    void recreateEditorAsync()
-    {
-        setEditor (nullptr);
-        juce::Timer::callAfterDelay (50, [sp = SafePointer<PluginWindow> (this)]
-        {
-            if (sp != nullptr)
-                sp->recreateEditor();
-        });
-    }
+    te::Plugin& getPlugin() const noexcept      { return plugin; }
+    void recreateEditor();
+    void recreateEditorAsync();
 
 private:
-    void moved() override
-    {
-        if (updateStoredBounds)
-        {
-            plugin.windowState->lastWindowBounds = getBounds();
-            plugin.edit.pluginChanged (plugin);
-        }
-    }
+    PluginWindow (te::Plugin&, std::function<void (te::Plugin&)> closed);
 
-    void closeButtonPressed() override              { plugin.windowState->closeWindowExplicitly(); }
+    void setEditor (std::unique_ptr<te::Plugin::EditorComponent>);
+    void moved() override;
+    void savePosition();
+    void closeButtonPressed() override          { if (onClosed) onClosed (plugin); }
     float getDesktopScaleFactor() const override    { return 1.0f; }
+    void keepInFront();
 
-    void keepInFront()
-    {
-        auto front = juce::Process::isForegroundProcess();
+    // te::SelectableListener: its device going closes it, before any of the device goes
+    void selectableObjectChanged (te::Selectable*) override {}
+    void selectableObjectAboutToBeDeleted (te::Selectable*) override;
 
-        if (isAlwaysOnTop() != front)
-            setAlwaysOnTop (front);
-    }
+    // Its device taken off its track (still kept, for undo, say): closed too
+    void valueTreeParentChanged (juce::ValueTree&) override;
+    juce::ValueTree watched;
 
     te::Plugin& plugin;
+    std::function<void (te::Plugin&)> onClosed;
     std::unique_ptr<te::Plugin::EditorComponent> editor;
-    bool updateStoredBounds = false;
+    bool updateStoredBounds = false, pluginGoing = false;
     te::LambdaTimer floatTimer { [this] { keepInFront(); } };
+    te::LambdaTimer savePositionSoon { [this] { savePosition(); } };
 };
 
 //==============================================================================
@@ -228,20 +157,18 @@ public:
         window.runThread();
     }
 
+    /** Tracktion opening a device's window opens Elsewhere's (PluginWindows keeps it). */
     std::unique_ptr<juce::Component> createPluginWindow (te::PluginWindowState& pws) override
     {
         if (auto ws = dynamic_cast<te::Plugin::WindowState*> (&pws))
-            return PluginWindow::create (ws->plugin);
+            PluginWindows::show (ws->plugin);
 
         return {};
     }
 
     void recreatePluginWindowContentAsync (te::Plugin& p) override
     {
-        if (auto w = dynamic_cast<PluginWindow*> (p.windowState->pluginWindow.get()))
-            return w->recreateEditorAsync();
-
-        UIBehaviour::recreatePluginWindowContentAsync (p);
+        PluginWindows::recreateContentAsync (p);
     }
 
     /** The engine shows every warning as a two-second bubble wherever the mouse happens to be,

@@ -1727,6 +1727,23 @@ nothing that plays sound depends on Tracktion's objects.
     follows automation, saves and reopens with its state the same, and its editor opens and
     runs in a window) and on Tracktion's with the fallback; in `EngineTests.cpp`, every own-type
     live case also played by Tracktion's playback, the same to the bit as Tracktion's type.
+
+    15c-4 is done: devices' windows are Elsewhere's own (`PluginWindows.h`), no longer kept by
+    Tracktion's window state. One window per device, opened where it was left (the project's
+    `windowX` and `windowY`, as before), else beside the window in front, else a fifth of the
+    way into the main display, placed by `engine/WindowPlacement.h` in plain C++. Better than
+    Tracktion: a window always opens where it can be grabbed (one left on a display that's
+    since gone, or off an edge, is brought back onto the nearest as little as it takes, where
+    Tracktion worked out the displays and then didn't use them); moving a window is no longer a
+    step to undo, and is written once it's settled rather than on saving; and a window closes
+    as its device is taken off its track or goes, before any of the device goes. Tracktion
+    opening a window itself (a clip effect's) opens Elsewhere's. Tests: in `CoreTests.cpp`,
+    where windows open across one and two displays, brought back from above, below, beside and
+    off every display, and positions read and written as projects have them; in the CLAP, VST3
+    and Audio Unit host tests, Surge XT's window opened once however often it's asked for,
+    moved and kept as `windowX` and `windowY` with nothing to undo, opened again there, brought
+    back from where there's no display, and closed as its device is taken off its track and
+    as it goes, on Elsewhere's type and Tracktion's.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

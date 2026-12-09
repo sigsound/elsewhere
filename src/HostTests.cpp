@@ -3,6 +3,7 @@
 
 #include "HostTests.h"
 #include "Hosted.h"
+#include "PluginWindows.h"
 #include "engine/adapters/HostedPlugin.h"
 #include "HostedFormat.h"
 #include "PluginMenu.h"
@@ -492,6 +493,95 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
             window.clearContentComponent();
             ed.reset();
         }
+    }
+
+    //==============================================================================
+    log.text << "Its window\n";
+    {
+        auto& um = edit->getUndoManager();
+        auto onScreen = [] (juce::Component& win)
+        {
+            for (auto& d : juce::Desktop::getInstance().getDisplays().displays)
+                if (d.userBounds.toNearestInt().intersects (win.getBounds().withHeight (30)))
+                    return true;
+
+            return false;
+        };
+
+        surge->state.removeProperty (te::IDs::windowX, nullptr);
+        surge->state.removeProperty (te::IDs::windowY, nullptr);
+        PluginWindows::show (*surge);
+        PluginWindows::show (*surge);
+        pump (800);
+        auto* win = PluginWindows::windowFor (*surge);
+        log.check (PluginWindows::isShowing (*surge) && PluginWindows::numOpen() == 1 && win != nullptr && win->getContentComponent() != nullptr
+                     && win->getContentComponent()->getWidth() > 200,
+                   "Surge XT's window opens, once however often it's asked for, with its editor in it");
+        log.check (win != nullptr && onScreen (*win), "where it can be grabbed");
+
+        if (win != nullptr)
+        {
+            um.beginNewTransaction();
+            const auto undoSteps = um.getNumActionsInCurrentTransaction();
+            const auto canUndo = um.canUndo();
+            const auto workArea = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+            const juce::Point<int> to (workArea.getX() + 141, workArea.getY() + 97);
+
+            for (int i = 0; i < 10; ++i)    // dragged there
+                win->setTopLeftPosition (to.x - (10 - i) * 7, to.y);
+
+            win->setTopLeftPosition (to.x, to.y);
+            pump (800);
+            log.check (surge->state[te::IDs::windowX].toString() == juce::String (to.x) && surge->state[te::IDs::windowY].toString() == juce::String (to.y),
+                       "where it's left is kept with the project, as windowX and windowY ("
+                           + surge->state[te::IDs::windowX].toString() + ", " + surge->state[te::IDs::windowY].toString() + ")");
+            log.check (um.getNumActionsInCurrentTransaction() == undoSteps && um.canUndo() == canUndo, "and isn't a step to undo");
+
+            surge->flushPluginStateToValueTree();
+            log.check (surge->state[te::IDs::windowX].toString() == juce::String (to.x) && surge->state[te::IDs::windowY].toString() == juce::String (to.y),
+                       "saving keeps it");
+
+            PluginWindows::close (*surge);
+            pump (200);
+            log.check (! PluginWindows::isShowing (*surge) && PluginWindows::numOpen() == 0, "it closes");
+
+            PluginWindows::show (*surge);
+            pump (500);
+            win = PluginWindows::windowFor (*surge);
+            log.check (win != nullptr && win->getPosition() == to, "and opens again where it was left"
+                           + (win != nullptr ? " (" + win->getPosition().toString() + ")" : juce::String()));
+            PluginWindows::close (*surge);
+
+            // Left on a display that's gone
+            surge->state.setProperty (te::IDs::windowX, -20000, nullptr);
+            surge->state.setProperty (te::IDs::windowY, 9000, nullptr);
+            PluginWindows::show (*surge);
+            pump (500);
+            win = PluginWindows::windowFor (*surge);
+            log.check (win != nullptr && onScreen (*win), "left where there's no display, it opens where it can be grabbed"
+                           + (win != nullptr ? " (" + win->getPosition().toString() + ")" : juce::String()));
+            PluginWindows::close (*surge);
+        }
+
+        // Its device taken off the track, and gone
+        if (fx != nullptr)
+        {
+            PluginWindows::show (*fx);
+            pump (500);
+            const bool opened = PluginWindows::isShowing (*fx);
+            fx->deleteFromParent();
+            pump (300);
+            log.check (opened && ! PluginWindows::isShowing (*fx) && PluginWindows::numOpen() == 0,
+                       fxDesc->name + "'s window closes when it's taken off its track");
+            fx.reset();
+        }
+
+        PluginWindows::show (*surge);
+        pump (300);
+        surge->deleteFromParent();
+        surge.reset();
+        pump (300);
+        log.check (PluginWindows::numOpen() == 0, "and Surge XT's as it goes, with nothing left behind");
     }
 
     //==============================================================================

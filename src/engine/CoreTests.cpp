@@ -10,6 +10,7 @@
 #include "History.h"
 #include "HostedDevice.h"
 #include "HostedPluginState.h"
+#include "WindowPlacement.h"
 #include "Launcher.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
@@ -4482,6 +4483,42 @@ namespace
         host::Transport transport;
     };
 
+    void windowPlacementChecks (Checks& c)
+    {
+        namespace w = windows;
+        const w::Displays one { { 0, 25, 1440, 875 } };
+        const w::Displays two { { 0, 25, 1440, 875 }, { 1440, -200, 1920, 1080 } };
+
+        c.check ("windows: opens where it was left", w::placeWindow (600, 400, w::Point { 300, 200 }, w::Point { 10, 40 }, one) == w::Point { 300, 200 });
+        c.check ("windows: else below and right of the window in front", w::placeWindow (600, 400, {}, w::Point { 100, 60 }, one) == w::Point { 180, 140 });
+        c.check ("windows: else a fifth of the way into the main display", w::placeWindow (600, 400, {}, {}, two) == w::Point { 288, 200 });
+        c.check ("windows: on the second display, where it was left", w::placeWindow (600, 400, w::Point { 2000, 0 }, {}, two) == w::Point { 2000, 0 });
+
+        // Left on a display that's gone: back on the nearest, as little moved as it takes
+        const auto gone = w::placeWindow (600, 400, w::Point { 2000, 0 }, {}, one);
+        c.check ("windows: left on a display that's gone, it comes back to the nearest edge of one",
+                 gone == w::Point { 1340, 25 } && w::isReachable ({ gone.x, gone.y, 600, 400 }, one));
+        const auto above = w::placeWindow (600, 400, w::Point { 300, -500 }, {}, one);
+        c.check ("windows: above the top, brought down to it, across where it was", above == w::Point { 300, 25 });
+        const auto offLeft = w::placeWindow (600, 400, w::Point { -560, 300 }, {}, one);
+        c.check ("windows: mostly off the left, enough of it brought back to grab", offLeft == w::Point { -500, 300 } && w::isReachable ({ -500, 300, 600, 400 }, one));
+        c.check ("windows: partly off the left but enough to grab, left there", w::placeWindow (600, 400, w::Point { -450, 300 }, {}, one) == w::Point { -450, 300 });
+        c.check ("windows: its title under the menu bar isn't reachable", ! w::isReachable ({ 100, 10, 600, 400 }, one));
+        c.check ("windows: off the bottom, brought up", w::placeWindow (600, 400, w::Point { 300, 890 }, {}, one) == w::Point { 300, 870 });
+        c.check ("windows: the window in front's place used only if it's reachable",
+                 w::placeWindow (600, 400, {}, w::Point { 1400, 860 }, one) == w::Point { 288, 200 });
+        c.check ("windows: with no displays known, where it was left", w::placeWindow (600, 400, w::Point { -9000, 5 }, {}, {}) == w::Point { -9000, 5 });
+        c.check ("windows: a narrow window needs only its width on screen",
+                 w::isReachable ({ 1400, 300, 40, 40 }, one) && ! w::isReachable ({ 1420, 300, 40, 40 }, one));
+
+        // As projects keep it
+        c.check ("windows: saved position read", w::savedPosition ("120", "-40") == w::Point { 120, -40 });
+        c.check ("windows: written with a fraction, rounded", w::savedPosition ("120.6", " 7") == w::Point { 121, 7 });
+        c.check ("windows: nothing without both", ! w::savedPosition ("120", std::nullopt) && ! w::savedPosition ({}, "3") && ! w::savedPosition ("", "3"));
+        c.check ("windows: nothing that isn't a number", ! w::savedPosition ("x", "3") && ! w::savedPosition ("99999999", "3") && ! w::savedPosition ("-", "3"));
+        c.check ("windows: written back as whole numbers", w::toSaved ({ -12, 340 }) == std::pair<std::string, std::string> { "-12", "340" });
+    }
+
     void hostedSavedFormChecks (Checks& c)
     {
         namespace hs = hosted;
@@ -4887,6 +4924,7 @@ int run (std::ostream& log)
     modulationChecks (c);
     hostedDeviceChecks (c);
     hostedSavedFormChecks (c);
+    windowPlacementChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

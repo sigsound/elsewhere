@@ -5,6 +5,7 @@
 #include "EditHistory.h"
 #include "../Values.h"
 #include "../../Hosted.h"
+#include "../../PluginWindows.h"
 
 namespace elsewhere::engine
 {
@@ -243,7 +244,7 @@ namespace edits
             for (auto track : te::getAllTracks (t.edit))
                 track->hideAutomatableParametersForSource (p->itemID);
 
-            p->hideWindowForShutdown();
+            PluginWindows::close (*p);
             p->deselect();
 
             EditSongWriter w (t.edit);
@@ -402,7 +403,7 @@ namespace edits
         {
             for (auto f : track.pluginList)
                 if (hosted::isHosted (*f))
-                    f->hideWindowForShutdown();
+                    PluginWindows::close (*f);
         };
 
         if (auto ft = dynamic_cast<te::FolderTrack*> (t))
@@ -1153,7 +1154,7 @@ namespace edits
         for (auto t : te::getAllTracks (device.edit))
             t->hideAutomatableParametersForSource (device.itemID);
 
-        device.hideWindowForShutdown();
+        PluginWindows::close (device);
         device.deselect();
         removeDevice (device);
     }

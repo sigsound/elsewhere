@@ -979,6 +979,7 @@ public:
     void shutdown() override
     {
         *appAlive = false;
+        PluginWindows::closeAll();
 
         if (engine != nullptr)
         {
