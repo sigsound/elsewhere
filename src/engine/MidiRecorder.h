@@ -73,4 +73,23 @@ private:
     std::deque<MidiMessage> messages;
 };
 
+//==============================================================================
+class TempoMap;
+
+/** How a recording's notes are rounded to a grid as they're put in the song. */
+struct RecordQuantise
+{
+    double fraction = 0.0;      ///< the grid, as a fraction of a beat; 0 for none
+    float proportion = 1.0f;    ///< how far towards the grid each moves: 1 all the way
+    bool noteEnds = true;       ///< ends rounded up to the grid too, or each note keeps the length played
+};
+
+/** Rounds a recording's notes to the grid, as it's put in the song. Times are seconds from
+    `startSeconds` in the song. Each note starts on the nearest grid line (a tie goes later, as
+    clips quantise when they play); its end is rounded up to the grid, or moved with its start
+    to keep the length played. An end that would land on or before its start goes to the next
+    grid line after it, so no note is lost. Ends of notes that started before the recording
+    are rounded up alone; other messages stay where they were. Leaves them in time order. */
+void quantiseRecorded (std::vector<MidiMessage>&, const TempoMap&, double startSeconds, const RecordQuantise&);
+
 } // namespace elsewhere::engine

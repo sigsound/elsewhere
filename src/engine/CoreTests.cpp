@@ -750,6 +750,49 @@ namespace
             c.check ("midi history: a message older than the cutoff isn't kept, and taking empties it",
                      history.size() == 0 && history.take().empty());
         }
+
+        {
+            // Quantised as it's put in: 120 bpm, so a 16th is 0.125 s; the clip starts at 1 s
+            const TempoMap tempo;
+            auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+            const uint8_t cc[] = { 0xb0, 1, 64 };
+            std::vector<MidiMessage> played { message (0.0625, 0x90, 60), message (0.30, 0x80, 60),
+                                              message (0.20, 0x90, 62), message (0.21, 0x80, 62),
+                                              MidiMessage (0.33, cc, 3), message (0.05, 0x80, 64) };
+            RecordQuantise q;
+            q.fraction = 0.25;
+
+            auto all = played;
+            quantiseRecorded (all, tempo, 1.0, q);
+            auto timeOf = [&all] (uint8_t status, uint8_t note)
+            {
+                for (auto& m : all)
+                    if (m.bytes[0] == status && m.bytes[1] == note)
+                        return m.time;
+
+                return -1.0;
+            };
+            c.check ("record quantise: each note starts on the nearest 16th, a tie going later, and ends rounded up to one",
+                     near (timeOf (0x90, 60), 0.125) && near (timeOf (0x80, 60), 0.375) && near (timeOf (0x90, 62), 0.25),
+                     std::to_string (timeOf (0x90, 60)) + " " + std::to_string (timeOf (0x80, 60)) + " " + std::to_string (timeOf (0x90, 62)));
+            c.check ("record quantise: a note whose end would land on its start ends a 16th later, not lost",
+                     near (timeOf (0x80, 62), 0.375), std::to_string (timeOf (0x80, 62)));
+            c.check ("record quantise: other messages stay put, an end with no start is rounded up, and they're in time order",
+                     near (timeOf (0xb0, 1), 0.33) && near (timeOf (0x80, 64), 0.125)
+                       && std::is_sorted (all.begin(), all.end(), [] (auto& a, auto& b) { return a.time < b.time; }));
+
+            all = played;
+            q.noteEnds = false;
+            q.proportion = 0.5f;
+            quantiseRecorded (all, tempo, 1.0, q);
+            c.check ("record quantise: halfway there, keeping the length played",
+                     near (timeOf (0x90, 60), 0.09375) && near (timeOf (0x80, 60), 0.33125) && near (timeOf (0x80, 64), 0.05),
+                     std::to_string (timeOf (0x90, 60)) + " " + std::to_string (timeOf (0x80, 60)));
+
+            all = played;
+            quantiseRecorded (all, tempo, 1.0, RecordQuantise {});
+            c.check ("record quantise: none leaves it as played", all == played);
+        }
     }
 
     void volumeAndPanChecks (Checks& c)

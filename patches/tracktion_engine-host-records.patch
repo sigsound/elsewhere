@@ -1,214 +1,3 @@
-diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
-index 912a57e5417..a283de188d1 100644
---- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
-+++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
-@@ -259,6 +259,10 @@ struct RetrospectiveMidiBuffer
- 
-     void addMessage (const juce::MidiMessage& m, double adjust)
-     {
-+        if (host != nullptr
-+             && host->add (m, juce::Time::getMillisecondCounterHiRes() * 0.001 + adjust - lengthInSeconds))
-+            return;
-+
-         if (lock.try_lock())
-         {
-             auto cutoffTime = juce::Time::getMillisecondCounterHiRes() * 0.001
-@@ -282,12 +286,17 @@ struct RetrospectiveMidiBuffer
-     juce::MidiMessageSequence takeMidiMessages()
-     {
-         juce::MidiMessageSequence result;
-+        auto fromHost = host != nullptr ? host->take() : std::nullopt;
- 
-         {
-             lock.lock();
- 
--            for (auto m : sequence)
--                result.addEvent (m);
-+            if (fromHost)
-+                for (auto& m : *fromHost)
-+                    result.addEvent (m);
-+            else
-+                for (auto m : sequence)
-+                    result.addEvent (m);
- 
-             sequence.clear();
- 
-@@ -326,6 +335,8 @@ struct RetrospectiveMidiBuffer
-     juce::Array<juce::MidiMessage> sequence;
-     double lengthInSeconds = 0;
-     RealTimeSpinLock lock;
-+    std::unique_ptr<MidiInputDevice::HostMidiHistory> host;    // the host keeps it, if set
-+    bool hostAsked = false;
- };
- 
- //==============================================================================
-@@ -839,6 +850,7 @@ public:
-         detail::ScopedActiveRecordingDevice scopedActiveRecordingDevice;
-         const TimeRange punchRange;
-         juce::MidiMessageSequence recorded;
-+        std::unique_ptr<MidiInputDevice::HostMidiTake> hostTake;     // the host keeps what's played, if set
-         TimePosition unloopedStopTime;
- 
-         std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> liveNotes;
-@@ -862,6 +874,9 @@ public:
-             auto recContext = std::make_unique<MidiRecordingContext> (context,
-                                                                       targetID,
-                                                                       params.punchRange);
-+
-+            if (MidiInputDevice::hostRecordsMidi)
-+                recContext->hostTake = MidiInputDevice::hostRecordsMidi (getMidiInput(), edit);
-             results.emplace_back (std::move (recContext));
-         }
- 
-@@ -1053,7 +1068,12 @@ public:
-             const std::shared_lock sl (contextLock);
- 
-             for (auto& recContext : recordingContexts)
--                recContext->recorded.addEvent (m2);
-+            {
-+                if (recContext->hostTake != nullptr)
-+                    recContext->hostTake->add (m2);
-+                else
-+                    recContext->recorded.addEvent (m2);
-+            }
-         }
- 
-         juce::ScopedLock sl (consumerLock);
-@@ -1107,6 +1127,10 @@ public:
-             return {};
-         }
- 
-+        if (recContext->hostTake != nullptr)
-+            for (auto& m : recContext->hostTake->take())
-+                recContext->recorded.addEvent (m);
-+
-         if (recContext->recorded.getNumEvents() == 0)
-             return {};
- 
-@@ -1143,6 +1167,39 @@ public:
- 
-         const bool createTakes = mi.recordingEnabled && ! (mi.mergeRecordings || mi.replaceExistingClips);
- 
-+        if (MidiInputDevice::hostLaysOutMidi && ! mi.recordToNoteAutomation)
-+        {
-+            MidiInputDevice::HostMidiFacts facts;
-+            facts.recorded = recordedRange;
-+            facts.loop = loopRange;
-+            facts.looping = isLooping;
-+            facts.punching = wasPunchRecording;
-+            facts.countIn = edit.getNumCountInBeats() > 0;
-+            facts.keep = createTakes ? MidiInputDevice::HostMidiFacts::Keep::takes
-+                                     : (mi.replaceExistingClips ? MidiInputDevice::HostMidiFacts::Keep::replace
-+                                                                : MidiInputDevice::HostMidiFacts::Keep::merge);
-+
-+            if (auto clips = MidiInputDevice::hostLaysOutMidi (mi, recorded, facts))
-+            {
-+                Clip* takeClip = nullptr;
-+
-+                for (auto& c : *clips)
-+                {
-+                    if (auto clip = mi.addMidiAsTransaction (edit, clipOwner->getClipOwnerID(), c.takeOfLast ? takeClip : nullptr,
-+                                                             std::move (c.sequence), c.position, c.merge, channelToApply))
-+                    {
-+                        takeClip = clip;
-+                        createdClips.add (clip);
-+                    }
-+                }
-+
-+                for (juce::ScopedLock sl (consumerLock); auto c : consumers)
-+                    c->discardRecordings (recContext->targetID);
-+
-+                return createdClips;
-+            }
-+        }
-+
-         if (isLooping && recordingEnd > loopRange.getEnd())
-         {
-             juce::MidiMessageSequence replaceSequence;
-@@ -1606,7 +1663,17 @@ bool MidiInputDevice::handleIncomingMessage (juce::MidiMessage& m)
-         m.setVelocity (1.0f);
- 
-     if (! retrospectiveRecordLock && retrospectiveBuffer != nullptr)
-+    {
-+        if (! retrospectiveBuffer->hostAsked)
-+        {
-+            retrospectiveBuffer->hostAsked = true;
-+
-+            if (hostKeepsMidiHistory)
-+                retrospectiveBuffer->host = hostKeepsMidiHistory (*this);
-+        }
-+
-         retrospectiveBuffer->addMessage (m, adjustSecs);
-+    }
- 
-     sendNoteOnToMidiKeyListeners (m);
-     return true;
-diff --git a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-index 98763b221db..479ece2aff9 100644
---- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-+++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-@@ -107,6 +107,61 @@ public:
-     MidiChannel getMidiChannelFor (int rawChannelNumber) const;
-     MPESourceID getMPESourceID() const                              { return midiSourceID; }
- 
-+    //==============================================================================
-+    /** A take kept by the host in place of the device: what the input plays as it records. */
-+    struct HostMidiTake
-+    {
-+        virtual ~HostMidiTake() = default;
-+
-+        /** A message, stamped with its Edit time as if it hadn't looped. MIDI input threads. */
-+        virtual void add (const juce::MidiMessage&) = 0;
-+
-+        /** Everything played, in the order it came; empties it. */
-+        virtual juce::Array<juce::MidiMessage> take() = 0;
-+    };
-+
-+    /** If set and it returns a take as recording is prepared, the host keeps it in place of the device. */
-+    static inline std::function<std::unique_ptr<HostMidiTake> (MidiInputDevice&, Edit&)> hostRecordsMidi;
-+
-+    /** What an input played lately, kept by the host in place of the device's retrospective buffer. */
-+    struct HostMidiHistory
-+    {
-+        virtual ~HostMidiHistory() = default;
-+
-+        /** A message, if it's newer than the cutoff (both by the computer's clock, in seconds).
-+            Returns false if the host isn't keeping the history now, so the device keeps it. */
-+        virtual bool add (const juce::MidiMessage&, double cutoff) = 0;
-+
-+        /** Everything kept, oldest first, emptied; nothing if the host isn't keeping the history now. */
-+        virtual std::optional<juce::Array<juce::MidiMessage>> take() = 0;
-+    };
-+
-+    /** If set, asked for each input's history the first time it plays something. */
-+    static inline std::function<std::unique_ptr<HostMidiHistory> (MidiInputDevice&)> hostKeepsMidiHistory;
-+
-+    /** What happened as a MIDI take recorded, for the host to say where it goes. */
-+    struct HostMidiFacts
-+    {
-+        TimeRange recorded;             ///< from where it started to where it stopped, as if the Edit hadn't looped
-+        TimeRange loop;                 ///< the loop, or the punch markers
-+        bool looping = false, punching = false, countIn = false;
-+        enum class Keep { merge, replace, takes } keep = Keep::merge;
-+    };
-+
-+    /** A clip a MIDI take becomes, with its messages timed from the clip's start. */
-+    struct HostMidiClip
-+    {
-+        juce::MidiMessageSequence sequence;
-+        TimeRange position;
-+        MergeMode merge = MergeMode::optional;
-+        bool takeOfLast = false;        ///< another take of the clip before it
-+    };
-+
-+    /** If set and it returns clips, the host decides where what a take recorded goes, and the
-+        device puts it there. Not asked when recording to note expression. */
-+    static inline std::function<std::optional<std::vector<HostMidiClip>> (MidiInputDevice&, const juce::MidiMessageSequence&,
-+                                                                          const HostMidiFacts&)> hostLaysOutMidi;
-+
-     //==============================================================================
-     /** Gets notified (lazily, not in real-time) when any MidiInputDevice's key's state changes. */
-     struct MidiKeyChangeDispatcher
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 @@ -232,8 +232,13 @@
@@ -450,3 +239,272 @@ index 98763b221db..479ece2aff9 100644
      WaveDeviceDescription deviceDescription;
  
  protected:
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.cpp
+@@ -259,6 +259,10 @@
+ 
+     void addMessage (const juce::MidiMessage& m, double adjust)
+     {
++        if (host != nullptr
++             && host->add (m, juce::Time::getMillisecondCounterHiRes() * 0.001 + adjust - lengthInSeconds))
++            return;
++
+         if (lock.try_lock())
+         {
+             auto cutoffTime = juce::Time::getMillisecondCounterHiRes() * 0.001
+@@ -282,12 +286,17 @@
+     juce::MidiMessageSequence takeMidiMessages()
+     {
+         juce::MidiMessageSequence result;
++        auto fromHost = host != nullptr ? host->take() : std::nullopt;
+ 
+         {
+             lock.lock();
+ 
+-            for (auto m : sequence)
+-                result.addEvent (m);
++            if (fromHost)
++                for (auto& m : *fromHost)
++                    result.addEvent (m);
++            else
++                for (auto m : sequence)
++                    result.addEvent (m);
+ 
+             sequence.clear();
+ 
+@@ -326,6 +335,8 @@
+     juce::Array<juce::MidiMessage> sequence;
+     double lengthInSeconds = 0;
+     RealTimeSpinLock lock;
++    std::unique_ptr<MidiInputDevice::HostMidiHistory> host;    // the host keeps it, if set
++    bool hostAsked = false;
+ };
+ 
+ //==============================================================================
+@@ -783,6 +794,13 @@
+         : InputDeviceInstance (d, c)
+     {
+         getMidiInput().addInstance (this);
++
++        if (MidiInputDevice::hostRecordsMidiInput)
++            hostRecording = MidiInputDevice::hostRecordsMidiInput (*this, c, [this] (EditItemID target)
++            {
++                for (juce::ScopedLock sl (consumerLock); auto consumer : consumers)
++                    consumer->discardRecordings (target);
++            });
+     }
+ 
+     ~MidiInputDeviceInstanceBase() override
+@@ -800,13 +818,21 @@
+         return getMidiInput().recordingEnabled && InputDeviceInstance::isRecordingActive (targetID);
+     }
+ 
++    bool recordsThroughHost() const override        { return hostRecording != nullptr; }
++
+     bool isRecordingQueuedToStop (EditItemID targetID) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecordingQueuedToStop (targetID);
++
+         return getRecordStopper().isQueued (targetID);
+     }
+ 
+     bool shouldTrackContentsBeMuted (const Track& t) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->shouldTrackContentsBeMuted (t);
++
+         return getContextForID (t.itemID) != nullptr
+             && ! getMidiInput().mergeRecordings;
+     }
+@@ -816,6 +842,9 @@
+ 
+     std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> getRecordingNotes (EditItemID targetID) const override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->getRecordingNotes (targetID);
++
+         const std::shared_lock sl (contextLock);
+ 
+         if (auto rc = getContextForID (targetID))
+@@ -850,6 +879,10 @@
+     std::vector<tl::expected<std::unique_ptr<RecordingContext>, juce::String>> prepareToRecord (RecordingParameters params) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->prepareToRecord (std::move (params));
++
+         std::vector<tl::expected<std::unique_ptr<RecordingContext>, juce::String>> results;
+ 
+         if (params.targets.empty())
+@@ -862,6 +895,7 @@
+             auto recContext = std::make_unique<MidiRecordingContext> (context,
+                                                                       targetID,
+                                                                       params.punchRange);
++
+             results.emplace_back (std::move (recContext));
+         }
+ 
+@@ -871,6 +905,10 @@
+     std::vector<std::unique_ptr<RecordingContext>> startRecording (std::vector<std::unique_ptr<RecordingContext>> newContexts) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->startRecording (std::move (newContexts));
++
+         bool hasAddedContexts = false;
+ 
+         for (auto& recContext : newContexts)
+@@ -908,6 +946,10 @@
+     tl::expected<Clip::Array, juce::String> stopRecording (StopRecordingParameters params) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->stopRecording (std::move (params));
++
+         // Reserve to avoid allocating whilst
+         const auto numContextsRecording = [this]
+                                           {
+@@ -963,6 +1005,17 @@
+                         std::function<void (tl::expected<Clip::Array, juce::String>)> callback) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++        {
++            auto res = hostRecording->stopRecording (std::move (params));
++
++            if (callback)
++                callback (res);
++
++            return;
++        }
++
+         // Reserve to avoid allocating whilst the lock is held
+         const auto getNumContextsRecording = [this]
+                                              {
+@@ -1009,6 +1062,9 @@
+ 
+     TimePosition getPunchInTime (EditItemID targetID) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->getPunchInTime (targetID);
++
+         const std::shared_lock sl (contextLock);
+ 
+         for (auto& recContext : recordingContexts)
+@@ -1020,11 +1076,17 @@
+ 
+     bool isRecording (EditItemID targetID) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecording (targetID);
++
+         return getContextForID (targetID) != nullptr;
+     }
+ 
+     bool isRecording() override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecording();
++
+         const std::shared_lock sl (contextLock);
+         return ! recordingContexts.empty();
+     }
+@@ -1042,8 +1104,13 @@
+ 
+         const bool recording = isRecording();
+ 
+-        if (recording)
++        if (recording && hostRecording != nullptr)
+         {
++            hostRecording->add (juce::MidiMessage (message, context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds()),
++                                juce::MidiMessage (message, context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds()));
++        }
++        else if (recording)
++        {
+             auto m1 = juce::MidiMessage (message, context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds());
+             auto m2 = juce::MidiMessage (message, context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds());
+ 
+@@ -1498,6 +1565,7 @@
+     MPESourceID midiSourceID = createUniqueMPESourceID();
+     ActiveNoteList activeNotes;
+     std::unique_ptr<RecordStopper> recordStopper;
++    std::unique_ptr<MidiInputDevice::HostMidiRecording> hostRecording;     // the host's, if it records this input itself
+ 
+     void addConsumer (Consumer* c) override      { juce::ScopedLock sl (consumerLock); consumers.addIfNotAlreadyThere (c); }
+     void removeConsumer (Consumer* c) override   { juce::ScopedLock sl (consumerLock); consumers.removeAllInstancesOf (c); }
+@@ -1606,7 +1674,17 @@
+         m.setVelocity (1.0f);
+ 
+     if (! retrospectiveRecordLock && retrospectiveBuffer != nullptr)
++    {
++        if (! retrospectiveBuffer->hostAsked)
++        {
++            retrospectiveBuffer->hostAsked = true;
++
++            if (hostKeepsMidiHistory)
++                retrospectiveBuffer->host = hostKeepsMidiHistory (*this);
++        }
++
+         retrospectiveBuffer->addMessage (m, adjustSecs);
++    }
+ 
+     sendNoteOnToMidiKeyListeners (m);
+     return true;
+--- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
+@@ -108,6 +108,50 @@
+     MPESourceID getMPESourceID() const                              { return midiSourceID; }
+ 
+     //==============================================================================
++    /** A host that records a MIDI input itself: once one's given to an input's instance, the
++        instance keeps no recordings of its own, and hands everything about recording to it. */
++    struct HostMidiRecording
++    {
++        virtual ~HostMidiRecording() = default;
++
++        virtual InputDeviceInstance::PreparedContext prepareToRecord (InputDeviceInstance::RecordingParameters) = 0;
++        virtual std::vector<std::unique_ptr<InputDeviceInstance::RecordingContext>>
++            startRecording (std::vector<std::unique_ptr<InputDeviceInstance::RecordingContext>>) = 0;
++        virtual tl::expected<Clip::Array, juce::String> stopRecording (InputDeviceInstance::StopRecordingParameters) = 0;
++        virtual bool isRecording (EditItemID) = 0;
++        virtual bool isRecording() = 0;
++        virtual bool isRecordingQueuedToStop (EditItemID) = 0;
++        virtual bool shouldTrackContentsBeMuted (const Track&) = 0;
++        virtual std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> getRecordingNotes (EditItemID) const = 0;
++        virtual TimePosition getPunchInTime (EditItemID) = 0;
++
++        /** A message played while recording, timed where it falls in the Edit (looped) and
++            as if it hadn't looped. Whichever thread the input's messages come on. */
++        virtual void add (const juce::MidiMessage& looped, const juce::MidiMessage& unlooped) = 0;
++    };
++
++    /** If set and it gives one, an input's instance (as it's made) records through the host;
++        it's handed a way to have what's playing the input let go of what it was recording. */
++    static inline std::function<std::unique_ptr<HostMidiRecording> (InputDeviceInstance&, EditPlaybackContext&,
++                                                                    std::function<void (EditItemID)> discardRecordings)> hostRecordsMidiInput;
++
++    /** What an input played lately, kept by the host in place of the device's retrospective buffer. */
++    struct HostMidiHistory
++    {
++        virtual ~HostMidiHistory() = default;
++
++        /** A message, if it's newer than the cutoff (both by the computer's clock, in seconds).
++            Returns false if the host isn't keeping the history now, so the device keeps it. */
++        virtual bool add (const juce::MidiMessage&, double cutoff) = 0;
++
++        /** Everything kept, oldest first, emptied; nothing if the host isn't keeping the history now. */
++        virtual std::optional<juce::Array<juce::MidiMessage>> take() = 0;
++    };
++
++    /** If set, asked for each input's history the first time it plays something. */
++    static inline std::function<std::unique_ptr<HostMidiHistory> (MidiInputDevice&)> hostKeepsMidiHistory;
++
++    //==============================================================================
+     /** Gets notified (lazily, not in real-time) when any MidiInputDevice's key's state changes. */
+     struct MidiKeyChangeDispatcher
+     {

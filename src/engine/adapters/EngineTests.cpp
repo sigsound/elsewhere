@@ -6239,6 +6239,7 @@ namespace
                     {
                         m->mergeRecordings = ! armed;
                         m->replaceExistingClips = false;
+                        m->quantisation.setType ("(none)");
                     }
 
                     if (dynamic_cast<te::WaveInputDevice*> (&device) != nullptr)
@@ -6453,6 +6454,17 @@ namespace
             chords (*t, 45, 0.5);
             t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
         }, { route (false, true, true), punchFrom (2.1, 3.7), notes } });
+
+        cases.push_back ({ "recording MIDI quantised to 16ths, as it's put in", [&] (te::Edit& e)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        }, { routeKeeping (false, [] (te::InputDevice& d)
+        {
+            if (auto* m = dynamic_cast<te::MidiInputDevice*> (&d))
+                m->quantisation.setType ("1/4 beat");
+        }), [] (Playback& p) { p.record(); }, notes } });
 
         cases.push_back ({ "recording MIDI round a loop, merged into its clips", [&] (te::Edit& e)
         {

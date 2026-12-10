@@ -4,6 +4,7 @@
 #include "RecordedMidiPlacement.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
+#include "../MidiRecorder.h"
 #include "../RecordedMidi.h"
 #include "../TempoMap.h"
 
@@ -60,6 +61,44 @@ namespace
         }
     }
 
+    /** The input's quantise, as the engine's. The grid's only told rounded, so it's read back
+        from where a moment after a beat rounds up to. */
+    RecordQuantise quantiseOf (const te::QuantisationType& q)
+    {
+        RecordQuantise r;
+        r.proportion = q.getProportion();
+        r.noteEnds = q.isQuantisingNoteOffs();
+
+        if (q.isEnabled() && r.proportion > 0.0f)
+        {
+            constexpr double moment = 1.0e-6;
+            const auto rounded = q.roundBeatUp (te::BeatPosition::fromBeats (moment)).inBeats();
+            r.fraction = (rounded - moment) / r.proportion + moment;
+        }
+
+        return r;
+    }
+
+    /** A recorded sequence, its times from `startSeconds`, quantised by the engine. */
+    void quantise (juce::MidiMessageSequence& ms, const TempoMap& tempo, double startSeconds, const RecordQuantise& q)
+    {
+        std::vector<MidiMessage> events;
+
+        for (int i = 0; i < ms.getNumEvents(); ++i)
+        {
+            auto& m = ms.getEventPointer (i)->message;
+            events.emplace_back (m.getTimeStamp(), m.getRawData(), (size_t) m.getRawDataSize());
+        }
+
+        quantiseRecorded (events, tempo, startSeconds, q);
+        ms.clear();
+
+        for (auto& e : events)
+            ms.addEvent (juce::MidiMessage (e.bytes.data(), (int) e.bytes.size(), e.time));
+
+        ms.updateMatchedPairs();
+    }
+
     std::optional<te::Clip*> addMidi (te::MidiInputDevice& mi, te::Edit& edit, te::EditItemID targetID, te::Clip* takeClip,
                                       juce::MidiMessageSequence& ms, te::TimeRange position,
                                       te::MidiInputDevice::MergeMode merge, te::MidiChannel channel)
@@ -69,13 +108,16 @@ namespace
 
         auto* track = te::findAudioTrackForID (edit, targetID);
 
-        if (track == nullptr || mi.recordToNoteAutomation || mi.quantisation.isEnabled())
+        if (track == nullptr || mi.recordToNoteAutomation)
             return std::nullopt;
 
         ++placed;
         const auto colour = edit.engine.getEngineBehaviour().getDefaultNoteColour();
         EditSongWriter w (edit);
         const auto tempo = TempoMap::fromSong (w.root());
+
+        if (mi.quantisation.isEnabled())
+            quantise (ms, tempo, position.getStart().inSeconds(), quantiseOf (mi.quantisation));
         te::Clip* made = nullptr;
         bool needToAddClip = true;
 

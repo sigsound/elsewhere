@@ -1888,7 +1888,7 @@ nothing that plays sound depends on Tracktion's objects.
         the song, and told to the app, by the engine (4d-3); recording started by the engine
         for the inputs armed, into tracks and slots, Tracktion's input instances no longer
         recording (4d-4);
-      - 15d-4e, MIDI recording (quantised and MPE takes too) and capture by the engine, and
+      - 15d-4e, MIDI recording (quantised takes too) and capture by the engine, and
         what's recorded told to the app by the engine alone.
     - 15d-5, Session slots and scenes as the engine's, launched through the engine's own
       handles, recorded into without moving an input's target.
@@ -1898,6 +1898,11 @@ nothing that plays sound depends on Tracktion's objects.
       Tracktion's transport and device manager gone; and the change to an input's settings
       rebuilding the engine's graph alone (moved here from 15d-4d: until then the engine's
       graph is built as Tracktion builds its own, which is where it learns the inputs).
+    - 15d-7, an MPE controller recorded with each note's expression kept (moved here from
+      15d-4e). Until now a recording puts every note on one channel, as Tracktion did, unless
+      it records to note expression, which the app never asks for; keeping what each note
+      played is something new for musicians rather than a move off Tracktion, so it comes
+      once the engine runs the live path itself.
 
     15d-1 is done. `engine/LiveCallback.h` is the engine's own callback from an audio device:
     everything that plays through the device goes through it, as its guests (the song's
@@ -2102,6 +2107,30 @@ nothing that plays sound depends on Tracktion's objects.
     while playing on, and the record suite, all on the engine's own recording; the tests now
     set an input's merge mode through the engine's settings, as the app does, rather than on
     Tracktion's device.
+
+    15d-4e is done. With the engine on, a MIDI input's recordings are the engine's too: each of
+    Tracktion's MIDI input instances hands everything about recording to the engine
+    (`EngineMidiRecording` in `Recording.cpp`, through `hostRecordsMidiInput` in
+    `tracktion_engine-host-records.patch`). The engine keeps each take of what's played,
+    moves it by the input's adjustment (from the engine's settings) less what the graph
+    delays, lays it out, puts its clips in, lets what's playing the input go of it and
+    tells the app. What's asked of a MIDI input while it records (whether it is, the notes
+    drawn as they come, where it punched in, whether its track's clips are silent under it)
+    is answered by the engine. Takes the engine records, audio and MIDI, count as recording
+    for the click that plays only while recording, as Tracktion's did. A quantised input's
+    takes are quantised by the engine as they're put in (`quantiseRecorded` in
+    `engine/MidiRecorder.h`), rather than left to Tracktion: each note starts on the nearest
+    grid line, a tie going later as clips quantise when they play, and its end is rounded up
+    or keeps the length played. Where Tracktion moved a note whose end would land on its
+    start by a 512th of a beat taken as seconds and from the wrong place, the engine ends it
+    on the next grid line after its start. The hooks that had Tracktion keep and lay out
+    takes for the engine are gone from the patch. Recordings into clip slots, and to note
+    expression, are still placed by Tracktion: slots go with 15d-5, and note expression,
+    which the app never asks for, with 15d-7. Tests: quantising recordings, all the way and
+    part of the way, ends and lengths, a note that would be lost, and what's left alone
+    (`CoreTests.cpp`, under the sanitizers); every live MIDI recording case on the engine's
+    own recording, and a recording quantised to 16ths, the same notes and sound as
+    Tracktion's (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
