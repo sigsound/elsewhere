@@ -240,6 +240,7 @@ namespace
     }
 
     std::atomic<int64_t> blocksFed { 0 };
+    std::atomic<int> stoppedByEngine { 0 };
 
     class EngineTake final : public te::WaveInputDevice::HostTake
     {
@@ -269,6 +270,15 @@ namespace
         }
 
         bool takesBlocksItself() const override     { return live != nullptr; }
+        bool isComplete() const override
+        {
+            const bool complete = take->isComplete();
+
+            if (complete)
+                stoppedByEngine.fetch_add (1, std::memory_order_relaxed);
+
+            return complete;
+        }
 
         /** The block Tracktion's input would have handed over, read from the engine's own
             reading of it (audio thread). */
@@ -792,6 +802,7 @@ void install (te::Engine&)
 
 int getNumTakesStarted()    { return takesStarted.load(); }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
+int getNumTakesStoppedByEngine()    { return stoppedByEngine.load(); }
 int getNumTakePlansMade()   { return plansMade.load(); }
 int getNumTakeFilesWritten()    { return filesWritten.load(); }
 uint32_t channelMaskOf (const juce::AudioChannelSet& layout)    { return maskOfLayout (layout); }

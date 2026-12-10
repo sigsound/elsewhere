@@ -1,0 +1,65 @@
+--- a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
+@@ -191,6 +191,8 @@
+         bool isLooping = false;                     /**< Whether to treat the stopped recordings as looped or not. */
+         TimeRange markedRange;                      /**< The marked range used for either loop or punch times. */
+         bool discardRecordings = false;             /**< Whether to discard recordings or keep them. */
++        bool letHostTakesFinish = false;            /**< Whether takes a host records may go on until they've all
++                                                         they'll keep (playing on), and stop then. */
+     };
+ 
+     /** Stops a recording from receiving any more input.
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -52,7 +52,8 @@
+     void syncToContext (EditPlaybackContext* contextToSyncTo, TimePosition previousBarTime, TimeDuration syncInterval);
+ 
+     tl::expected<Clip::Array, juce::String> stopRecording (InputDeviceInstance&, bool discardRecordings);
+-    tl::expected<Clip::Array, juce::String> stopRecording (TimePosition unloopedEnd, bool discardRecordings);
++    tl::expected<Clip::Array, juce::String> stopRecording (TimePosition unloopedEnd, bool discardRecordings,
++                                                           bool letHostTakesFinish = false);
+     juce::Result applyRetrospectiveRecord (juce::Array<Clip*>* clipsCreated = nullptr, bool armedOnly = false);
+ 
+     juce::Array<InputDeviceInstance*> getAllInputs();
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -844,7 +844,8 @@
+     return in.stopRecording (params);
+ }
+ 
+-tl::expected<Clip::Array, juce::String> EditPlaybackContext::stopRecording (TimePosition unloopedEnd, bool discardRecordings)
++tl::expected<Clip::Array, juce::String> EditPlaybackContext::stopRecording (TimePosition unloopedEnd, bool discardRecordings,
++                                                                            bool letHostTakesFinish)
+ {
+     TRACKTION_ASSERT_MESSAGE_THREAD
+     CRASH_TRACER
+@@ -856,12 +857,15 @@
+     params.isLooping = transport.looping;
+     params.markedRange = transport.getLoopRange();
+     params.discardRecordings = discardRecordings;
++    params.letHostTakesFinish = letHostTakesFinish;
+ 
+     auto allInputs = getAllInputs();
+ 
+-    // Prepare all to stop first to avoid extra audio blocks
++    // Prepare all to stop first to avoid extra audio blocks (audio inputs whose takes may
++    // finish themselves prepare their others as they stop them)
+     for (auto in : allInputs)
+-        in->prepareToStopRecording (params.targetsToStop);
++        if (! (letHostTakesFinish && dynamic_cast<WaveInputDevice*> (&in->owner) != nullptr))
++            in->prepareToStopRecording (params.targetsToStop);
+ 
+     for (auto in : allInputs)
+         in->stopRecording (params)
+--- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
++++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
+@@ -1622,7 +1622,8 @@
+         const bool discardRecordings = transportState->discardRecordings;
+         const auto syncPoint = playbackContext->getSyncPoint();
+         assert (syncPoint);
+-        playbackContext->stopRecording (syncPoint->unloopedTime, discardRecordings)
++        playbackContext->stopRecording (syncPoint->unloopedTime, discardRecordings,
++                                        isPlaying())   // a host's takes may finish themselves only if it plays on
+             .map_error ([this] (auto err) { engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err); });
+ 
+         sendChangeMessage();

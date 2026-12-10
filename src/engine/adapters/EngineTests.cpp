@@ -5499,6 +5499,138 @@ namespace
 
     /** An input monitored through the device layer and the pretend device (the whole real
         path), on the engine: heard every block, in order, at its gain. */
+    /** Recording stopped while playing on: what was played right up to where it stopped is
+        kept. Tracktion stopped such a take at once, losing the last of it (the input's delay,
+        here 20 ms, and the block on the way); the engine's take goes on until it has it all,
+        and its clip ends where recording stopped. */
+    void recordingStoppedPlayingOn (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        io::PretendAudio::Settings settings;
+        io::PretendAudio::enable (settings);
+        io::PretendAudio::setInput ([] (int channel, float* dest, int n, std::uint64_t)
+        {
+            for (int i = 0; i < n; ++i)
+                dest[i] = channel == 0 ? 0.5f : 0.0f;
+        });
+
+        {
+            DeviceRig rig (settings.sampleRate, settings.bufferSize);
+
+            if (rig.isOpen())
+            {
+                const bool wasOwn = engine::isOwn();
+
+                for (const bool own : { true, false })
+                {
+                    engine::setOwn (own);
+                    const juce::String who = own ? "the engine" : "Tracktion";
+                    const int stoppedBefore = engine::Recording::getNumTakesStoppedByEngine();
+                    auto folder = outDir.getChildFile (own ? "stopped-playing-on-engine" : "stopped-playing-on-tracktion");
+                    folder.deleteRecursively();
+                    folder.createDirectory();
+                    double keptSeconds = 0.0, shouldBe = 0.0;
+                    bool recorded = false;
+                    juce::File keptFile;
+                    double clipEndsShort = 0.0;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("song.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                        te::WaveInputDevice* used = nullptr;
+                        engine::inputs::Settings before;
+
+                        for (auto* in : edit->getAllInputDevices())
+                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                                if (! wave->isTrackDevice() && wave->getChannels().getNumChannels() == 1
+                                     && (*wave->getChannels().begin()).indexInDevice == 0 && used == nullptr)
+                                {
+                                    used = wave;
+                                    before = engine::inputSettingsOf (*wave);
+                                    auto s = before;
+                                    s.adjustSeconds = 0.02;
+                                    s.monitor = engine::inputs::Monitor::off;
+                                    engine::setInputSettings (*wave, s);
+                                    [[maybe_unused]] auto r = in->setTarget (track->itemID, true, nullptr, 0);
+                                    in->setRecordingEnabled (track->itemID, true);
+                                }
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        playback.play();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+                        playback.record();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+
+                        // Where it really stopped, as the transport tells it
+                        struct StopTime : te::TransportControl::Listener
+                        {
+                            double at = -1.0;
+                            void recordingStopped (te::SyncPoint p, bool) override  { at = p.unloopedTime.inSeconds(); }
+                        } stop;
+
+                        edit->getTransport().addListener (&stop);
+                        playback.stopRecording();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (800);
+                        edit->getTransport().removeListener (&stop);
+                        playback.stopAndDisconnect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                        if (auto* clip = track->getClips().isEmpty() ? nullptr : dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                        {
+                            recorded = true;
+                            // (Without a project the clip's reference resolves elsewhere; the take's in the song's folder)
+                            keptFile = folder.getChildFile ("Samples/Recorded").getChildFile (clip->getSourceFileReference().getFile().getFileName());
+                            shouldBe = stop.at - clip->getPosition().getStart().inSeconds();
+                            clipEndsShort = stop.at - clip->getPosition().getEnd().inSeconds();
+                        }
+
+                        if (used != nullptr)
+                            engine::setInputSettings (*used, before);
+                    }
+
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+
+                    {
+                        if (std::unique_ptr<juce::AudioFormatReader> reader { rig.engine.getAudioFileFormatManager().readFormatManager.createReaderFor (keptFile) })
+                            keptSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+                    }
+
+                    const auto shortBy = (shouldBe - keptSeconds) * settings.sampleRate;
+
+                    const auto clipShortBy = clipEndsShort * settings.sampleRate;
+
+                    if (own)
+                    {
+                        c.check ("recording stopped, playing on: " + who + " keeps what was played up to where it stopped ("
+                                   + juce::String (keptSeconds, 3) + " s kept)",
+                                 // (its file may run on to the end of the block it stopped in; the clip ends where it stopped)
+                                 recorded && shortBy <= 1.0 && shortBy > -(double) settings.bufferSize, juce::String (shortBy, 1) + " samples short");
+                        c.check ("and its clip ends where it stopped", recorded && std::abs (clipShortBy) <= 1.0,
+                                 juce::String (clipShortBy, 1) + " samples short");
+                        c.check ("and the take stopped once the engine said it had all it would keep",
+                                 engine::Recording::getNumTakesStoppedByEngine() == stoppedBefore + 1);
+                    }
+                    else
+                        c.check ("recording stopped, playing on: Tracktion lost the end of it, the input's delay ("
+                                   + juce::String (shortBy, 0) + " samples), as it always has",
+                                 recorded && shortBy > 0.015 * settings.sampleRate && clipShortBy > 0.015 * settings.sampleRate,
+                                 juce::String (shortBy, 1) + " samples short, the clip " + juce::String (clipShortBy, 1));
+                }
+
+                engine::setOwn (wasOwn);
+            }
+        }
+
+        io::PretendAudio::setInput (nullptr);
+        io::PretendAudio::disable();
+    }
+
     void inputThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
         {
@@ -14099,6 +14231,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("input through the device layer").contains (only))
             inputThroughDeviceLayer (c, outDir);
 
+        if (juce::String ("recording stopped playing on").contains (only))
+            recordingStoppedPlayingOn (c, outDir);
+
         if (juce::String ("live inputs and click").contains (only))
         {
             const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
@@ -14171,6 +14306,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     const auto named = engine::Recording::getNumRecordingsNamed(), namesDiffering = engine::Recording::getNumRecordingNamesDiffering();
     transportThroughDeviceLayer (c, outDir);
     inputThroughDeviceLayer (c, outDir);
+    recordingStoppedPlayingOn (c, outDir);
     liveInputsAndClick (c, outDir);
     takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
     recordingNamesDoneBetter (c, engine, outDir);

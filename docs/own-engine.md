@@ -2039,6 +2039,25 @@ nothing that plays sound depends on Tracktion's objects.
     (`addBlockFromHost` in `tracktion_engine-host-records.patch`). Tests: every live recording
     case's takes read from the engine's reading, and their files the same byte for byte as
     before (`EngineTests.cpp`); every take in the record suite too (`RecordTests.cpp`).
+
+    15d-4d-2 is done. A take knows when it's complete: once it's been handed the block reaching
+    where it records to (`Recorder::Take::isComplete`). Recording stopped while playing on no
+    longer stops the engine's takes at once: each records on until it has what was played up to
+    the stop, and its clip is put in then (`letHostTakesFinish` in
+    `tracktion_engine-host-stops-takes.patch`; the polling that waits for it is in
+    `tracktion_engine-host-records.patch`). Only recording stopped while the song plays on works
+    this way: stopping the song stops its takes at once, as before, since no more blocks will
+    come (the transport says whether it plays on). A take whose playing stops first is finished
+    then.
+    This is a fix as well as a move: Tracktion stopped such a take straight away, so the
+    input's delay and the block on the way were lost from its end, and its clip ended that
+    much early (1472 samples with a 20 ms delay at 48 kHz in the test). The engine's clip ends
+    where recording stopped. Its file may run on to the end of the block it stopped in, as
+    files always have at a punch-out, so that files stay the same byte for byte. Stopping
+    recording by stopping playback, and punching out, were right already and are unchanged.
+    Tests: a take's completeness, and completeness after it's stopped partway (`CoreTests.cpp`);
+    recording stopped while playing on, on both engines, with the engine's take stopped once it
+    said it was complete (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

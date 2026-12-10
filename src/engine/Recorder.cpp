@@ -134,6 +134,9 @@ bool Recorder::Take::addBlock (double blockStart, const float* const* channels, 
     const Range block { blockStart, blockStart + static_cast<double> (numSamples) / settings.sampleRate };
     const bool mute = settings.mute.overlaps (block);
 
+    if (block.end > offeredUpTo.load (std::memory_order_relaxed))
+        offeredUpTo.store (block.end, std::memory_order_release);
+
     if (stopped.load (std::memory_order_acquire))
         return mute;
 

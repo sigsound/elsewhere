@@ -97,6 +97,13 @@ public:
         void setBlocksEnd (double) noexcept;
         double getBlocksEnd() const noexcept        { return blocksEnd.load (std::memory_order_acquire); }
 
+        /** Whether it's been handed every block up to where it records to: it has all it'll
+            keep, and can be finished. Any thread. */
+        bool isComplete() const noexcept
+        {
+            return offeredUpTo.load (std::memory_order_acquire) >= getBlocksEnd();
+        }
+
         /** Keeps nothing more from now on. */
         void stopTaking() noexcept                  { stopped.store (true, std::memory_order_release); }
 
@@ -127,6 +134,7 @@ public:
         bool firstBlock = true;
 
         std::atomic<double> punchIn, blocksEnd;
+        std::atomic<double> offeredUpTo { -1.0e300 };   // the end of the furthest block it's been handed
         std::atomic<bool> hitThreshold, stopped { false }, failed { false };
         std::atomic<int64_t> dropped { 0 }, overflowed { 0 };
 

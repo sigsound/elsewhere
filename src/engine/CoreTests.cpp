@@ -597,6 +597,26 @@ namespace
         s.adjustSamples = 10;
 
         {
+            // Complete once it's been handed a block reaching where it records to, and not before
+            std::vector<float> f;
+            std::vector<bool> complete;
+            take (s, 0.8, 15, f, {}, nullptr, nullptr, [&] (Recorder::Take& t, int) { complete.push_back (t.isComplete()); });
+            c.check ("recorder: a take's complete once it's handed the block reaching its end, and not before",
+                     complete.size() == 15 && ! complete[10] && complete[11] && complete[14]);
+
+            std::vector<bool> stopped;
+            take (s, 0.8, 8, f, {}, nullptr, nullptr, [&] (Recorder::Take& t, int b)
+            {
+                if (b == 3)
+                    t.setBlocksEnd (1.4);
+
+                stopped.push_back (t.isComplete());
+            });
+            c.check ("recorder: stopped partway, complete once the block reaching the new end's come",
+                     stopped.size() == 8 && ! stopped[4] && stopped[5]);
+        }
+
+        {
             std::vector<float> f;
             take (s, 0.8, 15, f);
             c.check ("recorder: keeps the blocks in the take, less the input's delay from the start",
