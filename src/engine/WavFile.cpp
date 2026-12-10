@@ -68,6 +68,76 @@ std::vector<uint8_t> WavFile::broadcastChunk (const Broadcast& b)
     return any ? out : std::vector<uint8_t>();
 }
 
+namespace
+{
+    /** Opens a file by its UTF-8 path. */
+    std::FILE* openPath (const std::string& path, const char* mode)
+    {
+       #if defined (_WIN32)
+        // (paths are UTF-8: Windows wants them wide to open any that aren't plain ASCII)
+        const auto wide = [] (const std::string& u)
+        {
+            std::wstring w ((size_t) MultiByteToWideChar (CP_UTF8, 0, u.data(), (int) u.size(), nullptr, 0), L'\0');
+            MultiByteToWideChar (CP_UTF8, 0, u.data(), (int) u.size(), w.data(), (int) w.size());
+            return w;
+        };
+
+        return _wfopen (wide (path).c_str(), wide (mode).c_str());
+       #else
+        return std::fopen (path.c_str(), mode);
+       #endif
+    }
+}
+
+bool WavFile::setTimeReference (const std::string& path, int64_t samples)
+{
+    auto* fp = openPath (path, "r+b");
+
+    if (fp == nullptr)
+        return false;
+
+    bool done = false;
+    uint8_t h[12];
+
+    // Each chunk in turn, by its id and size, from just after the RIFF (or RF64) header
+    if (std::fread (h, 1, 12, fp) == 12
+         && (std::memcmp (h, "RIFF", 4) == 0 || std::memcmp (h, "RF64", 4) == 0)
+         && std::memcmp (h + 8, "WAVE", 4) == 0)
+    {
+        for (int chunks = 0; chunks < 64; ++chunks)
+        {
+            uint8_t c[8];
+
+            if (std::fread (c, 1, 8, fp) != 8)
+                break;
+
+            const auto size = (uint32_t) c[4] | ((uint32_t) c[5] << 8) | ((uint32_t) c[6] << 16) | ((uint32_t) c[7] << 24);
+
+            if (std::memcmp (c, "bext", 4) == 0)
+            {
+                // Its time reference: after the description, originator, its reference, the
+                // date and the time
+                if (size >= 256 + 32 + 32 + 10 + 8 + 8 && std::fseek (fp, 256 + 32 + 32 + 10 + 8, SEEK_CUR) == 0)
+                {
+                    uint8_t t[8];
+
+                    for (int i = 0; i < 8; ++i)
+                        t[i] = (uint8_t) ((uint64_t) samples >> (8 * i));
+
+                    done = std::fwrite (t, 1, 8, fp) == 8;
+                }
+
+                break;
+            }
+
+            if (std::memcmp (c, "data", 4) == 0 || std::fseek (fp, (long) size + (long) (size & 1), SEEK_CUR) != 0)
+                break;
+        }
+    }
+
+    return (std::fclose (fp) == 0) && done;
+}
+
 std::unique_ptr<WavFile> WavFile::create (const std::string& path, const Format& f)
 {
     if (f.numChannels <= 0 || ! (f.bitsPerSample == 16 || f.bitsPerSample == 24 || f.bitsPerSample == 32))

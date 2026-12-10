@@ -249,9 +249,9 @@ namespace Takes
     public:
         Recorder (EditViewState& evs) : viewState (evs)
         {
-            watch.onRecordingFinished = [this] (te::InputDeviceInstance& input, te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
+            watch.onRecordingFinished = [this] (te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
             {
-                recordingFinished (input, targetID, clips);
+                recordingFinished (targetID, clips);
             };
         }
 
@@ -259,7 +259,7 @@ namespace Takes
         EditViewState& viewState;
         Playback::Watch watch { viewState.edit, nullptr };
 
-        void recordingFinished (te::InputDeviceInstance&, te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
+        void recordingFinished (te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
         {
             auto& edit = viewState.edit;
             auto track = te::findAudioTrackForID (edit, targetID);

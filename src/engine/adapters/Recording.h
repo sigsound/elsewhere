@@ -11,8 +11,9 @@ namespace elsewhere::engine::Recording
         switched on: each audio take is kept and written by `engine::Recorder`, each MIDI take
         kept by an `engine::MidiTake`, and what each MIDI input played lately by an
         `engine::MidiHistory`, to be captured; and once recording stops, decides where each take
-        goes (`engine::TakeLayout`), cutting loop recordings into takes. Tracktion still decides
-        when takes start and stop, and puts the clips where the engine says. */
+        goes (`engine::TakeLayout`), cutting loop recordings into takes, puts each audio take's clip
+        in the song through its own edits and tells the app. Tracktion still decides when takes
+        start, and puts MIDI's clips where the engine says. */
     void install (te::Engine&);
 
     /** How many audio takes the engine has recorded since launch, and how many it's recording now. */
@@ -48,6 +49,18 @@ namespace elsewhere::engine::Recording
 
     /** How many audio and MIDI takes the engine has decided the places of since launch. */
     int getNumTakesLaidOut();
+
+    /** How many audio takes the engine has put in the song itself, and how many finished
+        recordings it's told the app of (its own, and those Tracktion still puts in), for tests. */
+    int getNumTakesPutIn();
+    int getNumRecordingsTold();
+
+    /** Told on the message thread when an input of an edit finishes recording into a track or
+        clip slot, with the clips it made (none if it made none). The engine tells of the audio
+        takes it puts in itself, and passes on Tracktion's telling of the rest. */
+    using Finished = std::function<void (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)>;
+    int watchFinished (te::Edit&, Finished);
+    void unwatchFinished (te::Edit&, int key);
     int getNumMidiTakesLaidOut();
 
     /** How many messages played on MIDI inputs the engine has kept, to be captured later. */

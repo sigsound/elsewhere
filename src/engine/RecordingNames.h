@@ -121,6 +121,19 @@ namespace recordingNames
         return replaced (s, folderMark, f.folder);
     }
 
+    /** A recorded clip's name: its track's name, "Recording" and the first number (from 1 on)
+        no clip on the track already has, case aside. */
+    inline std::string clipName (std::string_view trackName, const std::function<bool (const std::string&)>& taken)
+    {
+        for (int n = 1;; ++n)
+        {
+            auto name = std::string (trackName) + " Recording " + std::to_string (n);
+
+            if (! taken || ! taken (name))
+                return name;
+        }
+    }
+
     /** The first take's file (from take 1 on) that doesn't exist yet. */
     inline std::string firstFree (const Facts& f, std::string_view extension, const std::function<bool (const std::string&)>& exists)
     {

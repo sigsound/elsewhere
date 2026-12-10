@@ -2058,6 +2058,30 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: a take's completeness, and completeness after it's stopped partway (`CoreTests.cpp`);
     recording stopped while playing on, on both engines, with the engine's take stopped once it
     said it was complete (`EngineTests.cpp`).
+
+    15d-4d-3 is done. The engine puts each audio take it lays out into the song itself, through
+    its own edits (`edits::deleteRegion` and `edits::insertWaveClip`), and tells the app
+    (`Recording::watchFinished`, which `Playback::Watch` now listens to). Tracktion's input
+    tells its listeners nothing more of those takes (`hostPutsInTake` in
+    `tracktion_engine-host-records.patch`); the engine passes on Tracktion's telling of the
+    rest, MIDI's, until 15d-4e. Where it could do better, it does:
+    - **Clip names.** A recorded clip is named after its track, "Recording" and the first free
+      number (`recordingNames::clipName`). The names on the track's Session slots count too, so
+      a recording no longer takes the name of a clip in a slot.
+    - **Start times.** Where each take's file starts in the song is written by walking the
+      file's chunks to its broadcast extension (`WavFile::setTimeReference`). Tracktion took the
+      last place the four letters "bext" turned up in the file's first 2 KB, which a
+      description, or the sound itself, could put there; it then wrote eight bytes over
+      whatever was there.
+    - **Messages.** When nothing's kept, the app is told why in plain words: the input never
+      got as loud as its trigger level, playing stopped before the punch-in, or the recording
+      was too short.
+
+    Tests: start times set and nothing else changed, even with "bext" in the description, and
+    files without the extension left alone; clip names (`CoreTests.cpp`). Every live recording
+    case's audio takes put in by the engine, with the same clips as before, and the app told of
+    the same recordings with the same clips; a clip named past one in a Session slot
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

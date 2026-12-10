@@ -3039,6 +3039,13 @@ namespace
             }
 
             Playback playback (*edit);
+            Playback::Watch heard (*edit, nullptr);
+            int heardRecordings = 0, heardClipCount = 0;
+            heard.onRecordingFinished = [&] (te::EditItemID, const juce::ReferenceCountedArray<te::Clip>& clips)
+            {
+                ++heardRecordings;
+                heardClipCount += clips.size();
+            };
             playback.connect();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
 
@@ -3055,6 +3062,7 @@ namespace
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
             const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
             const auto laidOutBefore = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut();
+            const auto putInBefore = engine::Recording::getNumTakesPutIn();
             const auto launchBlocksBefore = engine::Launching::getNumBlocksAdvanced();
             const auto slotBlocksBefore = engine::Session::getNumSlotBlocks();
             std::set<te::EditItemID> clipsBefore;
@@ -3120,6 +3128,9 @@ namespace
             engineMidiTakes = engine::Recording::getNumMidiTakesStarted() - midiTakesBefore;
             engineMidiKept = engine::Recording::getNumMidiMessagesKept() - midiKeptBefore;
             engineLaidOut = engine::Recording::getNumTakesLaidOut() + engine::Recording::getNumMidiTakesLaidOut() - laidOutBefore;
+            enginePutIn = engine::Recording::getNumTakesPutIn() - putInBefore;
+            heardFinished = heardRecordings;
+            heardClips = heardClipCount;
             launchBlocks = engine::Launching::getNumBlocksAdvanced() - launchBlocksBefore;
             slotBlocks = engine::Session::getNumSlotBlocks() - slotBlocksBefore;
             recordedClips.clear();
@@ -3186,6 +3197,8 @@ namespace
         int engineMidiTakes = 0;    ///< how many MIDI takes the engine recorded, the last time
         int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
         int engineLaidOut = 0;      ///< how many takes, audio and MIDI, the engine placed, the last time
+        int enginePutIn = 0;        ///< how many audio takes the engine put in the song itself, the last time
+        int heardFinished = 0, heardClips = 0;  ///< recordings the app heard had finished, and the clips they made
         int64_t launchBlocks = 0;   ///< how many blocks the engine's launch handles were moved on through Tracktion, the last time
         int64_t slotBlocks = 0;     ///< how many blocks the engine played Session clips for, the last time
         std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
@@ -5535,11 +5548,21 @@ namespace
                     bool recorded = false;
                     juce::File keptFile;
                     double clipEndsShort = 0.0;
+                    juce::String clipName;
 
                     {
                         auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("song.tracktionedit"));
                         edit->ensureNumberOfAudioTracks (1);
                         auto track = te::getAudioTracks (*edit)[0];
+
+                        // A clip in one of the track's Session slots with the name a recording
+                        // would have had
+                        edit->getSceneList().ensureNumberOfScenes (1);
+
+                        if (auto* slot = track->getClipSlotList().getClipSlots()[0])
+                            engine::edits::insertMIDIClip (*slot, track->getName() + " Recording 1",
+                                                           { te::TimePosition(), te::TimePosition::fromSeconds (1.0) });
+
                         Playback playback (*edit);
                         playback.connect();
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
@@ -5584,6 +5607,7 @@ namespace
                         if (auto* clip = track->getClips().isEmpty() ? nullptr : dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
                         {
                             recorded = true;
+                            clipName = clip->getName();
                             // (Without a project the clip's reference resolves elsewhere; the take's in the song's folder)
                             keptFile = folder.getChildFile ("Samples/Recorded").getChildFile (clip->getSourceFileReference().getFile().getFileName());
                             shouldBe = stop.at - clip->getPosition().getStart().inSeconds();
@@ -5613,6 +5637,8 @@ namespace
                                  recorded && shortBy <= 1.0 && shortBy > -(double) settings.bufferSize, juce::String (shortBy, 1) + " samples short");
                         c.check ("and its clip ends where it stopped", recorded && std::abs (clipShortBy) <= 1.0,
                                  juce::String (clipShortBy, 1) + " samples short");
+                        c.check ("and its clip's named after the clips on its track, those in its Session slots too ("
+                                   + clipName + ")", clipName.endsWith ("Recording 2"));
                         c.check ("and the take stopped once the engine said it had all it would keep",
                                  engine::Recording::getNumTakesStoppedByEngine() == stoppedBefore + 1);
                     }
@@ -6957,6 +6983,9 @@ namespace
             c.check (label + ": Tracktion keeps its own launch handles when the engine's off", rig.launchBlocks == 0, juce::String ((int) rig.launchBlocks));
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
+            c.check (label + ": and puts them in itself", rig.enginePutIn == 0, juce::String (rig.enginePutIn));
+            const auto expectedHeard = rig.heardFinished;
+            const auto expectedHeardClips = rig.heardClips;
             const auto expectedClips = rig.recordedClips;
             const auto expectedRecordings = rig.recordings;
             const auto expectedBytes = rig.recordingBytes;
@@ -6991,6 +7020,14 @@ namespace
 
             if (rig.engineTakes + rig.engineMidiTakes > 0)
                 c.check (label + ": the engine placed the takes", rig.engineLaidOut > 0, juce::String (rig.engineLaidOut));
+
+            if (rig.engineTakes > 0)
+                c.check (label + ": the engine put its audio takes in the song itself", rig.enginePutIn > 0, juce::String (rig.enginePutIn));
+
+            c.check (label + ": the app heard of the same recordings finishing, with the same clips, as from Tracktion ("
+                       + juce::String (expectedHeard) + ", " + juce::String (expectedHeardClips) + " clips)",
+                     rig.heardFinished == expectedHeard && rig.heardClips == expectedHeardClips,
+                     juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips");
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": with workers helping, all run as real-time audio work",

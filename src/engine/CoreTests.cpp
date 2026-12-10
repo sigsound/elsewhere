@@ -4604,6 +4604,63 @@ namespace
             std::remove (path.c_str());
 
             c.check ("wav: a file that can't be opened isn't", WavFile::create ("/nowhere/at/all/take.wav", f) == nullptr);
+
+            {
+                // Where a file written earlier starts, changed by walking its chunks: found even
+                // with "bext" written in its description, which a search of the bytes for the
+                // word would take for the chunk
+                auto g = f;
+                g.bext.description = "bext bext";
+                auto readAll = [&path]
+                {
+                    std::vector<uint8_t> out;
+
+                    if (auto* fp = std::fopen (path.c_str(), "rb"))
+                    {
+                        int ch;
+                        while ((ch = std::fgetc (fp)) != EOF)
+                            out.push_back ((uint8_t) ch);
+                        std::fclose (fp);
+                    }
+
+                    return out;
+                };
+
+                {
+                    auto w = WavFile::create (path, g);
+                    const float block[] = { 0.25f, -0.25f, 0.5f };
+                    const float* chans[] = { block };
+                    [[maybe_unused]] bool ok = w != nullptr && w->write (chans, 1, 3) && w->close();
+                }
+
+                const auto before = readAll();
+                const bool set = WavFile::setTimeReference (path, 0x1122334455LL);
+                const auto after = readAll();
+                const size_t at = 12 + 60 + 24 + 8 + 338;
+                size_t changed = 0;
+
+                for (size_t i = 0; i < std::min (before.size(), after.size()); ++i)
+                    changed += before[i] != after[i] ? 1 : 0;
+
+                c.check ("wav: where a file starts set in its broadcast extension, and nothing else changed",
+                         set && after.size() == before.size() && after.size() > at + 8
+                          && after[at] == 0x55 && after[at + 1] == 0x44 && after[at + 4] == 0x11 && after[at + 5] == 0
+                          && changed <= 5, std::to_string (changed) + " bytes changed");
+
+                g.broadcast = false;
+                {
+                    auto w = WavFile::create (path, g);
+                    const float block[] = { 0.25f };
+                    const float* chans[] = { block };
+                    [[maybe_unused]] bool ok = w != nullptr && w->write (chans, 1, 1) && w->close();
+                }
+
+                const auto plain = readAll();
+                c.check ("wav: a file with no broadcast extension is left as it is",
+                         ! WavFile::setTimeReference (path, 5) && readAll() == plain);
+                std::remove (path.c_str());
+                c.check ("wav: nor is there a file to change that isn't there", ! WavFile::setTimeReference (path, 5));
+            }
         }
 
         {
@@ -4615,6 +4672,21 @@ namespace
             c.check ("a take's file: in the song's folder, named for its track and number",
                      recordingNames::nameOf (f, 2) == "/Songs/Night, #3/Samples/Recorded/Bass_Take_2_ab12");
             f.trackName = "";
+            {
+                std::vector<std::string> names { "Vox Recording 1", "vox recording 2", "Vox Recording 4" };
+                auto taken = [&names] (const std::string& n)
+                {
+                    for (auto& t : names)
+                        if (t.size() == n.size() && std::equal (t.begin(), t.end(), n.begin(), [] (char a, char b) { return std::tolower ((unsigned char) a) == std::tolower ((unsigned char) b); }))
+                            return true;
+
+                    return false;
+                };
+
+                c.check ("a recorded clip's name: the track's, and the first number not taken, case aside",
+                         recordingNames::clipName ("Vox", taken) == "Vox Recording 3" && recordingNames::clipName ("Bass", taken) == "Bass Recording 1");
+            }
+
             c.check ("a track with no name: just the take", recordingNames::nameOf (f, 1) == "/Songs/Night, #3/Samples/Recorded/Take_1_ab12");
             f.trackName = "Keys/Pad #2";
             c.check ("a track's name loses what a file's name can't have, slashes too",

@@ -61,6 +61,11 @@ public:
     /** How often (in samples) the header's brought up to date as it's written. */
     static constexpr int samplesPerHeaderUpdate = 48000 * 6;
 
+    /** Sets where in the song a file written earlier starts (its broadcast extension's time
+        reference, in samples), found by walking its chunks. False if it has no broadcast
+        extension or couldn't be changed. */
+    static bool setTimeReference (const std::string& path, int64_t samples);
+
     /** The broadcast extension's bytes, as written. */
     static std::vector<uint8_t> broadcastChunk (const Broadcast&);
 

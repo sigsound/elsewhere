@@ -6,6 +6,14 @@
 #include "Common.h"
 #include "engine/adapters/EditTransport.h"
 
+namespace elsewhere::engine::Recording
+{
+    // (From Recording.h, which needs Common.h, which includes this)
+    using Finished = std::function<void (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)>;
+    int watchFinished (te::Edit&, Finished);
+    void unwatchFinished (te::Edit&, int key);
+}
+
 namespace elsewhere
 {
 //==============================================================================
@@ -128,19 +136,23 @@ public:
         Hears about the song starting, stopping, recording, looping or the playhead jumping
         (not its every move while playing), for as long as it exists.
     */
-    class Watch : private juce::AsyncUpdater,
-                  private te::TransportControl::Listener
+    class Watch : private juce::AsyncUpdater
     {
     public:
         Watch (te::Edit& e, std::function<void()> changed) : edit (e), onChange (std::move (changed))
         {
             key = engine::transportOf (edit).watch ([this] { triggerAsyncUpdate(); });
-            edit.getTransport().addListener (this);
+            finishedKey = engine::Recording::watchFinished (edit, [this] (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
+            {
+                if (onRecordingFinished)
+                    onRecordingFinished (target, clips);
+            });
         }
 
         ~Watch() override
         {
-            edit.getTransport().removeListener (this);
+            engine::Recording::unwatchFinished (edit, finishedKey);
+
             if (auto* t = engine::existingTransportOf (edit))
                 t->unwatch (key);
 
@@ -149,25 +161,17 @@ public:
 
         /** Called on the message thread when an input has finished recording into a track or
             slot, with the clips it made. */
-        std::function<void (te::InputDeviceInstance&, te::EditItemID target,
-                            const juce::ReferenceCountedArray<te::Clip>& clips)> onRecordingFinished;
+        std::function<void (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)> onRecordingFinished;
 
     private:
         te::Edit& edit;
         std::function<void()> onChange;
-        int key = 0;
+        int key = 0, finishedKey = 0;
 
         void handleAsyncUpdate() override
         {
             if (onChange)
                 onChange();
-        }
-
-        void recordingFinished (te::InputDeviceInstance& input, te::EditItemID target,
-                                const juce::ReferenceCountedArray<te::Clip>& clips) override
-        {
-            if (onRecordingFinished)
-                onRecordingFinished (input, target, clips);
         }
 
         JUCE_DECLARE_NON_COPYABLE (Watch)

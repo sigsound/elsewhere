@@ -9,6 +9,7 @@
 #include "../TakePlan.h"
 #include "../RecordingNames.h"
 #include "../WavFile.h"
+#include "EditSongWriter.h"
 #include "InputSettings.h"
 #include "LivePlayback.h"
 #include "../LiveInputs.h"
@@ -596,6 +597,162 @@ namespace
         return out;
     }
 
+    std::atomic<int> takesPutIn { 0 }, recordingsTold { 0 };
+
+    /** Those to tell of the recordings an edit's inputs finish, and Tracktion's telling of
+        those the engine doesn't put in itself (MIDI's, until the engine records it), passed on. */
+    struct FinishedWatchers final : private te::TransportControl::Listener
+    {
+        explicit FinishedWatchers (te::Edit& e) : edit (e)     { edit.getTransport().addListener (this); }
+        ~FinishedWatchers() override                            { edit.getTransport().removeListener (this); }
+
+        void tell (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
+        {
+            ++recordingsTold;
+            const auto copy = watchers;     // (one may stop watching as it's told)
+
+            for (auto& [key, fn] : copy)
+                if (watchers.count (key) != 0 && fn)
+                    fn (target, clips);
+        }
+
+        te::Edit& edit;
+        std::map<int, Finished> watchers;
+
+    private:
+        void recordingFinished (te::InputDeviceInstance&, te::EditItemID target,
+                                const juce::ReferenceCountedArray<te::Clip>& clips) override
+        {
+            tell (target, clips);
+        }
+    };
+
+    std::map<te::Edit*, std::unique_ptr<FinishedWatchers>>& finishedWatchers()
+    {
+        static std::map<te::Edit*, std::unique_ptr<FinishedWatchers>> m;
+        return m;
+    }
+
+    int nextFinishedKey = 0;
+
+    void tellFinished (te::Edit& edit, te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
+    {
+        auto& m = finishedWatchers();
+
+        if (auto it = m.find (&edit); it != m.end())
+            it->second->tell (target, clips);
+        else
+            ++recordingsTold;
+    }
+
+    /** The track a take goes on (a clip slot's track for a slot). */
+    te::AudioTrack* trackOf (te::ClipOwner& owner)
+    {
+        if (auto* slot = dynamic_cast<te::ClipSlot*> (&owner))
+            return dynamic_cast<te::AudioTrack*> (&slot->track);
+
+        return dynamic_cast<te::AudioTrack*> (&owner);
+    }
+
+    /** Whether any clip on a track, in its arrangement or its clip slots, has the name, case
+        aside. */
+    bool trackHasClipNamed (te::AudioTrack& track, const juce::String& name)
+    {
+        for (auto* c : track.getClips())
+            if (c->getName().equalsIgnoreCase (name))
+                return true;
+
+        for (auto* slot : track.getClipSlotList().getClipSlots())
+            if (auto* c = slot->getClip())
+                if (c->getName().equalsIgnoreCase (name))
+                    return true;
+
+        return false;
+    }
+
+    /** Puts a laid-out take in the song, through the engine's own edits, and tells the app. */
+    tl::expected<te::Clip::Array, juce::String> putInTake (te::WaveInputDevice& device, te::Edit& edit, te::ClipOwner& owner,
+                                                            te::EditItemID target, const juce::File& file,
+                                                            const te::WaveInputDevice::HostTakeLayout& layout)
+    {
+        using Outcome = te::WaveInputDevice::HostTakeLayout::Outcome;
+        const auto inputName = device.getName();
+
+        auto nothingFrom = [&] (const juce::String& why) -> tl::expected<te::Clip::Array, juce::String>
+        {
+            te::AudioFile (edit.engine, file).deleteFile();
+            tellFinished (edit, target, {});
+            return tl::unexpected (why);
+        };
+
+        switch (layout.outcome)
+        {
+            case Outcome::nothing:
+                tellFinished (edit, target, {});
+                return te::Clip::Array();
+
+            case Outcome::neverHitThreshold:
+                return nothingFrom (TRANS ("Nothing was recorded from \"XZZX\": it never got as loud as its trigger level (TRX dB).")
+                                      .replace ("XZZX", inputName)
+                                      .replace ("TRX", juce::String (inputSettingsOf (device).triggerDb, 1)));
+
+            case Outcome::neverReachedPunchIn:
+                return nothingFrom (TRANS ("Nothing was recorded from \"XZZX\": playing stopped before the punch-in.")
+                                      .replace ("XZZX", inputName));
+
+            case Outcome::tooShort:
+                return nothingFrom (TRANS ("Nothing was kept from \"XZZX\": the recording was too short.")
+                                      .replace ("XZZX", inputName));
+
+            case Outcome::couldntCutTakes:
+                tellFinished (edit, target, {});
+                return tl::unexpected (TRANS ("Couldn't write a file for each time round the loop, so the recording from \"XZZX\" wasn't put in.")
+                                         .replace ("XZZX", inputName));
+
+            case Outcome::clip:
+                break;
+        }
+
+        auto* track = trackOf (owner);
+        const auto name = track == nullptr ? juce::String()
+                                           : juce::String (recordingNames::clipName (track->getName().toStdString(), [track] (const std::string& n)
+                                             {
+                                                 return trackHasClipNamed (*track, juce::String (n));
+                                             }));
+
+        if (layout.clear)
+            edits::deleteRegion (owner, *layout.clear);
+
+        auto clip = edits::insertWaveClip (owner, name, file, layout.clip, false);
+
+        if (clip == nullptr)
+        {
+            edit.engine.getUIBehaviour().showWarningMessage (TRANS ("Couldn't add the new recording to the song!"));
+            tellFinished (edit, target, {});
+            return te::Clip::Array();
+        }
+
+        // Each take's file says where in the song it starts
+        const auto rate = te::AudioFile (edit.engine, file).getSampleRate();
+        const auto startSample = (int64_t) te::toSamples (clip->getPosition().getStartOfSource(), rate > 0.0 ? rate : 44100.0);
+
+        for (auto& f : layout.takes)
+        {
+            WavFile::setTimeReference (f.getFullPathName().toStdString(), startSample);
+            edit.engine.getAudioFileManager().forceFileUpdate (te::AudioFile (edit.engine, f));
+        }
+
+        if (layout.takes.size() > 1)
+            for (auto& f : layout.takes)
+                clip->addTake (f);
+
+        ++takesPutIn;
+        te::Clip::Array clips;
+        clips.add (clip.get());
+        tellFinished (edit, target, clips);
+        return clips;
+    }
+
     std::optional<std::vector<te::MidiInputDevice::HostMidiClip>> layOutMidi (const juce::MidiMessageSequence& sequence,
                                                                               const te::MidiInputDevice::HostMidiFacts& f)
     {
@@ -784,6 +941,17 @@ void install (te::Engine&)
         return layOutTake (device.engine, f);
     };
 
+    te::WaveInputDevice::hostPutsInTake = [] (te::WaveInputDevice& device, te::Edit& edit, te::ClipOwner& owner,
+                                              te::EditItemID target, const juce::File& file,
+                                              const te::WaveInputDevice::HostTakeLayout& layout)
+        -> std::optional<tl::expected<te::Clip::Array, juce::String>>
+    {
+        if (! isOwn())
+            return std::nullopt;
+
+        return putInTake (device, edit, owner, target, file, layout);
+    };
+
     te::MidiInputDevice::hostLaysOutMidi = [] (te::MidiInputDevice&, const juce::MidiMessageSequence& sequence,
                                                const te::MidiInputDevice::HostMidiFacts& f)
         -> std::optional<std::vector<te::MidiInputDevice::HostMidiClip>>
@@ -815,6 +983,33 @@ int getNumMidiTakesStarted()        { return midiTakesStarted.load(); }
 int64_t getNumMidiMessagesKept()    { return midiHistoryKept.load(); }
 int getNumTakesRecording()  { return EngineTake::recording.load(); }
 int getNumTakesLaidOut()            { return takesLaidOut.load(); }
+int getNumTakesPutIn()              { return takesPutIn.load(); }
+int getNumRecordingsTold()          { return recordingsTold.load(); }
+
+int watchFinished (te::Edit& edit, Finished fn)
+{
+    auto& w = finishedWatchers()[&edit];
+
+    if (w == nullptr)
+        w = std::make_unique<FinishedWatchers> (edit);
+
+    const int key = ++nextFinishedKey;
+    w->watchers[key] = std::move (fn);
+    return key;
+}
+
+void unwatchFinished (te::Edit& edit, int key)
+{
+    auto& m = finishedWatchers();
+
+    if (auto it = m.find (&edit); it != m.end())
+    {
+        it->second->watchers.erase (key);
+
+        if (it->second->watchers.empty())
+            m.erase (it);
+    }
+}
 int getNumMidiTakesLaidOut()        { return midiTakesLaidOut.load(); }
 
 } // namespace elsewhere::engine::Recording
