@@ -7,6 +7,8 @@
 #include "ArrangementView.h"
 #include "engine/Launcher.h"
 #include "engine/adapters/Launching.h"
+#include "engine/adapters/OwnEngine.h"
+#include "engine/adapters/Recording.h"
 
 namespace elsewhere
 {
@@ -130,13 +132,21 @@ namespace Launcher
 
     inline bool isRecordingSlot (const te::ClipSlot& slot)
     {
+        if (auto recording = engine::Recording::slotRecordingOf (slot.edit))
+            return *recording == slot.itemID;
+
         auto& rec = activeSlotRecording();
         return rec && rec->slotID == slot.itemID;
     }
 
-    /** Starts recording the track's input into an empty slot. Returns false if the track has no input. */
+    /** Starts recording the track's input into an empty slot. Returns false if the track has no input.
+        The engine records it while it's on, leaving the input's target as it is; on Tracktion the
+        input's moved to the slot for as long as it records. */
     inline bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot)
     {
+        if (engine::isOwn())
+            return engine::Recording::recordIntoSlot (track, slot);
+
         auto& edit = track.edit;
         auto input = EngineHelpers::getInputOnTrack (track);
 
@@ -171,6 +181,9 @@ namespace Launcher
     /** Stops the slot recording, turns the take into a bar-length loop and starts it playing. */
     inline void stopSlotRecording (te::Edit& edit)
     {
+        if (engine::Recording::slotRecordingOf (edit))
+            return engine::Recording::stopSlotRecording (edit);
+
         auto rec = activeSlotRecording();
 
         if (! rec)

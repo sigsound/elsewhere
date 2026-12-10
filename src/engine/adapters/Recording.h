@@ -64,6 +64,23 @@ namespace elsewhere::engine::Recording
     void unwatchFinished (te::Edit&, int key);
     int getNumMidiTakesLaidOut();
 
+    /** Records the track's input into one of its Session slots, its target and arming left
+        as they are: the song's put into record (Session launches and automation written into
+        the Arrangement as they're played), from the top of the bar if it's stopped, and the
+        input records into the slot alone, not its track too. False, with why, if the
+        engine's off, a slot's already recording in this song, the track has no input, or the
+        take couldn't start. */
+    bool recordIntoSlot (te::AudioTrack&, te::ClipSlot&, juce::String* whyNot = nullptr);
+
+    /** The slot the engine's recording into in a song, if it is. */
+    std::optional<te::EditItemID> slotRecordingOf (te::Edit&);
+
+    /** Stops recording into the slot: the take goes in it, looping in whole bars (by the time
+        signature where it starts), and is launched. */
+    void stopSlotRecording (te::Edit&);
+
+    int getNumSlotTakesStarted();
+
     /** How many messages played on MIDI inputs the engine has kept, to be captured later. */
     int64_t getNumMidiMessagesKept();
 }

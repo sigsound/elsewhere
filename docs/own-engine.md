@@ -2150,6 +2150,25 @@ nothing that plays sound depends on Tracktion's objects.
     triplets, then a scene, each landing where Tracktion would have it, through the engine's
     handles on the engine and Tracktion's on Tracktion, and the same to the bit as Tracktion's
     (`EngineTests.cpp`).
+
+    15d-5b is done. With the engine on, recording into a Session clip slot is the engine's
+    (`recordIntoSlot` and `stopSlotRecording` in `engine/adapters/Recording.h`), and the
+    input's target and arming are left as they are. Before, the app moved the input off its
+    track onto the slot, disarming the track, and moved it back after. Now the engine asks the
+    track's input for a take into the slot itself, and while it records, recording the song
+    leaves that input's track to the slot, so it isn't recorded twice. The song still goes into
+    record as it did (from the top of the bar if it's stopped), so Session launches and
+    automation are written into the Arrangement as they're played. Stopping puts the take in
+    the slot, MIDI's now placed by the engine too, named after the track's clips in its slots
+    as well as its Arrangement. It loops in whole bars, by the time signature where it began
+    (`Launcher::slotLoopBeats`), and is launched. An audio take is given its length in beats at
+    the tempo it was recorded against, so it follows the tempo and loops in beats. Before, a
+    new recording's file had no beats, so its loop came out empty: an audio take into a slot
+    never looped. Tests: the loop's length in bars (`CoreTests.cpp`); and through the pretend
+    interface in real time, an audio input and then a virtual MIDI input, each armed on its
+    track, recorded into a slot. The take is the engine's and lands in the slot with what was
+    played, looping in whole bars and launched. The input stays the track's and armed, and the
+    track records nothing (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

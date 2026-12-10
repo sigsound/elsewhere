@@ -398,6 +398,14 @@ LaunchHandle::Split LaunchHandle::advance (const Block& block) noexcept
 }
 
 //==============================================================================
+double slotLoopBeats (double recordedBeats, double beatsPerBar) noexcept
+{
+    if (! (beatsPerBar > 0.0))
+        return recordedBeats;
+
+    return std::max (1.0, std::round (recordedBeats / beatsPerBar)) * beatsPerBar;
+}
+
 double nextLaunchBeat (Quantisation q, const TempoMap& tempo, double beat) noexcept
 {
     constexpr auto roundUp = 1.0 - 1.0e-10;

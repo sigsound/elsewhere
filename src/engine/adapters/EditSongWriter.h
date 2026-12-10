@@ -214,6 +214,10 @@ namespace edits
     /** An audio clip following the tempo, playing backwards, pitched (-48 to 48 semitones)
         and stretched how, each as Tracktion sets it. */
     void setAutoTempo (te::AudioClipBase&, bool);
+
+    /** What an audio clip's file is, in beats, when it was recorded against the song: so many
+        beats at a tempo, so it follows the tempo and loops in beats. */
+    void setRecordedBeats (te::AudioClipBase&, double numBeats, double bpm);
     void setReversed (te::AudioClipBase&, bool);
     void setPitchChange (te::AudioClipBase&, float semitones);
     void setTimeStretchMode (te::AudioClipBase&, te::TimeStretcher::Mode);

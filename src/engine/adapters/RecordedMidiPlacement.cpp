@@ -44,7 +44,7 @@ namespace
     }
 
     /** As recordings have always been named: the track's name, "Recording" and the first
-        number no clip on the track has. */
+        number no clip on the track has, in its Session slots too (as audio's are). */
     juce::String nameForNewClip (te::AudioTrack& track)
     {
         for (int index = 1; ; ++index)
@@ -54,6 +54,10 @@ namespace
 
             for (auto* c : track.getClips())
                 if (c->getName().equalsIgnoreCase (name))
+                    taken = true;
+
+            for (auto* slot : track.getClipSlotList().getClipSlots())
+                if (auto* c = slot->getClip(); c != nullptr && c->getName().equalsIgnoreCase (name))
                     taken = true;
 
             if (! taken)
@@ -107,8 +111,9 @@ namespace
             return std::nullopt;
 
         auto* track = te::findAudioTrackForID (edit, targetID);
+        auto* slot = track != nullptr ? nullptr : te::findClipSlotForID (edit, targetID);
 
-        if (track == nullptr || mi.recordToNoteAutomation)
+        if ((track == nullptr && slot == nullptr) || mi.recordToNoteAutomation)
             return std::nullopt;
 
         ++placed;
@@ -120,6 +125,34 @@ namespace
             quantise (ms, tempo, position.getStart().inSeconds(), quantiseOf (mi.quantisation));
         te::Clip* made = nullptr;
         bool needToAddClip = true;
+
+        // Into a clip slot: a new clip in place of what's there, never merged or a take
+        if (slot != nullptr)
+        {
+            ms.updateMatchedPairs();
+
+            if (auto* old = slot->getClip())
+                edits::removeClip (*old);
+
+            auto* slotTrack = dynamic_cast<te::AudioTrack*> (&slot->track);
+            const auto name = slotTrack != nullptr ? nameForNewClip (*slotTrack) : TRANS("Recording");
+
+            if (auto mc = edits::insertMIDIClip (*slot, name, position))
+            {
+                if (auto* n = w.nodeFor (mc->state))
+                {
+                    song::mergeRecorded (w, tempo, *n, eventsOf (ms), mc->getPosition().getStart().inSeconds(), colour);
+                    song::setClipChannel (w, *n, channel.getChannelNumber());
+
+                    if (mi.getProgramToUse() > 0)
+                        song::addClipProgram (w, *n, mi.getProgramToUse());
+                }
+
+                return mc.get();
+            }
+
+            return nullptr;
+        }
 
         // Into a MIDI clip it overlaps, if it's to be merged
         if ((merge == te::MidiInputDevice::MergeMode::optional && mi.mergeRecordings) || merge == te::MidiInputDevice::MergeMode::always)

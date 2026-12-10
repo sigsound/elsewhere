@@ -210,6 +210,10 @@ namespace Launcher
     /** How many beats from a song beat until a launch quantised by `next`, going round the
         song's loop (song beats) if it loops. */
     double launchOffset (const std::function<double (double)>& next, double beat, std::optional<Beats> loop);
+
+    /** How long a take recorded into a clip slot loops: what was recorded rounded to the
+        nearest whole number of bars, a bar at least. */
+    double slotLoopBeats (double recordedBeats, double beatsPerBar) noexcept;
 }
 
 } // namespace elsewhere::engine

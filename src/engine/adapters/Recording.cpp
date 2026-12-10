@@ -14,6 +14,9 @@
 #include "LivePlayback.h"
 #include "../LiveInputs.h"
 #include "OwnEngine.h"
+#include "Launching.h"
+#include "../Launcher.h"
+#include "../../Playback.h"
 
 namespace elsewhere::engine::Recording
 {
@@ -25,7 +28,31 @@ namespace
         return r;
     }
 
-    std::atomic<int> takesStarted { 0 };
+    std::atomic<int> takesStarted { 0 }, slotTakesStarted { 0 };
+
+    /** A take the engine's recording into a clip slot, from an input whose target stays its
+        track. Message thread. */
+    struct SlotTake
+    {
+        te::EditItemID slot, track;
+        te::InputDevice* device = nullptr;
+        te::TimePosition from;     ///< where it began recording in the song
+    };
+
+    std::map<te::Edit*, SlotTake>& slotTakes()
+    {
+        static std::map<te::Edit*, SlotTake> takes;
+        return takes;
+    }
+
+    /** Whether recording the song should leave this input's track to the slot it's
+        recording into: an input recording into a slot doesn't record into its track too. */
+    bool leftToSlot (te::Edit& edit, const te::InputDevice& device, te::EditItemID target)
+    {
+        auto i = slotTakes().find (&edit);
+        return i != slotTakes().end() && i->second.device == &device && i->second.track == target;
+    }
+
     std::atomic<int> plansMade { 0 }, plansDiffering { 0 };
     std::string lastDifference;
 
@@ -818,7 +845,7 @@ namespace
         {
             if (params.targets.empty())
                 for (auto dest : instance.destinations)
-                    if (dest->recordEnabled)
+                    if (dest->recordEnabled && ! leftToSlot (edit, instance.owner, dest->targetID))
                         params.targets.push_back (dest->targetID);
 
             te::InputDeviceInstance::PreparedContext results;
@@ -1303,7 +1330,7 @@ namespace
         {
             if (params.targets.empty())
                 for (auto dest : instance.destinations)
-                    if (dest->recordEnabled)
+                    if (dest->recordEnabled && ! leftToSlot (edit, instance.owner, dest->targetID))
                         params.targets.push_back (dest->targetID);
 
             te::InputDeviceInstance::PreparedContext results;
@@ -1563,6 +1590,134 @@ namespace
         }
     };
 }
+
+//==============================================================================
+bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* whyNot)
+{
+    auto& edit = track.edit;
+    auto fail = [whyNot] (const juce::String& why)
+    {
+        if (whyNot != nullptr)
+            *whyNot = why;
+
+        return false;
+    };
+
+    if (! isOwn())
+        return fail ("the engine's switched off");
+
+    if (slotTakes().count (&edit) > 0)
+        return fail ("a slot's already recording");
+
+    auto* input = EngineHelpers::getInputOnTrack (track);
+
+    if (input == nullptr)
+        return fail ("the track has no input");
+
+    if (! input->recordsThroughHost())
+        return fail ("the input isn't recorded by the engine");
+
+    slotTakes()[&edit] = { slot.itemID, track.itemID, &input->owner };
+
+    // The song recording (Session launches and automation are written into the Arrangement
+    // as they're played), started from the top of the bar if it's stopped
+    Playback p (edit);
+
+    if (! p.isPlaying())
+    {
+        auto& ts = edit.tempoSequence;
+        const auto bb = ts.toBarsAndBeats (p.getPosition());
+        p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
+        p.waitForSyncPointChange();
+    }
+
+    if (! p.isRecording())
+        p.record();
+
+    // The take into the slot, from where recording begins
+    te::InputDeviceInstance::RecordingParameters params;
+    params.targets = { slot.itemID };
+    params.punchRange = { p.isRecording() ? p.getRecordStartTime() : p.getPosition(), te::Edit::getMaximumEditEnd() };
+    slotTakes()[&edit].from = params.punchRange.getStart();
+
+    std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> ready;
+    juce::String why;
+
+    for (auto& r : input->prepareToRecord (params))
+    {
+        if (r)
+            ready.push_back (std::move (*r));
+        else
+            why = r.error();
+    }
+
+    if (ready.empty())
+    {
+        slotTakes().erase (&edit);
+        return fail (why.isNotEmpty() ? why : juce::String ("the take couldn't start"));
+    }
+
+    [[maybe_unused]] auto left = input->startRecording (std::move (ready));
+    ++slotTakesStarted;
+    return true;
+}
+
+std::optional<te::EditItemID> slotRecordingOf (te::Edit& edit)
+{
+    auto i = slotTakes().find (&edit);
+    return i != slotTakes().end() ? std::optional (i->second.slot) : std::nullopt;
+}
+
+void stopSlotRecording (te::Edit& edit)
+{
+    auto i = slotTakes().find (&edit);
+
+    if (i == slotTakes().end())
+        return;
+
+    const auto rec = i->second;
+    slotTakes().erase (i);
+
+    // The take stopped where the song is, and put in the slot
+    if (auto* epc = edit.getCurrentPlaybackContext())
+    {
+        for (auto* in : edit.getAllInputDevices())
+        {
+            if (&in->owner != rec.device || ! in->isRecording (rec.slot))
+                continue;
+
+            te::InputDeviceInstance::StopRecordingParameters params;
+            params.targetsToStop = { rec.slot };
+            params.unloopedTimeToEndRecording = epc->getUnloopedPosition();
+            params.markedRange = edit.getTransport().getLoopRange();
+            [[maybe_unused]] auto clips = in->stopRecording (params);
+        }
+    }
+
+    Playback (edit).stopRecording();
+
+    // It loops in whole bars, from where it starts, and plays at once
+    auto* slot = te::findClipSlotForID (edit, rec.slot);
+
+    if (auto* clip = slot != nullptr ? slot->getClip() : nullptr)
+    {
+        auto& ts = edit.tempoSequence;
+        const auto& sig = ts.getTimeSigAt (rec.from);
+        const auto beatsPerBar = sig.numerator.get() * 4.0 / sig.denominator.get();
+        const auto recordedBeats = clip->getLengthInBeats().inBeats();
+        const auto loop = Launcher::slotLoopBeats (recordedBeats, beatsPerBar);
+
+        // An audio take's file is so many beats at the tempo it was recorded at, so it loops
+        // in beats and follows the tempo
+        if (auto* audio = dynamic_cast<te::AudioClipBase*> (clip))
+            edits::setRecordedBeats (*audio, recordedBeats, ts.getBpmAt (rec.from));
+
+        edits::setLoopRangeBeats (*clip, { te::BeatPosition(), te::BeatDuration::fromBeats (loop) });
+        Launching::launch (*clip);
+    }
+}
+
+int getNumSlotTakesStarted()        { return slotTakesStarted.load(); }
 
 void install (te::Engine&)
 {

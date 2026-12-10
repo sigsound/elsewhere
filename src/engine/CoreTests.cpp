@@ -752,6 +752,14 @@ namespace
         }
 
         {
+            // A take into a slot loops in whole bars
+            c.check ("slot loop: rounded to the nearest whole bar, a bar at least, in any time signature",
+                     Launcher::slotLoopBeats (5.9, 4.0) == 4.0 && Launcher::slotLoopBeats (6.1, 4.0) == 8.0
+                       && Launcher::slotLoopBeats (0.3, 4.0) == 4.0 && Launcher::slotLoopBeats (7.0, 3.0) == 6.0
+                       && Launcher::slotLoopBeats (2.0, 0.0) == 2.0);
+        }
+
+        {
             // Quantised as it's put in: 120 bpm, so a 16th is 0.125 s; the clip starts at 1 s
             const TempoMap tempo;
             auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };

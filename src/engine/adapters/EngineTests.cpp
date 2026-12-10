@@ -5657,6 +5657,187 @@ namespace
         io::PretendAudio::disable();
     }
 
+    /** Recording into a clip slot as the app does it, through the pretend interface in real
+        time: an audio input, then a virtual MIDI input, each armed on its track. */
+    void recordingIntoSlot (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        io::PretendAudio::Settings settings;
+        io::PretendAudio::enable (settings);
+        io::PretendAudio::setInput ([] (int channel, float* dest, int n, std::uint64_t)
+        {
+            for (int i = 0; i < n; ++i)
+                dest[i] = channel == 0 ? 0.5f : 0.0f;
+        });
+
+        {
+            DeviceRig rig (settings.sampleRate, settings.bufferSize);
+
+            if (rig.isOpen())
+            {
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (true);
+                auto& dm = rig.engine.getDeviceManager();
+                [[maybe_unused]] auto made = dm.createVirtualMidiDevice ("Test Slot Keys");
+                dm.rescanMidiDeviceList();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                for (const bool midi : { false, true })
+                {
+                    const juce::String what = midi ? "MIDI" : "audio";
+                    auto folder = outDir.getChildFile (midi ? "slot-recording-midi" : "slot-recording-audio");
+                    folder.deleteRecursively();
+                    folder.createDirectory();
+
+                    auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("song.tracktionedit"));
+                    edit->ensureNumberOfAudioTracks (1);
+                    auto track = te::getAudioTracks (*edit)[0];
+                    edit->getSceneList().ensureNumberOfScenes (2);
+
+                    if (midi)
+                        track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+
+                    Playback playback (*edit);
+                    playback.connect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                    te::InputDeviceInstance* input = nullptr;
+                    te::WaveInputDevice* wave = nullptr;
+                    te::VirtualMidiInputDevice* keys = nullptr;
+                    engine::inputs::Settings before;
+
+                    for (auto* in : edit->getAllInputDevices())
+                    {
+                        if (input != nullptr)
+                            break;
+
+                        if (auto* w = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()); w != nullptr && ! midi)
+                        {
+                            if (! w->isTrackDevice() && w->getChannels().getNumChannels() == 1 && (*w->getChannels().begin()).indexInDevice == 0)
+                            {
+                                input = in;
+                                wave = w;
+                                before = engine::inputSettingsOf (*w);
+                                auto s2 = before;
+                                s2.monitor = engine::inputs::Monitor::off;
+                                engine::setInputSettings (*w, s2);
+                            }
+                        }
+                        else if (auto* v = dynamic_cast<te::VirtualMidiInputDevice*> (&in->getInputDevice()); v != nullptr && midi
+                                   && v->getName() == "Test Slot Keys")
+                        {
+                            input = in;
+                            keys = v;
+                        }
+                    }
+
+                    if (! c.check ("recording into a slot (" + what + "): there's an input to record", input != nullptr))
+                        continue;
+
+                    [[maybe_unused]] auto r = input->setTarget (track->itemID, true, nullptr, 0);
+                    input->setRecordingEnabled (track->itemID, true);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                    playback.play();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+
+                    const int takesBefore = engine::Recording::getNumSlotTakesStarted();
+                    auto* slot = track->getClipSlotList().getClipSlots()[1];
+                    juce::String why;
+                    const bool started = slot != nullptr && engine::Recording::recordIntoSlot (*track, *slot, &why);
+                    c.check ("recording into a slot (" + what + "): the engine starts it", started, why);
+                    c.check ("and says which slot's recording",
+                             slot != nullptr && engine::Recording::slotRecordingOf (*edit) == std::optional (slot->itemID));
+
+                    // Played: six notes, or the interface's steady input
+                    if (keys != nullptr)
+                    {
+                        for (int i = 0; i < 6; ++i)
+                        {
+                            auto now = [] { return juce::Time::getMillisecondCounterHiRes() * 0.001; };
+                            keys->handleIncomingMidiMessage (juce::MidiMessage::noteOn (1, 60 + i, 0.8f).withTimeStamp (now()), keys->getMPESourceID());
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+                            keys->handleIncomingMidiMessage (juce::MidiMessage::noteOff (1, 60 + i).withTimeStamp (now()), keys->getMPESourceID());
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                        }
+                    }
+                    else
+                    {
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (1500);
+                    }
+
+                    engine::Recording::stopSlotRecording (*edit);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+
+                    auto* clip = slot != nullptr ? slot->getClip() : nullptr;
+                    c.check ("and the take's in the slot once it stops", clip != nullptr);
+                    c.check ("and the slot's no longer recording", ! engine::Recording::slotRecordingOf (*edit));
+                    c.check ("and the take was the engine's", engine::Recording::getNumSlotTakesStarted() == takesBefore + 1);
+
+                    if (clip != nullptr)
+                    {
+                        const auto loop = clip->getLoopLengthBeats().inBeats();
+                        c.check ("and it loops in whole bars (" + juce::String (loop) + " beats)",
+                                 clip->isLooping() && loop >= 4.0 && std::abs (loop / 4.0 - std::round (loop / 4.0)) < 1.0e-9);
+
+                        const auto status = engine::Launching::statusOf (*clip);
+                        c.check ("and it's launched", status.playing || status.queued);
+
+                        if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
+                            c.check ("and it has the notes played (" + juce::String (mc->getSequence().getNumNotes()) + ")",
+                                     mc->getSequence().getNumNotes() == 6);
+
+                        if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+                        {
+                            float peak = 0.0f;
+                            const auto file = folder.getChildFile ("Samples/Recorded").getChildFile (wc->getSourceFileReference().getFile().getFileName());
+
+                            if (std::unique_ptr<juce::AudioFormatReader> reader { rig.engine.getAudioFileFormatManager().readFormatManager.createReaderFor (file) })
+                            {
+                                juce::AudioBuffer<float> b ((int) reader->numChannels, (int) reader->lengthInSamples);
+                                reader->read (&b, 0, (int) reader->lengthInSamples, 0, true, true);
+                                peak = b.getMagnitude (0, b.getNumSamples());
+                            }
+
+                            c.check ("and it has what was played (peak " + juce::String (peak, 3) + ")", std::abs (peak - 0.5f) < 0.01f);
+                        }
+                    }
+
+                    // Its input left as it was: still the track's, armed, and the track not recorded too
+                    bool targetsSlot = false;
+
+                    for (auto t : input->getTargets())
+                        targetsSlot = targetsSlot || (slot != nullptr && t == slot->itemID);
+
+                    c.check ("and the input's still the track's and armed, never the slot's",
+                             input->isRecordingEnabled (track->itemID) && te::isOnTargetTrack (*input, *track, 0) && ! targetsSlot);
+                    c.check ("and the track didn't record it as well", track->getClips().isEmpty(),
+                             juce::String (track->getClips().size()) + " clips");
+
+                    playback.stopAndDisconnect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                    if (wave != nullptr)
+                        engine::setInputSettings (*wave, before);
+                }
+
+                for (auto& d : dm.getMidiInDevices())
+                    if (auto* v = dynamic_cast<te::VirtualMidiInputDevice*> (d.get()); v != nullptr && v->getName() == "Test Slot Keys")
+                    {
+                        dm.deleteVirtualMidiDevice (*v);
+                        break;
+                    }
+
+                dm.rescanMidiDeviceList();
+                engine::setOwn (wasOwn);
+            }
+        }
+
+        io::PretendAudio::setInput (nullptr);
+        io::PretendAudio::disable();
+    }
+
     void inputThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
         {
@@ -14361,6 +14542,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("recording stopped playing on").contains (only))
             recordingStoppedPlayingOn (c, outDir);
 
+        if (juce::String ("recording into a slot").contains (only))
+            recordingIntoSlot (c, outDir);
+
         if (juce::String ("live inputs and click").contains (only))
         {
             const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
@@ -14434,6 +14618,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     transportThroughDeviceLayer (c, outDir);
     inputThroughDeviceLayer (c, outDir);
     recordingStoppedPlayingOn (c, outDir);
+    recordingIntoSlot (c, outDir);
     liveInputsAndClick (c, outDir);
     takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
     recordingNamesDoneBetter (c, engine, outDir);

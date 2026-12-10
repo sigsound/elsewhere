@@ -1182,6 +1182,17 @@ namespace edits
     }
 
     void setAutoTempo (te::AudioClipBase& clip, bool on)       { setProperty (clip.edit, clip.state, te::IDs::autoTempo, on, true); }
+
+    void setRecordedBeats (te::AudioClipBase& clip, double numBeats, double bpm)
+    {
+        auto loopInfo = clip.state.getChildWithName (te::IDs::LOOPINFO);
+
+        if (! loopInfo.isValid())
+            return;
+
+        setProperty (clip.edit, loopInfo, te::IDs::numBeats, numBeats, true);
+        setProperty (clip.edit, loopInfo, te::IDs::bpm, bpm, true);
+    }
     void setReversed (te::AudioClipBase& clip, bool on)        { setProperty (clip.edit, clip.state, te::IDs::isReversed, on, true); }
 
     void setPitchChange (te::AudioClipBase& clip, float semitones)
