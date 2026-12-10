@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <map>
+
 #include "../../Common.h"
 #include "../Automation.h"
 #include "../Modulation.h"
@@ -82,6 +84,16 @@ namespace elsewhere::engine
 
         /** Whether the song's own output chain plays (its devices and fader). */
         bool outputDevices = true;
+
+        /** Whether the tracks' devices play (their instruments, effects, faders and sends):
+            without them a track is its clips as they are, MIDI and all. */
+        bool devices = true;
+
+        /** If any, the only clips that play. */
+        juce::Array<te::Clip*> clips;
+
+        /** If given, filled with the track each of the song's track ids stands for. */
+        std::map<int, te::Track*>* tracksById = nullptr;
 
         /** Whether the tracks' level meters play too, so they move while the song plays live
             (a render leaves them out, as it always has). */

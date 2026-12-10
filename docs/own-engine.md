@@ -1356,8 +1356,9 @@ nothing that plays sound depends on Tracktion's objects.
         renderer, in two parts: 15e-2a, how a render's written (in real time, silence
         trimmed, normalised by RMS, a tail wrapped round to the start, mono and wider than
         stereo); 15e-2b, what it plays (a MIDI file, some clips only, without devices), with
-        the track bounce, freeze and the command line's export asked of the engine directly
-        rather than through Tracktion's renderer.
+        the track bounce and the command line's export asked of the engine directly rather
+        than through Tracktion's renderer. Freezing a track is still started by Tracktion,
+        which hands the render to the engine, until 15f takes freezing over.
       - **15e-3, the files written.** Dither, loudness and true-peak normalising, and the
         writers with their tags, as the engine's, in place of `te::Ditherer`,
         `te::LoudnessMeter` and `te::AudioFileWriter`. A render that's normalised, trimmed or
@@ -2336,6 +2337,30 @@ nothing that plays sound depends on Tracktion's objects.
     RMS, a wrapped tail (and one normalised by loudness), in real time (taking as long as it
     plays) and stereo, the same to the bit; silence trimmed, the same but for the last sample;
     mono, the stereo file's two sides averaged, where Tracktion's is its left
+    (`EngineTests.cpp`).
+
+    15e-2b is done: every render is played by the engine. A render of some clips only plays
+    just those clips. One without devices plays the tracks' clips as they are, with no
+    instruments, effects, faders or sends, so a part that's MIDI alone is silence the length
+    asked for, where Tracktion refused it. A MIDI file is written by the engine
+    (`MidiFile.h`): each track's clips are played over the time asked for, looped and at
+    their levels, and what they send is written before any device, so an instrument or a MIDI
+    effect on the track doesn't change the parts. It's a type 1 file at 960 ticks a quarter
+    note, a first track with its name and the song's time signatures and tempos (a ramp as
+    the steps it plays in), then a track for each part with anything in the time, named
+    after its track; time's counted from where the render starts, and a note still held at
+    its end is let go there. One with no notes in it writes nothing and says so. The track
+    bounce and the command line's export ask the engine directly (`RenderQueue::renderNow`),
+    planned as the export view's renders are, with the tracks rendered heard as they
+    sound whatever else is soloed. The bounce now plays its tail out, so a reverb or
+    an echo isn't cut off at the end of the song, and leaves out the song's own output
+    devices, which Tracktion put in: the bounced track plays through them again, so they
+    were heard twice. Test: core, a MIDI file read back byte by byte, with a tempo and time
+    signature change, a ramp, controllers, system exclusive, a held note and a part with
+    nothing in the time (`CoreTests.cpp`); app, some clips only, without devices and an
+    audio clip alone without devices the same to the bit as Tracktion's, a render now (as
+    the bounce is) the same to the bit and played by the engine, and a MIDI file with
+    devices on and off holding the notes Tracktion's holds, a track for each part
     (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

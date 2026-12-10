@@ -5,6 +5,8 @@
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
 #include "../Render.h"
+#include "../MidiFile.h"
+#include "RenderPlanning.h"
 
 #include <thread>
 
@@ -35,10 +37,7 @@ namespace
     {
         if (! isOwn())                                  return "the engine is switched off";
         if (p.edit == nullptr || p.engine == nullptr)   return "no song";
-        if (p.createMidiFile)                           return "a MIDI file";
-        if (p.audioFormat == nullptr)                   return "no file format";
-        if (! p.allowedClips.isEmpty())                 return "a render of some clips only";
-        if (! p.usePlugins)                             return "a render without devices";
+        if (p.audioFormat == nullptr && ! p.createMidiFile) return "no file format";
         if (p.time.getLength() <= te::TimeDuration())   return "nothing to render";
 
         return {};
@@ -69,12 +68,32 @@ struct EngineRender
 
         choices.keepPlaying = p.tracksToProcessWhileMuted;
         choices.outputDevices = p.useMasterPlugins;
+        choices.devices = p.usePlugins;
+        choices.clips = p.allowedClips;
+
+        std::map<int, te::Track*> tracksById;
+        choices.tracksById = &tracksById;
 
         Song song;
         TempoMap tempo;
 
         if (! songFromEdit (*p.edit, song, tempo, whyNot, choices))
             return {};
+
+        // A MIDI file: the parts the tracks' clips play, written on a thread of its own
+        if (p.createMidiFile)
+        {
+            auto r = std::unique_ptr<EngineRender> (new EngineRender (p));
+            r->done = std::move (done);
+            r->midiSong = std::move (song);
+            r->midiTempo = tempo;
+
+            for (auto& [id, track] : tracksById)
+                r->trackNames[id] = track->getName().toStdString();
+
+            r->thread = std::thread ([raw = r.get()] { raw->runMidi(); });
+            return r;
+        }
 
         // A render with nothing that makes a sound is Tracktion's to turn down
         const bool anything = std::any_of (song.tracks.begin(), song.tracks.end(), [] (const Song::Track& t)
@@ -143,7 +162,55 @@ private:
     bool mono = false;
     juce::AudioChannelSet layout = juce::AudioChannelSet::stereo();
 
+    // For a MIDI file
+    Song midiSong;
+    TempoMap midiTempo;
+    std::map<int, std::string> trackNames;
+
     explicit EngineRender (const te::Renderer::Parameters& p) : target (p), r (p) {}
+
+    /** Writes a MIDI file of what the tracks' clips play over the time: a part for each track
+        with anything in it, named after the track, in the song's order. */
+    void runMidi()
+    {
+        Render::Options o;
+        o.sampleRate = r.sampleRateForAudio;
+        o.blockSize = r.blockSizeForAudio;
+        o.startSeconds = r.time.getStart().inSeconds();
+        o.endSeconds = r.time.getEnd().inSeconds();
+
+        std::vector<MidiFile::Part> parts;
+        std::map<int, size_t> partOf;
+
+        for (auto& t : midiSong.tracks)
+            if (t.clips != nullptr)
+            {
+                partOf[t.id] = parts.size();
+                parts.push_back ({ trackNames.count (t.id) > 0 ? trackNames[t.id] : std::string() });
+            }
+
+        Render::playClipsMidi (midiSong, o, [&] (int track, double seconds, const uint8_t* data, size_t size)
+        {
+            if (auto i = partOf.find (track); i != partOf.end())
+                parts[i->second].events.push_back ({ seconds, std::vector<uint8_t> (data, data + size) });
+
+            progress = juce::jlimit (0.0f, 0.95f, (float) ((seconds - o.startSeconds) / std::max (1.0e-6, o.endSeconds - o.startSeconds)));
+        });
+
+        if (cancelled)
+            return done (false, "Cancelled");
+
+        if (MidiFile::countNotes (parts, o.startSeconds, o.endSeconds) == 0)
+            return done (false, "There are no notes in it, so no file was written");
+
+        const auto bytes = MidiFile::write (parts, midiTempo, o.startSeconds, o.endSeconds, r.destFile.getFileNameWithoutExtension().toStdString());
+
+        if (! r.destFile.replaceWithData (bytes.data(), bytes.size()))
+            return done (false, "Couldn't write to target file");
+
+        progress = 1.0f;
+        done (true, {});
+    }
 
     int getNumOutputChannels() const    { return (int) channelSources.size(); }
 
@@ -842,6 +909,45 @@ bool RenderQueue::renderToFile (const te::Renderer::Parameters& p, const juce::S
 
     ++FileRenderTask::numByEngine;
     return true;
+}
+
+bool RenderQueue::renderNow (te::Edit& edit, const RenderPlan::Spec& spec, const juce::String& description, juce::String& error)
+{
+    auto job = RenderPlanning::plan (edit, spec, error);
+
+    if (! job.has_value())
+        return false;
+
+    const auto& r = job->params;
+    te::Track::Array tracks;
+
+    for (auto bit = r.tracksToDo.findNextSetBit (0); bit != -1; bit = r.tracksToDo.findNextSetBit (bit + 1))
+        tracks.add (te::getAllTracks (edit)[bit]);
+
+    {
+        const te::FreezePointPlugin::ScopedTrackSoloIsolator isolator (edit, tracks);
+        const te::Renderer::ScopedClipSlotDisabler slotDisabler (edit, tracks);
+        te::TransportControl::stopAllTransports (edit.engine, false, true);
+        te::Renderer::turnOffAllPlugins (edit);
+
+        if (renderToFile (r, description, true, error))
+        {
+            if (error.isNotEmpty())
+                r.destFile.deleteFile();
+        }
+        else
+        {
+            error = {};
+            te::Renderer::renderToFile (description, r);
+        }
+
+        te::Renderer::turnOffAllPlugins (edit);
+    }
+
+    if (error.isEmpty() && ! r.destFile.existsAsFile())
+        error = "Nothing was written";
+
+    return error.isEmpty();
 }
 
 te::Renderer::Statistics RenderQueue::measure (const juce::String& description, te::Edit& edit, te::TimeRange range,

@@ -11,6 +11,8 @@
 #include "Normalise.h"
 #include "Takes.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/RenderPlanning.h"
+#include "engine/adapters/RenderQueue.h"
 
 namespace elsewhere
 {
@@ -176,16 +178,27 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     folder.createDirectory();
     auto file = folder.getNonexistentChildFile (juce::File::createLegalFileName (track.getName() + " (bounce)"), ".wav", false);
 
-    juce::BigInteger tracksToDo;
-    tracksToDo.setBit (te::getAllTracks (edit).indexOf (&track));
-
     Playback (edit).stopAndDisconnect();
 
-    auto renderedOk = te::Renderer::renderToFile ("Bouncing " + track.getName(), file, edit, { 0s, length }, tracksToDo, true, false, {}, true);
+    // The track as it sounds through its devices and fader, its tail played out, at the
+    // device's rate in 24 bits. Not through the song's output devices: the bounce plays
+    // through them again from its own track.
+    engine::RenderPlan::Spec spec;
+    spec.tracks = { engine::RenderPlanning::idOf (track.itemID) };
+    spec.time = std::pair { 0.0, length.inSeconds() };
+    spec.destination = file.getFullPathName().toStdString();
+    spec.sampleRate = edit.engine.getDeviceManager().getSampleRate();
+    spec.bitDepth = 24;
+    spec.channelLayout = "stereo";
+    spec.usePlugins = true;
+    spec.useMasterPlugins = false;
+    spec.includeTails = true;
 
-    if (! renderedOk)
+    juce::String error;
+
+    if (! engine::RenderQueue::renderNow (edit, spec, "Bouncing " + track.getName(), error))
     {
-        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce failed", "Couldn't render " + track.getName() + ".");
+        juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Bounce failed", "Couldn't render " + track.getName() + ": " + error);
         return;
     }
 

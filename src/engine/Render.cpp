@@ -293,4 +293,53 @@ bool Render::Session::run (const Writer& write, std::string& error)
     }
 }
 
+//==============================================================================
+void Render::playClipsMidi (const Song& song, const Options& o, const MidiTaker& take)
+{
+    const auto blockSize = std::max (1, o.blockSize);
+    const auto startSample = toSamples (o.startSeconds, o.sampleRate);
+    const auto endSample = toSamples (o.endSeconds, o.sampleRate);
+
+    for (auto& track : song.tracks)
+    {
+        if (track.clips == nullptr || ! track.plays || ! track.heard)
+            continue;
+
+        auto& clips = *track.clips;
+        clips.prepare ({ o.sampleRate, blockSize, o.startSeconds });
+
+        const auto numChannels = std::max (0, clips.getNumChannels());
+        std::vector<std::vector<float>> audio ((size_t) numChannels, std::vector<float> ((size_t) blockSize));
+        std::vector<float*> channels;
+
+        for (auto& c : audio)
+            channels.push_back (c.data());
+
+        MidiBuffer midi;
+        midi.reserve (1024, 16384);
+
+        for (auto pos = startSample; pos < endSample; pos += blockSize)
+        {
+            const auto num = (int) std::min ((int64_t) blockSize, endSample - pos);
+
+            ProcessContext ctx;
+            ctx.audio = { numChannels > 0 ? channels.data() : nullptr, numChannels, num };
+            ctx.midi = &midi;
+            ctx.numSamples = num;
+            ctx.startSample = pos;
+            ctx.startSeconds = (double) pos / o.sampleRate;
+            ctx.endSeconds = (double) (pos + num) / o.sampleRate;
+            ctx.playing = true;
+            ctx.rendering = true;
+            ctx.jumped = pos == startSample;
+
+            midi.clear();
+            clips.process (ctx);
+
+            for (auto m : midi)
+                take (track.id, ctx.startSeconds + m.time, m.data, m.size);
+        }
+    }
+}
+
 } // namespace elsewhere::engine

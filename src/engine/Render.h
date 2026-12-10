@@ -53,6 +53,16 @@ namespace Render
         the reason in `error`, if the song can't be played or the writer stopped it. */
     bool render (const Song&, const TempoMap&, const Options&, const Writer&, std::string& error);
 
+    /** Takes each MIDI message a track's clips send: the track's id, the message's time in
+        seconds in the song, and its bytes. */
+    using MidiTaker = std::function<void (int track, double seconds, const uint8_t* data, size_t size)>;
+
+    /** Plays the clips of each track that's heard over the options' time (no tail), and hands
+        over the MIDI they send as they play in the song (looped, in beats or not, at their
+        levels), before any device: the parts as they're written, for a MIDI file. Blocks are
+        the options' size; the first starts afresh, so a note already held there is sent. */
+    void playClipsMidi (const Song&, const Options&, const MidiTaker&);
+
     /** The same in two halves: prepared on whichever thread its devices have to be set up on
         (the main thread, for some), then run on any one thread. Dropped where it was prepared,
         as that's where its devices are let go. */

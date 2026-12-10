@@ -24,6 +24,7 @@
 #include "NoDenormals.h"
 #include "RecordedMidi.h"
 #include "RenderPlan.h"
+#include "MidiFile.h"
 #include "MidiSending.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -3258,6 +3259,144 @@ namespace
     }
 
     //==============================================================================
+    void midiFileChecks (Checks& c)
+    {
+        // 120 BPM in 4/4, then 90 BPM in 3/4 from beat 8 (4 seconds in)
+        TempoMap tempo ({ { 0.0, 120.0, 1.0f }, { 8.0, 90.0, 1.0f } }, { { 0.0, 4, 4 }, { 8.0, 3, 4 } });
+
+        MidiFile::Part keys { "Keys" }, empty { "Nothing" }, bass { "Bass" };
+        keys.events = { { 0.5, { 0x90, 60, 100 } }, { 1.0, { 0x80, 60, 0 } },
+                        { 1.0, { 0x91, 62, 90 } },  { 1.0, { 0xb1, 64, 127 } },
+                        { 4.5, { 0x91, 64, 80 } },  { 5.0, { 0xf0, 0x7e, 0x7f, 0xf7 } }, { 5.2, { 0xf8 } },
+                        { 9.0, { 0x81, 64, 0 } } };
+        empty.events = { { 9.5, { 0x90, 70, 100 } } };
+        bass.events = { { 0.1, { 0x92, 36, 100 } }, { 0.2, { 0x82, 36, 0 } } };
+
+        auto bytes = MidiFile::write ({ keys, empty, bass }, tempo, 0.5, 6.0, "Song");
+
+        // Read it back: each track's events as (tick, bytes)
+        struct Read { int64_t tick; std::vector<uint8_t> bytes; };
+        std::vector<std::vector<Read>> tracks;
+        size_t pos = 14;
+        bool ok = bytes.size() > 14 && std::string (bytes.begin(), bytes.begin() + 4) == "MThd"
+                  && bytes[9] == 1 && ((bytes[12] << 8) | bytes[13]) == 960;
+        const int numTracks = ok ? (bytes[10] << 8) | bytes[11] : 0;
+
+        auto varLength = [&] (size_t& i)
+        {
+            uint32_t v = 0;
+
+            while (i < bytes.size())
+            {
+                auto b = bytes[i++];
+                v = (v << 7) | (b & 0x7f);
+
+                if ((b & 0x80) == 0)
+                    break;
+            }
+
+            return v;
+        };
+
+        for (int t = 0; ok && t < numTracks; ++t)
+        {
+            ok = pos + 8 <= bytes.size() && std::string (bytes.begin() + (long) pos, bytes.begin() + (long) pos + 4) == "MTrk";
+            const auto length = ok ? (size_t) ((bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7]) : 0;
+            auto i = pos + 8;
+            const auto end = i + length;
+            int64_t tick = 0;
+            tracks.emplace_back();
+
+            while (ok && i < end)
+            {
+                tick += varLength (i);
+                const auto status = bytes[i];
+                size_t size = 0;
+
+                if (status == 0xff)
+                {
+                    auto j = i + 2;
+                    const auto dataLength = varLength (j);
+                    size = (j - i) + dataLength;
+                }
+                else if (status == 0xf0)
+                {
+                    auto j = i + 1;
+                    const auto dataLength = varLength (j);
+                    size = (j - i) + dataLength;
+                }
+                else
+                {
+                    size = ((status & 0xf0) == 0xc0 || (status & 0xf0) == 0xd0) ? 2 : 3;
+                }
+
+                tracks.back().push_back ({ tick, std::vector<uint8_t> (bytes.begin() + (long) i, bytes.begin() + (long) (i + size)) });
+                i += size;
+            }
+
+            ok = ok && i == end;
+            pos = end;
+        }
+
+        c.check ("MIDI file: a type 1 file, 960 ticks a quarter note, a track for the song and one for each part with anything in the time", ok && numTracks == 2 && pos == bytes.size());
+
+        if (! ok || tracks.size() != 2)
+            return;
+
+        auto dump = [] (const std::vector<Read>& track)
+        {
+            std::string d;
+
+            for (auto& r : track)
+            {
+                d += std::to_string (r.tick) + ":";
+
+                for (auto b : r.bytes)
+                {
+                    char hex[4];
+                    std::snprintf (hex, sizeof (hex), "%02x", b);
+                    d += hex;
+                }
+
+                d += " ";
+            }
+
+            return d;
+        };
+
+        auto has = [] (const std::vector<Read>& track, int64_t tick, std::vector<uint8_t> b)
+        {
+            return std::any_of (track.begin(), track.end(), [&] (const Read& r) { return r.tick == tick && r.bytes == b; });
+        };
+
+        // The song: from 0.5 s (a quarter note in), 120 BPM (500000 us) and 4/4 at its start; 90 BPM in 3/4 at 4 s, 7 quarter notes later
+        c.check ("MIDI file: the song's title, time signatures and tempos, counted from where it starts",
+                 has (tracks[0], 0, { 0xff, 0x03, 4, 'S', 'o', 'n', 'g' }) && has (tracks[0], 0, { 0xff, 0x58, 4, 4, 2, 24, 8 })
+                 && has (tracks[0], 0, { 0xff, 0x51, 3, 0x07, 0xa1, 0x20 })
+                 && has (tracks[0], 7 * 960, { 0xff, 0x58, 4, 3, 2, 24, 8 }) && has (tracks[0], 7 * 960, { 0xff, 0x51, 3, 0x0a, 0x2c, 0x2b }), dump (tracks[0]));
+
+        {
+            TempoMap ramp ({ { 0.0, 100.0, 0.0f }, { 4.0, 140.0, 1.0f } }, { { 0.0, 4, 4 } });
+            MidiFile::Part one { "One" };
+            one.events = { { 0.0, { 0x90, 60, 100 } } };
+            auto rampBytes = MidiFile::write ({ one }, ramp, 0.0, 10.0, "Ramp");
+            int tempos = 0;
+
+            for (size_t i = 0; i + 2 < rampBytes.size(); ++i)
+                tempos += rampBytes[i] == 0xff && rampBytes[i + 1] == 0x51 && rampBytes[i + 2] == 3 ? 1 : 0;
+
+            c.check ("MIDI file: a tempo that ramps is written as the steps it's played in", tempos >= 16, std::to_string (tempos));
+        }
+
+        // Keys: named; its note at 0.5 s at tick 0; 1 s is a quarter note in; 4.5 s is 7 quarter notes plus 0.5 s at 90 BPM (0.75 of one); held at 6 s, let go there
+        const int64_t at45 = 7 * 960 + 720, at6 = 7 * 960 + 3 * 960;
+        c.check ("MIDI file: a part's notes, controllers and system exclusive where they were played, what's held let go at the end, and nothing outside the time",
+                 has (tracks[1], 0, { 0xff, 0x03, 4, 'K', 'e', 'y', 's' }) && has (tracks[1], 0, { 0x90, 60, 100 }) && has (tracks[1], 960, { 0x80, 60, 0 })
+                 && has (tracks[1], 960, { 0x91, 62, 90 }) && has (tracks[1], 960, { 0xb1, 64, 127 }) && has (tracks[1], at45, { 0x91, 64, 80 })
+                 && has (tracks[1], at45 + 720, { 0xf0, 3, 0x7e, 0x7f, 0xf7 }) && has (tracks[1], at6, { 0x81, 62, 0 }) && has (tracks[1], at6, { 0x81, 64, 0 })
+                 && tracks[1].size() == 10 && MidiFile::countNotes ({ keys, empty, bass }, 0.5, 6.0) == 3, dump (tracks[1]));
+    }
+
     void renderPlanChecks (Checks& c)
     {
         using namespace RenderPlan;
@@ -6156,6 +6295,7 @@ int run (std::ostream& log)
     midiIntakeChecks (c);
     recordedMidiChecks (c);
     renderPlanChecks (c);
+    midiFileChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

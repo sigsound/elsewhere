@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../../Common.h"
+#include "../RenderPlan.h"
 
 #include <atomic>
 #include <functional>
@@ -122,6 +123,12 @@ public:
 
     /** How many of those the engine has done (for tests). */
     static int getNumFileRendersByEngine();
+
+    /** Renders one now, asked for in the engine's terms, behind a progress bar: planned and
+        played by the engine (by Tracktion on its engine). The tracks asked for play as they
+        sound whatever else is soloed or playing in scenes; the transport stops first. True if
+        the file was written; if not, `error` says why. */
+    static bool renderNow (te::Edit&, const RenderPlan::Spec&, const juce::String& description, juce::String& error);
 
     /** Measures some tracks' mix over a time (its loudest sample, its average level and how
         long it sounds), played by the engine when it can, else by Tracktion. Blocks, behind a

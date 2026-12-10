@@ -8714,7 +8714,9 @@ namespace
         folder.deleteRecursively();
         folder.createDirectory();
 
-        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("renders.tracktionedit"));
+        const auto editFile = folder.getChildFile ("renders.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->filePathResolver = [editFile] (const juce::String& p) { return editFile.getChildFile (p); };
         edit->ensureNumberOfAudioTracks (2);
         auto tracks = te::getAudioTracks (*edit);
 
@@ -8732,7 +8734,20 @@ namespace
         }
 
         tracks[1]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereReverb", {}), -1, nullptr);
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        // A third track with an audio clip (a tone), through an echo
+        te::Clip* toneClip = nullptr;
+        {
+            auto tone = writeTone (folder.getChildFile ("tone.wav"), 44100.0, 2, 24, 1.0, 5);
+
+            edit->ensureNumberOfAudioTracks (3);
+            auto* third = te::getAudioTracks (*edit)[2];
+            toneClip = third->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (0.25), te::TimePosition::fromSeconds (1.25) }, te::TimeDuration() }, false).get();
+            third->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereEcho", {}), -1, nullptr);
+
+        }
+
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
 
         juce::AudioFormatManager formats;
         formats.registerBasicFormats();
@@ -8853,6 +8868,114 @@ namespace
                             > 2.0f * juce::Decibels::decibelsToGain (-70.0f),
                      (r.byEngine ? juce::String() : "not by the engine " + r.whyNot + "; ") + why + " (" + juce::String (r.own.getNumSamples()) + " and "
                        + juce::String (r.theirs.getNumSamples()) + ")");
+        }
+
+        // Some clips only, and without devices
+        const auto firstClip = engine::RenderPlanning::idOf (tracks[0]->getClips()[0]->itemID);
+        const auto toneId = engine::RenderPlanning::idOf (toneClip->itemID);
+        checkSame ("some clips only", [&] (auto& s) { s.clips = { firstClip, toneId }; });
+        checkSame ("without devices", [] (auto& s) { s.usePlugins = false; });
+        checkSame ("an audio clip alone, without devices", [&] (auto& s) { s.clips = { toneId }; s.usePlugins = false; });
+
+        {
+            auto r = render ("MIDI alone, without devices", [&] (auto& s) { s.clips = { firstClip }; s.usePlugins = false; });
+            c.check ("renders: MIDI alone without devices, played by the engine, is silence the length of the time asked for (Tracktion refused it)",
+                     r.byEngine && r.own.getNumSamples() > 44100 && r.own.getMagnitude (0, r.own.getNumSamples()) == 0.0f && r.theirs.getNumSamples() == 0,
+                     juce::String (r.own.getNumSamples()) + " " + juce::String (r.theirs.getNumSamples()) + " " + r.whyNot);
+        }
+
+        // Rendered now, as a bounce asks: the second track (through its reverb), its tail played out
+        {
+            engine::RenderPlan::Spec spec;
+            spec.tracks = { engine::RenderPlanning::idOf (tracks[1]->itemID) };
+            spec.bitDepth = 32;
+            spec.sampleRate = 44100.0;
+            spec.channelLayout = "stereo";
+            spec.useMasterPlugins = false;
+            juce::AudioBuffer<float> now[2];
+            int byEngine[2] {};
+            juce::String errors;
+            const bool wasOwn = engine::isOwn();
+
+            for (const bool own : { true, false })
+            {
+                auto file = folder.getChildFile (juce::String ("now ") + (own ? "engine" : "tracktion") + ".wav");
+                spec.destination = file.getFullPathName().toStdString();
+                engine::setOwn (own);
+                const auto before = engine::RenderQueue::getNumFileRendersByEngine();
+                juce::String error;
+                engine::RenderQueue::renderNow (*edit, spec, "Now", error);
+                byEngine[own ? 0 : 1] = engine::RenderQueue::getNumFileRendersByEngine() - before;
+                now[own ? 0 : 1] = read (file);
+                errors << error;
+            }
+
+            engine::setOwn (wasOwn);
+            juce::String why;
+            const bool same = now[0].getNumSamples() > 44100 && now[0].getNumSamples() == now[1].getNumSamples()
+                              && sameFor (now[0], now[1], now[0].getNumSamples(), why);
+            c.check ("renders: one rendered now (as a track's bounce is) is played by the engine, the same to the bit as Tracktion's",
+                     same && byEngine[0] == 1 && byEngine[1] == 0 && errors.isEmpty(),
+                     why + " " + juce::String (now[0].getNumSamples()) + " " + juce::String (now[1].getNumSamples()) + " " + errors);
+        }
+
+        // MIDI files: what the clips play
+        {
+            struct Note { int tick, channel, note; bool on; bool operator== (const Note&) const = default; auto operator<=> (const Note&) const = default; };
+
+            auto notesIn = [] (const juce::File& f, int& numTracks)
+            {
+                std::vector<Note> notes;
+                juce::MidiFile mf;
+                numTracks = 0;
+
+                if (juce::FileInputStream in (f); in.openedOk() && mf.readFrom (in))
+                {
+                    numTracks = mf.getNumTracks();
+
+                    for (int t = 0; t < mf.getNumTracks(); ++t)
+                        for (auto* e : *mf.getTrack (t))
+                            if (e->message.isNoteOnOrOff())
+                                notes.push_back ({ juce::roundToInt (e->message.getTimeStamp()), e->message.getChannel(), e->message.getNoteNumber(), e->message.isNoteOn() });
+                }
+
+                std::sort (notes.begin(), notes.end());
+                return notes;
+            };
+
+            auto midiRender = [&] (const juce::String& name, bool own, bool devices)
+            {
+                engine::RenderPlan::Spec spec;
+                spec.format = Format::midi;
+                spec.sampleRate = 44100.0;
+                spec.usePlugins = devices;
+                spec.useMasterPlugins = false;
+                auto file = folder.getChildFile (name + (own ? " engine" : " tracktion") + ".mid");
+                file.deleteFile();
+                spec.destination = file.getFullPathName().toStdString();
+                juce::String error;
+                auto job = engine::RenderPlanning::plan (*edit, spec, error);
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (own);
+                const int byEngine = job.has_value() ? engine::RenderQueue::renderAndWait ({ *job }) : 0;
+                engine::setOwn (wasOwn);
+                int numTracks = 0;
+                auto notes = notesIn (file, numTracks);
+                return std::tuple { notes, numTracks, byEngine == 1 };
+            };
+
+            auto [own, ownTracks, byEngine] = midiRender ("clips", true, false);
+            auto [theirs, theirTracks, unused] = midiRender ("clips", false, false);
+            auto [withDevices, withDevicesTracks, alsoByEngine] = midiRender ("with devices", true, true);
+            auto [theirsWithDevices, theirTracksWithDevices, unused2] = midiRender ("with devices", false, true);
+            juce::ignoreUnused (unused, unused2, theirTracks, withDevicesTracks);
+
+            c.check ("renders: a MIDI file, written by the engine, has the notes Tracktion's has where it has them, a track for each part",
+                     byEngine && own.size() == 12 && own == theirs && ownTracks == 3,
+                     juce::String ((int) own.size()) + " and " + juce::String ((int) theirs.size()) + " notes, " + juce::String (ownTracks) + " tracks");
+            c.check ("renders: a MIDI file with devices on, written by the engine, is the parts' notes all the same, as Tracktion's is here",
+                     alsoByEngine && withDevices == own && theirsWithDevices == own,
+                     juce::String ((int) withDevices.size()) + " and " + juce::String ((int) theirsWithDevices.size()) + " " + juce::String (theirTracksWithDevices));
         }
 
         {

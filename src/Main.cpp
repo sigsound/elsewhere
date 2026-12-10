@@ -46,6 +46,7 @@
 #include "engine/adapters/EngineTests.h"
 #include "engine/adapters/StretchedClips.h"
 #include "engine/adapters/LivePlayback.h"
+#include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/MackieSurface.h"
@@ -2415,10 +2416,15 @@ private:
         if (exportPath.isNotEmpty() && mainComponent != nullptr)
         {
             auto& edit = mainComponent->getProject().getEdit();
-            juce::BigInteger all;
-            all.setRange (0, te::getAllTracks (edit).size(), true);
-            auto ok = te::Renderer::renderToFile ("Export", juce::File (exportPath), edit, { 0s, edit.getLength() }, all, true, false, {}, true);
-            std::cout << "CHECK export: " << (ok ? "OK" : "FAIL") << std::endl;
+            engine::RenderPlan::Spec spec;
+            spec.time = std::pair { 0.0, edit.getLength().inSeconds() };
+            spec.destination = juce::File (exportPath).getFullPathName().toStdString();
+            spec.sampleRate = edit.engine.getDeviceManager().getSampleRate();
+            spec.bitDepth = 24;
+            spec.includeTails = false;
+            juce::String error;
+            auto ok = engine::RenderQueue::renderNow (edit, spec, "Export", error);
+            std::cout << "CHECK export: " << (ok ? "OK" : "FAIL " + error) << std::endl;
         }
 
         // Put some content in so the clip views get exercised

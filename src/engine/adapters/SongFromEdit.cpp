@@ -1209,10 +1209,10 @@ namespace
 
             for (auto clip : at.getClips())
             {
-                if (clip->disabled)
+                if (clip->disabled || (! choices.clips.isEmpty() && ! choices.clips.contains (clip)))
                     continue;
 
-                if (auto* plugins = clip->getPluginList(); plugins != nullptr && ! plugins->getPlugins().isEmpty())
+                if (auto* plugins = clip->getPluginList(); choices.devices && plugins != nullptr && ! plugins->getPlugins().isEmpty())
                     return fail ("effects on a clip");
 
                 if (auto* mc = dynamic_cast<te::MidiClip*> (clip))
@@ -1892,6 +1892,10 @@ namespace
                 if (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr)
                     ids[t] = (int) ids.size() + 1;
 
+            if (choices.tracksById != nullptr)
+                for (auto& [t, id] : ids)
+                    (*choices.tracksById)[id] = t;
+
             // How the tracks are heard and where each one's sound goes, from the engine's tree
             // of the song when it has one
             const ValueTreeMirror* mirror = nullptr;
@@ -2008,7 +2012,7 @@ namespace
 
                 // Its modulators before and after its devices, as Tracktion plays them
                 if (! modifiersFrom (t, te::Modifier::ProcessingPosition::preFX, track.devices)
-                    || ! devicesFrom (t->pluginList, track.heard || track.keepsPlaying, track.devices)
+                    || (choices.devices && ! devicesFrom (t->pluginList, track.heard || track.keepsPlaying, track.devices))
                     || ! modifiersFrom (t, te::Modifier::ProcessingPosition::postFX, track.devices))
                     return false;
 
