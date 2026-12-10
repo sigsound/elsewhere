@@ -172,6 +172,7 @@ namespace
     LiveInputs& liveInputsForEngine (te::Engine& engine);
 
     std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 };
+    std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 };
     std::atomic<bool> muteLateBlocks { true };
     std::atomic<int> stallMicroseconds { 0 };   // (tests: makes each block run late)
 
@@ -421,6 +422,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     };
 
     //==============================================================================
+    bool rebuildInputsAlone (te::Edit&);
+
     /** One song as the engine plays it live: the player that runs on the audio thread, and
         the song and graph it was last given. Kept while any of Tracktion's graphs for the
         edit holds it, so a new graph (Tracktion rebuilds often) carries on where the last one
@@ -619,6 +622,23 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             midiInputs = std::move (kept);
         }
 
+        /** The live inputs of the graph last built. */
+        const Inputs& getInputs() const noexcept    { return inputs; }
+
+        /** Whether every live input of the graph Tracktion last built is the engine's (none is
+            a node Tracktion made), so the engine can build a new graph with new inputs alone. */
+        void setInputsAllOwn (bool b) noexcept      { inputsAllOwn = b; }
+        bool areInputsAllOwn() const noexcept       { return inputsAllOwn; }
+
+        /** Builds a new graph with new live inputs, without Tracktion building one: false if
+            the engine can't play it. Main thread. */
+        bool rebuildWith (Inputs i)
+        {
+            juce::String whyNot;
+            setInputs (std::move (i));
+            return build (spec.sampleRate, spec.maxBlockSize, whyNot);
+        }
+
         /** The MIDI input a track last played from an input, to carry on with. */
         std::shared_ptr<LiveMidiInput> carriedMidiInput (te::EditItemID track, const std::string& inputId) const
         {
@@ -771,6 +791,17 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::map<te::Modifier*, KeptModulator> modulators;
         std::map<te::AutomatableParameter::ModifierAssignment*, KeptAmount> amounts;
         te::LambdaTimer curveTimer { [this] { curvesChanged(); } };
+
+        // An input armed or disarmed for a track, which decides whether an input monitored
+        // automatically is heard: Tracktion builds a new graph as one's armed, but not as one's
+        // disarmed, so the engine builds its own anew either way, or has Tracktion build one
+        te::LambdaTimer armingTimer { [this]
+        {
+            armingTimer.stopTimer();
+
+            if (live && ! rebuildInputsAlone (edit))
+                edit.restartPlayback();
+        } };
         te::LambdaTimer viewTimer { [this] { followCurves(); } };
 
         // The audio device's work, which the workers join so the system schedules them with
@@ -858,6 +889,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         ProcessSpec spec;
         int latency = 0;
         std::atomic<bool> live { false };   // (read on the audio thread by the song's clock)
+        bool inputsAllOwn = false;
 
         Inputs inputs;
         std::map<std::pair<te::EditItemID, size_t>, std::shared_ptr<LiveInputSlot>> slots;
@@ -936,6 +968,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
             if (v.hasType (te::IDs::POINT) || v.hasType (te::IDs::AUTOMATIONCURVE))
                 curveTimer.startTimer (10);
+
+            if (id == te::IDs::armed && v.hasType (te::IDs::INPUTDEVICEDESTINATION))
+                armingTimer.startTimer (1);
 
             // How far a modulator moves a control, changed as it plays, heard straight away
             if (v.getParent().hasType (te::IDs::MODIFIERASSIGNMENTS))
@@ -1532,6 +1567,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::vector<std::tuple<te::EditItemID, size_t, std::unique_ptr<tracktion::graph::Node>>> made;
         std::vector<std::unique_ptr<tracktion::graph::Node>> receivers;     // MIDI inputs' receivers
         LiveSong::Inputs channels;
+        bool allAligned = true;
+        songGraphsFromTracktion.fetch_add (1, std::memory_order_relaxed);
 
         if (whyNotLive (edit).isEmpty())
         {
@@ -1556,6 +1593,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
                 auto nodes = te::createLiveInputNodesForTrack (*t, params.processState.playHeadState, params);
                 const bool aligned = (int) nodes.size() == ins.size();
+                allAligned = allAligned && aligned;
                 auto& list = channels[t->itemID];
                 size_t next = 0;
 
@@ -1641,6 +1679,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         }
 
         song->setInputs (channels);
+        song->setInputsAllOwn (allAligned && made.empty());
         juce::String whyNot;
 
         if (! song->build (params.sampleRate, params.blockSize, whyNot))
@@ -1658,6 +1697,124 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                                                     (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);
         songNodes()[&edit] = node.get();
         return node;
+    }
+
+    /** An input's monitoring changed: the song's graph built anew by the engine with the inputs
+        now heard, without Tracktion building one, where every input's the engine's and the
+        MIDI inputs it plays are the same ones (each needs its receiver in Tracktion's graph).
+        False if Tracktion's to build it. Main thread. */
+    bool rebuildInputsAlone (te::Edit& edit)
+    {
+        auto context = edit.getCurrentPlaybackContext();
+
+        if (context == nullptr)
+            return true;    // (nothing's playing it: its next graph reads the settings)
+
+        auto found = liveSongs().find (&edit);
+        auto song = found != liveSongs().end() ? found->second.lock() : nullptr;
+
+        if (song == nullptr || ! song->isLive() || ! song->areInputsAllOwn() || ! whyNotLive (edit).isEmpty())
+            return false;
+
+        EditSongWriter songNow (edit);
+        const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
+        const auto& before = song->getInputs();
+        LiveSong::Inputs channels;
+
+        auto midiIdsOf = [] (const std::vector<LiveSong::Input>* list)
+        {
+            std::vector<std::string> ids;
+
+            if (list != nullptr)
+                for (auto& in : *list)
+                    if (in.midi != nullptr)
+                        ids.push_back (in.midiInputId);
+
+            return ids;
+        };
+
+        for (auto t : te::getAudioTracks (edit))
+        {
+            auto& list = channels[t->itemID];
+            auto was = before.find (t->itemID);
+            const auto* wasList = was != before.end() ? &was->second : nullptr;
+
+            for (auto* in : context->getAllInputs())
+            {
+                auto& device = in->getInputDevice();
+                const bool tracktions = (in->isLivePlayEnabled (*t) || device.isTrackDevice()) && in->getTargets().contains (t->itemID);
+
+                if (! device.isTrackDevice())
+                {
+                    if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&device))
+                    {
+                        const auto* inputNode = songInputs == nullptr ? nullptr
+                            : inputs::find (*songInputs, wave->getDeviceID().toStdString(), wave->getName().toStdString());
+
+                        if (inputNode != nullptr
+                             && inputs::heardOn (*inputNode, t->itemID.toString().toStdString(), settingsOf (*wave), t->acceptsInput()))
+                        {
+                            LiveSong::Input heard;
+                            heard.channels = std::max (1, wave->getChannelSet().size());
+                            heard.device = wave;
+                            heard.deviceChannels = deviceChannelsOf (*wave);
+                            list.push_back (heard);
+                        }
+
+                        continue;
+                    }
+
+                    if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&device))
+                    {
+                        if (te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midiIn))
+                            return false;
+
+                        const auto* inputNode = songInputs == nullptr ? nullptr
+                            : inputs::find (*songInputs, midiIn->getDeviceID().toStdString(), midiIn->getName().toStdString());
+
+                        if (inputNode != nullptr
+                             && inputs::heardOn (*inputNode, t->itemID.toString().toStdString(), settingsOf (*midiIn), t->acceptsInput()))
+                        {
+                            // The same one, still fed by its receiver in Tracktion's graph
+                            const auto id = midiIn->getDeviceID().toStdString();
+                            const LiveSong::Input* same = nullptr;
+
+                            if (wasList != nullptr)
+                                for (auto& w : *wasList)
+                                    if (w.midi != nullptr && w.midiInputId == id)
+                                        same = &w;
+
+                            if (same == nullptr)
+                                return false;
+
+                            list.push_back (*same);
+                        }
+
+                        continue;
+                    }
+                }
+
+                if (! tracktions)
+                    continue;
+
+                if (! device.isTrackDevice())
+                    return false;   // (one only Tracktion plays)
+
+                LiveSong::Input from;
+                from.fromTrack = trackPlaying (edit, device);
+                from.monitored = monitorsTrack (*in);
+                list.push_back (from);
+            }
+
+            if (midiIdsOf (&list) != midiIdsOf (wasList))
+                return false;
+        }
+
+        if (! song->rebuildWith (std::move (channels)))
+            return false;
+
+        inputRebuilds.fetch_add (1, std::memory_order_relaxed);
+        return true;
     }
 
     std::optional<float> shownValueOf (const te::AutomatableParameter& p)
@@ -2315,6 +2472,8 @@ std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
 
 int64_t LivePlayback::getNumHostedBlocks() noexcept         { return blocksHosted.load(); }
 int64_t LivePlayback::getNumSongGuestBlocks() noexcept      { return songGuestBlocks.load(); }
+int64_t LivePlayback::getNumSongGraphsFromTracktion() noexcept { return songGraphsFromTracktion.load(); }
+int64_t LivePlayback::getNumInputRebuilds() noexcept        { return inputRebuilds.load(); }
 int64_t LivePlayback::getNumSongGuestMutedBlocks() noexcept { return songGuestMutedBlocks.load(); }
 void LivePlayback::muteWhenLate (bool shouldMute) noexcept  { muteLateBlocks.store (shouldMute); }
 void LivePlayback::stallBlocksForTests (int microseconds) noexcept  { stallMicroseconds.store (microseconds); }
@@ -2333,6 +2492,20 @@ void LivePlayback::install (te::Engine& engine)
     MidiIntakeHost::install (engine);    // and takes in what MIDI inputs bring in
     RecordedMidiPlacement::install (engine);   // and puts what MIDI recordings made in the song
     MidiSendingHost::install (engine);   // and sends what goes out of MIDI outputs
+
+    // An input's monitoring changed: the engine builds its graphs anew with what's now heard,
+    // where it can, rather than Tracktion restarting every song's transport
+    te::InputDevice::monitorChangedByHost = [] (te::InputDevice& device)
+    {
+        if (! isOwn())
+            return false;
+
+        for (auto* edit : device.engine.getActiveEdits().getEdits())
+            if (edit != nullptr && ! rebuildInputsAlone (*edit))
+                return false;
+
+        return true;
+    };
 
     // The song played through a device on the device layer: by the engine's own guest, which
     // hands it to Tracktion's device manager itself, in place of JUCE's

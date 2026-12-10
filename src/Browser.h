@@ -5,6 +5,7 @@
 
 #include "ArrangementView.h"
 #include "io/adapters/DeviceLayer.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -27,7 +28,7 @@ public:
         addAndMakeVisible (previewToggle);
 
         previewPlayer.setSource (&previewTransport);
-        DeviceLayer::addAudioCallback (engine.getDeviceManager().deviceManager, &previewPlayer);
+        engine::AudioDevices::addCallback (engine, &previewPlayer);
 
         places.push_back ({ "Project", projectFolder });
         places.push_back ({ "Somewhere", projectFolder.getChildFile ("Samples/Somewhere"), true });
@@ -67,7 +68,7 @@ public:
     ~Browser() override
     {
         tree.removeListener (this);
-        DeviceLayer::removeAudioCallback (engine.getDeviceManager().deviceManager, &previewPlayer);
+        engine::AudioDevices::removeCallback (engine, &previewPlayer);
         previewTransport.setSource (nullptr);
         previewPlayer.setSource (nullptr);
     }

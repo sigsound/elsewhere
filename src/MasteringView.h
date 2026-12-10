@@ -8,6 +8,7 @@
 #include "Theme.h"
 #include "Widgets.h"
 #include "engine/adapters/Waveform.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -1293,7 +1294,7 @@ namespace MasteringExport
 
         auto settings = Export::lastSettings();
 
-        if (auto rate = edit.engine.getDeviceManager().getSampleRate(); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
+        if (auto rate = engine::AudioDevices::getSampleRate (edit.engine); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
             settings.sampleRate = rate;
 
         auto name = Mastering::nameOf (edit);

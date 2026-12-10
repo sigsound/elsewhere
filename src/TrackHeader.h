@@ -10,6 +10,7 @@
 #include "Routing.h"
 #include "Normalise.h"
 #include "Takes.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -79,7 +80,6 @@ inline void showOutputMenu (te::Track& track, juce::Component* target)
 
     auto ref = te::AudioTrack::Ptr (audioTrack);
     auto& out = audioTrack->getOutput();
-    auto& dm = track.edit.engine.getDeviceManager();
 
     juce::PopupMenu m;
     m.addItem ("Main", true, out.usesDefaultAudioOut() && out.getDestinationTrack() == nullptr && ! out.outputsToNone(),
@@ -121,9 +121,9 @@ inline void showOutputMenu (te::Track& track, juce::Component* target)
 
     m.addSectionHeader ("Audio Outputs");
 
-    for (int i = 0; i < dm.getNumWaveOutDevices(); ++i)
+    for (auto* dev : engine::AudioDevices::getAudioOutputs (track.edit.engine))
     {
-        if (auto dev = dm.getWaveOutDevice (i); dev != nullptr && dev->isEnabled())
+        if (dev->isEnabled())
         {
             auto id = dev->getDeviceID();
             m.addItem (dev->getName(), true, ! out.usesDefaultAudioOut() && out.getOutputDeviceID() == id,
@@ -141,8 +141,8 @@ inline juce::String getOutputName (te::Track& track)
 {
     if (track.isMasterTrack())
     {
-        if (auto dev = track.edit.engine.getDeviceManager().getDefaultWaveOutDevice())
-            return dev->getName();
+        if (auto name = engine::AudioDevices::getMainOutputName (track.edit.engine); name.isNotEmpty())
+            return name;
 
         return "Output";
     }

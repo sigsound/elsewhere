@@ -6092,6 +6092,80 @@ namespace
                              m.heard ? peak > 0.0f : peak == 0.0f, "peak " + juce::String (peak, 4));
                 }
 
+                // Monitoring switched on and off as it plays: heard from when it's on to when it's
+                // off, the engine building its graph anew each time, without Tracktion building one
+                {
+                    float peakOff = 0.0f, peakOn = 0.0f, peakOffAgain = 0.0f;
+                    int64_t fromTracktion = -1, rebuilds = -1;
+                    bool stillOnEngine = false;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("monitor-changed.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                        te::WaveInputDevice* first = nullptr;
+
+                        for (auto* in : edit->getAllInputDevices())
+                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                                if (! wave->isTrackDevice() && wave->getChannels().getNumChannels() == 1
+                                     && (*wave->getChannels().begin()).indexInDevice == 0)
+                                {
+                                    first = wave;
+                                    engine::setInputMonitor (*wave, engine::inputs::Monitor::off);
+                                    [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
+                                }
+
+                        auto peakOver = [] (int ms)
+                        {
+                            io::PretendAudio::keep (0.001 * ms);
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (ms + 100);
+                            float peak = 0.0f;
+
+                            for (auto& ch : io::PretendAudio::kept())
+                                for (auto x : ch)
+                                    peak = std::max (peak, std::abs (x));
+
+                            return peak;
+                        };
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        playback.play();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+                        if (first != nullptr)
+                        {
+                            const auto graphs0 = engine::LivePlayback::getNumSongGraphsFromTracktion();
+                            const auto rebuilds0 = engine::LivePlayback::getNumInputRebuilds();
+                            peakOff = peakOver (300);
+                            engine::setInputMonitor (*first, engine::inputs::Monitor::on);
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                            peakOn = peakOver (300);
+                            engine::setInputMonitor (*first, engine::inputs::Monitor::off);
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                            peakOffAgain = peakOver (300);
+                            fromTracktion = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphs0;
+                            rebuilds = engine::LivePlayback::getNumInputRebuilds() - rebuilds0;
+                            stillOnEngine = engine::LivePlayback::playsOnEngine (*edit);
+                        }
+
+                        playback.stopAndDisconnect();
+
+                        for (auto* in : edit->getAllInputDevices())
+                            engine::setInputMonitor (in->getInputDevice(), engine::inputs::Monitor::automatic);
+                    }
+
+                    c.check ("input through the device layer, monitoring switched on as it plays: heard from then, and not before",
+                             peakOff == 0.0f && peakOn > 0.0f, "peaks " + juce::String (peakOff, 4) + ", " + juce::String (peakOn, 4));
+                    c.check ("input through the device layer, monitoring switched off as it plays: not heard from then",
+                             peakOffAgain == 0.0f, "peak " + juce::String (peakOffAgain, 4));
+                    c.check ("input through the device layer, monitoring switched as it plays: the engine builds its graph anew alone, Tracktion builds none",
+                             stillOnEngine && rebuilds == 2 && fromTracktion == 0,
+                             juce::String (rebuilds) + " rebuilt by the engine, " + juce::String (fromTracktion) + " by Tracktion");
+                }
+
                 c.check ("input through the device layer: heard at its gain",
                          gains.size() == 2 && gains[0] > 0.0f
                            && std::abs (gains[1] / gains[0] - std::pow (10.0f, -6.0f / 20.0f)) < 1.0e-5f,

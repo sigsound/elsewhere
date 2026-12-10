@@ -9,6 +9,7 @@
 #include "Routing.h"
 #include "RightsNotice.h"
 #include "engine/adapters/RenderQueue.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -568,7 +569,7 @@ namespace Export
         // Start from the loop when it's on, as play would
         settings.range = Playback (edit).isLooping() ? Range::loop : Range::song;
 
-        if (auto rate = edit.engine.getDeviceManager().getSampleRate(); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
+        if (auto rate = engine::AudioDevices::getSampleRate (edit.engine); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
             settings.sampleRate = rate;
 
         auto content = std::make_shared<DialogContent> (edit, settings, exports, projectFolder, name);

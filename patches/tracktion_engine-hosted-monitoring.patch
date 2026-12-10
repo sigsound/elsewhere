@@ -1,0 +1,26 @@
+--- a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
++++ b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
+@@ -52,6 +52,10 @@
+ 
+     MonitorMode getMonitorMode() const          { return monitorMode; }
+     void setMonitorMode (MonitorMode);
++
++    /** Elsewhere: called as an input's monitoring changes; if it returns true, the host has
++        rebuilt what's playing for it, and the transports aren't restarted. */
++    static inline std::function<bool (InputDevice&)> monitorChangedByHost;
+ 
+     /** Creates an instance to use for a given playback context. */
+     virtual InputDeviceInstance* createInstance (EditPlaybackContext&) = 0;
+--- a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp
++++ b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.cpp
+@@ -31,7 +31,9 @@
+         return;
+ 
+     monitorMode = newMode;
+-    TransportControl::restartAllTransports (engine, false);
++
++    if (! (monitorChangedByHost && monitorChangedByHost (*this)))
++        TransportControl::restartAllTransports (engine, false);
+     changed();
+     saveProps();
+ }

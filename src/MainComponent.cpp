@@ -9,6 +9,7 @@
 #include "SomewhereBeat.h"
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/InputSettings.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -370,9 +371,7 @@ MainComponent::~MainComponent()
 //==============================================================================
 void MainComponent::setupInputs()
 {
-    auto& dm = engine.getDeviceManager();
-
-    for (auto& midiIn : dm.getMidiInDevices())
+    for (auto& midiIn : engine::AudioDevices::getMidiInputs (engine))
     {
         engine::setInputMonitor (*midiIn, engine::inputs::Monitor::automatic);
         midiIn->setEnabled (true);
@@ -380,7 +379,7 @@ void MainComponent::setupInputs()
 
     listLiveMidiInputs();
 
-    for (auto wip : dm.getWaveInputDevices())
+    for (auto wip : engine::AudioDevices::getAudioInputs (engine))
         engine::setInputMonitor (*wip, engine::inputs::Monitor::automatic);
 
     Playback (project->getEdit()).connect();
@@ -785,7 +784,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         message << "The imported files have different sample rates. They'll play at the right speed, "
                    "but converting them to match your project gives the best quality.\n\n";
 
-    auto deviceRate = engine.getDeviceManager().getSampleRate();
+    auto deviceRate = engine::AudioDevices::getSampleRate (engine);
 
     if (firstRate > 0.0 && deviceRate > 0.0 && ! juce::approximatelyEqual (firstRate, deviceRate))
         message << "The stems are " << juce::String (firstRate / 1000.0, 1) << " kHz but your interface is running at "
@@ -1610,7 +1609,7 @@ void MainComponent::playbackChanged()
 /** Tells devices which notes come from someone playing (a keyboard plugged in later included). */
 void MainComponent::listLiveMidiInputs()
 {
-    for (auto& midiIn : engine.getDeviceManager().getMidiInDevices())
+    for (auto& midiIn : engine::AudioDevices::getMidiInputs (engine))
         LiveMidi::add (midiIn->getMPESourceID());
 }
 

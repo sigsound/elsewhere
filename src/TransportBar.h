@@ -9,6 +9,7 @@
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "io/adapters/DeviceLayer.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -1070,7 +1071,7 @@ private:
         // Dropouts: times the interface was kept waiting for its audio, counted from when the
         // transport last started, so a take that has a click in it says so (and keeps saying so
         // after it stops, until the next one starts)
-        auto xruns = edit.engine.getDeviceManager().deviceManager.getXRunCount();
+        auto xruns = engine::AudioDevices::getNumLateBlocks (edit.engine);
         const bool running = transport.isPlaying() || transport.isRecording();
 
         if (running && ! countingDropouts)
@@ -1100,7 +1101,7 @@ private:
 
         countingDropouts = running;
 
-        auto load = DeviceLayer::getLoad (edit.engine.getDeviceManager().deviceManager);
+        auto load = engine::AudioDevices::getLoad (edit.engine);
         auto loadText = "CPU " + juce::String (juce::roundToInt (load * 100.0f)) + "%";
         cpu.setText (dropouts > 0 ? juce::String (dropouts) + (dropouts == 1 ? " dropout   " : " dropouts   ") + loadText : loadText,
                      juce::dontSendNotification);

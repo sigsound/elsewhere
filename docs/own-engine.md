@@ -2237,6 +2237,28 @@ nothing that plays sound depends on Tracktion's objects.
     every sample's kept. Inputs through the device layer are heard every block, in order, at
     their gain, monitored as set. A recording stopped while playing on is kept to where it
     stopped (`EngineTests.cpp`).
+
+    15d-6d is done. As an input's monitoring changes, the engine builds each song's graph anew
+    with the inputs now heard (`rebuildInputsAlone` in `engine/adapters/LivePlayback.cpp`).
+    Before, Tracktion restarted every song's transport and built every graph again, which broke
+    off what was playing. `tracktion_engine-hosted-monitoring.patch` asks the engine first, and
+    Tracktion restarts the transports only if the engine can't do it itself. It can't when a
+    song isn't the engine's, or when one of its inputs is a node Tracktion made. It also can't
+    when the MIDI inputs a track plays would change, since each MIDI input's receiver is still
+    in Tracktion's graph. An input's gain was already read as it plays, and its other settings
+    only matter for recording. Arming and disarming an input for a track rebuilds the
+    engine's graph the same way, since it decides whether an input monitored automatically is
+    heard. Tracktion builds a new graph as an input's armed but not as one's disarmed, so an
+    input monitored automatically went on being heard after its track was disarmed, until
+    something else rebuilt the graph. The app's last direct uses of Tracktion's device manager are
+    gone: it asks the engine instead (`engine/adapters/AudioDevices.h`). That covers the
+    device's rate, block size and latency, how often it's run late, the load, the inputs and
+    outputs, a virtual MIDI input, other callbacks to play beside the song, the late-block
+    rule, and JUCE's device manager for choosing the device. The transport was already reached
+    only through `Playback`. Tests: an input's monitoring switched on and off as the song plays
+    through the pretend device. It's heard from when it's switched on to when it's switched
+    off. The engine builds its graph anew each time, and Tracktion builds none
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

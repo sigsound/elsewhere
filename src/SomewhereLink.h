@@ -14,6 +14,7 @@
 #include "devices/HazeDevice.h"
 #include "io/adapters/DeviceLayer.h"
 #include "engine/adapters/InputSettings.h"
+#include "engine/adapters/AudioDevices.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -108,12 +109,12 @@ public:
             startThread (juce::Thread::Priority::highest);
         }
 
-        DeviceLayer::addAudioCallback (engine.getDeviceManager().deviceManager, this);
+        engine::AudioDevices::addCallback (engine, this);
     }
 
     ~SomewhereMonitor() override
     {
-        DeviceLayer::removeAudioCallback (engine.getDeviceManager().deviceManager, this);
+        engine::AudioDevices::removeCallback (engine, this);
         signalThreadShouldExit();
         socket.shutdown();
         stopThread (2000);
@@ -1023,7 +1024,7 @@ private:
         t.bpm = edit.tempoSequence.getTempo (0)->getBpm();
         t.beat = edit.tempoSequence.toBeats (transport.getPosition()).inBeats();
         t.beatsPerBar = edit.tempoSequence.getTimeSig (0)->numerator;
-        t.latency = edit.engine.getDeviceManager().getOutputLatencySeconds();
+        t.latency = engine::AudioDevices::getOutputLatencySeconds (edit.engine);
         return t;
     }
 
@@ -1344,11 +1345,11 @@ private:
     /** The "Somewhere" MIDI input, made the first time a phone plays a note. It takes only what phones send. */
     te::VirtualMidiInputDevice* phoneInput()
     {
-        auto& dm = project.getEdit().engine.getDeviceManager();
+        auto& eng = project.getEdit().engine;
 
-        auto findIt = [&dm]() -> te::VirtualMidiInputDevice*
+        auto findIt = [&eng]() -> te::VirtualMidiInputDevice*
         {
-            for (auto& d : dm.getMidiInDevices())
+            for (auto& d : engine::AudioDevices::getMidiInputs (eng))
                 if (d->getName() == phoneInputName)
                     return dynamic_cast<te::VirtualMidiInputDevice*> (d.get());
             return nullptr;
@@ -1357,9 +1358,7 @@ private:
         auto* device = findIt();
         if (device == nullptr)
         {
-            [[maybe_unused]] auto r = dm.createVirtualMidiDevice (phoneInputName);
-            dm.rescanMidiDeviceList();
-            dm.dispatchPendingUpdates();
+            engine::AudioDevices::addVirtualMidiInput (eng, phoneInputName);
             device = findIt();
         }
 

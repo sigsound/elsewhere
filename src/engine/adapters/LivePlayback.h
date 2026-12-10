@@ -70,6 +70,12 @@ namespace elsewhere::engine
             played whatever it takes (while recording, so nothing's lost). Any thread. */
         void muteWhenLate (bool) noexcept;
 
+        /** How many times Tracktion has built a song's graph (asking the engine for its part),
+            and how many times the engine has built one anew alone as an input's monitoring
+            changed, for tests. */
+        int64_t getNumSongGraphsFromTracktion() noexcept;
+        int64_t getNumInputRebuilds() noexcept;
+
         /** Makes each block the engine's song guest plays take this much longer, for tests of
             what happens when blocks run late (0 for none). */
         void stallBlocksForTests (int microseconds) noexcept;

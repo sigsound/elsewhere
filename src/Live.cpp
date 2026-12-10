@@ -6,6 +6,7 @@
 #include "TalkMic.h"
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/AudioDevices.h"
 
 // libdatachannel's headers don't build cleanly with JUCE's strict warning set
 #pragma clang diagnostic push
@@ -229,7 +230,7 @@ public:
         playback graph, which is after a session starts: until then it reads 44100.) */
     double getSampleRate() const
     {
-        auto rate = edit.engine.getDeviceManager().getSampleRate();
+        auto rate = engine::AudioDevices::getSampleRate (edit.engine);
         return rate > 0.0 ? rate : sampleRate;
     }
 
@@ -1115,7 +1116,7 @@ struct Session::Impl : private juce::Timer
     void startReceiver (Peer& p)
     {
         if (tap != nullptr && tap->realtime)
-            p.rxSlot->set (std::make_shared<RealtimeReceiver> (*tap, p.index, edit.engine.getDeviceManager().getSampleRate()));
+            p.rxSlot->set (std::make_shared<RealtimeReceiver> (*tap, p.index, engine::AudioDevices::getSampleRate (edit.engine)));
     }
 
     /** Grows a jitter buffer when it runs dry, shrinks it slowly when things are steady. */
@@ -1144,7 +1145,7 @@ struct Session::Impl : private juce::Timer
         getFolder().createDirectory();
         linked = true;
         collab.onLocalOps = [this] (const juce::String& lines) { sendText (opsMsg, lines); };
-        talkMic = std::make_unique<TalkMic> (edit.engine.getDeviceManager().deviceManager,
+        talkMic = std::make_unique<TalkMic> (engine::AudioDevices::getSetup (edit.engine),
                                              [this] (const unsigned char* packet, size_t size) { sendTalkPacket (packet, size); });
         writePresence();
         startTimer (50);
@@ -1866,7 +1867,7 @@ struct Session::Impl : private juce::Timer
         auto aliveToken = alive;
         auto peerIndex = peer.index;
         auto userId = peer.userId;
-        auto ourRate = tap != nullptr ? edit.engine.getDeviceManager().getSampleRate() : 0.0;
+        auto ourRate = tap != nullptr ? engine::AudioDevices::getSampleRate (edit.engine) : 0.0;
 
         pool.addJob ([this, aliveToken, encoded = std::move (data), interval, startOffset, theirRate, peerIndex, userId, ourRate]
         {
@@ -2444,7 +2445,7 @@ std::vector<PeerStatus> Session::getPeers() const
             s.clockDriftPpm = st.driftPpm.load();
 
             // One way: half the round trip + their 5 ms frame + our jitter buffer + one audio block each end
-            auto blockMs = impl->edit.engine.getDeviceManager().getBlockSize() * 1000.0 / sr;
+            auto blockMs = engine::AudioDevices::getBlockSize (impl->edit.engine) * 1000.0 / sr;
             s.estimatedLatencyMs = p->rttMs * 0.5 + opusFrame * 1000.0 / opusRate + s.jitterBufferMs + 2.0 * blockMs;
         }
 

@@ -9,6 +9,7 @@
 #include "Project.h"
 #include "devices/DeviceBase.h"
 #include "devices/MasterDevice.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -847,7 +848,7 @@ namespace Mastering
         /** The sample rate renders are made at: the interface's, or 48 kHz. */
         double renderRate() const
         {
-            auto rate = edit.engine.getDeviceManager().getSampleRate();
+            auto rate = engine::AudioDevices::getSampleRate (edit.engine);
             return rate >= 44100.0 && rate <= 192000.0 ? rate : 48000.0;
         }
 

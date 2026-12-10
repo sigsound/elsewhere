@@ -50,6 +50,7 @@
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/MackieSurface.h"
 #include "engine/adapters/InputSettings.h"
+#include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
 {
@@ -377,8 +378,7 @@ public:
             enableAllChannels();
             wait (700);
 
-            auto& dm = engine->getDeviceManager();
-            if (auto* d = dm.deviceManager.getCurrentAudioDevice())
+            if (auto* d = engine::AudioDevices::getSetup (*engine).getCurrentAudioDevice())
                 std::cout << "DEVICE " << d->getName() << " rate=" << d->getCurrentSampleRate() << " buffer=" << d->getCurrentBufferSizeSamples()
                           << " ins=" << d->getActiveInputChannels().countNumberOfSetBits() << std::endl;
 
@@ -388,7 +388,7 @@ public:
             engine::edits::setVolumeDb (*edit->getMasterVolumePlugin(), -100.0f);   // (listen, don't play)
             Playback (*edit).connect();
 
-            for (auto wave : dm.getWaveInputDevices())
+            for (auto wave : engine::AudioDevices::getAudioInputs (*engine))
                 engine::setInputMonitor (*wave, engine::inputs::Monitor::automatic);
 
             int mono = 0;
@@ -404,7 +404,7 @@ public:
             edit->dispatchPendingUpdatesSynchronously();
             wait (500);
 
-            auto waves = dm.getWaveInputDevices();
+            auto waves = engine::AudioDevices::getAudioInputs (*engine);
             std::vector<std::unique_ptr<te::LevelMeasurer::Client>> clients;
             for (auto wave : waves)
             {
@@ -579,13 +579,13 @@ public:
         // The engine's first MIDI device scan rebuilds all devices, which stops playback. Left
         // alone it happens ~4 s after launch (so pressing play straight away got cut off);
         // do it now, before any project is open.
-        engine->getDeviceManager().rescanMidiDeviceList();
+        engine::AudioDevices::rescanMidi (*engine);
         juce::MessageManager::getInstance()->runDispatchLoopUntil (250);
         engine::midiLearn::start (*engine);
 
         // Tracktion expects every channel of the interface to be open (tracks choose their own
         // inputs), so keep all channels enabled whenever the device changes
-        engine->getDeviceManager().deviceManager.addChangeListener (this);
+        engine::AudioDevices::getSetup (*engine).addChangeListener (this);
         enableAllChannels();
 
         window = std::make_unique<MainWindow>();
@@ -644,7 +644,7 @@ public:
 
                 auto l = std::make_shared<Listening>();
                 auto& edit = mainComponent->getProject().getEdit();
-                for (auto wave : engine->getDeviceManager().getWaveInputDevices())
+                for (auto wave : engine::AudioDevices::getAudioInputs (*engine))
                     l->waves.add (wave);
 
                 for (auto wave : l->waves)
@@ -986,7 +986,7 @@ public:
 
         if (engine != nullptr)
         {
-            engine->getDeviceManager().deviceManager.removeChangeListener (this);
+            engine::AudioDevices::getSetup (*engine).removeChangeListener (this);
             engine::midiLearn::stop (*engine);
             engine::mackie::removeSurface();
         }
@@ -1333,7 +1333,7 @@ public:
                 mainComponent->showWholeArrangement();
 
                 auto message = summary.describe();
-                auto deviceRate = engine->getDeviceManager().getSampleRate();
+                auto deviceRate = engine::AudioDevices::getSampleRate (*engine);
 
                 if (summary.firstSampleRate > 0.0 && deviceRate > 0.0 && ! juce::approximatelyEqual (summary.firstSampleRate, deviceRate))
                     message << "\n\nThe audio is " << juce::String (summary.firstSampleRate / 1000.0, 1) << " kHz but your interface is running at "
@@ -1453,7 +1453,7 @@ public:
 
         // min == max hides the per-channel checkboxes: all channels are always open, and each
         // track picks its own input
-        auto* selector = new juce::AudioDeviceSelectorComponent (engine->getDeviceManager().deviceManager,
+        auto* selector = new juce::AudioDeviceSelectorComponent (engine::AudioDevices::getSetup (*engine),
                                                                  256, 256, 256, 256, true, true, false, false);
         selector->setSize (560, 620);
         o.content.setOwned (selector);
@@ -1629,7 +1629,7 @@ private:
     //==============================================================================
     void enableAllChannels()
     {
-        auto& dm = engine->getDeviceManager().deviceManager;
+        auto& dm = engine::AudioDevices::getSetup (*engine);
         auto* device = dm.getCurrentAudioDevice();
 
         if (device == nullptr)
@@ -1653,7 +1653,7 @@ private:
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
-        if (auto* d = engine->getDeviceManager().deviceManager.getCurrentAudioDevice())
+        if (auto* d = engine::AudioDevices::getSetup (*engine).getCurrentAudioDevice())
             std::cout << "DEVICECHANGE t=" << juce::Time::getMillisecondCounter() << " ins=" << d->getActiveInputChannels().countNumberOfSetBits()
                       << "/" << d->getInputChannelNames().size() << " outs=" << d->getActiveOutputChannels().countNumberOfSetBits()
                       << "/" << d->getOutputChannelNames().size() << " sr=" << d->getCurrentSampleRate() << std::endl;
