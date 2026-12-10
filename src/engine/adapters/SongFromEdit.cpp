@@ -2180,6 +2180,11 @@ bool songFromEdit (te::Edit& edit, Song& song, TempoMap& tempo, juce::String& wh
     return true;
 }
 
+TempoMap songTempoOf (te::Edit& edit)
+{
+    return tempoMapOf (edit);
+}
+
 TransportState transportStateOf (te::Edit& edit)
 {
     auto& transport = edit.getTransport();

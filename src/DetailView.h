@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "engine/adapters/Launching.h"
+
 #include "ArrangementView.h"
 #include "AudioEditor.h"
 #include "Presets.h"
@@ -1138,15 +1140,13 @@ private:
 
         if (clip->getClipSlot() != nullptr)
         {
-            if (auto lh = clip->getLaunchHandle())
-                if (lh->getPlayingStatus() == te::LaunchHandle::PlayState::playing)
-                    if (auto played = lh->getPlayedRange())
-                    {
-                        auto [s, e] = getRegion();
-                        auto len = e - s;
-                        if (len > 0.0)
-                            return s + std::fmod (played->getLength().inBeats(), len);
-                    }
+            if (const auto status = engine::Launching::statusOf (*clip); status.running && status.played)
+            {
+                auto [s, e] = getRegion();
+                auto len = e - s;
+                if (len > 0.0)
+                    return s + std::fmod (status.played->end - status.played->start, len);
+            }
 
             return std::nullopt;
         }

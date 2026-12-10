@@ -43,6 +43,11 @@ namespace engine::edits
     void setPunching (te::Edit&, bool);
 }
 
+namespace engine::Launching
+{
+    void backToArrangement (te::AudioTrack&);   // engine/adapters/Launching.h
+}
+
 namespace EngineHelpers
 {
     inline bool trackHasInput (te::AudioTrack& t)
@@ -142,15 +147,7 @@ namespace EngineHelpers
         its Arrangement clips until you go "back to arrangement". */
     inline bool isPlayingSessionClips (te::AudioTrack& t)   { return t.playSlotClips.get(); }
 
-    inline void backToArrangement (te::AudioTrack& t)
-    {
-        for (auto slot : t.getClipSlotList().getClipSlots())
-            if (auto c = slot->getClip())
-                if (auto lh = c->getLaunchHandle())
-                    lh->stop ({});
-
-        t.playSlotClips = false;
-    }
+    inline void backToArrangement (te::AudioTrack& t)      { engine::Launching::backToArrangement (t); }
 
     inline bool anyTrackPlayingSessionClips (te::Edit& edit)
     {

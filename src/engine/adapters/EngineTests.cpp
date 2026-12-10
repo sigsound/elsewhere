@@ -6512,8 +6512,10 @@ namespace
 
         // Session clips, launched and stopped partway through blocks (at a block, so many beats
         // after its start: play, or stop), played by the engine as Tracktion plays them
-        struct Launch { int block = 0; double beats = 0.0; bool play = true; size_t slot = 0; };
-        struct Launches { te::Edit* edit = nullptr; std::vector<te::Clip*> clips; std::vector<Launch> launches; };
+        /** A launch (or stop) at a block: at so many beats past the sync point, or, as the app
+            launches, through the engine's launching (`app`) or a whole row of slots (`scene`). */
+        struct Launch { int block = 0; double beats = 0.0; bool play = true; size_t slot = 0; bool app = false; int scene = -1; };
+        struct Launches { te::Edit* edit = nullptr; std::vector<te::Clip*> clips; std::vector<Launch> launches; juce::String name; };
 
         auto sessionClip = [] (te::AudioTrack& t, size_t slotIndex, int root, double length, double loopBeats,
                                std::function<void (te::MidiClip&)> also = {}) -> te::Clip*
@@ -6540,15 +6542,54 @@ namespace
             return nullptr;
         };
 
-        auto launching = [] (std::shared_ptr<Launches> session)
+        auto launching = [&c] (std::shared_ptr<Launches> session)
         {
-            return [session] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)
+            return [session, &c] (int block, juce::AudioBuffer<float>&, juce::MidiBuffer&)
             {
                 if (session->edit == nullptr)
                     return;
 
+                // As the app launches: where it starts is where Tracktion would have it, and
+                // the engine's handles take it while the engine's on
                 for (auto& l : session->launches)
-                    if (l.block == block && l.slot < session->clips.size() && session->clips[l.slot] != nullptr)
+                {
+                    if (l.block != block || ! (l.app || l.scene >= 0))
+                        continue;
+
+                    auto& e = *session->edit;
+                    auto* clip = l.slot < session->clips.size() ? session->clips[l.slot] : nullptr;
+                    const auto own = engine::isOwn();
+                    const auto launchesBefore = engine::Launching::getNumEngineLaunches();
+
+                    if (clip != nullptr)
+                    {
+                        auto& lq = clip->usesGlobalLaunchQuatisation() || clip->getLaunchQuantisation() == nullptr
+                                     ? e.getLaunchQuantisation() : *clip->getLaunchQuantisation();
+                        const auto sync = e.getCurrentPlaybackContext() != nullptr ? e.getCurrentPlaybackContext()->getSyncPoint() : std::nullopt;
+                        const auto got = engine::Launching::launchBeatOf (*clip);
+
+                        if (sync)
+                        {
+                            const auto expected = sync->monotonicBeat.v.inBeats() + (lq.getNext (sync->beat) - sync->beat).inBeats();
+                            c.check ("live " + session->name + ": launched where Tracktion would have it (block " + juce::String (block) + ")",
+                                     got && std::abs (*got - expected) < 1.0e-9,
+                                     juce::String (got.value_or (-1.0), 6) + " for " + juce::String (expected, 6));
+                        }
+                    }
+
+                    if (l.scene >= 0)
+                        engine::Launching::launchScene (e, l.scene);
+                    else if (clip != nullptr && l.play)
+                        engine::Launching::launch (*clip);
+                    else if (clip != nullptr)
+                        engine::Launching::stop (*clip);
+
+                    c.check ("live " + session->name + ": launched through " + juce::String (own ? "the engine's handles" : "Tracktion's") + " (block " + juce::String (block) + ")",
+                             (engine::Launching::getNumEngineLaunches() > launchesBefore) == own);
+                }
+
+                for (auto& l : session->launches)
+                    if (! l.app && l.scene < 0 && l.block == block && l.slot < session->clips.size() && session->clips[l.slot] != nullptr)
                         if (auto* epc = session->edit->getCurrentPlaybackContext())
                             if (auto sync = epc->getSyncPoint())
                                 if (auto lh = session->clips[l.slot]->getLaunchHandle())
@@ -6567,6 +6608,7 @@ namespace
         {
             auto session = std::make_shared<Launches>();
             session->launches = std::move (launches);
+            session->name = name;
 
             Case k { name, [session, make] (te::Edit& e)
             {
@@ -6625,6 +6667,32 @@ namespace
                 c.getQuantisation().setType ("1/8 beat");
                 c.setOffset (te::TimeDuration::fromSeconds (0.3));
             }));
+        });
+
+        sessionCase ("Session clips launched and stopped as the app does, on their launch quantisation, then a scene",
+                     { { 15, 0.0, true, 0, true }, { 120, 0.0, true, 1, true }, { 230, 0.0, false, 1, true }, { 300, 0.0, true, 0, false, 1 } },
+                     [&] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (2);
+            auto t = te::getAudioTracks (e);
+
+            for (auto* track : t)
+            {
+                track->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+                track->playSlotClips = true;
+            }
+
+            // The song's every half bar; the second clip its own, a quarter-note triplet
+            e.getLaunchQuantisation().type = te::LaunchQType::half;
+            s.clips.push_back (sessionClip (*t[0], 0, 60, 0.6, 4.0));
+            s.clips.push_back (sessionClip (*t[1], 0, 67, 0.4, 2.0, [] (te::MidiClip& c)
+            {
+                c.setUsesGlobalLaunchQuatisation (false);
+
+                if (auto* lq = c.getLaunchQuantisation())
+                    lq->type = te::LaunchQType::quarterT;
+            }));
+            sessionClip (*t[0], 1, 55, 0.5, 4.0);   // the scene: the first track's second clip, the second track stopped
         });
 
         sessionCase ("a Session clip played with a swing, quantised first", { { 20, 0.1, true }, { 260, 0.9, false } }, [&] (te::Edit& e, Launches& s)

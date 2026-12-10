@@ -1890,8 +1890,12 @@ nothing that plays sound depends on Tracktion's objects.
         recording (4d-4);
       - 15d-4e, MIDI recording (quantised takes too) and capture by the engine, and
         what's recorded told to the app by the engine alone.
-    - 15d-5, Session slots and scenes as the engine's, launched through the engine's own
-      handles, recorded into without moving an input's target.
+    - 15d-5, Session slots and scenes as the engine's, in two parts:
+      - 15d-5a, launching through the engine: clips launched and stopped, scenes, back to the
+        Arrangement and what's playing or queued, all on the engine's own handles, timed from
+        the engine's tempo map;
+      - 15d-5b, recording into a slot by the engine, without moving an input's target: the
+        take, placed by the engine (MIDI's too), rounded to whole bars and launched.
     - 15d-6, Tracktion's playback context out of the live path: the engine's graph played
       straight from the outer callback, with the overload mute, the outputs' channels, other
       outputs, the click, MIDI clock and MIDI out, and the last of the app's direct uses of
@@ -2131,6 +2135,21 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`, under the sanitizers); every live MIDI recording case on the engine's
     own recording, and a recording quantised to 16ths, the same notes and sound as
     Tracktion's (`EngineTests.cpp`).
+
+    15d-5a is done. The app launches Session clips through the engine
+    (`engine/adapters/Launching.h`): launching a clip (stopping the track's others and
+    starting the song if it's stopped), stopping one, a track or all of them, a scene, going
+    back to the Arrangement, and whether a clip's playing or queued and how far it's got, for
+    the Session view, the clip's detail and the shared launching of a live session. While the
+    engine's on, these act on its own handles (`engine::Launcher::LaunchHandle`), not
+    Tracktion's: Tracktion's handle for a clip is only where the engine's is kept, until the
+    clips are the engine's. Where a launch lands is the engine's to work out too: the next
+    launch point of the clip's quantisation, or the song's, from the engine's tempo map
+    (`Launcher::nextLaunchBeat`), going round the loop if it loops. Tests: clips launched and
+    stopped as the app does, one on the song's half bars and one on its own quarter-note
+    triplets, then a scene, each landing where Tracktion would have it, through the engine's
+    handles on the engine and Tracktion's on Tracktion, and the same to the bit as Tracktion's
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

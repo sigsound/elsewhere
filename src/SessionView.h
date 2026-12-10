@@ -6,54 +6,15 @@
 #include "TrackHeader.h"
 #include "ArrangementView.h"
 #include "engine/Launcher.h"
+#include "engine/adapters/Launching.h"
 
 namespace elsewhere
 {
 //==============================================================================
-/** Launch helpers (adapted from Tracktion's ClipLauncherDemo). */
+/** The Session view's launching, through the engine. */
 namespace Launcher
 {
-    inline void pauseForSyncPointChange (te::Edit& edit)
-    {
-        Playback (edit).waitForSyncPointChange();
-    }
-
-    inline te::LaunchQuantisation& getLaunchQuantisation (te::Clip& c)
-    {
-        if (! c.usesGlobalLaunchQuatisation())
-            if (auto clipLQ = c.getLaunchQuantisation())
-                return *clipLQ;
-
-        return c.edit.getLaunchQuantisation();
-    }
-
-    /** How long from a beat until a clip launched there starts, going round the loop if it loops. */
-    inline te::BeatDuration getLaunchOffset (const te::LaunchQuantisation& lq, te::BeatPosition pos, std::optional<te::BeatRange> loopRange)
-    {
-        std::optional<engine::Launcher::Beats> loop;
-
-        if (loopRange)
-            loop = engine::Launcher::Beats { loopRange->getStart().inBeats(), loopRange->getEnd().inBeats() };
-
-        return te::BeatDuration::fromBeats (engine::Launcher::launchOffset ([&lq] (double b) { return lq.getNext (te::BeatPosition::fromBeats (b)).inBeats(); },
-                                                                            pos.inBeats(), loop));
-    }
-
-    inline te::MonotonicBeat getLaunchPosition (te::Edit& e, const te::LaunchQuantisation& lq)
-    {
-        auto syncPoint = Playback (e).getSyncPoint();
-
-        if (! syncPoint)
-            return {};
-
-        Playback t (e);
-        auto offset = getLaunchOffset (lq, syncPoint->beat,
-                                       t.isLooping() ? std::optional (e.tempoSequence.toBeats (t.getLoopRange())) : std::nullopt);
-        return { syncPoint->monotonicBeat.v + offset };
-    }
-
-    inline te::MonotonicBeat getLaunchPosition (te::Clip& c)   { return getLaunchPosition (c.edit, getLaunchQuantisation (c)); }
-
+    // Launching goes through the engine (its own handles while it keeps them)
     inline void ensureTransportRunning (te::Edit& edit)
     {
         Playback tc (edit);
@@ -63,62 +24,15 @@ namespace Launcher
             auto& ts = edit.tempoSequence;
             auto bb = ts.toBarsAndBeats (tc.getPosition());
             tc.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
-            pauseForSyncPointChange (edit);
+            tc.waitForSyncPointChange();
         }
     }
 
-    inline void stopClip (te::Clip& c)
-    {
-        if (auto lh = c.getLaunchHandle())
-            lh->stop (Playback (c.edit).isPlaying() ? std::make_optional (getLaunchPosition (c)) : std::nullopt);
-    }
-
-    inline void launchClip (te::Clip& c)
-    {
-        auto& edit = c.edit;
-        bool wasPlaying = Playback (edit).isPlaying();
-        ensureTransportRunning (edit);
-
-        if (auto at = dynamic_cast<te::AudioTrack*> (c.getTrack()))
-            for (auto slot : at->getClipSlotList().getClipSlots())
-                if (auto other = slot->getClip(); other != nullptr && other != &c)
-                    stopClip (*other);
-
-        if (auto lh = c.getLaunchHandle())
-            lh->play (getLaunchPosition (c));
-
-        if (! wasPlaying)
-            Playback (edit).play();
-    }
-
-    inline void stopTrack (te::AudioTrack& t)
-    {
-        for (auto slot : t.getClipSlotList().getClipSlots())
-            if (auto c = slot->getClip())
-                stopClip (*c);
-    }
-
-    inline void stopAll (te::Edit& e)
-    {
-        for (auto at : te::getAudioTracks (e))
-            stopTrack (*at);
-    }
-
-    inline void launchScene (te::Edit& edit, int sceneIndex)
-    {
-        for (auto at : te::getAudioTracks (edit))
-        {
-            auto slots = at->getClipSlotList().getClipSlots();
-
-            if (auto slot = slots[sceneIndex])
-            {
-                if (auto c = slot->getClip())
-                    launchClip (*c);
-                else
-                    stopTrack (*at);
-            }
-        }
-    }
+    inline void stopClip (te::Clip& c)                      { engine::Launching::stop (c); }
+    inline void launchClip (te::Clip& c)                    { engine::Launching::launch (c); }
+    inline void stopTrack (te::AudioTrack& t)               { engine::Launching::stopTrack (t); }
+    inline void stopAll (te::Edit& e)                       { engine::Launching::stopAll (e); }
+    inline void launchScene (te::Edit& edit, int scene)     { engine::Launching::launchScene (edit, scene); }
 
     //==============================================================================
     // Shared launching: in a live session, what you launch launches for everyone.
@@ -297,20 +211,9 @@ namespace Launcher
 
     inline bool isPlayingOrQueued (te::Clip& c, bool& isQueued)
     {
-        isQueued = false;
-
-        if (auto lh = c.getLaunchHandle())
-        {
-            if (auto q = lh->getQueuedStatus())
-            {
-                isQueued = *q == te::LaunchHandle::QueueState::playQueued;
-                if (isQueued) return false;
-            }
-
-            return lh->getPlayingStatus() == te::LaunchHandle::PlayState::playing;
-        }
-
-        return false;
+        const auto status = engine::Launching::statusOf (c);
+        isQueued = status.queued;
+        return status.playing;
     }
 }
 
@@ -414,15 +317,14 @@ public:
         // Progress for playing clips: a thin line in the track's colour
         if (playing)
         {
-            if (auto lh = clip->getLaunchHandle())
             {
-                if (auto played = lh->getPlayedRange())
+                if (auto played = engine::Launching::statusOf (*clip).played)
                 {
                     auto len = clip->isLooping() ? clip->getLoopLengthBeats().inBeats() : clip->getLengthInBeats().inBeats();
 
                     if (len > 0.0)
                     {
-                        auto elapsed = played->getLength().inBeats();
+                        auto elapsed = played->end - played->start;
                         auto prop = (float) std::fmod (elapsed, len) / (float) len;
                         auto full = getLocalBounds().toFloat().reduced (2.0f + round, 1.5f);
                         g.setColour (colour);

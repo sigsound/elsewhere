@@ -21,6 +21,43 @@ namespace elsewhere::engine::Launching
         engine doesn't keep it (it was made while the engine was switched off). */
     std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te::LaunchHandle>&);
 
+    //==============================================================================
+    // Launching Session clips, as the app does: through the engine's own handles while it
+    // keeps them, and through Tracktion's when the engine's switched off.
+
+    /** Where a clip launched now would start, as a beat counted since the song started
+        playing: the next launch point of its quantisation (its own, or the song's), going round
+        the loop if it loops. None while the song's stopped, so it starts at once. */
+    std::optional<double> launchBeatOf (te::Clip&);
+
+    /** Launches a clip: stops the track's others, and starts the song if it's stopped. */
+    void launch (te::Clip&);
+
+    /** Stops a clip at its next launch point (at once while the song's stopped). */
+    void stop (te::Clip&);
+
+    void stopTrack (te::AudioTrack&);
+    void stopAll (te::Edit&);
+
+    /** Launches every track's clip in a row of slots, and stops the tracks with nothing there. */
+    void launchScene (te::Edit&, int sceneIndex);
+
+    /** Stops a track's Session clips at once, and has it play its Arrangement again. */
+    void backToArrangement (te::AudioTrack&);
+
+    /** Whether a clip's playing or queued to, and what of it has played since it started. */
+    struct Status
+    {
+        bool playing = false, queued = false;   ///< playing, and not queued to start again; queued to start
+        bool running = false;                   ///< playing now, queued to start again or not
+        std::optional<Launcher::Beats> played;
+    };
+
+    Status statusOf (te::Clip&);
+
+    /** How many launches and stops went through the engine's handles, for the tests. */
+    int getNumEngineLaunches();
+
     /** Conversions, for the tests. */
     Launcher::Block toEngine (const te::SyncRange&);
     te::LaunchHandle::SplitStatus fromEngine (const Launcher::LaunchHandle::Split&);

@@ -3,12 +3,14 @@
 
 #include "Launching.h"
 #include "OwnEngine.h"
+#include "SongFromEdit.h"
+#include "../../Playback.h"
 
 namespace elsewhere::engine::Launching
 {
 namespace
 {
-    std::atomic<int> handlesMade { 0 };
+    std::atomic<int> handlesMade { 0 }, engineLaunches { 0 };
     std::atomic<int64_t> blocksAdvanced { 0 };
 
     te::BeatPosition beat (double b)        { return te::BeatPosition::fromBeats (b); }
@@ -132,6 +134,185 @@ std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te
     return {};
 }
 
+//==============================================================================
+namespace
+{
+    te::LaunchQuantisation& quantisationOf (te::Clip& c)
+    {
+        if (! c.usesGlobalLaunchQuatisation())
+            if (auto own = c.getLaunchQuantisation())
+                return *own;
+
+        return c.edit.getLaunchQuantisation();
+    }
+
+    /** The engine's handle for a clip, or null when Tracktion's is the one. */
+    std::shared_ptr<Launcher::LaunchHandle> engineHandleOfClip (te::Clip& c)
+    {
+        return engineHandleOf (c.getLaunchHandle());
+    }
+
+    /** Starts the song from the top of the bar it's in, if it's stopped. */
+    void ensurePlaying (te::Edit& edit)
+    {
+        Playback p (edit);
+
+        if (! p.isPlaying())
+        {
+            auto& ts = edit.tempoSequence;
+            const auto bb = ts.toBarsAndBeats (p.getPosition());
+            p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
+            p.waitForSyncPointChange();
+        }
+    }
+}
+
+std::optional<double> launchBeatOf (te::Clip& c)
+{
+    Playback p (c.edit);
+    const auto sync = p.getSyncPoint();
+
+    if (! sync)
+        return std::nullopt;
+
+    const auto tempo = songTempoOf (c.edit);
+    const auto q = te::toBarFraction (quantisationOf (c).type.get());
+    std::optional<Launcher::Beats> loop;
+
+    if (p.isLooping())
+    {
+        const auto r = c.edit.tempoSequence.toBeats (p.getLoopRange());
+        loop = Launcher::Beats { r.getStart().inBeats(), r.getEnd().inBeats() };
+    }
+
+    const auto wait = Launcher::launchOffset ([&] (double b) { return Launcher::nextLaunchBeat (q, tempo, b); },
+                                              sync->beat.inBeats(), loop);
+    return sync->monotonicBeat.v.inBeats() + wait;
+}
+
+void stop (te::Clip& c)
+{
+    const auto at = Playback (c.edit).isPlaying() ? launchBeatOf (c) : std::nullopt;
+
+    if (auto h = engineHandleOfClip (c))
+    {
+        ++engineLaunches;
+        h->stop (at);
+    }
+    else if (auto lh = c.getLaunchHandle())
+    {
+        lh->stop (at ? std::optional (te::MonotonicBeat { te::BeatPosition::fromBeats (*at) }) : std::nullopt);
+    }
+}
+
+void launch (te::Clip& c)
+{
+    auto& edit = c.edit;
+    const bool wasPlaying = Playback (edit).isPlaying();
+    ensurePlaying (edit);
+
+    if (auto* t = dynamic_cast<te::AudioTrack*> (c.getTrack()))
+        for (auto* slot : t->getClipSlotList().getClipSlots())
+            if (auto* other = slot->getClip(); other != nullptr && other != &c)
+                stop (*other);
+
+    const auto at = launchBeatOf (c);
+
+    if (auto h = engineHandleOfClip (c))
+    {
+        ++engineLaunches;
+        h->play (at);
+    }
+    else if (auto lh = c.getLaunchHandle())
+    {
+        lh->play (at ? std::optional (te::MonotonicBeat { te::BeatPosition::fromBeats (*at) }) : std::nullopt);
+    }
+
+    if (! wasPlaying)
+        Playback (edit).play();
+}
+
+void stopTrack (te::AudioTrack& t)
+{
+    for (auto* slot : t.getClipSlotList().getClipSlots())
+        if (auto* c = slot->getClip())
+            stop (*c);
+}
+
+void stopAll (te::Edit& e)
+{
+    for (auto* t : te::getAudioTracks (e))
+        stopTrack (*t);
+}
+
+void launchScene (te::Edit& edit, int sceneIndex)
+{
+    for (auto* t : te::getAudioTracks (edit))
+    {
+        auto slots = t->getClipSlotList().getClipSlots();
+
+        if (auto* slot = slots[sceneIndex])
+        {
+            if (auto* c = slot->getClip())
+                launch (*c);
+            else
+                stopTrack (*t);
+        }
+    }
+}
+
+void backToArrangement (te::AudioTrack& t)
+{
+    for (auto* slot : t.getClipSlotList().getClipSlots())
+    {
+        if (auto* c = slot->getClip())
+        {
+            if (auto h = engineHandleOfClip (*c))
+            {
+                ++engineLaunches;
+                h->stop (std::nullopt);
+            }
+            else if (auto lh = c->getLaunchHandle())
+            {
+                lh->stop ({});
+            }
+        }
+    }
+
+    t.playSlotClips = false;
+}
+
+Status statusOf (te::Clip& c)
+{
+    Status s;
+
+    if (auto h = engineHandleOfClip (c))
+    {
+        if (auto q = h->getQueuedStatus())
+            s.queued = *q == Launcher::LaunchHandle::QueueState::playQueued;
+
+        s.running = h->getPlayingStatus() == Launcher::LaunchHandle::PlayState::playing;
+        s.playing = ! s.queued && s.running;
+        s.played = h->getPlayedRange();
+        return s;
+    }
+
+    if (auto lh = c.getLaunchHandle())
+    {
+        if (auto q = lh->getQueuedStatus())
+            s.queued = *q == te::LaunchHandle::QueueState::playQueued;
+
+        s.running = lh->getPlayingStatus() == te::LaunchHandle::PlayState::playing;
+        s.playing = ! s.queued && s.running;
+
+        if (auto r = lh->getPlayedRange())
+            s.played = Launcher::Beats { r->getStart().inBeats(), r->getEnd().inBeats() };
+    }
+
+    return s;
+}
+
+int getNumEngineLaunches()          { return engineLaunches.load(); }
 int getNumHandlesMade()             { return handlesMade.load(); }
 int64_t getNumBlocksAdvanced()      { return blocksAdvanced.load(); }
 

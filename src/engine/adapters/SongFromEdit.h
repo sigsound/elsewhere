@@ -138,6 +138,9 @@ namespace elsewhere::engine
         told. Safe to call on the audio thread, as Tracktion does. */
     TransportState transportStateOf (te::Edit&);
 
+    /** The song's tempo and time signatures, as the engine reads them. */
+    TempoMap songTempoOf (te::Edit&);
+
     /**
         Hosted plug-ins set up for an offline render as Tracktion sets them up for its own:
         told they're not playing in real time from before they're prepared until the render's
