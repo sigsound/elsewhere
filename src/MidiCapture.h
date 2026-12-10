@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -36,8 +37,6 @@ namespace MidiCapture
             clips.addArray (instance->applyRetrospectiveRecord (false));
         }
 
-        auto& tempo = edit.tempoSequence;
-
         for (auto* clip : clips)
         {
             auto midi = dynamic_cast<te::MidiClip*> (clip);
@@ -61,10 +60,11 @@ namespace MidiCapture
             }
 
             auto toTime = [midi] (te::BeatPosition b) { return midi->getTimeOfContentBeat (b); };
-            auto barStart = [&tempo] (te::TimePosition t)
+            auto barStart = [&edit] (te::TimePosition t)
             {
-                auto bb = tempo.toBarsAndBeats (t);
-                return tempo.toTime (te::tempo::BarsAndBeats { bb.bars, {} });
+                engine::BarsAndBeats bar;
+                bar.bars = engine::toBarsAndBeats (edit, t).bars;
+                return engine::toTime (edit, bar);
             };
 
             auto start = barStart (toTime (first));
@@ -72,8 +72,9 @@ namespace MidiCapture
 
             if (end < toTime (last))
             {
-                auto bb = tempo.toBarsAndBeats (end);
-                end = tempo.toTime (te::tempo::BarsAndBeats { bb.bars + 1, {} });
+                engine::BarsAndBeats next;
+                next.bars = engine::toBarsAndBeats (edit, end).bars + 1;
+                end = engine::toTime (edit, next);
             }
 
             engine::edits::setClipStart (*midi, start, true, false);

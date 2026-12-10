@@ -2485,6 +2485,22 @@ nothing that plays sound depends on Tracktion's objects.
     history and with it off, and after each step the next, the previous, each by its number,
     the next number free and all of them found as Tracktion's marker manager finds them; a
     marker in 3/4 and one over a change of tempo a bar long (`EngineTests.cpp`).
+    15f-2 is done: the song's tempo is read through the engine. Each song's tempo map
+    (`TempoMap::fromSong`, from its tempo and key sequences) is kept and handed out by
+    `engine::tempoOf` (`adapters/SongTempo.h`), made again only when one of those sequences
+    changes, so the views turn times into beats and bars as often as they paint without
+    reading the song each time. The Arrangement, the bar and beat readouts and spot entry, the
+    Session view, the live panel, the transport bar, MIDI capture, Session recording, comments,
+    export's loop range, Somewhere's link and beats, and the showcase all read it in place of
+    Tracktion's tempo sequence; the song's tempo and time signature are set through the
+    engine's tempo edits (`setSongBpm`, `setSongTimeSignature`). The song's tempo is its first
+    tempo, where a ramp from it starts. Importers and exporters that write tempo changes move in
+    15f-8. Test: 150 random steps setting the song's tempo, a tempo and its curve, new tempos
+    and time signatures, time signatures, undone and redone, with tracks renamed between: the
+    kept tempo's beats, times, bars and beats, the song's tempo and time signature the same as
+    Tracktion's tempo sequence at 20 places each step, and the same as the song read afresh; made
+    again at most once after a change of tempo however often it's read, and never after another
+    change (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

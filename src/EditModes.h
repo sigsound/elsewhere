@@ -6,6 +6,7 @@
 #include "EditViewState.h"
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -106,11 +107,12 @@ namespace EditModes
     //==============================================================================
     inline juce::String formatSpotBars (te::Edit& edit, te::TimePosition t)
     {
-        auto bb = edit.tempoSequence.toBarsAndBeats (t);
-        auto sixteenths = bb.getFractionalBeats().inBeats() * 4.0;
+        auto bb = engine::toBarsAndBeats (edit, t);
+        auto wholeBeats = (int) std::floor (bb.beats);
+        auto sixteenths = (bb.beats - wholeBeats) * 4.0;
         auto rounded = std::round (sixteenths * 100.0) / 100.0;
 
-        return juce::String (bb.bars + 1) + "." + juce::String (bb.getWholeBeats() + 1) + "."
+        return juce::String (bb.bars + 1) + "." + juce::String (wholeBeats + 1) + "."
                  + (std::abs (rounded - std::round (rounded)) < 0.001 ? juce::String ((int) std::round (rounded) + 1)
                                                                        : juce::String (rounded + 1.0, 2));
     }
@@ -131,8 +133,10 @@ namespace EditModes
         if (bar < 1 || beat < 1.0 || sixteenth < 1.0)
             return {};
 
-        te::tempo::BarsAndBeats bb { bar - 1, te::BeatDuration::fromBeats ((beat - 1.0) + (sixteenth - 1.0) / 4.0) };
-        return edit.tempoSequence.toTime (bb);
+        engine::BarsAndBeats bb;
+        bb.bars = bar - 1;
+        bb.beats = (beat - 1.0) + (sixteenth - 1.0) / 4.0;
+        return engine::toTime (edit, bb);
     }
 
     /** "1:23.456", "83.456" or "1:23" to a time. */

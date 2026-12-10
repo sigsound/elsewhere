@@ -259,7 +259,7 @@ public:
         tempo.onValueChange = [this] (double bpm)
         {
             edit.getUndoManager().beginNewTransaction ("Tempo");
-            engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
+            engine::setSongBpm (edit, bpm);
         };
         addAndMakeVisible (tempo);
 
@@ -288,7 +288,8 @@ public:
         {
             auto s = timeSig.getText();
             if (s.containsChar ('/'))
-                engine::edits::setTimeSignature (*edit.tempoSequence.getTimeSig (0), s);
+                engine::setSongTimeSignature (edit, s.upToFirstOccurrenceOf ("/", false, false).getIntValue(),
+                                              s.fromFirstOccurrenceOf ("/", false, false).getIntValue());
             refresh();
         };
         addAndMakeVisible (timeSig);
@@ -991,9 +992,8 @@ private:
         if (! transport.isRecording() || edit.getNumCountInBeats() == 0)
             return 0;
 
-        auto& ts = edit.tempoSequence;
-        auto left = ts.toBeats (transport.getRecordStartTime()) - ts.toBeats (transport.getPosition());
-        return left.inBeats() > 0.0 ? (int) std::ceil (left.inBeats()) : 0;
+        auto left = engine::toBeats (edit, transport.getRecordStartTime()) - engine::toBeats (edit, transport.getPosition());
+        return left > 0.0 ? (int) std::ceil (left) : 0;
     }
 
     void applyLaunchQuantisation()
@@ -1044,10 +1044,11 @@ private:
         updateSideButtons();
 
         if (! tempo.isBeingEdited() && ! tempo.isMouseButtonDown())
-            tempo.setValue (edit.tempoSequence.getTempo (0)->getBpm(), false);
+            tempo.setValue (engine::songBpm (edit), false);
 
         if (! timeSig.isBeingEdited())
-            timeSig.setText (edit.tempoSequence.getTimeSig (0)->getStringTimeSig(), juce::dontSendNotification);
+            timeSig.setText (juce::String (engine::songTimeSignature (edit).numerator) + "/" + juce::String (engine::songTimeSignature (edit).denominator),
+                             juce::dontSendNotification);
     }
 
     void timerCallback() override

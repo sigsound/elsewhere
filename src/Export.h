@@ -11,6 +11,7 @@
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -313,8 +314,7 @@ namespace Export
             what.onChange = [this] { settings.what = (What) what.getSelectedItemIndex(); update(); };
 
             auto loop = Playback (edit).getLoopRange();
-            auto& ts = edit.tempoSequence;
-            auto bar = [&ts] (te::TimePosition t) { return juce::String (ts.toBarsAndBeats (t).bars + 1); };
+            auto bar = [this] (te::TimePosition t) { return juce::String (engine::toBarsAndBeats (edit, t).bars + 1); };
             range.addItem ("Song", 1);
             range.addItem ("Loop, bars " + bar (loop.getStart()) + juce::String::fromUTF8 ("\xe2\x80\x93") + bar (loop.getEnd()), 2);
             range.setSelectedItemIndex ((int) settings.range, juce::dontSendNotification);

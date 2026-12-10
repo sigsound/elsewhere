@@ -1021,9 +1021,9 @@ private:
         t.playing = transport.isPlaying();
         t.recording = transport.isRecording();
         t.looping = transport.isLooping();
-        t.bpm = edit.tempoSequence.getTempo (0)->getBpm();
-        t.beat = edit.tempoSequence.toBeats (transport.getPosition()).inBeats();
-        t.beatsPerBar = edit.tempoSequence.getTimeSig (0)->numerator;
+        t.bpm = engine::songBpm (edit);
+        t.beat = engine::toBeats (edit, transport.getPosition());
+        t.beatsPerBar = engine::songTimeSignature (edit).numerator;
         t.latency = engine::AudioDevices::getOutputLatencySeconds (edit.engine);
         return t;
     }
@@ -1068,7 +1068,7 @@ private:
 
         auto& edit = project.getEdit();
         edit.getUndoManager().beginNewTransaction ("Somewhere tempo");
-        engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
+        engine::setSongBpm (edit, bpm);
     }
 
     /** record { on }: Elsewhere's record. What the phone moves while it records is written as automation,
@@ -1141,7 +1141,7 @@ private:
         if (folder.createDirectory() && file.replaceWithData (wav.getData(), wav.getSize()) && onTake)
         {
             o->setProperty ("track", onTake (file, (double) msg["beat"], c.name));
-            o->setProperty ("seconds", project.getEdit().tempoSequence.toTime (te::BeatPosition::fromBeats ((double) msg["beat"])).inSeconds());
+            o->setProperty ("seconds", engine::toTime (project.getEdit(), (double) msg["beat"]).inSeconds());
         }
         else
         {

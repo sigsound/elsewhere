@@ -9,6 +9,7 @@
 #include "engine/adapters/Launching.h"
 #include "engine/adapters/OwnEngine.h"
 #include "engine/adapters/Recording.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -23,9 +24,9 @@ namespace Launcher
 
         if (! tc.isPlaying())
         {
-            auto& ts = edit.tempoSequence;
-            auto bb = ts.toBarsAndBeats (tc.getPosition());
-            tc.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
+            engine::BarsAndBeats bar;
+            bar.bars = engine::toBarsAndBeats (edit, tc.getPosition()).bars;
+            tc.setPosition (engine::toTime (edit, bar));
             tc.waitForSyncPointChange();
         }
     }
@@ -212,8 +213,7 @@ namespace Launcher
             if (auto clip = slot->getClip())
             {
                 // Round the take to whole bars so it loops in time
-                auto& ts = edit.tempoSequence;
-                auto beatsPerBar = ts.getTimeSig (0)->numerator.get() * 4.0 / ts.getTimeSig (0)->denominator.get();
+                auto beatsPerBar = engine::quarterNotesPerBar (edit);
                 auto lenBeats = clip->getLengthInBeats().inBeats();
                 auto bars = juce::jmax (1.0, std::round (lenBeats / beatsPerBar));
                 engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition(), te::BeatDuration::fromBeats (bars * beatsPerBar) });
@@ -442,11 +442,10 @@ public:
     void createMidiClip()
     {
         {
-            auto& ts = track->edit.tempoSequence;
-            auto bar = ts.getTimeSig (0)->numerator.get() * 4.0 / ts.getTimeSig (0)->denominator.get();
+            auto bar = engine::quarterNotesPerBar (track->edit);
             track->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
 
-            if (auto mc = engine::edits::insertMIDIClip (*slot, "MIDI Clip", ts.toTime ({ 0_bp, te::BeatDuration::fromBeats (bar) })))
+            if (auto mc = engine::edits::insertMIDIClip (*slot, "MIDI Clip", te::TimeRange (0s, engine::toTime (track->edit, bar))))
             {
                 engine::edits::setLoopRangeBeats (*mc, { 0_bp, te::BeatDuration::fromBeats (bar) });
                 viewState.selectionManager.selectOnly (mc.get());
@@ -537,7 +536,7 @@ private:
 
                         // Session clips loop forever; in the arrangement give it one loop's length
                         if (newClip->isLooping())
-                            engine::edits::setClipLength (*newClip, edit.tempoSequence.toTime (newClip->getStartBeat() + newClip->getLoopLengthBeats()) - pos, false);
+                            engine::edits::setClipLength (*newClip, engine::toTime (edit, (newClip->getStartBeat() + newClip->getLoopLengthBeats()).inBeats()) - pos, false);
                     }
                 }
             });

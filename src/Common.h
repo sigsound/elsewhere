@@ -25,6 +25,13 @@ inline juce::String fileManagerName()
    #endif
 }
 
+// Where a time falls as "bar.beat.sixteenth", from the song's tempo as the engine reads it
+// (engine/adapters/SongTempo.h, which needs this file)
+namespace engine
+{
+    juce::String barsBeatsText (const te::Edit&, te::TimePosition);
+}
+
 // Song edits made through the engine (engine/adapters/EditSongWriter.h, which needs this file)
 namespace engine::edits
 {
@@ -230,13 +237,7 @@ namespace EngineHelpers
         return result;
     }
 
-    inline juce::String formatBarsBeats (te::Edit& edit, te::TimePosition t)
-    {
-        auto bb = edit.tempoSequence.toBarsAndBeats (t);
-        auto beat = bb.getWholeBeats();
-        auto sixteenths = (int) std::floor (bb.getFractionalBeats().inBeats() * 4.0);
-        return juce::String (bb.bars + 1) + "." + juce::String (beat + 1) + "." + juce::String (sixteenths + 1);
-    }
+    inline juce::String formatBarsBeats (te::Edit& edit, te::TimePosition t)     { return engine::barsBeatsText (edit, t); }
 
     /** Turns an engine extension list ("wav;aif;mid") into a file-chooser pattern ("*.wav;*.aif;*.mid"). */
     inline juce::String toWildcards (const juce::String& extensions)

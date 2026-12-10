@@ -50,6 +50,7 @@
 #include "RenderQueue.h"
 #include "EditHistory.h"
 #include "EditSongWriter.h"
+#include "SongTempo.h"
 #include "EditItemIds.h"
 #include "MidiLearn.h"
 #include "MackieSurface.h"
@@ -11602,6 +11603,127 @@ namespace
         history.reset();
     }
 
+    void songTempoAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("song tempo");
+        folder.createDirectory();
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("song-tempo.tracktionedit"));
+        auto& e = *edit;
+        engine::EditHistory history (e);
+        auto& ts = e.tempoSequence;
+
+        juce::Random random (777);
+        constexpr int steps = 150;
+        int sameSteps = 0, remadeOnce = 0, tempoSteps = 0, keptOver = 0, otherSteps = 0;
+        double worst = 0.0;
+        juce::String firstDifferent;
+        const char* kinds[] = { "the song's tempo", "a tempo and curve", "a new tempo", "a new time signature", "a time signature",
+                                "the song's time signature", "undone", "redone", "a track renamed" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (9);
+            e.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+            const auto madeBefore = engine::getNumTempoMapsMade();
+            engine::tempoOf (e);
+            const auto madeAfterRead = engine::getNumTempoMapsMade();
+
+            switch (what)
+            {
+                case 0: engine::setSongBpm (e, 60.0 + random.nextDouble() * 120.0); break;
+                case 1:
+                {
+                    auto* t = ts.getTempo (random.nextInt (ts.getNumTempos()));
+                    engine::edits::setTempo (*t, 60.0 + random.nextDouble() * 120.0, random.nextBool() ? 0.0f : (float) (random.nextDouble() - 0.5));
+                    break;
+                }
+                case 2: engine::edits::insertTempo (ts, te::BeatPosition::fromBeats (1.0 + random.nextInt (64)), 60.0 + random.nextDouble() * 120.0,
+                                                    random.nextBool() ? 0.0f : (float) (random.nextDouble() - 0.5)); break;
+                case 3: engine::edits::insertTimeSig (ts, te::BeatPosition::fromBeats (4.0 * (1 + random.nextInt (16)))); break;
+                case 4:
+                {
+                    const char* sigs[] = { "3/4", "6/8", "4/4", "5/4", "7/8" };
+                    engine::edits::setTimeSignature (*ts.getTimeSig (random.nextInt (ts.getNumTimeSigs())), sigs[random.nextInt (5)]);
+                    break;
+                }
+                case 5: engine::setSongTimeSignature (e, random.nextBool() ? 3 : 4, 4); break;
+                case 6: e.getUndoManager().undo(); break;
+                case 7: e.getUndoManager().redo(); break;
+                default:
+                    if (auto t = te::getAudioTracks (e).getFirst())
+                        engine::edits::setName (*t, "Track " + juce::String (step));
+                    break;
+            }
+
+            // Read many times: made again at most once, and only after a change of tempo
+            const auto tempo = engine::tempoOf (e);
+
+            for (int i = 0; i < 50; ++i)
+                engine::tempoOf (e);
+
+            const auto made = engine::getNumTempoMapsMade() - madeAfterRead;
+            juce::ignoreUnused (madeBefore);
+
+            if (what == 8)
+            {
+                ++otherSteps;
+                keptOver += made == 0 ? 1 : 0;
+            }
+            else
+            {
+                ++tempoSteps;
+                remadeOnce += made <= 1 ? 1 : 0;
+            }
+
+            // The same as the song's tempo read afresh, and as Tracktion's tempo sequence
+            engine::EditSongWriter w (e);
+            const auto fresh = engine::TempoMap::fromSong (w.root());
+            bool same = tempo->tempos().size() == fresh.tempos().size() && tempo->timeSigs().size() == fresh.timeSigs().size();
+            juce::String why;
+
+            auto near = [&] (double a, double b, const juce::String& what_)
+            {
+                worst = std::max (worst, std::abs (a - b));
+
+                if (std::abs (a - b) > 1e-9 && why.isEmpty())
+                    why = what_ + ": " + juce::String (a, 12) + " and Tracktion's " + juce::String (b, 12);
+
+                return std::abs (a - b) <= 1e-9;
+            };
+
+            for (int i = 0; i < 20; ++i)
+            {
+                const auto t = random.nextDouble() * 120.0;
+                const auto pos = te::TimePosition::fromSeconds (t);
+                const auto beat = random.nextDouble() * 200.0;
+                const auto bb = tempo->toBarsAndBeats (t);
+                const auto theirs = ts.toBarsAndBeats (pos);
+                same = near (tempo->toBeats (t), ts.toBeats (pos).inBeats(), "beats at " + juce::String (t)) && same;
+                same = near (tempo->toSeconds (beat), ts.toTime (te::BeatPosition::fromBeats (beat)).inSeconds(), "time at beat " + juce::String (beat)) && same;
+                same = near (bb.bars, theirs.bars, "bar at " + juce::String (t)) && near (bb.beats, theirs.beats.inBeats(), "beat in the bar at " + juce::String (t)) && same;
+                same = near (fresh.toBeats (t), tempo->toBeats (t), "read afresh at " + juce::String (t)) && same;
+            }
+
+            same = near (engine::songBpm (e), ts.getTempo (0)->getBpm(), "the song's tempo")
+                && near (engine::songTimeSignature (e).numerator, ts.getTimeSig (0)->numerator.get(), "the song's time signature")
+                && near (engine::songTimeSignature (e).denominator, ts.getTimeSig (0)->denominator.get(), "its denominator") && same;
+
+            if (same)
+                ++sameSteps;
+            else if (firstDifferent.isEmpty())
+                firstDifferent = "step " + juce::String (step) + " (" + kinds[what] + "): " + why;
+        }
+
+        c.check ("song tempo: kept by the engine, its beats, times, bars and the song's tempo and time signature the same as Tracktion's, "
+                   + juce::String (steps) + " steps of tempo changes, undone and redone (" + juce::String (ts.getNumTempos()) + " tempos, "
+                   + juce::String (ts.getNumTimeSigs()) + " time signatures left; at most " + juce::String (worst) + " apart)",
+                 sameSteps == steps, firstDifferent);
+        c.check ("song tempo: made again at most once after a change of tempo however often it's read (" + juce::String (tempoSteps)
+                   + " changes), and not after other changes (" + juce::String (otherSteps) + ")",
+                 remadeOnce == tempoSteps && keptOver == otherSteps,
+                 juce::String (remadeOnce) + ", " + juce::String (keptOver));
+    }
+
     void markersAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("markers");
@@ -16219,8 +16341,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("stretch plans").contains (only))
             stretchPlansAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("song tempo").contains (only))
+            songTempoAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);
+    songTempoAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("clip edits").contains (only))
         {

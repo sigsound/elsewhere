@@ -11,6 +11,7 @@
 #include "CollabPresence.h"
 #include "drums/DrumTrack.h"
 #include "engine/adapters/Waveform.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -348,14 +349,14 @@ public:
 
         dragged = true;
         auto bypassSnap = e.mods.isCommandDown();
-        auto& ts = clip->edit.tempoSequence;
+        auto toTime = [this] (double beat) { return engine::toTime (clip->edit, beat); };
 
         switch (dragZone)
         {
             case DragZone::body:
             {
                 auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
-                engine::edits::setClipStart (*clip, ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), false, true);
+                engine::edits::setClipStart (*clip, toTime (newStartBeat), false, true);
 
                 // Show vertical drag to another track by nudging the component; applied on mouse up
                 setTopLeftPosition (getX(), e.getDistanceFromDragStartY());
@@ -365,14 +366,14 @@ public:
             {
                 auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
                 newStartBeat = juce::jmin (newStartBeat, dragStartEndBeat - 1.0 / 16.0);
-                engine::edits::setClipStart (*clip, ts.toTime (te::BeatPosition::fromBeats (newStartBeat)), true, false);
+                engine::edits::setClipStart (*clip, toTime (newStartBeat), true, false);
                 break;
             }
             case DragZone::rightEdge:
             {
                 auto newEndBeat = viewState.snapBeat (dragStartEndBeat + deltaBeats, bypassSnap);
                 newEndBeat = juce::jmax (newEndBeat, clip->getStartBeat().inBeats() + 1.0 / 16.0);
-                auto newEnd = ts.toTime (te::BeatPosition::fromBeats (newEndBeat));
+                auto newEnd = toTime (newEndBeat);
                 engine::edits::setClipLength (*clip, newEnd - clip->getPosition().getStart(), true);
                 break;
             }
@@ -1058,9 +1059,7 @@ public:
         {
             auto bar = viewState.getBeatsPerBar();
             auto startBeat = std::floor (viewState.xToBeat ((float) e.x) / bar) * bar;
-            auto& ts = track->edit.tempoSequence;
-            auto range = te::TimeRange (ts.toTime (te::BeatPosition::fromBeats (startBeat)),
-                                        ts.toTime (te::BeatPosition::fromBeats (startBeat + bar)));
+            auto range = te::TimeRange (engine::toTime (track->edit, startBeat), engine::toTime (track->edit, startBeat + bar));
 
             track->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
 

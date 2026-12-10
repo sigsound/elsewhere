@@ -96,15 +96,15 @@ public:
             g.setColour (Colours::panel);
             g.fillRoundedRectangle (bar.toFloat(), 4.0f);
 
-            auto* ts = viewState.edit.tempoSequence.getTimeSig (0);
-            auto beats = bars * ts->numerator.get();
+            const auto numerator = engine::songTimeSignature (viewState.edit).numerator;
+            auto beats = bars * numerator;
             auto filled = (int) std::floor (stats.intervalProgress * beats);
 
             for (int i = 0; i < beats; ++i)
             {
                 auto cellW = (float) bar.getWidth() / (float) beats;
                 auto cell = bar.toFloat().withWidth (cellW).translated ((float) i * cellW, 0.0f).reduced (1.5f);
-                bool downbeat = i % ts->numerator.get() == 0;
+                bool downbeat = i % numerator == 0;
                 g.setColour (i <= filled && Playback (viewState.edit).isPlaying()
                                 ? (downbeat ? Colours::accent : Colours::accent.withAlpha (0.6f))
                                 : Colours::panelLight.withAlpha (downbeat ? 1.0f : 0.6f));
@@ -337,7 +337,7 @@ private:
         if (peers.size() != (size_t) rows.size())
             return rebuildPeers();
 
-        auto bpm = viewState.edit.tempoSequence.getTempo (0)->getBpm();
+        auto bpm = engine::songBpm (viewState.edit);
 
         for (size_t i = 0; i < peers.size(); ++i)
             rows[(int) i]->update (peers[i], bpm);

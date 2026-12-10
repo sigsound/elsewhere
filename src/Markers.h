@@ -6,7 +6,7 @@
 #include "EditViewState.h"
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
-#include "engine/adapters/SongFromEdit.h"
+#include "engine/adapters/SongTempo.h"
 #include "engine/Song.h"
 
 namespace elsewhere
@@ -38,7 +38,7 @@ namespace Markers
         engine::EditSongWriter w (edit);
         const auto& song = w.root();
         const auto number = engine::song::nextMarkerNumber (song);
-        const auto bar = engine::song::barFrom (engine::songTempoOf (edit), at.inSeconds());
+        const auto bar = engine::song::barFrom (*engine::tempoOf (edit), at.inSeconds());
 
         // A new marker keeps to bars and beats, or stays put in time, as the app's set
         const int mode = edit.engine.getPropertyStorage().getProperty (te::SettingID::newMarker);

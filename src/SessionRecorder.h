@@ -7,6 +7,7 @@
 #include "engine/SessionRecording.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/Launching.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -47,8 +48,8 @@ public:
         if (end - start < te::BeatDuration::fromBeats (1.0 / 64.0))
             return nullptr;
 
-        auto& ts = track.edit.tempoSequence;
-        const te::TimeRange time (ts.toTime (start), ts.toTime (end));
+        auto toTime = [&track] (te::BeatPosition b) { return engine::toTime (track.edit, b.inBeats()); };
+        const te::TimeRange time (toTime (start), toTime (end));
 
         // If the clip started before the record point, begin that far into it (wrapping
         // around its loop, since Session clips loop)
@@ -56,7 +57,7 @@ public:
         if (slotClip.isLooping() && slotClip.getLoopLengthBeats() > te::BeatDuration())
             offsetBeats = std::fmod (offsetBeats, slotClip.getLoopLengthBeats().inBeats());
 
-        const auto offset = ts.toTime (played.getStart() + te::BeatDuration::fromBeats (offsetBeats)) - ts.toTime (played.getStart());
+        const auto offset = toTime (played.getStart() + te::BeatDuration::fromBeats (offsetBeats)) - toTime (played.getStart());
 
         // A deep copy: the engine re-IDs and repositions the state it's given
         return engine::edits::insertClipWithState (track, slotClip.state.createCopy(), slotClip.getName(),
@@ -157,7 +158,7 @@ public:
         if (isRecording && ! wasRecording)
         {
             numCaptured = 0;
-            recordStart = edit.tempoSequence.toBeats (transport.getTimeWhenStarted());
+            recordStart = te::BeatPosition::fromBeats (engine::toBeats (edit, transport.getTimeWhenStarted()));
             recording.start (recordStart.inBeats());
         }
 

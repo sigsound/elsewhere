@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -138,8 +139,8 @@ public:
     std::function<void (te::TimePosition)> revealTime;
 
     //==============================================================================
-    double timeToBeat (te::TimePosition t) const    { return edit.tempoSequence.toBeats (t).inBeats(); }
-    te::TimePosition beatToTime (double b) const    { return edit.tempoSequence.toTime (te::BeatPosition::fromBeats (b)); }
+    double timeToBeat (te::TimePosition t) const    { return engine::toBeats (edit, t); }
+    te::TimePosition beatToTime (double b) const    { return engine::toTime (edit, b); }
 
     float beatToX (double beat) const               { return (float) ((beat - viewStartBeat) * pixelsPerBeat); }
     double xToBeat (float x) const                  { return viewStartBeat + x / pixelsPerBeat; }
@@ -149,8 +150,7 @@ public:
 
     double getBeatsPerBar() const
     {
-        return (double) edit.tempoSequence.getTimeSig (0)->numerator.get()
-                 * 4.0 / (double) edit.tempoSequence.getTimeSig (0)->denominator.get();
+        return engine::quarterNotesPerBar (edit);
     }
 
     /** Grid size that stays readable at the current zoom level. */

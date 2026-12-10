@@ -134,7 +134,7 @@ namespace Comments
     /** "bars 12–14", or "bar 27" for a point or a stretch inside one bar. */
     inline juce::String describeRange (te::Edit& edit, te::TimeRange r)
     {
-        auto barAt = [&] (te::TimePosition t) { return edit.tempoSequence.toBarsAndBeats (t).bars + 1; };
+        auto barAt = [&] (te::TimePosition t) { return engine::toBarsAndBeats (edit, t).bars + 1; };
         auto first = barAt (r.getStart());
         auto last = r.getLength() > 0.001s ? barAt (r.getEnd() - 0.001s) : first;   // an end on a barline belongs to the bar before
 

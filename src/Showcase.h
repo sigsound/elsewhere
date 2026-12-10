@@ -9,6 +9,7 @@
 #include "devices/DeviceBase.h"
 #include "devices/PolyDevice.h"
 #include "devices/MonoDevice.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -145,8 +146,7 @@ namespace Showcase
 
     inline te::TimeRange bars (te::Edit& edit, double first, double last)   // 1-based bars, inclusive of first, up to the start of last + 1
     {
-        auto& ts = edit.tempoSequence;
-        return { ts.toTime (te::BeatPosition::fromBeats ((first - 1) * 4)), ts.toTime (te::BeatPosition::fromBeats (last * 4)) };
+        return { engine::toTime (edit, (first - 1) * 4), engine::toTime (edit, last * 4) };
     }
 
     inline te::AudioTrack* newTrack (te::Edit& edit, te::Track* after, const juce::String& name, int colour)
@@ -224,7 +224,7 @@ namespace Showcase
         auto& vs = mc.getViewState();
         Tracks tr;
 
-        engine::edits::setBpm (*edit.tempoSequence.getTempo (0), bpm);
+        engine::setSongBpm (edit, bpm);
 
         for (auto t : te::getAudioTracks (edit))
             engine::edits::deleteTrack (t);
@@ -329,8 +329,7 @@ namespace Showcase
             t->getClipSlotList().ensureNumberOfSlots (scenes.getScenes().size());
 
         auto slot = [] (te::AudioTrack* t, int i) -> te::ClipSlot* { return t != nullptr ? t->getClipSlotList().getClipSlots()[i] : nullptr; };
-        auto& ts = edit.tempoSequence;
-        auto loop = [&] (double numBars) { return te::TimeRange (0s, ts.toTime (te::BeatPosition::fromBeats (numBars * 4))); };
+        auto loop = [&] (double numBars) { return te::TimeRange (0s, engine::toTime (edit, numBars * 4)); };
 
         for (int i = 0; i < 4; ++i)
         {

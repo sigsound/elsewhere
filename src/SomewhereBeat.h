@@ -13,6 +13,7 @@
 #include "devices/PolyDevice.h"
 #include "drums/DrumTrack.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -398,8 +399,7 @@ namespace SomewhereBeat
             if (steps <= 0)
                 return;
 
-            auto& ts = clip.edit.tempoSequence;
-            auto end = ts.toTime (ts.toBeats (clip.getPosition().getStart()) + te::BeatDuration::fromBeats (steps / 4.0));
+            auto end = engine::toTime (clip.edit, engine::toBeats (clip.edit, clip.getPosition().getStart()) + steps / 4.0);
 
             if (end > clip.getPosition().getEnd())
                 engine::edits::setClipEnd (clip, end, true);
@@ -433,12 +433,12 @@ namespace SomewhereBeat
             if (! t->getClips().isEmpty())
                 empty = false;
 
-        if (auto* tempo = edit.tempoSequence.getTempo (0); tempo != nullptr && beat.bpm > 0.0)
+        if (beat.bpm > 0.0)
         {
             if (empty)
-                engine::edits::setBpm (*tempo, juce::jlimit (20.0, 999.0, beat.bpm));
-            else if (std::abs (tempo->getBpm() - beat.bpm) > 0.01)
-                r.songBpm = tempo->getBpm();
+                engine::setSongBpm (edit, juce::jlimit (20.0, 999.0, beat.bpm));
+            else if (std::abs (engine::songBpm (edit) - beat.bpm) > 0.01)
+                r.songBpm = engine::songBpm (edit);
         }
 
         if (beat.beatMidi.existsAsFile())
