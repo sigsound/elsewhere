@@ -1,0 +1,62 @@
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -108,6 +108,21 @@
+     double getSampleRate() const;
+     void updateNumCPUs();
+ 
++    /** Elsewhere: a host that plays an edit's blocks itself, in place of its graph. Each block
++        the graph would play is offered to it (the piece of the device's block, with the edit's
++        process state and the audible time to keep up as the graph would); it plays it and says
++        so, or says it didn't, and the graph plays it. Audio thread. */
++    struct HostBlockPlayer
++    {
++        virtual ~HostBlockPlayer() = default;
++        virtual bool process (const choc::buffer::ChannelArrayView<float>& audio, juce::Range<int64_t> referenceSampleRange,
++                              ProcessState&, std::atomic<double>& audibleTime) = 0;
++    };
++
++    /** Elsewhere: makes what plays an edit's blocks in place of its graph, for a host that plays
++        the whole edit itself; null (or no function) to leave it all to the graph. */
++    static inline std::function<std::shared_ptr<HostBlockPlayer> (EditPlaybackContext&)> makeBlockPlayer;
++
+     /** This will increase/decrease playback speed by resampling, pitching the output up or down. */
+     void setSpeedCompensation (double plusOrMinus);
+ 
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -399,7 +399,7 @@
+             scratchAudioBuffer.clear();
+ 
+             tracktion::graph::Node::ProcessContext pc { numSamplesToProcess, referenceSampleRange, { tracktion::graph::toBufferView (scratchAudioBuffer), scratchMidiBuffer } };
+-            player.process (pc);
++            playBlock (pc);
+ 
+             // Then resample them to the dest num samples
+             const double ratio = numSamplesToProcess / (double) destNumSamples;
+@@ -418,7 +418,7 @@
+                                                                    (choc::buffer::ChannelCount) numChannels,
+                                                                    numSamplesToProcess);
+             tracktion::graph::Node::ProcessContext pc { numSamplesToProcess, referenceSampleRange, { audioView, scratchMidiBuffer } };
+-            player.process (pc);
++            playBlock (pc);
+         }
+ 
+         tempoState = { tempoSequence.getInternalSequence().hash(),
+@@ -457,6 +457,17 @@
+     std::vector<std::unique_ptr<juce::LagrangeInterpolator>> interpolators;
+     bool isUsingInterpolator = false;
+ 
++    // Elsewhere: what plays the blocks in place of the graph, if the host plays them
++    std::shared_ptr<EditPlaybackContext::HostBlockPlayer> hostPlayer { EditPlaybackContext::makeBlockPlayer ? EditPlaybackContext::makeBlockPlayer (editPlaybackContext)
++                                                                                                         : nullptr };
++
++    /** The block played by the host, if it plays it, or the graph. */
++    void playBlock (const tracktion::graph::Node::ProcessContext& pc)
++    {
++        if (hostPlayer == nullptr || ! hostPlayer->process (pc.buffers.audio, pc.referenceSampleRange, processState, editPlaybackContext.audiblePlaybackTime))
++            player.process (pc);
++    }
++
+     struct TempoState
+     {
+         size_t hash = 0;

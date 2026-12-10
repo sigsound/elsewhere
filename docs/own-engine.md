@@ -1906,10 +1906,12 @@ nothing that plays sound depends on Tracktion's objects.
       - 15d-6a, the song's beat clock the engine's: where each block starts and ends in the
         song, and the count of beats since it started playing, which launches, the Session and
         MIDI out go by;
-      - 15d-6b, the engine's graph played from the outer callback, with its inputs' blocks and
-        MIDI handed over there, in place of the node inside Tracktion's graph;
-      - 15d-6c, the click, MIDI clock and MIDI out, other outputs, the outputs' channels and the
-        overload mute played by the engine;
+      - 15d-6b, the whole block played by the engine in place of Tracktion's graph (the song,
+        the master levels, the click, the main output's channels, and what the song sends to
+        other outputs, audio and MIDI), wherever the graph has nothing else in it;
+      - 15d-6c, the engine's own callback in place of Tracktion's device manager: the inputs
+        read and the block played straight from the device, with the overload mute and the
+        output's clipping, and the last input Tracktion plays (a hosted MIDI input) the engine's;
       - 15d-6d, an input's settings rebuilding the engine's graph alone, and the app's last
         direct uses of Tracktion's transport and device manager gone.
     - 15d-7, an MPE controller recorded with each note's expression kept (moved here from
@@ -2193,6 +2195,28 @@ nothing that plays sound depends on Tracktion's objects.
     through the pretend interface, where the engine's clock keeps every block and its count
     matches Tracktion's to a millionth of a beat, block by block. With the engine off,
     Tracktion keeps its own (`EngineTests.cpp`).
+
+    15d-6b is done. With the engine on, the engine plays a song's whole block itself, in place of
+    Tracktion's graph (`tracktion_engine-hosted-blocks.patch`, which offers each block to a
+    player the host makes before the graph plays it). It splits the block round the end of the
+    loop and at tempo changes, as Tracktion does, and keeps the song's clock with each piece.
+    The song plays into the main output's channels. The master levels are measured. The click is
+    played after them, late by the song's latency so it's heard with it. What the song sends to
+    another audio output goes into that output's channels, lined up with the main output as
+    Tracktion's graph lines them up; what it sends to a MIDI output is handed to that output as
+    it's played, as Tracktion hands it over. The audible time the views show is kept up. A MIDI input's settings are now read by the engine's half of it each
+    block, rather than by its receiver in Tracktion's graph. The engine plays the whole block
+    when the graph last built for the song has nothing else in it: no input Tracktion plays, no
+    MIDI clock or timecode, no master fade, rack or insert, and the click, if it's anywhere, on
+    the main output. The app never sets a master fade, MIDI clock or timecode, so those are left
+    to Tracktion's graph rather than built again. Otherwise Tracktion's graph plays the block, with the song
+    in it, carrying on from the same song. A test rig's own MIDI input is the only one Tracktion
+    still plays; the app's MIDI inputs are the engine's. Tests: every live case through the
+    pretend interface plays the same to the bit as before, and the engine plays every block whole
+    except where the rig's MIDI input keeps the graph. Tracks sent to another audio output, and
+    to a MIDI output, are played whole by the engine, each output the same to the bit as
+    Tracktion's and the MIDI at the same samples. As it plays, a song's master levels move.
+    With the engine off, Tracktion plays its own blocks (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

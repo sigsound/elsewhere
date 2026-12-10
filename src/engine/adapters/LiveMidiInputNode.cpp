@@ -163,6 +163,20 @@ struct LiveMidiInputShare
 {
     std::shared_ptr<LiveMidiInput> input;
     std::atomic<bool> playRecorded { true };
+    te::MidiInputDevice* device = nullptr;
+
+    /** Keeps up with the input's settings, each block, as the engine plays it (audio thread). */
+    void keepUp()
+    {
+        if (device == nullptr)
+            return;
+
+        input->setChannel (device->getChannelToUse().getChannelNumber());
+        input->setProgram (device->getProgramToUse());
+        input->setSource (device->getMPESourceID());
+        const bool createTakes = device->recordingEnabled && ! (device->mergeRecordings || device->replaceExistingClips);
+        playRecorded.store (! createTakes && ! device->replaceExistingClips, std::memory_order_relaxed);
+    }
 };
 
 namespace
@@ -206,12 +220,7 @@ namespace
 
         bool isReadyToProcess() override    { return true; }
 
-        void process (ProcessContext&) override
-        {
-            updateSettings();
-            const bool createTakes = device.recordingEnabled && ! (device.mergeRecordings || device.replaceExistingClips);
-            share->playRecorded.store (! createTakes && ! device.replaceExistingClips, std::memory_order_relaxed);
-        }
+        void process (ProcessContext&) override {}    // (the engine's half keeps up with the settings)
 
         void handleIncomingMidiMessage (const juce::MidiMessage& message, te::MPESourceID source) override
         {
@@ -306,6 +315,7 @@ namespace
             block.end = ctx.endSeconds;
             block.contiguous = ! (ctx.jumped || ctx.firstOfLoop);
             block.playing = ctx.playing;
+            share->keepUp();
             block.playRecorded = share->playRecorded.load (std::memory_order_relaxed);
             block.nowMs = juce::Time::getApproximateMillisecondCounter();
 
@@ -330,6 +340,9 @@ LiveMidiInputParts makeLiveMidiInput (te::InputDeviceInstance& instance, te::Mid
     auto share = std::make_shared<LiveMidiInputShare>();
     share->input = carriedOn != nullptr ? std::move (carriedOn)
                                         : std::make_shared<LiveMidiInput> (juce::Time::getApproximateMillisecondCounter());
+
+    share->device = &device;
+    share->keepUp();
 
     LiveMidiInputParts parts;
     parts.share = share;

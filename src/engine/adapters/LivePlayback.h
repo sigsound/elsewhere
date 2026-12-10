@@ -61,6 +61,14 @@ namespace elsewhere::engine
             engine's keeping it. Any thread. */
         std::optional<SyncPoint> syncPointOf (te::Edit&);
 
+        /** Why the engine doesn't play a song's whole block itself, in place of Tracktion's
+            graph, as the graph last built for it has things; empty if it does. Main thread. */
+        juce::String whyNotWhole (te::Edit&);
+
+        /** How many blocks the engine has played whole itself, in place of Tracktion's graph,
+            for tests. */
+        int64_t getNumHostedBlocks() noexcept;
+
         /** How many blocks the engine's clocks have kept, and how many of those Tracktion
             worked out differently, for tests. */
         int64_t getNumClockedBlocks() noexcept;

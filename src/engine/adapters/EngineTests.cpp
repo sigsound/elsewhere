@@ -3060,6 +3060,7 @@ namespace
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
+            const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto clockDifferencesBefore = engine::LivePlayback::getNumClockDifferences();
             const auto takesBefore = engine::Recording::getNumTakesStarted();
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
@@ -3117,6 +3118,8 @@ namespace
             workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
+            hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
+            whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
             clockDifferences = engine::LivePlayback::getNumClockDifferences() - clockDifferencesBefore;
             engineSyncPoint = engine::LivePlayback::syncPointOf (*edit);
             blocksPlayed = numBlocks;
@@ -3197,6 +3200,8 @@ namespace
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
+        juce::String whyNotWhole;   ///< and why it didn't, if it didn't
         int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
         std::optional<engine::SyncPoint> engineSyncPoint;  ///< where the engine's clock had the song at the end
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
@@ -4951,6 +4956,9 @@ namespace
 
                 if (c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 {
+                    c.check (label + ": the engine plays every block whole, in place of Tracktion's graph",
+                             rig.hostedBlocks >= rig.blocksPlayed && rig.blocksPlayed > 0,
+                             juce::String (rig.hostedBlocks) + " of " + juce::String (rig.blocksPlayed) + " " + rig.whyNotWhole);
                     int firstDifference = -1, differingChannel = -1;
                     float peaks[4] = {};
 
@@ -5092,6 +5100,10 @@ namespace
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 return;
+
+            c.check (label + ": the engine plays every block whole, in place of Tracktion's graph",
+                     rig.hostedBlocks >= rig.blocksPlayed && rig.blocksPlayed > 0,
+                     juce::String (rig.hostedBlocks) + " of " + juce::String (rig.blocksPlayed) + " " + rig.whyNotWhole);
 
             int firstDifference = -1;
             float peak = 0.0f;
@@ -7260,6 +7272,7 @@ namespace
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
             c.check (label + ": and its own beats", rig.clockedBlocks == 0 && ! rig.engineSyncPoint.has_value(), juce::String (rig.clockedBlocks));
+            c.check (label + ": and plays its own blocks", rig.hostedBlocks == 0, juce::String (rig.hostedBlocks));
             c.check (label + ": Tracktion keeps its own launch handles when the engine's off", rig.launchBlocks == 0, juce::String ((int) rig.launchBlocks));
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
@@ -7313,6 +7326,14 @@ namespace
             c.check (label + ": and the song's beats, as its clock has them", rig.clockedBlocks >= rig.blocksPlayed && rig.engineSyncPoint.has_value()
                        && rig.engineSyncPoint->monotonicBeat > 0.0,
                      juce::String (rig.clockedBlocks) + " blocks, at beat " + juce::String (rig.engineSyncPoint ? rig.engineSyncPoint->monotonicBeat : -1.0));
+            // Played whole by the engine, in place of Tracktion's graph; only an input Tracktion
+            // still plays (the pretend interface's own MIDI input) keeps the graph
+            if (rig.whyNotWhole.isEmpty())
+                c.check (label + ": the engine plays every block whole, in place of Tracktion's graph",
+                         rig.hostedBlocks >= rig.blocksPlayed, juce::String (rig.hostedBlocks) + " of " + juce::String (rig.blocksPlayed));
+            else
+                c.check (label + ": Tracktion's graph plays the blocks only for an input it plays",
+                         rig.whyNotWhole == "an input Tracktion plays" && rig.hostedBlocks == 0, rig.whyNotWhole);
             c.check (label + ": counted as Tracktion counts them", rig.clockDifferences == 0,
                      juce::String (rig.clockDifferences) + " of " + juce::String (rig.clockedBlocks) + " blocks apart");
             c.check (label + ": with workers helping, all run as real-time audio work",
@@ -7622,8 +7643,23 @@ namespace
         if (meterPlugin != nullptr)
             meterPlugin->measurer.addClient (meter);
 
+        // The song's master levels, as Tracktion's context keeps them
+        te::LevelMeasurer::Client masterMeter;
+        auto* liveContext = edit->getCurrentPlaybackContext();
+
+        if (liveContext != nullptr)
+            liveContext->masterLevels.addClient (masterMeter);
+
         const auto blocks0 = engine::LivePlayback::getNumBlocksPlayed();
+        const auto hosted0 = engine::LivePlayback::getNumHostedBlocks();
         const auto playing = pump (40);
+        c.check ("live changes: the engine plays the whole block", engine::LivePlayback::getNumHostedBlocks() - hosted0 >= 40,
+                 engine::LivePlayback::whyNotWhole (*edit));
+        const auto masterDb = masterMeter.getAndClearAudioLevel (0).dB;
+        c.check ("live changes: and the master levels move with it", liveContext != nullptr && masterDb > -40.0f, juce::String (masterDb, 1) + " dB");
+
+        if (liveContext != nullptr)
+            liveContext->masterLevels.removeClient (masterMeter);
         c.check ("live changes: plays on the engine", engine::LivePlayback::getNumBlocksPlayed() - blocks0 >= 40
                                                         && playing > 0.01f, juce::String (playing));
 
