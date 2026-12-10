@@ -11602,6 +11602,193 @@ namespace
         history.reset();
     }
 
+    void markersAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("markers");
+        folder.createDirectory();
+        juce::String xml;
+
+        // 97 BPM in 4/4, then 130 in 3/4 from 40 s: markers go where a bar keeps to one tempo
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("markers.tracktionedit"));
+            auto& e = *edit;
+            e.tempoSequence.getTempos()[0]->setBpm (97.0);
+            const auto at = e.tempoSequence.toBeats (te::TimePosition::fromSeconds (40.0));
+            e.tempoSequence.insertTempo (at, 130.0, 0.0f);
+            e.tempoSequence.insertTimeSig (at)->setStringTimeSig ("3/4");
+            xml = e.state.toXmlString();
+        }
+
+        ClipEdits x (engine, xml, folder);
+        auto& reference = *x.reference;
+        const int mode = engine.getPropertyStorage().getProperty (te::SettingID::newMarker);
+
+        auto markersOf = [] (te::Edit& e) { return e.getMarkerManager().getMarkers(); };
+
+        juce::Random random (4242);
+        constexpr int steps = 200;
+        int sameSteps = 0, sameFinds = 0, finds = 0;
+        juce::String firstFind;
+        const char* kinds[] = { "an added marker", "an added marker", "a moved marker", "a renamed marker", "a marker taken out" };
+        const char* names[] = { "Verse", "Chorus", "", "a marker with a name that goes on" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int count = markersOf (reference).size();
+            int what = random.nextInt (5);
+
+            if (count == 0)
+                what = 0;
+
+            const int pick = count == 0 ? 0 : random.nextInt (count);
+            const auto name = juce::String (names[random.nextInt (4)]);
+            double start = random.nextBool() ? random.nextDouble() * 30.0 : 45.0 + random.nextDouble() * 30.0;
+
+            if (random.nextInt (4) == 0)
+                start = std::round (start);     // (some at the same time as another)
+
+            for (auto* e : x.edits)
+            {
+                e->getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+                auto& mm = e->getMarkerManager();
+                te::MarkerClip::Ptr marker = count == 0 ? nullptr : markersOf (*e)[pick];
+                const auto pos = te::TimePosition::fromSeconds (start);
+
+                if (e == &reference)
+                {
+                    switch (what)
+                    {
+                        case 0: case 1:
+                        {
+                            // (a bar long, as the engine measures one: see below)
+                            const auto number = mm.getNextUniqueID();
+                            const auto bar = te::TimeDuration::fromSeconds (engine::song::barFrom (engine::songTempoOf (*e), start));
+                            if (auto m = mm.createMarker (number, pos, bar, nullptr))
+                                m->setName (name.isNotEmpty() ? name : "Marker " + juce::String (number));
+                            break;
+                        }
+                        case 2: marker->setStart (pos, false, true); break;
+                        case 3: marker->setName (name); break;
+                        default: marker->removeFromParent(); break;
+                    }
+
+                    continue;
+                }
+
+                engine::EditSongWriter w (*e);
+                const auto& song = w.root();
+                const auto* node = marker != nullptr ? w.nodeFor (marker->state) : nullptr;
+
+                switch (what)
+                {
+                    case 0: case 1:
+                    {
+                        const auto number = engine::song::nextMarkerNumber (song);
+                        engine::song::addMarker (w, song, start, engine::song::barFrom (engine::songTempoOf (*e), start),
+                                                 (name.isNotEmpty() ? name : "Marker " + juce::String (number)).toStdString(), number,
+                                                 mode == 0 || (mode == 2 && e->getTimecodeFormat().isBarsBeats()));
+                        break;
+                    }
+                    case 2: engine::song::setClipStart (w, *node, start, false, true); break;
+                    case 3: engine::song::setProperty (w, *node, "name", name.toStdString()); break;
+                    default: engine::song::removeClip (w, *node); break;
+                }
+            }
+
+            if (x.same ("step " + juce::String (step) + " (" + kinds[what] + ")"))
+                ++sameSteps;
+
+            // What's found, as Tracktion's marker manager finds it
+            auto& mm = reference.getMarkerManager();
+            engine::EditSongWriter w (*x.viaEngine);
+            const auto& song = w.root();
+
+            auto same = [&] (te::MarkerClip* m, const engine::Node* n)
+            {
+                return (m == nullptr && n == nullptr)
+                    || (m != nullptr && n != nullptr && m->itemID.getRawID() == engine::song::Clip { *n }.id());
+            };
+
+            auto found = [&] (const juce::String& what_, bool ok)
+            {
+                ++finds;
+                sameFinds += ok ? 1 : 0;
+
+                if (! ok && firstFind.isEmpty())
+                    firstFind = "step " + juce::String (step) + ": " + what_;
+            };
+
+            // (Tracktion's markers at the same time come in no set order, so which of them is
+            // next isn't either: it's the time that's compared, and the rest as a set)
+            auto sameTime = [] (te::MarkerClip* m, const engine::Node* n)
+            {
+                return (m == nullptr && n == nullptr)
+                    || (m != nullptr && n != nullptr && std::abs (m->getPosition().getStart().inSeconds() - engine::song::placeOf (*n).start) < 1e-9);
+            };
+
+            const auto t = random.nextInt (3) == 0 ? (double) random.nextInt (80) : random.nextDouble() * 80.0;
+            found ("next after " + juce::String (t), sameTime (mm.getNextMarker (te::TimePosition::fromSeconds (t)), engine::song::markerAfter (song, t)));
+            auto startOf = [] (te::MarkerClip* m) { return m != nullptr ? juce::String (m->getPosition().getStart().inSeconds(), 17) : juce::String ("none"); };
+            auto ourStart = [] (const engine::Node* n) { return n != nullptr ? juce::String (engine::song::placeOf (*n).start, 17) : juce::String ("none"); };
+            found ("previous before " + juce::String (t) + ": " + startOf (mm.getPrevMarker (te::TimePosition::fromSeconds (t))) + " and "
+                     + ourStart (engine::song::markerBefore (song, t)), sameTime (mm.getPrevMarker (te::TimePosition::fromSeconds (t)), engine::song::markerBefore (song, t)));
+            found ("the next number free", mm.getNextUniqueID() == engine::song::nextMarkerNumber (song));
+
+            for (int n = 1; n <= 8; ++n)
+                found ("marker " + juce::String (n), same (mm.getMarkerByID (n), engine::song::markerNumbered (song, n)));
+
+            const auto refMarkers = markersOf (reference);
+            const auto ours = engine::song::markersOf (song);
+            bool inOrder = (size_t) refMarkers.size() == ours.size();
+
+            std::vector<std::pair<double, uint64_t>> theirs, ourOrder;
+
+            for (auto& m : refMarkers)
+                theirs.push_back ({ m->getPosition().getStart().inSeconds(), m->itemID.getRawID() });
+
+            for (auto& m : ours)
+                ourOrder.push_back ({ m.start, engine::song::Clip { *m.node }.id() });
+
+            inOrder = inOrder && std::is_sorted (ourOrder.begin(), ourOrder.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+            // (the same markers, at the same times to within the last digit of a place)
+            auto byId = [] (auto& a, auto& b) { return a.second < b.second; };
+            std::sort (theirs.begin(), theirs.end(), byId);
+            std::sort (ourOrder.begin(), ourOrder.end(), byId);
+
+            for (size_t i = 0; inOrder && i < ours.size(); ++i)
+                inOrder = theirs[i].second == ourOrder[i].second && std::abs (theirs[i].first - ourOrder[i].first) < 1e-9;
+
+            found ("the markers in order", inOrder);
+        }
+
+        c.check ("markers: added, moved, renamed and taken out through the engine leave the edit as Tracktion's calls did, "
+                   + juce::String (steps) + " steps (" + juce::String (markersOf (reference).size()) + " markers left), with the engine's history and with the engine off",
+                 sameSteps == steps, x.firstDifferent);
+        c.check ("markers: the next, the previous, one by its number, the next number free and all in order, found as Tracktion's marker manager finds them, "
+                   + juce::String (finds) + " times", sameFinds == finds, firstFind);
+
+        // A marker lasts the bar it starts: in 3/4 three beats, where Tracktion's lasted four
+        {
+            auto tempo = engine::songTempoOf (*x.viaEngine);
+            const auto pos = te::TimePosition::fromSeconds (60.0);
+            const auto theirs = reference.tempoSequence.getTempoAt (pos).getMatchingTimeSig().numerator.get()
+                                  * reference.tempoSequence.getTempoAt (pos).getApproxBeatLength().inSeconds();
+            const auto bar = engine::song::barFrom (tempo, 60.0);
+            c.check ("markers: one made in 3/4 lasts three beats", std::abs (bar - 3 * 60.0 / 130.0) < 1e-12
+                       && std::abs (tempo.toBeats (60.0 + bar) - tempo.toBeats (60.0) - 3.0) < 1e-9,
+                     juce::String (bar) + " (Tracktion's " + juce::String (theirs) + ")");
+        }
+
+        // and over a change of tempo, the bar, where Tracktion's lasted a bar at the tempo before
+        {
+            auto tempo = engine::songTempoOf (*x.viaEngine);
+            const auto bar = engine::song::barFrom (tempo, 38.0);
+            const auto endBeat = tempo.toBeats (38.0 + bar);
+            c.check ("markers: one made over a change of tempo lasts the bar from it, to the beat", std::abs (endBeat - tempo.toBeats (38.0) - 4.0) < 1e-9
+                       && std::abs (bar - 4 * 60.0 / 97.0) > 0.01, juce::String (bar));
+        }
+    }
+
     void clipsMadeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("clips-made");
@@ -16032,9 +16219,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("stretch plans").contains (only))
             stretchPlansAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("markers").contains (only))
+            markersAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("clip edits").contains (only))
         {
             clipsMadeAgainstTracktion (c, engine, outDir);
+    markersAgainstTracktion (c, engine, outDir);
             clipsSplitAgainstTracktion (c, engine, outDir);
             clipLevelsAgainstTracktion (c, engine, outDir);
         }

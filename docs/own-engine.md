@@ -2463,6 +2463,28 @@ nothing that plays sound depends on Tracktion's objects.
     key as it changes, transposed, slower and faster with their pitch kept) planned the same as
     Tracktion's, every stretched file made the same to the bit as Tracktion's, and made
     stretched files written by the engine (`EngineTests.cpp`).
+    15f is done in parts, an area of the app at a time, each reading the song through the
+    engine and changing it through `song::Writer`, Tracktion's edit following as its mirror:
+    15f-1 markers; 15f-2 the tempo and time signature track; 15f-3 the clip list and clip
+    names; 15f-4 the track headers and mixer; 15f-5 the Arrangement's clips; 15f-6 the
+    detail views (MIDI and audio editors); 15f-7 automation lanes; 15f-8 importers, exporters
+    and collaboration; 15f-9 projects opened and saved through `TreeXml`, the selection and
+    the views' state, and the edit no longer held by the app.
+    15f-1 is done: markers are the engine's. The song's markers are read, found and changed by
+    the engine (`SongEdits.h`: `markersOf`, `markerNumbered`, `markerAfter`, `markerBefore`,
+    `nextMarkerNumber`, `addMarker`, `barFrom`), and the marker strip, the marker commands and
+    the clip list's markers use them in place of Tracktion's marker manager; the strip holds
+    the marker it's dragging by its id. Two things are fixed: a new marker lasts the bar it
+    starts, worked out from the song's tempo, where Tracktion's lasted as many beats as the
+    time signature before its tempo setting had, at that setting's tempo (four beats in 3/4
+    after a change to it, and the wrong length over a change of tempo); and markers at the
+    same time are always in the song's order, where Tracktion's were in whatever order its
+    sort left them, so which was next could change. Test: core, markers read, found, numbered
+    and added (`CoreTests.cpp`); app, 200 random steps adding, moving, renaming and taking out
+    markers through the engine leave the edit as Tracktion's calls did, with the engine's
+    history and with it off, and after each step the next, the previous, each by its number,
+    the next number free and all of them found as Tracktion's marker manager finds them; a
+    marker in 3/4 and one over a change of tempo a bar long (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

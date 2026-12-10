@@ -3583,6 +3583,49 @@ namespace
         }
     }
 
+    void markerChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"(<EDIT>
+              <MARKERTRACK id="1">
+                <MARKERCLIP id="20" name="Chorus" start="5.0" length="2.0" markerID="2"/>
+                <MARKERCLIP id="21" name="Verse" start="2.0" length="2.0" markerID="1"/>
+              </MARKERTRACK>
+              <MASTERTRACK id="2"/>
+            </EDIT>)"));
+        song::TreeWriter w (tree);
+        auto& root = tree.root();
+
+        auto markers = song::markersOf (root);
+        c.check ("markers: read in time order, numbered and named", markers.size() == 2 && markers[0].number == 1 && markers[0].name == "Verse"
+                   && markers[1].number == 2 && markers[1].start == 5.0 && markers[1].length == 2.0);
+        c.check ("markers: found by number", song::markerNumbered (root, 2) == markers[1].node && song::markerNumbered (root, 3) == nullptr);
+        c.check ("markers: the next and previous more than a millisecond away", song::markerAfter (root, 2.0) == markers[1].node
+                   && song::markerAfter (root, 4.9995) == nullptr && song::markerBefore (root, 5.0) == markers[0].node
+                   && song::markerBefore (root, 2.0005) == nullptr);
+        c.check ("markers: the lowest number free", song::nextMarkerNumber (root) == 3 && song::nextMarkerNumber (root, 0) == 0);
+
+        auto* added = song::addMarker (w, root, 3.0, 2.0, "Bridge", 3, true);
+        markers = song::markersOf (root);
+        c.check ("markers: one added keeps to bars and beats, in its place among the others", added != nullptr && markers.size() == 3
+                   && markers[1].node == added && markers[1].number == 3 && added->get ("sync") == "0" && added->get ("name") == "Bridge"
+                   && added->properties()[5].name == "markerID" && added->get ("speed") == "1.0"
+                   && added->get ("id") == "22");
+
+        auto* fixed = song::addMarker (w, root, 9.0, 2.0, "End", -1, false);
+        c.check ("markers: one that stays put in time, given the lowest number free", fixed != nullptr && fixed->get ("sync") == "1"
+                   && fixed->get ("markerID") == "4");
+
+        auto* tied = song::addMarker (w, root, 2.0, 2.0, "Also verse", 9, true);
+        markers = song::markersOf (root);
+        c.check ("markers: two at the same time in the song's order, the next after them the first", tied != nullptr
+                   && markers[0].number == 1 && markers[1].node == tied && song::markerAfter (root, 1.0) == markers[0].node);
+
+        Tree none (Xml::read ("<EDIT><MASTERTRACK id=\"2\"/></EDIT>"));
+        song::TreeWriter nw (none);
+        c.check ("markers: none without a marker track", song::markersOf (none.root()).empty()
+                   && song::addMarker (nw, none.root(), 1.0, 2.0, "x", 1, true) == nullptr);
+    }
+
     void audioFileChecks (Checks& c, const std::string& folder)
     {
         using M = std::map<std::string, std::string>;
@@ -6768,6 +6811,7 @@ int run (std::ostream& log)
     }
     loudnessChecks (c);
     stretchPlanChecks (c);
+    markerChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

@@ -235,10 +235,17 @@ private:
 
         if (tab == Tab::markers)
         {
-            for (auto m : Markers::getSorted (edit))
-                if (needle.isEmpty() || m->getName().containsIgnoreCase (needle))
-                    model.rows.push_back ({ m, m->getName(), juce::String (m->getMarkerID()),
-                                            EngineHelpers::formatBarsBeats (edit, m->getPosition().getStart()), Markers::getColour (*m) });
+            engine::EditSongWriter w (edit);
+
+            for (auto& marker : Markers::getSorted (w.root()))
+                if (auto m = dynamic_cast<te::MarkerClip*> (te::findClipForID (edit, te::EditItemID::fromRawID (Markers::idOf (*marker.node)))))
+                {
+                    const auto name = juce::String::fromUTF8 (marker.name.data(), (int) marker.name.size());
+
+                    if (needle.isEmpty() || name.containsIgnoreCase (needle))
+                        model.rows.push_back ({ m, name, juce::String (marker.number),
+                                                EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (marker.start)), Markers::getColour (*m) });
+                }
         }
         else
         {

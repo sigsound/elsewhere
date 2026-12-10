@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "SongEdits.h"
+#include "TempoMap.h"
 #include "Song.h"
 #include "Values.h"
 #include "Collaboration.h"
@@ -1019,6 +1020,98 @@ const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip
 
     o = now (w, path);
     return o != nullptr && index < o->numChildren() ? &o->child (index) : nullptr;
+}
+
+//==============================================================================
+const Node* markerTrackOf (const Node& edit) noexcept
+{
+    return edit.firstChild ("MARKERTRACK");
+}
+
+std::vector<Marker> markersOf (const Node& edit)
+{
+    std::vector<Marker> markers;
+
+    if (auto* track = markerTrackOf (edit))
+        for (size_t i = 0; i < track->numChildren(); ++i)
+            if (auto& c = track->child (i); c.hasType ("MARKERCLIP"))
+            {
+                const auto place = placeOf (c);
+                markers.push_back ({ &c, Values::getInt (c, "markerID", 0), place.start, place.end - place.start, c.get ("name") });
+            }
+
+    std::stable_sort (markers.begin(), markers.end(), [] (const Marker& a, const Marker& b) { return a.start < b.start; });
+    return markers;
+}
+
+const Node* markerNumbered (const Node& edit, int number)
+{
+    for (auto& m : markersOf (edit))
+        if (m.number == number)
+            return m.node;
+
+    return nullptr;
+}
+
+const Node* markerAfter (const Node& edit, double seconds)
+{
+    const Marker* next = nullptr;
+    const auto markers = markersOf (edit);
+
+    for (auto& m : markers)
+        if (m.start - seconds > 0.001 && (next == nullptr || m.start < next->start))
+            next = &m;
+
+    return next != nullptr ? next->node : nullptr;
+}
+
+const Node* markerBefore (const Node& edit, double seconds)
+{
+    const Marker* previous = nullptr;
+    const auto markers = markersOf (edit);
+
+    for (auto& m : markers)
+        if (m.start - seconds < -0.001 && (previous == nullptr || m.start > previous->start))
+            previous = &m;
+
+    return previous != nullptr ? previous->node : nullptr;
+}
+
+int nextMarkerNumber (const Node& edit, int from)
+{
+    const auto markers = markersOf (edit);
+
+    while (std::any_of (markers.begin(), markers.end(), [from] (const Marker& m) { return m.number == from; }))
+        ++from;
+
+    return from;
+}
+
+double barFrom (const TempoMap& tempo, double seconds)
+{
+    const auto beat = tempo.toBeats (seconds);
+    return tempo.toSeconds (beat + tempo.timeSignatureAt (seconds).numerator) - seconds;
+}
+
+const Node* addMarker (Writer& w, const Node& edit, double start, double length, std::string_view name, int number, bool followsBars)
+{
+    auto* track = markerTrackOf (edit);
+
+    if (track == nullptr)
+        return nullptr;
+
+    auto clip = newClip ("MARKERCLIP", name, w.newItemId(), { start, start + length, 0.0 });
+
+    if (clip == nullptr)
+        return nullptr;
+
+    // Numbered (the lowest number free unless it's given one), then as markers have always
+    // been saved: a speed they don't use, and whether they keep to bars and beats
+    clip->set ("markerID", std::to_string (number >= 0 ? number : nextMarkerNumber (edit)));
+    clip->set ("speed", "1.0");
+    clip->set ("sync", followsBars ? "0" : "1");
+
+    return insertClip (w, *track, std::move (clip));
 }
 
 //==============================================================================

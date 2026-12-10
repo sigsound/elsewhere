@@ -1705,7 +1705,14 @@ private:
         // Markers
         auto m1 = Markers::add (edit, te::TimePosition::fromSeconds (2.0), "Verse");
         auto m2 = Markers::add (edit, te::TimePosition::fromSeconds (5.0), "Chorus");
-        check ("markers are numbered", m1 != nullptr && m2 != nullptr && m1->getMarkerID() == 1 && m2->getMarkerID() == 2);
+        {
+            engine::EditSongWriter w (edit);
+            auto* n1 = Markers::find (w.root(), m1);
+            auto* n2 = Markers::find (w.root(), m2);
+            check ("markers are numbered", n1 != nullptr && n2 != nullptr && n1 == engine::song::markerNumbered (w.root(), 1)
+                                             && n2 == engine::song::markerNumbered (w.root(), 2)
+                                             && n2->get ("name") == "Chorus");
+        }
         Markers::goTo (edit, 2);
         check ("go to marker 2", near (Playback (edit).getPosition(), 5.0));
         Markers::goToNext (edit, false);

@@ -28,6 +28,8 @@ namespace elsewhere::engine
     Each edit leaves the song just as Elsewhere has always left it: the same properties, set
     to the same text, in the same order.
 */
+class TempoMap;
+
 namespace song
 {
     /** What a new clip is made to do when it doesn't say (app settings). */
@@ -295,6 +297,42 @@ namespace song
     /** Puts a new clip on the end of a track's clips (or into a clip slot, taking out the clip
         that was there), with what the writer's defaults fill in, and returns it. */
     const Node* insertClip (Writer&, const Node& owner, std::unique_ptr<Node> clip);
+
+    //==============================================================================
+    /** A marker: a named place in the song, numbered so it can be gone to. */
+    struct Marker
+    {
+        const Node* node = nullptr;
+        int number = 0;
+        double start = 0, length = 0;
+        std::string_view name;
+    };
+
+    /** The song's marker track, or nullptr. */
+    const Node* markerTrackOf (const Node& edit) noexcept;
+
+    /** The song's markers, in time order, those at the same time in the order the song keeps
+        them (always the same order, unlike Tracktion's marker manager). */
+    std::vector<Marker> markersOf (const Node& edit);
+
+    /** The marker with a number, or nullptr. */
+    const Node* markerNumbered (const Node& edit, int number);
+
+    /** The nearest marker more than a millisecond after a time (or before it), or nullptr. */
+    const Node* markerAfter (const Node& edit, double seconds);
+    const Node* markerBefore (const Node& edit, double seconds);
+
+    /** The lowest number from `from` on that no marker has. */
+    int nextMarkerNumber (const Node& edit, int from = 1);
+
+    /** How long the bar from a time lasts, in seconds, whatever changes of tempo it holds. */
+    double barFrom (const TempoMap&, double seconds);
+
+    /** Adds a marker to the song's marker track, numbered (with the lowest number free if
+        `number` is less than 0), named and lasting `length` seconds, keeping to bars and beats
+        as the tempo changes or staying put in time. Nothing if the song has no marker track. */
+    const Node* addMarker (Writer&, const Node& edit, double start, double length, std::string_view name, int number,
+                           bool followsBars);
 
     //==============================================================================
     /*
