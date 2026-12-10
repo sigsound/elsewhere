@@ -243,7 +243,7 @@ namespace
 
         // Exports: each song, numbered, and the whole album
         Export::Settings s;
-        s.format = te::RenderFormat::wav;
+        s.format = Export::Format::wav;
         s.bitDepth = 24;
         s.sampleRate = 48000.0;
         s.reserveRights = false;

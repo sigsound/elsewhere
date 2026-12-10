@@ -9,6 +9,7 @@
 #include "Routing.h"
 #include "RightsNotice.h"
 #include "engine/adapters/RenderQueue.h"
+#include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/AudioDevices.h"
 
 namespace elsewhere
@@ -23,21 +24,22 @@ namespace elsewhere
     so together the stems are the mix as the master track receives it. Effects on return tracks come out as their own
     stems. Loudness targets apply to the mix only, as raising each stem would change the balance.
 
-    Renders are planned as Tracktion's RenderSpecification and run by engine::RenderQueue,
-    which plays them through the engine where it can; this decides what to render and shows
-    it happening.
+    Renders are asked for as the engine's RenderPlan::Spec, checked and planned by the engine
+    (engine::RenderPlanning) and run by engine::RenderQueue, which plays them through the
+    engine where it can; this decides what to render and shows it happening.
 */
 namespace Export
 {
     enum class What { mix, stems, mixAndStems };
     enum class Range { song, loop };
     enum class Loudness { off, peak, streaming, apple, broadcast };
+    using Format = engine::RenderPlan::Format;
 
     struct Settings
     {
         What what = What::mix;
         Range range = Range::song;
-        te::RenderFormat format = te::RenderFormat::wav;
+        Format format = Format::wav;
         int bitDepth = 24;              // WAV, AIFF, FLAC; 32 is floating point
         int quality = 0;                // MP3 and Ogg: an index into qualityChoices()
         double sampleRate = 48000.0;
@@ -47,7 +49,7 @@ namespace Export
         bool reserveRights = true;      // the AI training notice (RightsNotice), in every file
         bool chosen = false;            // until the first export, the sample rate follows the interface
 
-        bool hasBitDepth() const    { return format == te::RenderFormat::wav || format == te::RenderFormat::aiff || format == te::RenderFormat::flac; }
+        bool hasBitDepth() const    { return engine::RenderPlan::hasBitDepth (format); }
         bool canDither() const      { return hasBitDepth() && bitDepth < 32; }
     };
 
@@ -81,51 +83,24 @@ namespace Export
        #endif
     }
 
-    inline bool canWriteMp3 (te::Engine& engine)    { return engine.getAudioFileFormatManager().getLameFormat() != nullptr; }
+    inline bool canWriteMp3 (te::Engine& engine)    { return engine::RenderPlanning::writerFor (engine, Format::mp3) != nullptr; }
 
     struct Choice { juce::String name; int value; };
 
     /** The quality choices for MP3 and Ogg, best first, with the encoder's index for each. */
-    inline std::vector<Choice> qualityChoices (te::RenderFormat f)
+    inline std::vector<Choice> qualityChoices (Format f)
     {
-        if (f == te::RenderFormat::mp3)
+        if (f == Format::mp3)
             return { { "320 kbps", 23 }, { "256 kbps", 22 }, { "192 kbps", 20 }, { "VBR, best", 0 } };
 
-        if (f == te::RenderFormat::ogg)
+        if (f == Format::ogg)
             return { { "320 kbps", 9 }, { "256 kbps", 8 }, { "192 kbps", 6 }, { "128 kbps", 4 } };
 
         return {};
     }
 
-    inline juce::String formatName (te::RenderFormat f)
-    {
-        switch (f)
-        {
-            case te::RenderFormat::wav:    return "WAV";
-            case te::RenderFormat::aiff:   return "AIFF";
-            case te::RenderFormat::flac:   return "FLAC";
-            case te::RenderFormat::mp3:    return "MP3";
-            case te::RenderFormat::ogg:    return "Ogg Vorbis";
-            case te::RenderFormat::midi:   break;
-        }
-
-        return {};
-    }
-
-    inline juce::String extensionFor (te::RenderFormat f)
-    {
-        switch (f)
-        {
-            case te::RenderFormat::wav:    return ".wav";
-            case te::RenderFormat::aiff:   return ".aif";
-            case te::RenderFormat::flac:   return ".flac";
-            case te::RenderFormat::mp3:    return ".mp3";
-            case te::RenderFormat::ogg:    return ".ogg";
-            case te::RenderFormat::midi:   break;
-        }
-
-        return ".mid";
-    }
+    inline juce::String formatName (Format f)      { return juce::String (std::string (engine::RenderPlan::displayNameOf (f))); }
+    inline juce::String extensionFor (Format f)    { return juce::String (std::string (engine::RenderPlan::extensionOf (f))); }
 
     /** "24-bit 48 kHz WAV", "320 kbps MP3". */
     inline juce::String describeFormat (const Settings& s)
@@ -194,9 +169,9 @@ namespace Export
 
     /** The file format, sample rate, dither and tails the settings ask for, as a stereo render of
         the whole edit (the range and what's in it are up to the caller). */
-    inline te::RenderSpecification renderSpecFor (const Settings& s)
+    inline engine::RenderPlan::Spec renderSpecFor (const Settings& s)
     {
-        te::RenderSpecification spec;
+        engine::RenderPlan::Spec spec;
         spec.format = s.format;
         spec.sampleRate = s.sampleRate;
         spec.bitDepth = s.hasBitDepth() ? s.bitDepth : 16;
@@ -215,13 +190,16 @@ namespace Export
         const bool stems = s.what != What::mix, mix = s.what != What::stems;
 
         auto base = renderSpecFor (s);
-        base.time = getRange (edit, s.range);
+        auto range = getRange (edit, s.range);
+        base.time = std::pair { range.getStart().inSeconds(), range.getEnd().inSeconds() };
 
-        auto addJob = [&] (te::RenderSpecification spec, const juce::String& what)
+        auto addJob = [&] (engine::RenderPlan::Spec spec, const juce::String& what)
         {
-            if (auto result = te::validateRenderSpecification (edit, spec); result.failed())
-                p.problems.add (what + ": " + result.getErrorMessage());
-            else if (auto job = te::createRenderJob (edit, spec))
+            juce::String problem;
+
+            if (auto job = engine::RenderPlanning::plan (edit, spec, problem); ! job.has_value())
+                p.problems.add (what + ": " + problem);
+            else
             {
                 // A track with no output isn't heard when playing, but a render sums every track that
                 // doesn't play into another, so mute it there too (a key it sends still reaches its
@@ -244,8 +222,9 @@ namespace Export
         {
             auto spec = base;
             spec.useMasterPlugins = true;
-            spec.destination = stems ? p.folder.getChildFile ("00 " + juce::File::createLegalFileName (name) + " (Mix)" + ext)
-                                     : exportsFolder.getNonexistentChildFile (juce::File::createLegalFileName (name), ext, false);
+            p.mixFile = stems ? p.folder.getChildFile ("00 " + juce::File::createLegalFileName (name) + " (Mix)" + ext)
+                              : exportsFolder.getNonexistentChildFile (juce::File::createLegalFileName (name), ext, false);
+            spec.destination = p.mixFile.getFullPathName().toStdString();
 
             switch (s.loudness)
             {
@@ -258,7 +237,6 @@ namespace Export
 
             spec.limitTruePeak = true;
             spec.truePeakCeilingDb = -1.0f;
-            p.mixFile = spec.destination;
             addJob (spec, "Mix");
         }
 
@@ -277,10 +255,10 @@ namespace Export
                 used.add (stemName);
 
                 auto spec = base;
-                spec.tracks = { t->itemID };
+                spec.tracks = { engine::RenderPlanning::idOf (t->itemID) };
                 spec.includeSourceTracks = true;
                 spec.useMasterPlugins = false;
-                spec.destination = p.folder.getChildFile (juce::String (number++).paddedLeft ('0', 2) + " " + stemName + ext);
+                spec.destination = p.folder.getChildFile (juce::String (number++).paddedLeft ('0', 2) + " " + stemName + ext).getFullPathName().toStdString();
                 addJob (spec, t->getName());
                 ++p.numStems;
             }
@@ -343,20 +321,20 @@ namespace Export
             range.onChange = [this] { settings.range = (Range) range.getSelectedItemIndex(); update(); };
 
             const bool mp3 = canWriteMp3 (edit.engine);
-            for (auto f : { te::RenderFormat::wav, te::RenderFormat::aiff, te::RenderFormat::flac, te::RenderFormat::mp3, te::RenderFormat::ogg })
-                format.addItem (formatName (f) + (f == te::RenderFormat::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()),
+            for (auto f : { Format::wav, Format::aiff, Format::flac, Format::mp3, Format::ogg })
+                format.addItem (formatName (f) + (f == Format::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()),
                                 (int) f + 1);
-            format.setItemEnabled ((int) te::RenderFormat::mp3 + 1, mp3);
+            format.setItemEnabled ((int) Format::mp3 + 1, mp3);
 
-            if (settings.format == te::RenderFormat::mp3 && ! mp3)
-                settings.format = te::RenderFormat::wav;
+            if (settings.format == Format::mp3 && ! mp3)
+                settings.format = Format::wav;
 
             format.setSelectedId ((int) settings.format + 1, juce::dontSendNotification);
             format.onChange = [this]
             {
-                settings.format = (te::RenderFormat) (format.getSelectedId() - 1);
+                settings.format = (Format) (format.getSelectedId() - 1);
 
-                if (settings.format == te::RenderFormat::flac && settings.bitDepth == 32)
+                if (settings.format == Format::flac && settings.bitDepth == 32)
                     settings.bitDepth = 24;
 
                 if (auto q = qualityChoices (settings.format); ! q.empty())
@@ -460,7 +438,7 @@ namespace Export
                 depth.addItem ("16-bit", 17);
                 depth.addItem ("24-bit", 25);
 
-                if (settings.format != te::RenderFormat::flac)
+                if (settings.format != Format::flac)
                     depth.addItem ("32-bit float", 33);
 
                 depth.setSelectedId (settings.bitDepth + 1, juce::dontSendNotification);

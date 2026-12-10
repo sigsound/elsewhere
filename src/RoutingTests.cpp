@@ -77,7 +77,7 @@ namespace
     {
         Export::Settings s;
         s.tails = false;
-        s.format = te::RenderFormat::wav;
+        s.format = Export::Format::wav;
         s.bitDepth = 32;
         s.sampleRate = 48000.0;
         auto plan = Export::plan (edit, s, folder, name);
@@ -221,7 +221,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     Export::Settings s;
     s.what = Export::What::stems;
     s.tails = false;
-    s.format = te::RenderFormat::wav;
+    s.format = Export::Format::wav;
     s.bitDepth = 32;
     auto plan = Export::plan (edit, s, renders, "Song");
     juce::StringArray names;

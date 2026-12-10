@@ -1131,19 +1131,19 @@ namespace MasteringExport
             what.onChange = [this] { update(); };
 
             const bool mp3 = Export::canWriteMp3 (edit.engine);
-            for (auto f : { te::RenderFormat::wav, te::RenderFormat::aiff, te::RenderFormat::flac, te::RenderFormat::mp3, te::RenderFormat::ogg })
-                format.addItem (Export::formatName (f) + (f == te::RenderFormat::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()), (int) f + 1);
-            format.setItemEnabled ((int) te::RenderFormat::mp3 + 1, mp3);
+            for (auto f : { Export::Format::wav, Export::Format::aiff, Export::Format::flac, Export::Format::mp3, Export::Format::ogg })
+                format.addItem (Export::formatName (f) + (f == Export::Format::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()), (int) f + 1);
+            format.setItemEnabled ((int) Export::Format::mp3 + 1, mp3);
 
-            if (settings.format == te::RenderFormat::mp3 && ! mp3)
-                settings.format = te::RenderFormat::wav;
+            if (settings.format == Export::Format::mp3 && ! mp3)
+                settings.format = Export::Format::wav;
 
             format.setSelectedId ((int) settings.format + 1, juce::dontSendNotification);
             format.onChange = [this]
             {
-                settings.format = (te::RenderFormat) (format.getSelectedId() - 1);
+                settings.format = (Export::Format) (format.getSelectedId() - 1);
 
-                if (settings.format == te::RenderFormat::flac && settings.bitDepth == 32)
+                if (settings.format == Export::Format::flac && settings.bitDepth == 32)
                     settings.bitDepth = 24;
 
                 if (auto q = Export::qualityChoices (settings.format); ! q.empty())
@@ -1235,7 +1235,7 @@ namespace MasteringExport
                 depth.addItem ("16-bit", 17);
                 depth.addItem ("24-bit", 25);
 
-                if (settings.format != te::RenderFormat::flac)
+                if (settings.format != Export::Format::flac)
                     depth.addItem ("32-bit float", 33);
 
                 depth.setSelectedId (settings.bitDepth + 1, juce::dontSendNotification);

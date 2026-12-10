@@ -23,6 +23,7 @@
 #include "MidiIntake.h"
 #include "NoDenormals.h"
 #include "RecordedMidi.h"
+#include "RenderPlan.h"
 #include "MidiSending.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -3257,6 +3258,167 @@ namespace
     }
 
     //==============================================================================
+    void renderPlanChecks (Checks& c)
+    {
+        using namespace RenderPlan;
+
+        c.check ("render plan: each format's name reads back as it", [] { for (auto f : allFormats) if (formatNamed (nameOf (f)) != f) return false; return ! formatNamed ("wave").has_value(); }());
+        c.check ("render plan: formats' names and extensions", displayNameOf (Format::ogg) == "Ogg Vorbis" && extensionOf (Format::aiff) == ".aif"
+                                                               && extensionOf (Format::midi) == ".mid" && hasBitDepth (Format::flac) && ! hasBitDepth (Format::mp3)
+                                                               && carriesTags (Format::wav) && ! carriesTags (Format::aiff));
+
+        // A song: a folder (10) holding 11 and 12; 13 keys a compressor on 11; 14 sends to bus 2,
+        // returned on 15, which 16's compressor is keyed by; 17 and 18 share a rack; 19 and 20
+        // feed each other; 21 is on a submix folder's own output
+        Scene scene;
+        auto track = [&] (std::uint64_t id, std::string name, bool audio = true) -> Scene::Track&
+        {
+            Scene::Track t;
+            t.id = id;
+            t.name = std::move (name);
+            t.audio = audio;
+            t.outputChannels = 2;
+            scene.tracks.push_back (t);
+            return scene.tracks.back();
+        };
+
+        track (10, "Band", false).subTracks = { 11, 12 };
+        track (11, "Bass").sidechainSources = { 13 };
+        track (12, "Keys");
+        track (13, "Kick");
+        track (14, "Vox").sendBuses = { 2 };
+        track (15, "Verb").returnBuses = { 2 };
+        track (16, "Pad").sidechainSources = { 15 };
+        track (17, "Gtr").sharesRackWith = { 18 };
+        track (18, "Gtr 2").sharesRackWith = { 17 };
+        track (19, "Loop A").sidechainSources = { 20 };
+        track (20, "Loop B").sidechainSources = { 19 };
+        auto& sub = track (21, "Sub");
+        sub.partOfSubmix = true;
+        sub.outputChannels = 8;
+        scene.tracks[1].deviceTails = { 2.0 };
+        scene.tracks[2].deviceTails = { 40.0 };
+        scene.tracks[0].deviceTails = { 1.0 };
+        scene.masterDeviceTails = { 5.0 };
+        scene.length = 20.0;
+        scene.clips = { { 100, 11, 0.0, 8.0 }, { 101, 12, 9.0, 12.0 }, { 102, 13, 4.0, 14.0 }, { 103, 14, 16.0, 18.0 } };
+
+        auto sorted = [] (std::vector<std::uint64_t> v) { std::sort (v.begin(), v.end()); return v; };
+
+        c.check ("render plan: a stem keeps what keys it, and what keys that", sorted (stemSources (scene, { 16 })) == std::vector<std::uint64_t> { 14, 15 });
+        c.check ("render plan: a folder's stem keeps what keys what's in it", stemSources (scene, { 10 }) == std::vector<std::uint64_t> { 13 });
+        c.check ("render plan: a rack's other instances come along", stemSources (scene, { 17 }) == std::vector<std::uint64_t> { 18 });
+        c.check ("render plan: tracks feeding each other don't go round for ever", stemSources (scene, { 19 }) == std::vector<std::uint64_t> { 20 });
+        c.check ("render plan: a track that needs nothing needs nothing", stemSources (scene, { 12 }).empty() && stemSources (scene, { 999 }).empty());
+
+        Spec spec;
+        spec.destination = "/x/Song.wav";
+        Abilities wav { true, { 44100, 48000, 96000 }, { 16, 24, 32 } };
+
+        c.check ("render plan: a spec that's fine", check (scene, spec, wav).empty());
+
+        auto problem = [&] (auto change, Abilities a)
+        {
+            auto s = spec;
+            change (s);
+            return check (scene, s, a);
+        };
+
+        c.check ("render plan: what isn't fine, and why",
+                 problem ([] (Spec& s) { s.destination.clear(); }, wav) == "There's nowhere to write it"
+                 && problem ([] (Spec& s) { s.format = Format::mp3; }, Abilities { false, {}, {} }) == "MP3 can't be written without LAME installed"
+                 && problem ([] (Spec& s) { s.sampleRate = 4000.0; }, wav) == "A sample rate of 4000 Hz is out of range (8000 to 384000 Hz)"
+                 && problem ([] (Spec& s) { s.sampleRate = 22050.0; }, wav) == "WAV can't be written at 22050 Hz, only at 44100, 48000 or 96000 Hz"
+                 && problem ([] (Spec& s) { s.bitDepth = 20; }, wav) == "WAV can't be written in 20-bit, only in 16, 24 or 32-bit"
+                 && problem ([] (Spec& s) { s.bitDepth = 20; s.format = Format::ogg; }, Abilities { true, {}, { 32 } }).empty()
+                 && problem ([] (Spec& s) { s.channelLayout = "quad"; }, wav) == "There's no channel layout called \"quad\""
+                 && problem ([] (Spec& s) { s.mutedTracks = { 77 }; }, wav) == "A track it asks for isn't in the song"
+                 && problem ([] (Spec& s) { s.clips = { 77 }; }, wav) == "A clip it asks for isn't in the song"
+                 && problem ([] (Spec& s) { s.time = std::pair { 3.0, 3.0 }; }, wav) == "There's nothing to render in that time"
+                 && problem ([] (Spec& s) { s.format = Format::midi; s.channelLayout = "quad"; s.bitDepth = 20; }, Abilities { false, {}, {} }).empty());
+
+        // Tails: up to ten seconds, not into the next clip, none if a clip plays across the end
+        auto tail = [&] (std::vector<std::uint64_t> tracks, double end, std::vector<std::uint64_t> clips = {})
+        {
+            Spec s;
+            s.tracks = std::move (tracks);
+            s.clips = std::move (clips);
+            return tailAllowance (scene, s, end);
+        };
+
+        c.check ("render plan: a tail runs up to the next clip of what's rendered, ten seconds at most, and not at all past a clip that plays on",
+                 tail ({ 11 }, 8.0) == 10.0 && tail ({ 10 }, 8.0) == 1.0 && tail ({}, 8.0) == 0.0 && tail ({ 14 }, 15.0) == 1.0
+                 && tail ({}, 3.0, { 101 }) == 6.0 && tail ({ 15 }, 2.0) == 10.0);
+
+        // A tail wrapped round: the longest device tail of what's rendered, the song's own chain if it's used
+        auto wrapped = [&] (std::vector<std::uint64_t> tracks, bool master)
+        {
+            Spec s;
+            s.tracks = std::move (tracks);
+            s.useMasterPlugins = master;
+            return wrappedTail (scene, s);
+        };
+
+        c.check ("render plan: a wrapped tail is as long as the longest tail rendered, thirty seconds at most, with what's in a folder and the song's own chain",
+                 wrapped ({ 11 }, false) == 2.0 && wrapped ({ 10 }, false) == 30.0 && wrapped ({ 13 }, true) == 5.0 && wrapped ({ 13 }, false) == 0.0
+                 && wrapped ({}, false) == 30.0);
+
+        // Planning
+        {
+            Spec s;
+            s.tracks = { 16 };
+            s.includeSourceTracks = true;
+            s.mutedTracks = { 12 };
+            s.destination = "/x/Stems/03 Pad.flac";
+            s.channelLayout = "stereo";
+            auto p = plan (scene, s);
+            auto indexes = p.tracksToDo;
+            std::sort (indexes.begin(), indexes.end());
+
+            c.check ("render plan: a stem plays what it needs, muted, and is named after its track",
+                     p.name == "Pad" && indexes == std::vector<int> { 2, 4, 5, 6 } && sorted (p.tracksToMute) == std::vector<std::uint64_t> { 12, 14, 15 }
+                     && p.numChannels == 2 && ! p.mono && p.end == 20.0 && p.endAllowance == 10.0);
+        }
+
+        {
+            Spec s;
+            s.mutedTracks = { 13 };
+            s.destination = "/x/My.Song.wav";
+            s.time = std::pair { 2.0, 8.0 };
+            s.trimSilence = true;
+            auto p = plan (scene, s);
+
+            c.check ("render plan: the whole song plays everything, keeping what's muted muted, named after its file",
+                     p.name == "My.Song" && p.tracksToDo.empty() && p.tracksToMute == std::vector<std::uint64_t> { 13 }
+                     && p.start == 2.0 && p.end == 8.0 && p.endAllowance == 0.0 && p.trimSilence);
+        }
+
+        {
+            Spec s;
+            s.destination = "Loop";
+            s.wrapRemainder = true;
+            s.trimSilence = true;
+            auto p = plan (scene, s);
+            c.check ("render plan: a wrapped tail isn't trimmed, and the output's as wide as the widest a track plays to (not through a submix)",
+                     p.wrapRemainder && ! p.trimSilence && p.endAllowance == 30.0 && p.numChannels == 2 && p.name == "Loop");
+        }
+
+        {
+            Spec s;
+            s.destination = "/x/a.wav";
+            s.channelLayout = "mono";
+            auto mono = plan (scene, s);
+            s.channelLayout = "7.1";
+            auto wide = plan (scene, s);
+            s.format = Format::midi;
+            s.wrapRemainder = true;
+            auto midi = plan (scene, s);
+
+            c.check ("render plan: mono, 7.1, and MIDI, which leaves the sound's settings alone",
+                     mono.mono && wide.numChannels == 8 && midi.midi && midi.numChannels == 0 && ! midi.wrapRemainder && midi.endAllowance == 0.0);
+        }
+    }
+
     void recordedMidiChecks (Checks& c)
     {
         // 120 BPM: two beats a second
@@ -5993,6 +6155,7 @@ int run (std::ostream& log)
     liveMidiInputChecks (c);
     midiIntakeChecks (c);
     recordedMidiChecks (c);
+    renderPlanChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

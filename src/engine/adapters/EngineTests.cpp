@@ -31,6 +31,7 @@
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
+#include "RenderPlanning.h"
 #include "../BeatClock.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
@@ -8388,6 +8389,319 @@ namespace
 
     /** A track bounced, and frozen, by Tracktion and by the engine (through Tracktion's own
         renders, as the app asks for them), which should come out the same to the bit. */
+    /** Renders planned by the engine (RenderPlanning) beside the same asked of Tracktion
+        (te::createRenderJob), on a song with a folder, a submix, a keyed compressor, sends and
+        returns, a rack on two tracks, clips here and there and devices with tails: the same
+        jobs, field by field, and the same refused. A tail wrapped round to the start counts the
+        devices in a folder and on the song's own chain, which Tracktion leaves out, so those
+        are checked against what they should be. */
+    void renderPlansAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        using engine::RenderPlan::Format;
+        auto folder = outDir.getChildFile ("render-plans");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("plans.tracktionedit"));
+        auto& e = *edit;
+        auto band = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+        auto bass = e.insertNewAudioTrack (te::TrackInsertPoint (band.get(), nullptr), nullptr);
+        auto keys = e.insertNewAudioTrack (te::TrackInsertPoint (band.get(), bass.get()), nullptr);
+        auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, band.get()), nullptr, true);
+        auto pad = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+        auto kick = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+        auto vox = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, kick.get()), nullptr);
+        auto verb = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, vox.get()), nullptr);
+        auto gtr = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, verb.get()), nullptr);
+        auto gtr2 = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, gtr.get()), nullptr);
+        auto silent = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, gtr2.get()), nullptr);
+
+        auto plugin = [&] (te::Track& t, const juce::String& type)
+        {
+            auto p = e.getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, -1, nullptr);
+            return p;
+        };
+
+        auto clip = [&] (te::AudioTrack& t, double start, double end)
+        {
+            return t.insertMIDIClip (te::TimeRange (te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end)), nullptr);
+        };
+
+        clip (*bass, 0.0, 8.0);
+        clip (*keys, 9.0, 12.0);
+        auto padClip = clip (*pad, 2.0, 6.0);
+        clip (*kick, 0.0, 14.0);
+        clip (*vox, 16.0, 18.0);
+        auto gtrClip = clip (*gtr, 1.0, 3.0);
+        clip (*gtr2, 4.0, 5.0);
+        clip (*silent, 0.0, 2.0);
+
+        for (auto* t : { bass.get(), keys.get(), pad.get(), kick.get(), vox.get(), gtr.get(), gtr2.get() })
+            plugin (*t, "elsewherePoly");
+
+        if (auto comp = plugin (*bass, "elsewhereCompressor"))
+        {
+            comp->setSidechainSourceID (kick->itemID);
+            comp->guessSidechainRouting();
+        }
+
+        if (auto s = dynamic_cast<te::AuxSendPlugin*> (plugin (*vox, te::AuxSendPlugin::xmlTypeName).get()))
+            s->busNumber = 2;
+
+        if (auto r = dynamic_cast<te::AuxReturnPlugin*> (plugin (*verb, te::AuxReturnPlugin::xmlTypeName).get()))
+            r->busNumber = 2;
+
+        plugin (*verb, "elsewhereReverb");
+        plugin (*keys, "elsewhereEcho");
+        plugin (*band, "elsewhereReverb");
+        plugin (*sub, "elsewhereCompressor");
+
+        {
+            te::Plugin::Array wrapped;
+            wrapped.add (e.getPluginCache().createNewPlugin ("elsewhereFilter", {}));
+            auto rack = te::RackType::createTypeToWrapPlugins (wrapped, e);
+
+            for (auto* t : { gtr.get(), gtr2.get() })
+                t->pluginList.insertPlugin (e.getPluginCache().getOrCreatePluginFor (te::RackInstance::create (*rack)), -1, nullptr);
+        }
+
+        e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereReverb", {}), -1, nullptr);
+        silent->getOutput().setOutputToTrack (nullptr);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        auto id = [] (auto& t) { return engine::RenderPlanning::idOf (t->itemID); };
+
+        auto toTracktion = [&] (const engine::RenderPlan::Spec& s)
+        {
+            te::RenderSpecification t;
+
+            for (auto i : s.tracks)         t.tracks.add (engine::RenderPlanning::itemIdOf (i));
+            for (auto i : s.mutedTracks)    t.mutedTracks.add (engine::RenderPlanning::itemIdOf (i));
+            for (auto i : s.clips)          t.clips.add (engine::RenderPlanning::itemIdOf (i));
+
+            t.includeSourceTracks = s.includeSourceTracks;
+
+            if (s.time.has_value())
+                t.time = te::TimeRange (te::TimePosition::fromSeconds (s.time->first), te::TimePosition::fromSeconds (s.time->second));
+
+            t.wrapRemainder = s.wrapRemainder;
+            t.includeTails = s.includeTails;
+            t.destination = juce::File (s.destination);
+            t.format = (te::RenderFormat) (int) s.format;
+            t.sampleRate = s.sampleRate;
+            t.bitDepth = s.bitDepth;
+            t.quality = s.quality;
+            t.channelLayout = s.channelLayout;
+            t.normalise = s.normalise;
+            t.normaliseByRMS = s.normaliseByRMS;
+            t.normaliseByLUFS = s.normaliseByLUFS;
+            t.normaliseToLevelDb = s.normaliseToLevelDb;
+            t.limitTruePeak = s.limitTruePeak;
+            t.truePeakCeilingDb = s.truePeakCeilingDb;
+            t.trimSilence = s.trimSilence;
+            t.dither = s.dither;
+            t.realTime = s.realTime;
+            t.usePlugins = s.usePlugins;
+            t.useMasterPlugins = s.useMasterPlugins;
+
+            for (auto& [k, v] : s.metadata)
+                t.metadata.set (k, v);
+
+            return t;
+        };
+
+        auto differences = [] (const te::PlannedRenderJob& a, const te::PlannedRenderJob& b, bool allowance)
+        {
+            juce::StringArray d;
+            auto& x = a.params;
+            auto& y = b.params;
+            auto same = [&] (const char* what, bool ok) { if (! ok) d.add (what); };
+
+            same ("name", a.name == b.name);
+            same ("tracks to mute", a.tracksToMute == b.tracksToMute);
+            same ("format", x.audioFormat == y.audioFormat);
+            same ("midi", x.createMidiFile == y.createMidiFile);
+            same ("rate", x.sampleRateForAudio == y.sampleRateForAudio);
+            same ("time", x.time == y.time);
+            same ("real time", x.realTimeRender == y.realTimeRender);
+            same ("devices", x.usePlugins == y.usePlugins && x.useMasterPlugins == y.useMasterPlugins);
+            same ("mono", x.canRenderInMono == y.canRenderInMono && x.mustRenderInMono == y.mustRenderInMono);
+            same ("file", x.destFile == y.destFile);
+            same ("depth and quality", x.bitDepth == y.bitDepth && x.quality == y.quality);
+            same ("normalising", x.shouldNormalise == y.shouldNormalise && x.shouldNormaliseByRMS == y.shouldNormaliseByRMS
+                                 && x.shouldNormaliseByLUFS == y.shouldNormaliseByLUFS && x.normaliseToLevelDb == y.normaliseToLevelDb
+                                 && x.limitTruePeak == y.limitTruePeak && x.truePeakCeilingDb == y.truePeakCeilingDb);
+            same ("trim", x.trimSilenceAtEnds == y.trimSilenceAtEnds);
+            same ("dither", x.ditheringEnabled == y.ditheringEnabled);
+            same ("metadata", x.metadata == y.metadata);
+            same ("channels", x.channelConfig == y.channelConfig);
+            same ("wrap", x.wrapRemainder == y.wrapRemainder);
+            same ("tracks", x.tracksToDo == y.tracksToDo);
+            same ("clips", x.allowedClips == y.allowedClips);
+            same ("kept playing", x.tracksToProcessWhileMuted == y.tracksToProcessWhileMuted);
+
+            if (allowance)
+                same ("tail", std::abs (x.endAllowance.inSeconds() - y.endAllowance.inSeconds()) < 1.0e-9);
+
+            return d.joinIntoString (", ");
+        };
+
+        struct Case { juce::String name; engine::RenderPlan::Spec spec; };
+        std::vector<Case> cases;
+
+        auto base = [&] (const juce::String& file)
+        {
+            engine::RenderPlan::Spec s;
+            s.destination = folder.getChildFile (file).getFullPathName().toStdString();
+            s.sampleRate = 48000.0;
+            s.bitDepth = 24;
+            s.channelLayout = "stereo";
+            return s;
+        };
+
+        auto add = [&] (const juce::String& name, std::function<void (engine::RenderPlan::Spec&)> change)
+        {
+            auto s = base (name + ".wav");
+            change (s);
+            cases.push_back ({ name, s });
+        };
+
+        add ("the whole song", [] (auto&) {});
+        add ("the whole song, its own chain, a loudness, dithered, tagged", [] (auto& s)
+        {
+            s.useMasterPlugins = true; s.normaliseByLUFS = true; s.normaliseToLevelDb = -14.0f; s.dither = true;
+            s.metadata = { { "id3title", "Plans" }, { "id3artist", "Elsewhere" }, { "id3album", "Tests" }, { "bext", "x" } };
+        });
+        add ("a time, trimmed, at a peak", [] (auto& s) { s.time = std::pair { 1.0, 7.5 }; s.trimSilence = true; s.normalise = true; s.normaliseToLevelDb = -1.0f; });
+        add ("a time that ends inside a clip", [] (auto& s) { s.time = std::pair { 0.0, 5.0 }; });
+        add ("no tails", [] (auto& s) { s.includeTails = false; });
+        add ("a muted track, the whole song", [&] (auto& s) { s.mutedTracks = { id (silent) }; });
+        add ("mono", [] (auto& s) { s.channelLayout = "mono"; });
+        add ("as wide as the outputs", [] (auto& s) { s.channelLayout = ""; });
+        add ("5.1", [] (auto& s) { s.channelLayout = "5.1"; });
+        add ("7.1 in real time, without devices", [] (auto& s) { s.channelLayout = "7.1"; s.realTime = true; s.usePlugins = false; });
+        add ("some clips", [&] (auto& s) { s.clips = { engine::RenderPlanning::idOf (padClip->itemID), engine::RenderPlanning::idOf (gtrClip->itemID) }; });
+        add ("MIDI", [] (auto& s) { s.format = Format::midi; s.destination = s.destination.substr (0, s.destination.size() - 4) + ".mid"; s.trimSilence = true; s.channelLayout = "5.1"; });
+        add ("FLAC", [] (auto& s) { s.format = Format::flac; s.bitDepth = 16; });
+        add ("AIFF", [] (auto& s) { s.format = Format::aiff; });
+        add ("Ogg", [] (auto& s) { s.format = Format::ogg; s.quality = 6; s.metadata = { { "id3title", "Plans" } }; });
+        add ("a wrapped tail, one track", [&] (auto& s) { s.tracks = { id (keys) }; s.wrapRemainder = true; s.useMasterPlugins = false; s.trimSilence = true; });
+
+        for (auto& [name, track] : std::initializer_list<std::pair<const char*, te::Track*>> {
+                 { "bass", bass.get() }, { "keys", keys.get() }, { "pad", pad.get() }, { "kick", kick.get() }, { "vox", vox.get() },
+                 { "verb", verb.get() }, { "gtr", gtr.get() }, { "band", band.get() }, { "sub", sub.get() } })
+        {
+            const auto trackId = engine::RenderPlanning::idOf (track->itemID);
+            add (juce::String ("a stem: ") + name, [&] (auto& s) { s.tracks = { trackId }; s.includeSourceTracks = true; s.useMasterPlugins = false; s.mutedTracks = { id (silent) }; });
+            add (juce::String ("a track alone: ") + name, [&] (auto& s) { s.tracks = { trackId }; });
+        }
+
+        add ("two tracks", [&] (auto& s) { s.tracks = { id (vox), id (bass) }; s.includeSourceTracks = true; });
+
+        // What's refused
+        std::vector<Case> refused;
+        auto refuse = [&] (const juce::String& name, std::function<void (engine::RenderPlan::Spec&)> change)
+        {
+            auto s = base (name + ".wav");
+            change (s);
+            refused.push_back ({ name, s });
+        };
+
+        refuse ("nowhere to write", [] (auto& s) { s.destination.clear(); });
+        refuse ("a folder to write to", [&] (auto& s) { s.destination = folder.getFullPathName().toStdString(); });
+        refuse ("a rate out of range", [] (auto& s) { s.sampleRate = 1000.0; });
+        refuse ("a depth FLAC can't write", [] (auto& s) { s.format = Format::flac; s.bitDepth = 32; });
+        refuse ("a rate Ogg can't write", [] (auto& s) { s.format = Format::ogg; s.sampleRate = 384000.0; });
+        refuse ("a layout there's no such thing as", [] (auto& s) { s.channelLayout = "quad"; });
+        refuse ("a track that isn't there", [] (auto& s) { s.tracks = { 1 }; });
+        refuse ("a muted track that isn't there", [] (auto& s) { s.mutedTracks = { 1 }; });
+        refuse ("a clip that isn't there", [] (auto& s) { s.clips = { 1 }; });
+        refuse ("no time", [] (auto& s) { s.time = std::pair { 2.0, 2.0 }; });
+
+        if (! engine::RenderPlanning::writerFor (engine, Format::mp3))
+            refuse ("MP3 without LAME", [] (auto& s) { s.format = Format::mp3; });
+        else
+            add ("MP3", [] (auto& s) { s.format = Format::mp3; s.quality = 20; });
+
+        juce::StringArray wrong;
+
+        for (auto& k : cases)
+        {
+            juce::String error;
+            auto own = engine::RenderPlanning::plan (e, k.spec, error);
+            auto theirs = te::createRenderJob (e, toTracktion (k.spec));
+
+            if (! own.has_value() || ! theirs.has_value())
+                wrong.add (k.name + ": " + (own.has_value() ? juce::String ("Tracktion refused it") : "refused, " + error));
+            else if (auto d = differences (*own, *theirs, true); d.isNotEmpty())
+                wrong.add (k.name + ": " + d);
+        }
+
+        c.check ("render plans: " + juce::String ((int) cases.size()) + " renders planned by the engine as Tracktion plans them", wrong.isEmpty(),
+                 wrong.joinIntoString ("; "));
+
+        wrong.clear();
+
+        for (auto& k : refused)
+        {
+            const auto own = engine::RenderPlanning::check (e, k.spec);
+            const auto theirs = te::validateRenderSpecification (e, toTracktion (k.spec));
+
+            if (own.isEmpty() || ! theirs.failed())
+                wrong.add (k.name + (own.isEmpty() ? juce::String (": not refused (Tracktion: ") + theirs.getErrorMessage() + ")"
+                                                   : juce::String (": Tracktion didn't refuse it")));
+        }
+
+        c.check ("render plans: " + juce::String ((int) refused.size()) + " renders refused, as Tracktion refuses them, each saying why", wrong.isEmpty(),
+                 wrong.joinIntoString ("; "));
+
+        // A tail wrapped round to the start: the longest tail of what's rendered
+        auto wrapped = [&] (std::vector<std::uint64_t> tracks, bool master)
+        {
+            auto s = base ("wrapped.wav");
+            s.tracks = std::move (tracks);
+            s.wrapRemainder = true;
+            s.useMasterPlugins = master;
+            juce::String error;
+            auto own = engine::RenderPlanning::plan (e, s, error);
+            auto theirs = te::createRenderJob (e, toTracktion (s));
+            return std::pair { own.has_value() ? own->params.endAllowance.inSeconds() : -1.0,
+                               theirs.has_value() ? theirs->params.endAllowance.inSeconds() : -1.0 };
+        };
+
+        auto longestOf = [] (std::vector<te::Track*> tracks)
+        {
+            double longest = 0.0;
+
+            for (auto* t : tracks)
+                for (auto* p : t->pluginList)
+                    longest = std::max (longest, std::min (p->getTailLength(), engine::RenderPlan::wrappedTailSeconds));
+
+            return longest;
+        };
+
+        const auto masterTail = std::min (e.getMasterPluginList()[0]->getTailLength(), engine::RenderPlan::wrappedTailSeconds);
+        const auto bandAlone = longestOf ({ band.get() }), bandAll = longestOf ({ band.get(), bass.get(), keys.get() });
+        const auto kickAlone = longestOf ({ silent.get() });
+        auto [folderOwn, folderTheirs] = wrapped ({ id (band) }, false);
+        auto [masterOwn, masterTheirs] = wrapped ({ id (silent) }, true);
+
+        c.check ("render plans: a tail wrapped round to the start is as long as the longest of the devices it plays through: in a folder, and on the song's own chain",
+                 bandAll > bandAlone && masterTail > kickAlone
+                 && std::abs (folderOwn - bandAll) < 1.0e-9 && std::abs (folderTheirs - bandAlone) < 1.0e-9
+                 && std::abs (masterOwn - masterTail) < 1.0e-9 && std::abs (masterTheirs - kickAlone) < 1.0e-9,
+                 juce::String (folderOwn) + " " + juce::String (folderTheirs) + " " + juce::String (masterOwn) + " " + juce::String (masterTheirs)
+                 + " (master " + juce::String (masterTail) + ", folder " + juce::String (bandAll) + ", folder alone " + juce::String (bandAlone)
+                 + ", a track with none " + juce::String (kickAlone) + ")");
+
+        // The formats' writers, as the engine knows them
+        c.check ("render plans: what each format can be written at, from its writer",
+                 engine::RenderPlanning::abilitiesOf (engine, Format::flac).bitDepths == std::vector<int> { 16, 24 }
+                 && engine::RenderPlanning::abilitiesOf (engine, Format::wav).available && ! engine::RenderPlanning::abilitiesOf (engine, Format::midi).available,
+                 juce::String ((int) engine::RenderPlanning::abilitiesOf (engine, Format::flac).bitDepths.size()));
+    }
+
     void bounceAndFreezeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("bounce");
@@ -14853,6 +15167,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("plug-in list").contains (only))
             pluginListAgainstJuce (c);
 
+        if (juce::String ("render plans").contains (only))
+            renderPlansAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("device fingerprints").contains (only))
             deviceFingerprints (c, engine, outDir, deviceBaseline);
 
@@ -15006,6 +15323,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     transientsAgainstTracktion (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
+    renderPlansAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

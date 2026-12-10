@@ -1349,7 +1349,19 @@ nothing that plays sound depends on Tracktion's objects.
       slots and scenes as the engine's.
     - **15e, rendering.** Render jobs, formats and the stretch segments planned by the engine,
       and the audio file cache, in place of `te::RenderSpecification`, `te::RenderFormat` and
-      `te::AudioFile`.
+      `te::AudioFile`. In four parts:
+      - **15e-1, renders planned.** What a render's asked to make, its formats, and the jobs
+        checked and planned by the engine, for the export and mastering views.
+      - **15e-2, every render played by the engine.** What's still handed to Tracktion's
+        renderer (a MIDI file, a render in real time, some clips only, without devices,
+        silence trimmed, normalising by RMS, a tail wrapped round to the start, mono and wider
+        than stereo), and the track bounce, freeze and the command line's export.
+      - **15e-3, the files written.** Dither, loudness and true-peak normalising, and the
+        writers with their tags, as the engine's, in place of `te::Ditherer`,
+        `te::LoudnessMeter` and `te::AudioFileWriter`.
+      - **15e-4, audio files and stretching.** The engine's own audio file information and
+        cache, waveforms included, in place of `te::AudioFile` and Tracktion's audio file
+        manager, and the stretch segments planned by the engine.
     - **15f, the song.** The engine's tree owns the song: projects opened and saved through
       `TreeXml`, the selection and the views' state, and the app's views, importers, exporters
       and collaboration reading the song through the engine (`engine::song`) and writing it
@@ -1362,7 +1374,9 @@ nothing that plays sound depends on Tracktion's objects.
       the bit" check; the network collaboration check "recording didn't come over the
       connection"; the project-audio check that beats line up with the stems; and a block
       dropped now and then in a live run in real time; and the live "with workers helping, all
-      run as real-time audio work" check, seen once at 0 of 7. Each found and fixed, before Tracktion
+      run as real-time audio work" check, seen once at 0 of 7; and the live "a hosted effect on a
+      track and the song's output (VST3) … the same to the bit" check, seen once differing from
+      a block in. Each found and fixed, before Tracktion
       goes, so the reference tests that replace the comparisons start out passing every time.
     - **15h, Tracktion gone.** The fallback (`--tracktion-engine`, `ELSEWHERE_TRACKTION_ENGINE`,
       `ELSEWHERE_OWN_ENGINE`, `--tracktion-hosted-type`, `ELSEWHERE_TRACKTION_HOSTED_TYPE`), the mirror, the `tracktion_engine-*` patches and the submodule go;
@@ -2279,6 +2293,27 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`, under the sanitizers); and an MPE performance on a virtual input armed on
     a track, recorded through the pretend interface in real time, kept with each note's
     expression, beside a keyboard on one channel recorded as before (`EngineTests.cpp`).
+
+    15e-1 is done: renders are planned by the engine. What a render's asked to make is the
+    engine's (`RenderPlan::Spec` in `engine/RenderPlan.h`): its tracks, what's kept playing
+    muted to feed them, its time and tail, the file's format, rate, depth and channels,
+    normalising and tags, and formats by name, with their extensions. A spec is checked
+    against the song and planned there (`RenderPlan::check`, `RenderPlan::plan`), from what the
+    song holds as far as a render needs it (a `RenderPlan::Scene`, read from the song by
+    `adapters/RenderPlanning.cpp`): what a stem needs played to sound as it does (what keys
+    its devices, what sends to its returns, a rack's other instances, and in turn what those
+    need), how far a tail may run (up to ten seconds, not into the next clip, not past a clip
+    that plays on), and how wide the file is. The export and mastering views ask for renders
+    this way; the queue still carries Tracktion's render parameters, made from the engine's
+    plan, for the renders it leaves to Tracktion (15e-2). One thing's fixed: a tail wrapped
+    round to the start counted only the devices on the tracks named, so a folder's tracks'
+    and the song's own chain's tails were cut short; now it counts every device it plays
+    through. A render that's refused says why in words a musician can act on ("FLAC can't be
+    written in 32-bit, only in 16 or 24-bit"). Tests: the planning, stems, tails and checks
+    under the sanitizers (`CoreTests.cpp`); and 36 renders on a song with folders, a submix, a
+    keyed compressor, sends and returns and a rack on two tracks, planned as Tracktion plans
+    them field by field, 10 refused as Tracktion refuses them, and the wrapped tail as it
+    should be (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

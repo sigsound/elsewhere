@@ -18,7 +18,7 @@ namespace elsewhere::engine
     Runs renders (an export's mix and stems, a batch, mastering's renders) one after another,
     playing each through the engine when it can.
 
-    Jobs are planned as before (te::createRenderJob from a te::RenderSpecification). A job the
+    Jobs are planned by the engine (RenderPlanning::plan from a RenderPlan::Spec). A job the
     engine can play is played by it, on a thread of its own, and written exactly as renders
     always have been (the same file formats, dither, normalising and loudness). A job it can't
     play yet (something in the song it doesn't play, or a kind of render it doesn't do) is

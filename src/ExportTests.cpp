@@ -109,7 +109,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     Export::Settings s;
     s.tails = false;
-    s.format = te::RenderFormat::wav;
+    s.format = Export::Format::wav;
     s.bitDepth = 32;
     s.sampleRate = 48000.0;
 
@@ -216,7 +216,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     // Smaller formats
     s.what = Export::What::mix;
-    s.format = te::RenderFormat::flac;
+    s.format = Export::Format::flac;
     s.bitDepth = 16;
     s.sampleRate = 44100.0;
     s.dither = true;
@@ -230,7 +230,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             log.check (false, "16-bit FLAC written");
     }
 
-    s.format = te::RenderFormat::wav;
+    s.format = Export::Format::wav;
     s.bitDepth = 24;
     s.loudness = Export::Loudness::streaming;
     {
@@ -247,7 +247,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     if (Export::canWriteMp3 (engine))
     {
-        s.format = te::RenderFormat::mp3;
+        s.format = Export::Format::mp3;
         s.quality = 23;
         s.loudness = Export::Loudness::off;
         auto mp3 = Export::plan (edit, s, exports, "Song");
@@ -286,10 +286,10 @@ int run (te::Engine& engine, const juce::File& outDir)
         s.reserveRights = true;
         s.sampleRate = 44100.0;
 
-        std::vector<te::RenderFormat> formats { te::RenderFormat::wav, te::RenderFormat::aiff, te::RenderFormat::flac, te::RenderFormat::ogg };
+        std::vector<Export::Format> formats { Export::Format::wav, Export::Format::aiff, Export::Format::flac, Export::Format::ogg };
 
         if (Export::canWriteMp3 (engine))
-            formats.push_back (te::RenderFormat::mp3);
+            formats.push_back (Export::Format::mp3);
 
         for (auto format : formats)
         {
@@ -324,7 +324,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 auto after = readAll (f);
 
                 // MP3 can't be read back here without its decoder, so the tag's shape is checked instead
-                if (format == te::RenderFormat::mp3 && after.getNumSamples() == 0)
+                if (format == Export::Format::mp3 && after.getNumSamples() == 0)
                 {
                     juce::MemoryBlock m;
                     f.loadFileAsData (m);
@@ -335,7 +335,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                     allSame = allSame && sameAudio (before, after);
                 }
 
-                bool has = format == te::RenderFormat::flac || format == te::RenderFormat::ogg
+                bool has = format == Export::Format::flac || format == Export::Format::ogg
                              ? contains (f, "TDM_RESERVATION=1") && contains (f, "COMMENT=Not licensed for AI training")
                              : contains (f, "DMI-PROHIBITED-AIMLTRAINING") && contains (f, "<tdm:reservation>1</tdm:reservation>");
                 allMarked = allMarked && has;
@@ -345,15 +345,15 @@ int run (te::Engine& engine, const juce::File& outDir)
             log.check (allMarked, name + ": the mix and " + juce::String (marked.numStems) + " stems carry the notice" + (why.isEmpty() ? juce::String() : " (" + why + ")"));
             log.check (allSame, name + ": and play exactly as rendered");
 
-            if (format != te::RenderFormat::mp3)
+            if (format != Export::Format::mp3)
                 log.check (allOpen, name + ": and still open");
 
-            if (format == te::RenderFormat::wav)
+            if (format == Export::Format::wav)
                 if (auto r = open (marked.mixFile))
                     log.check (r->metadataValues["ICOP"].contains ("All rights reserved") && r->metadataValues["ICMT"].startsWith ("Not licensed for AI training"),
                                "WAV: the copyright and comment show in its INFO chunk (" + r->metadataValues["ICOP"] + ")");
 
-            if (format == te::RenderFormat::ogg)
+            if (format == Export::Format::ogg)
                 if (auto r = open (marked.mixFile))
                     log.check (r->metadataValues[juce::OggVorbisAudioFormat::id3comment].startsWith ("Not licensed for AI training"),
                                "Ogg: the comment shows to a Vorbis reader");
@@ -361,7 +361,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // Turned off, nothing is added
         s.reserveRights = false;
-        s.format = te::RenderFormat::wav;
+        s.format = Export::Format::wav;
         auto plain = Export::plan (edit, s, exports, "Plain");
         log.check (! plain.notice.has_value() && Export::finishFile (plain, plain.mixFile).isEmpty()
                      && ! Export::describe (plain, s, p.getFolder()).contains ("AI training"),
@@ -389,7 +389,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         Export::Settings ms;
         ms.tails = false;
-        ms.format = te::RenderFormat::wav;
+        ms.format = Export::Format::wav;
         ms.bitDepth = 32;
         ms.sampleRate = 48000.0;
         ms.reserveRights = false;
@@ -453,7 +453,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         Export::Settings bs;
         bs.tails = false;
-        bs.format = te::RenderFormat::wav;
+        bs.format = Export::Format::wav;
         bs.bitDepth = 24;
         bs.sampleRate = 48000.0;
         bs.reserveRights = false;
@@ -483,7 +483,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     // render stopped partway leaves the dither's random numbers somewhere else
     {
         auto cs = s;
-        cs.format = te::RenderFormat::wav;
+        cs.format = Export::Format::wav;
         cs.bitDepth = 24;
         cs.what = Export::What::mixAndStems;
         auto cancelPlan = Export::plan (edit, cs, exports, "Cancelled");

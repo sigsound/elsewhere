@@ -261,6 +261,12 @@ namespace Mastering
         return {};
     }
 
+    /** A time on the timeline, in seconds, as a render's asked for it. */
+    inline std::pair<double, double> secondsOf (te::TimeRange r)
+    {
+        return { r.getStart().inSeconds(), r.getEnd().inSeconds() };
+    }
+
     /** The end of the last song to finish. */
     inline te::TimePosition albumEnd (te::Edit& edit)
     {
@@ -596,11 +602,13 @@ namespace Mastering
         if (s.reserveRights)
             p.notice = RightsNotice::Notice { edit.getEditMetadata().artist };
 
-        auto add = [&] (te::RenderSpecification spec, const juce::String& what)
+        auto add = [&] (engine::RenderPlan::Spec spec, const juce::String& what)
         {
-            if (auto result = te::validateRenderSpecification (edit, spec); result.failed())
-                p.problems.add (what + ": " + result.getErrorMessage());
-            else if (auto job = te::createRenderJob (edit, spec))
+            juce::String problem;
+
+            if (auto job = engine::RenderPlanning::plan (edit, spec, problem); ! job.has_value())
+                p.problems.add (what + ": " + problem);
+            else
             {
                 job->name = what;
                 p.jobs.push_back (std::move (*job));
@@ -629,11 +637,11 @@ namespace Mastering
             for (int i = 0; i < songs.size(); ++i)
             {
                 auto spec = Export::renderSpecFor (s);
-                spec.tracks = { songs[i]->itemID };
-                spec.time = rangeOf (*songs[i]);
+                spec.tracks = { engine::RenderPlanning::idOf (songs[i]->itemID) };
+                spec.time = secondsOf (rangeOf (*songs[i]));
                 spec.includeTails = false;      // the song ends where its clip (and fade) does
                 spec.useMasterPlugins = true;
-                spec.destination = folder.getChildFile (files[i]);
+                spec.destination = folder.getChildFile (files[i]).getFullPathName().toStdString();
                 add (spec, names[i]);
                 ++p.numStems;
             }
@@ -642,15 +650,15 @@ namespace Mastering
         if (wholeAlbum && ! songs.isEmpty())
         {
             auto spec = Export::renderSpecFor (s);
-            spec.time = te::TimeRange (te::TimePosition(), albumEnd (edit));
+            spec.time = std::pair { 0.0, albumEnd (edit).inSeconds() };
             spec.useMasterPlugins = true;
 
             for (auto t : te::getAudioTracks (edit))
                 if (! isSong (*t))
-                    spec.mutedTracks.add (t->itemID);
+                    spec.mutedTracks.push_back (engine::RenderPlanning::idOf (t->itemID));
 
-            spec.destination = folder.getChildFile (albumFileName (nameOf (edit), ext));
-            p.mixFile = spec.destination;
+            spec.destination = folder.getChildFile (albumFileName (nameOf (edit), ext)).getFullPathName().toStdString();
+            p.mixFile = juce::File (spec.destination);
             add (spec, "Full album");
         }
 
@@ -958,33 +966,28 @@ namespace Mastering
                 return later();
             }
 
-            te::RenderSpecification spec;
-            spec.format = te::RenderFormat::wav;
+            engine::RenderPlan::Spec spec;
+            spec.format = engine::RenderPlan::Format::wav;
             spec.bitDepth = 32;         // floating point, so nothing clips before the mastering chain
             spec.sampleRate = renderRate();
-            spec.time = te::TimeRange (te::TimePosition(), length);
+            spec.time = std::pair { 0.0, length.inSeconds() };
             spec.includeTails = true;
             spec.channelLayout = "stereo";
             spec.useMasterPlugins = true;   // the song as it sounds in its own project
-            spec.destination = renderFileFor (folderOf (edit), songNameOf (*t), version);
-            spec.destination.getParentDirectory().createDirectory();
+            auto destination = renderFileFor (folderOf (edit), songNameOf (*t), version);
+            destination.getParentDirectory().createDirectory();
+            spec.destination = destination.getFullPathName().toStdString();
 
             for (auto st : te::getAudioTracks (*songEdit))
                 if (st->getOutput().outputsToNone())
-                    spec.mutedTracks.add (st->itemID);
+                    spec.mutedTracks.push_back (engine::RenderPlanning::idOf (st->itemID));
 
-            if (auto result = te::validateRenderSpecification (*songEdit, spec); result.failed())
-            {
-                fail (id, version, result.getErrorMessage());
-                songEdit.reset();
-                return later();
-            }
-
-            auto job = te::createRenderJob (*songEdit, spec);
+            juce::String problem;
+            auto job = engine::RenderPlanning::plan (*songEdit, spec, problem);
 
             if (! job.has_value())
             {
-                fail (id, version, "Couldn't render " + song.getFileNameWithoutExtension());
+                fail (id, version, problem);
                 songEdit.reset();
                 return later();
             }
@@ -1086,19 +1089,19 @@ namespace Mastering
                 if (clipOf (*t) == nullptr)
                     continue;
 
-                te::RenderSpecification spec;
-                spec.format = te::RenderFormat::wav;
+                engine::RenderPlan::Spec spec;
+                spec.format = engine::RenderPlan::Format::wav;
                 spec.bitDepth = 32;
                 spec.sampleRate = renderRate();
-                spec.tracks = { t->itemID };
-                spec.time = rangeOf (*t);
+                spec.tracks = { engine::RenderPlanning::idOf (t->itemID) };
+                spec.time = secondsOf (rangeOf (*t));
                 spec.includeTails = false;
                 spec.channelLayout = "stereo";
                 spec.useMasterPlugins = true;
-                spec.destination = measureFolder.getChildFile (t->itemID.toString() + ".wav");
+                spec.destination = measureFolder.getChildFile (t->itemID.toString() + ".wav").getFullPathName().toStdString();
+                juce::String problem;
 
-                if (te::validateRenderSpecification (edit, spec).wasOk())
-                    if (auto job = te::createRenderJob (edit, spec))
+                if (auto job = engine::RenderPlanning::plan (edit, spec, problem))
                     {
                         job->name = t->itemID.toString();
                         measureQueue->addJob (std::move (*job));
