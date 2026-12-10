@@ -6,6 +6,8 @@
 #include "Common.h"
 #include "engine/adapters/EditTransport.h"
 
+namespace elsewhere::engine::LivePlayback { void muteWhenLate (bool) noexcept; }
+
 namespace elsewhere::engine::Recording
 {
     // (From Recording.h, which needs Common.h, which includes this)
@@ -110,6 +112,7 @@ public:
     static void keepInputWhenOverloaded (te::Engine& engine, bool recording)
     {
         engine.getDeviceManager().setCpuLimitBeforeMuting (recording ? 1000.0 : 0.98);
+        ::elsewhere::engine::LivePlayback::muteWhenLate (! recording);     // (the engine's song guest, on the device layer)
     }
 
     //==============================================================================

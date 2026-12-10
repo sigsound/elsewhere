@@ -5458,9 +5458,14 @@ namespace
                 if (! c.check ("live through the device layer " + who + ": the pretend device opens", rig.isOpen(), rig.describe()))
                     continue;
 
+                const auto guestBefore = engine::LivePlayback::getNumSongGuestBlocks();
                 deviceOut = rig.play (make, folder.getChildFile (juce::String ("device-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
                                       1.8, onEngine, deviceUsed);
                 details = rig.details;
+                const auto guestBlocks = engine::LivePlayback::getNumSongGuestBlocks() - guestBefore;
+                c.check ("live through the device layer " + who + ": " + (onEngine ? "the engine's own guest hands each block to the song, in place of JUCE's device manager"
+                                                                                   : "JUCE's device manager plays the song"),
+                         onEngine ? guestBlocks > 0 : guestBlocks == 0, juce::String (guestBlocks) + " blocks");
             }
 
             float largest = 0.0f;
@@ -5525,6 +5530,41 @@ namespace
             c.check ("live through the device layer: taken away, it's told it's stopped and isn't heard",
                      level.stops == 1 && level.blocks == blocksThen && all (after, 0.0f));
             c.check ("live through the device layer: the load measured (" + juce::String (load, 4) + ")", load > 0.0 && load < 1.0);
+        }
+
+        // A block that runs late: the next one goes silent so the device catches up, unless
+        // every sample's to be kept (recording)
+        {
+            DeviceRig rig (rate, block);
+            const bool wasOwn = engine::isOwn();
+            engine::setOwn (true);
+            const auto blockMicroseconds = (int) (1.0e6 * block / rate);
+
+            auto run = [&] (bool mute, int stall)
+            {
+                engine::LivePlayback::muteWhenLate (mute);
+                engine::LivePlayback::stallBlocksForTests (stall);
+                const auto blocks0 = engine::LivePlayback::getNumSongGuestBlocks();
+                const auto muted0 = engine::LivePlayback::getNumSongGuestMutedBlocks();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+                engine::LivePlayback::stallBlocksForTests (0);
+                return std::pair { engine::LivePlayback::getNumSongGuestBlocks() - blocks0,
+                                   engine::LivePlayback::getNumSongGuestMutedBlocks() - muted0 };
+            };
+
+            const auto onTime = run (true, 0);
+            const auto late = run (true, blockMicroseconds + blockMicroseconds / 4);
+            const auto kept = run (false, blockMicroseconds + blockMicroseconds / 4);
+            engine::LivePlayback::muteWhenLate (true);
+            engine::setOwn (wasOwn);
+
+            c.check ("live through the device layer: blocks on time are all played", onTime.first > 0 && onTime.second == 0,
+                     juce::String (onTime.first) + " played, " + juce::String (onTime.second) + " silent");
+            c.check ("live through the device layer: after a block that ran late, the next goes silent to catch up",
+                     late.second > 0 && late.first > 0 && late.second <= late.first + 1,
+                     juce::String (late.first) + " played, " + juce::String (late.second) + " silent");
+            c.check ("live through the device layer: while every sample's kept (recording), none goes silent",
+                     kept.first > 0 && kept.second == 0, juce::String (kept.first) + " played, " + juce::String (kept.second) + " silent");
         }
 
         io::PretendAudio::disable();

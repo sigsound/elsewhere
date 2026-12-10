@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../../Common.h"
+#include "../../engine/LiveCallback.h"
 
 /**
     Puts the engine on Elsewhere's own device layer (src/io). Audio reaches Tracktion Engine as a
@@ -34,6 +35,13 @@ namespace elsewhere::DeviceLayer
         (engine/LiveCallback.h), or to JUCE's device manager on JUCE's. Main thread. */
     void addAudioCallback (juce::AudioDeviceManager&, juce::AudioIODeviceCallback*);
     void removeAudioCallback (juce::AudioDeviceManager&, juce::AudioIODeviceCallback*);
+
+    /** What plays the song through a device on the device layer, in place of JUCE's device
+        manager: given the device and the callback JUCE's device manager would have had it
+        play (JUCE's own, with Tracktion's inside it), the guest to play it instead, or null
+        to play that callback. Set once, at launch, by the engine. */
+    using SongGuestMaker = std::function<engine::LiveCallback::Guest* (juce::AudioIODevice&, juce::AudioIODeviceCallback*)>;
+    void setSongGuestMaker (SongGuestMaker);
 
     /** How much of each block's time the audio work takes (0 to 1, over 1 when it can't keep
         up), smoothed: everything played through the device, measured by the engine's callback

@@ -16,6 +16,8 @@
 #include "../Click.h"
 #include "../Graph.h"
 #include "../LiveInputs.h"
+#include "../LiveCallback.h"
+#include "../../io/adapters/DeviceLayer.h"
 #include "../InputRouting.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
@@ -29,6 +31,7 @@
 #include <tracktion_engine/playback/graph/tracktion_ClickNode.h>
 
 #include <map>
+#include <thread>
 
 namespace elsewhere::engine
 {
@@ -165,6 +168,121 @@ namespace
             inputs.setBlock (channels, numChannels, numSamples);
         }
     };
+
+    LiveInputs& liveInputsForEngine (te::Engine& engine);
+
+    std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 };
+    std::atomic<bool> muteLateBlocks { true };
+    std::atomic<int> stallMicroseconds { 0 };   // (tests: makes each block run late)
+
+    /** The song played through a device on the device layer, with the engine on: the engine
+        hands each block to Tracktion's device manager itself, in pieces no longer than the
+        device's own blocks, with the engine's reading of the inputs set for each piece; and
+        when a block took longer than it lasts it lets the next one go silent to catch up
+        (unless recording, when every sample's kept). With the engine off, JUCE's device
+        manager plays it as before. Device thread, apart from starting and stopping. */
+    class EngineSongGuest final : public LiveCallback::Guest
+    {
+    public:
+        EngineSongGuest (te::Engine& e) : engine (e) {}
+
+        void setDevice (juce::AudioIODevice& d, juce::AudioIODeviceCallback* juceCallback)
+        {
+            device = &d;
+            juceManager = juceCallback;
+        }
+
+        void starting (const LiveCallback::Setup& s) override
+        {
+            setup = s;
+            late = false;
+            liveInputs = &liveInputsForEngine (engine);
+
+            if (juceManager != nullptr)
+                juceManager->audioDeviceAboutToStart (device);
+        }
+
+        void process (const float* const* ins, int numIns, float* const* outs, int numOuts, int n, std::uint64_t ns) override
+        {
+            juce::AudioIODeviceCallbackContext context;
+            context.hostTimeNs = ns != 0 ? &ns : nullptr;
+
+            if (! isOwn() || liveInputs == nullptr)
+            {
+                if (juceManager != nullptr)
+                    juceManager->audioDeviceIOCallbackWithContext (ins, numIns, outs, numOuts, n, context);
+
+                return;
+            }
+
+            // The last block ran late: this one's silent, to catch up (the outputs are clear)
+            if (late && muteLateBlocks.load (std::memory_order_relaxed))
+            {
+                late = false;
+                songGuestMutedBlocks.fetch_add (1, std::memory_order_relaxed);
+                return;
+            }
+
+            const auto began = std::chrono::steady_clock::now();
+            auto& callback = engine.getDeviceManager().getAudioCallback();
+            auto& dm = engine.getDeviceManager();
+            auto* listener = dm.inputListener.exchange (nullptr, std::memory_order_acq_rel);   // (the engine reads them itself)
+            const int pieceSize = setup.blockSize > 0 ? setup.blockSize : n;
+
+            numIns = std::min (numIns, (int) inPieces.size());
+            numOuts = std::min (numOuts, (int) outPieces.size());
+
+            for (int start = 0; start < n; start += pieceSize)
+            {
+                const int num = std::min (pieceSize, n - start);
+                pieces (ins, numIns, start, inPieces);
+                pieces (outs, numOuts, start, outPieces);
+                liveInputs->setBlock (inPieces.data(), numIns, num);
+                callback.audioDeviceIOCallbackWithContext (inPieces.data(), numIns, outPieces.data(), numOuts, num, context);
+                liveInputs->setBlock (nullptr, 0, 0);
+            }
+
+            if (listener != nullptr)
+                dm.inputListener.store (listener, std::memory_order_release);
+
+            if (const auto stall = stallMicroseconds.load (std::memory_order_relaxed); stall > 0)
+                std::this_thread::sleep_for (std::chrono::microseconds (stall));
+
+            const auto took = std::chrono::duration<double> (std::chrono::steady_clock::now() - began).count();
+            late = setup.sampleRate > 0 && took > 0.98 * (double) n / setup.sampleRate;
+            songGuestBlocks.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        void stopped() override
+        {
+            if (juceManager != nullptr)
+                juceManager->audioDeviceStopped();
+        }
+
+    private:
+        te::Engine& engine;
+        juce::AudioIODevice* device = nullptr;
+        juce::AudioIODeviceCallback* juceManager = nullptr;
+        LiveInputs* liveInputs = nullptr;
+        LiveCallback::Setup setup;
+        bool late = false;
+        std::array<const float*, 256> inPieces {};
+        std::array<float*, 256> outPieces {};
+
+        template <typename T, size_t N>
+        static void pieces (T* const* channels, int num, int start, std::array<T*, N>& into)
+        {
+            for (int c = 0; c < std::min (num, (int) N); ++c)
+                into[(size_t) c] = channels[c] != nullptr ? channels[c] + start : nullptr;
+        }
+    };
+
+    /** Each engine's song guest, made the first time a device runs the song. */
+    std::map<te::Engine*, std::unique_ptr<EngineSongGuest>>& songGuests()
+    {
+        static std::map<te::Engine*, std::unique_ptr<EngineSongGuest>> guests;
+        return guests;
+    }
 
     LiveInputs& liveInputsForEngine (te::Engine& engine)
     {
@@ -2196,6 +2314,10 @@ std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
 }
 
 int64_t LivePlayback::getNumHostedBlocks() noexcept         { return blocksHosted.load(); }
+int64_t LivePlayback::getNumSongGuestBlocks() noexcept      { return songGuestBlocks.load(); }
+int64_t LivePlayback::getNumSongGuestMutedBlocks() noexcept { return songGuestMutedBlocks.load(); }
+void LivePlayback::muteWhenLate (bool shouldMute) noexcept  { muteLateBlocks.store (shouldMute); }
+void LivePlayback::stallBlocksForTests (int microseconds) noexcept  { stallMicroseconds.store (microseconds); }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 
@@ -2211,6 +2333,33 @@ void LivePlayback::install (te::Engine& engine)
     MidiIntakeHost::install (engine);    // and takes in what MIDI inputs bring in
     RecordedMidiPlacement::install (engine);   // and puts what MIDI recordings made in the song
     MidiSendingHost::install (engine);   // and sends what goes out of MIDI outputs
+
+    // The song played through a device on the device layer: by the engine's own guest, which
+    // hands it to Tracktion's device manager itself, in place of JUCE's
+    DeviceLayer::setSongGuestMaker ([] (juce::AudioIODevice& device, juce::AudioIODeviceCallback* juceCallback) -> LiveCallback::Guest*
+    {
+        const auto engines = te::Engine::getEngines();
+        auto& guests = songGuests();
+
+        for (auto i = guests.begin(); i != guests.end();)
+            i = engines.contains (i->first) ? std::next (i) : guests.erase (i);
+
+        for (auto* e : engines)
+        {
+            if (e->getDeviceManager().deviceManager.getCurrentAudioDevice() != &device)
+                continue;
+
+            auto& guest = guests[e];
+
+            if (guest == nullptr)
+                guest = std::make_unique<EngineSongGuest> (*e);
+
+            guest->setDevice (device, juceCallback);
+            return guest.get();
+        }
+
+        return nullptr;
+    });
 
     // While the engine plays a song, its own workers do the work: Tracktion's graph has only
     // the few things around it left, played on the audio thread

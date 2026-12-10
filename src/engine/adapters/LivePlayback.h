@@ -65,6 +65,20 @@ namespace elsewhere::engine
             graph, as the graph last built for it has things; empty if it does. Main thread. */
         juce::String whyNotWhole (te::Edit&);
 
+        /** Whether a block played through a device on the device layer goes silent after one
+            that took longer than it lasts, so the device catches up (true), or every block's
+            played whatever it takes (while recording, so nothing's lost). Any thread. */
+        void muteWhenLate (bool) noexcept;
+
+        /** Makes each block the engine's song guest plays take this much longer, for tests of
+            what happens when blocks run late (0 for none). */
+        void stallBlocksForTests (int microseconds) noexcept;
+
+        /** How many blocks the engine's song guest has played through a device, and how many
+            it let go silent to catch up, for tests. */
+        int64_t getNumSongGuestBlocks() noexcept;
+        int64_t getNumSongGuestMutedBlocks() noexcept;
+
         /** How many blocks the engine has played whole itself, in place of Tracktion's graph,
             for tests. */
         int64_t getNumHostedBlocks() noexcept;

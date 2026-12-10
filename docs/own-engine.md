@@ -1909,9 +1909,9 @@ nothing that plays sound depends on Tracktion's objects.
       - 15d-6b, the whole block played by the engine in place of Tracktion's graph (the song,
         the master levels, the click, the main output's channels, and what the song sends to
         other outputs, audio and MIDI), wherever the graph has nothing else in it;
-      - 15d-6c, the engine's own callback in place of Tracktion's device manager: the inputs
-        read and the block played straight from the device, with the overload mute and the
-        output's clipping, and the last input Tracktion plays (a hosted MIDI input) the engine's;
+      - 15d-6c, the song played through a device by the engine's own guest of its callback, in
+        place of JUCE's device manager: the inputs read by the engine straight from the device,
+        and the engine's rule for a block that runs late;
       - 15d-6d, an input's settings rebuilding the engine's graph alone, and the app's last
         direct uses of Tracktion's transport and device manager gone.
     - 15d-7, an MPE controller recorded with each note's expression kept (moved here from
@@ -2217,6 +2217,26 @@ nothing that plays sound depends on Tracktion's objects.
     to a MIDI output, are played whole by the engine, each output the same to the bit as
     Tracktion's and the MIDI at the same samples. As it plays, a song's master levels move.
     With the engine off, Tracktion plays its own blocks (`EngineTests.cpp`).
+
+    15d-6c is done. On the device layer, with the engine on, the song is played through the
+    device by the engine's own guest of its callback (`EngineSongGuest` in
+    `engine/adapters/LivePlayback.cpp`), in place of JUCE's device manager. The device layer asks
+    the engine for it (`DeviceLayer::setSongGuestMaker`). The guest hands each block to
+    Tracktion's device manager itself (`tracktion_engine-hosted-callback.patch` exposes its
+    callback), in pieces no longer than the device's own blocks. For each piece it sets the
+    engine's reading of the inputs straight from the device, rather than having Tracktion's
+    device manager pass them on. A block that runs late is the engine's call too. Before,
+    Tracktion muted a block whenever JUCE's measure of the load went over 98%, smoothed over
+    blocks. Now the next block goes silent when the one before took longer than it lasts, so the
+    device catches up. While recording, every block is played whatever it takes, so nothing's
+    lost (`LivePlayback::muteWhenLate`, set by `Playback` as recording starts and stops). With the
+    engine off, JUCE's device manager plays the song as before. Tests: a song through the pretend
+    device on the device layer, played by the engine's guest and the same to the bit as through
+    Tracktion's hosted interface (and by JUCE's device manager with the engine off). Blocks on
+    time are all played. Blocks made to run late each have the next go silent, and none do while
+    every sample's kept. Inputs through the device layer are heard every block, in order, at
+    their gain, monitored as set. A recording stopped while playing on is kept to where it
+    stopped (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

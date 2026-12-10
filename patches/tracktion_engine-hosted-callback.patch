@@ -1,0 +1,13 @@
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.h
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.h
+@@ -277,6 +277,10 @@
+     std::function<void(InputDevice*)> warnOfWastedMidiMessagesFunction;
+ 
+     static constexpr uint32_t maxNumChannelsPerDevice = 128;
++
++    /** Elsewhere: the audio callback this plays every edit through, for a host whose own
++        callback from the device hands it each block (rather than JUCE's device manager). */
++    juce::AudioIODeviceCallback& getAudioCallback() noexcept     { return *this; }
+ 
+ private:
+     //==============================================================================

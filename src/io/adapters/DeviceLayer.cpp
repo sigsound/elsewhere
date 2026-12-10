@@ -86,6 +86,13 @@ namespace
         juce::AudioIODevice* device = nullptr;      // the one it plays through
     };
 
+    /** What plays the song in place of JUCE's device manager, if anything (set at launch). */
+    DeviceLayer::SongGuestMaker& songGuestMaker()
+    {
+        static DeviceLayer::SongGuestMaker maker;
+        return maker;
+    }
+
     /** The other JUCE callbacks the app has added beside the song, for each device manager
         (main thread). */
     using Guests = std::map<juce::AudioIODeviceCallback*, std::unique_ptr<JuceGuest>>;
@@ -230,7 +237,8 @@ namespace
             callback = cb;
             songGuest.callback = cb;
             songGuest.device = this;
-            live.setMain (&songGuest);
+            auto* engineGuest = songGuestMaker() != nullptr ? songGuestMaker() (*this, cb) : nullptr;
+            live.setMain (engineGuest != nullptr ? engineGuest : &songGuest);
 
             // The callbacks added beside the song to the device manager that runs this device
             for (auto& [manager, guests] : otherCallbacks())
@@ -1008,6 +1016,11 @@ void removeAudioCallback (juce::AudioDeviceManager& manager, juce::AudioIODevice
 
         guests.erase (it);
     }
+}
+
+void setSongGuestMaker (SongGuestMaker maker)
+{
+    songGuestMaker() = std::move (maker);
 }
 
 double getLoad (juce::AudioDeviceManager& manager)
