@@ -2259,6 +2259,26 @@ nothing that plays sound depends on Tracktion's objects.
     through the pretend device. It's heard from when it's switched on to when it's switched
     off. The engine builds its graph anew each time, and Tracktion builds none
     (`EngineTests.cpp`).
+
+    15d-7 is done. A recording from an MPE controller keeps each note's expression. Before, the
+    engine (and Tracktion before it) moved every message of a take onto one channel. Each note's
+    pitch bend, pressure and timbre on its own channel ran together into the clip's controllers
+    then, and played back as one bend for every note. Now a take played with expression of each
+    note's own is kept as an MPE clip (`song::playedWithExpression` and
+    `song::importRecordedWithExpression` in `engine/RecordedMidi.cpp`). That's a take with notes
+    on two or more member channels and none on channel 1, where some member channel's bend,
+    pressure or timbre moves while a note's held. Each note keeps what it started with, how it
+    changed while held (timed in beats from its start) and how fast it was let go of. A bend's
+    kept over 48 semitones, as such notes are played, so every wheel position plays back as it
+    was played. What came on channel 1, such as the sustain pedal, stays the clip's, played on
+    channel 1. Merging into a clip or adding a take does the same, and the clip becomes MPE.
+    A keyboard played on one channel, or an input given a channel of its own, records as before.
+    The format is the song's own for note expression, so Tracktion's engine plays these clips
+    too. Tests: what counts as played with expression; a performance recorded and played back
+    byte for byte as it was played; all 16,384 wheel positions played back as they were played
+    (`CoreTests.cpp`, under the sanitizers); and an MPE performance on a virtual input armed on
+    a track, recorded through the pretend interface in real time, kept with each note's
+    expression, beside a keyboard on one channel recorded as before (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

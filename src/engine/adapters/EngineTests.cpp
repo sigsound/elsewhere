@@ -30,6 +30,7 @@
 #include "HostedPlugin.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
+#include "AudioDevices.h"
 #include "../BeatClock.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
@@ -5714,6 +5715,173 @@ namespace
         }
 
         io::PretendAudio::setInput (nullptr);
+        io::PretendAudio::disable();
+    }
+
+    /** An MPE controller recorded as the app does it, through the pretend interface in real
+        time: two notes played on member channels of a virtual MIDI input armed on a track,
+        each with what it starts with and how it changes while held. The clip plays each note
+        with its own expression, which each note keeps; a keyboard played on one channel
+        records as it always has. */
+    void mpeRecorded (Checks& c, const juce::File& outDir)
+    {
+        if (! DeviceLayer::isOwn())
+            return;
+
+        io::PretendAudio::Settings settings;
+        io::PretendAudio::enable (settings);
+
+        {
+            DeviceRig rig (settings.sampleRate, settings.bufferSize);
+
+            if (rig.isOpen())
+            {
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (true);
+                engine::AudioDevices::addVirtualMidiInput (rig.engine, "Test MPE Keys");
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                for (const bool expressive : { true, false })
+                {
+                    const juce::String what = expressive ? "MPE recorded" : "one channel recorded";
+                    auto folder = outDir.getChildFile (expressive ? "mpe-recorded" : "one-channel-recorded");
+                    folder.deleteRecursively();
+                    folder.createDirectory();
+
+                    auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("song.tracktionedit"));
+                    edit->ensureNumberOfAudioTracks (1);
+                    auto track = te::getAudioTracks (*edit)[0];
+                    track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+                    Playback playback (*edit);
+                    playback.connect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                    te::InputDeviceInstance* input = nullptr;
+                    te::VirtualMidiInputDevice* keys = nullptr;
+
+                    for (auto* in : edit->getAllInputDevices())
+                        if (auto* v = dynamic_cast<te::VirtualMidiInputDevice*> (&in->getInputDevice()); v != nullptr && v->getName() == "Test MPE Keys")
+                        {
+                            input = in;
+                            keys = v;
+                        }
+
+                    if (! c.check (what + ": there's an input to record", input != nullptr))
+                        continue;
+
+                    [[maybe_unused]] auto r = input->setTarget (track->itemID, true, nullptr, 0);
+                    input->setRecordingEnabled (track->itemID, true);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                    playback.play();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                    playback.record();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+                    auto send = [&] (const juce::MidiMessage& m, int ms)
+                    {
+                        keys->handleIncomingMidiMessage (m.withTimeStamp (juce::Time::getMillisecondCounterHiRes() * 0.001), keys->getMPESourceID());
+
+                        if (ms > 0)
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (ms);
+                    };
+
+                    const int a = expressive ? 2 : 1, b = expressive ? 3 : 1;
+                    send (juce::MidiMessage::pitchWheel (a, 9000), 0);
+                    send (juce::MidiMessage::channelPressureChange (a, 10), 0);
+                    send (juce::MidiMessage::controllerEvent (a, 74, 30), 0);
+                    send (juce::MidiMessage::noteOn (a, 60, (juce::uint8) 100), 100);
+                    send (juce::MidiMessage::pitchWheel (a, 12000), 100);
+                    send (juce::MidiMessage::channelPressureChange (a, 64), 0);
+                    send (juce::MidiMessage::pitchWheel (b, 8192), 0);
+                    send (juce::MidiMessage::channelPressureChange (b, 0), 0);
+                    send (juce::MidiMessage::controllerEvent (b, 74, 64), 0);
+                    send (juce::MidiMessage::noteOn (b, 64, (juce::uint8) 80), 100);
+                    send (juce::MidiMessage::controllerEvent (a, 74, 100), 100);
+                    send (juce::MidiMessage::noteOff (a, 60, (juce::uint8) 40), 0);
+                    send (juce::MidiMessage::channelPressureChange (b, 127), 100);
+                    send (juce::MidiMessage::pitchWheel (b, 4000), 100);
+                    send (juce::MidiMessage::noteOff (b, 64, (juce::uint8) 0), 200);
+
+                    playback.stopRecording();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (800);
+                    playback.stopAndDisconnect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                    te::MidiClip* clip = nullptr;
+
+                    for (auto* cl : track->getClips())
+                        if (auto* mc = dynamic_cast<te::MidiClip*> (cl))
+                            clip = mc;
+
+                    if (! c.check (what + ": a MIDI clip recorded", clip != nullptr))
+                        continue;
+
+                    auto notes = clip->getSequence().getNotes();
+                    juce::String detail;
+
+                    for (auto* n : notes)
+                    {
+                        detail << n->getNoteNumber() << " (";
+
+                        for (int i = 0; i < n->state.getNumProperties(); ++i)
+                            detail << n->state.getPropertyName (i).toString() << "=" << n->state[n->state.getPropertyName (i)].toString() << " ";
+
+                        for (auto child : n->state)
+                            detail << child.getType().toString() << "@" << child["b"].toString() << "=" << child["v"].toString() << " ";
+
+                        detail << ") ";
+                    }
+
+                    if (! expressive)
+                    {
+                        c.check (what + ": a keyboard played on one channel records as it always has, its notes on one channel, no expression of their own",
+                                 ! clip->getMPEMode() && notes.size() == 2 && notes[0]->state.getNumChildren() == 0 && notes[1]->state.getNumChildren() == 0,
+                                 detail);
+                        continue;
+                    }
+
+                    auto count = [] (const juce::ValueTree& note, const juce::Identifier& type)
+                    {
+                        int n = 0;
+
+                        for (auto child : note)
+                            n += child.hasType (type) ? 1 : 0;
+
+                        return n;
+                    };
+
+                    auto lastValue = [] (const juce::ValueTree& note, const juce::Identifier& type)
+                    {
+                        double v = -1.0;
+
+                        for (auto child : note)
+                            if (child.hasType (type))
+                                v = child["v"];
+
+                        return v;
+                    };
+
+                    c.check (what + ": the clip plays each note with its own expression, on channel 1",
+                             clip->getMPEMode() && clip->getMidiChannel().getChannelNumber() == 1, detail);
+
+                    const bool shapes = notes.size() == 2
+                        && notes[0]->getNoteNumber() == 60 && notes[0]->getVelocity() == 100 && (int) notes[0]->state["lift"] == 40
+                        && std::abs ((double) notes[0]->state["pres"] - 10.0 / 127.0) < 1.0e-9
+                        && std::abs ((double) notes[0]->state["timb"] - 30.0 / 127.0) < 1.0e-9
+                        && (double) notes[0]->state["bend"] > 4.7 && (double) notes[0]->state["bend"] < 4.8
+                        && count (notes[0]->state, "PITCHBEND") == 1 && count (notes[0]->state, "PRESSURE") == 1 && count (notes[0]->state, "TIMBRE") == 1
+                        && std::abs (lastValue (notes[0]->state, "TIMBRE") - 100.0 / 127.0) < 1.0e-9
+                        && notes[1]->getNoteNumber() == 64 && notes[1]->getVelocity() == 80 && ! notes[1]->state.hasProperty ("bend")
+                        && std::abs (lastValue (notes[1]->state, "PRESSURE") - 1.0) < 1.0e-9
+                        && lastValue (notes[1]->state, "PITCHBEND") < -24.0;
+
+                    c.check (what + ": each note keeps what it started with, how it changed while held, and how fast it was let go of", shapes, detail);
+                }
+
+                engine::setOwn (wasOwn);
+            }
+        }
+
         io::PretendAudio::disable();
     }
 
@@ -14709,6 +14877,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("recording into a slot").contains (only))
             recordingIntoSlot (c, outDir);
 
+        if (juce::String ("MPE recorded").contains (only))
+            mpeRecorded (c, outDir);
+
         if (juce::String ("live inputs and click").contains (only))
         {
             const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
@@ -14783,6 +14954,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     inputThroughDeviceLayer (c, outDir);
     recordingStoppedPlayingOn (c, outDir);
     recordingIntoSlot (c, outDir);
+    mpeRecorded (c, outDir);
     liveInputsAndClick (c, outDir);
     takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
     recordingNamesDoneBetter (c, engine, outDir);

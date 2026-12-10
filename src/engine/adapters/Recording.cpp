@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Recording.h"
+#include "../RecordedMidi.h"
 
 #include "../MidiRecorder.h"
 #include "../Recorder.h"
@@ -1485,6 +1486,26 @@ namespace
 
         /** Gives each message the channel the input records on, or else the first channel
             played; returns which. */
+        static bool playedWithExpression (const juce::MidiMessageSequence& sequence)
+        {
+            std::vector<song::RecordedEvent> events;
+
+            for (int i = 0; i < sequence.getNumEvents(); ++i)
+            {
+                auto& m = sequence.getEventPointer (i)->message;
+                song::RecordedEvent e;
+                e.time = m.getTimeStamp();
+                e.bytes.assign (m.getRawData(), m.getRawData() + m.getRawDataSize());
+
+                if (m.isNoteOn())
+                    e.releaseTime = sequence.getTimeOfMatchingKeyUp (i);
+
+                events.push_back (std::move (e));
+            }
+
+            return song::playedWithExpression (events);
+        }
+
         static te::MidiChannel applyChannel (juce::MidiMessageSequence& sequence, te::MidiChannel channel)
         {
             if (! channel.isValid())
@@ -1545,7 +1566,11 @@ namespace
 
             // A clip slot's never recorded round a loop or between punch markers
             recorded.updateMatchedPairs();
-            const auto channel = applyChannel (recorded, device.getChannelToUse());
+            // Played with expression of each note's own (MPE), on no channel of the input's own:
+            // kept on the channels it was played on, for the clip to keep each note's
+            const auto channel = ! device.getChannelToUse().isValid() && playedWithExpression (recorded)
+                                    ? te::MidiChannel (1)
+                                    : applyChannel (recorded, device.getChannelToUse());
 
             // Moved by the input's own adjustment, less what the graph delays
             auto adjustMs = inputSettingsOf (device).adjustSeconds * 1000.0;

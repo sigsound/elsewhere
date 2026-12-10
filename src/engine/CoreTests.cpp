@@ -3314,6 +3314,107 @@ namespace
         c.check ("recorded MIDI: a take after one on no channel goes on channel 1 and takes in what was recorded",
                  takes2.numChildren() == 3 && Values::getInt (takes2.child (2), "channelNumber", 0) == 1 && takes2.child (2).numChildren() == 1
                    && Values::getInt (takes2.child (2).child (0), "type", 0) == 73);
+
+        // Played with expression of each note's own (MPE): two notes on member channels, each
+        // with what it starts with sent before it and changes while it's held, the sustain
+        // pedal on channel 1, and expression after a note's let go of
+        auto up = [&ev] (double t, std::vector<uint8_t> b, double release, int lift) { auto e = ev (t, std::move (b), release); e.releaseVelocity = lift; return e; };
+        const std::vector<song::RecordedEvent> played {
+            ev (0.0, { 0xe1, 40, 70 }), ev (0.0, { 0xd1, 10 }), ev (0.0, { 0xb1, 74, 30 }), up (0.0, { 0x91, 60, 100 }, 1.0, 40),
+            ev (0.1, { 0xb0, 64, 127 }),
+            ev (0.25, { 0xe1, 96, 93 }),
+            ev (0.5, { 0xd1, 64 }),
+            ev (0.5, { 0xe2, 0, 64 }), ev (0.5, { 0xd2, 0 }), ev (0.5, { 0xb2, 74, 64 }), up (0.5, { 0x92, 64, 80 }, 1.5, 0),
+            ev (0.75, { 0xb1, 74, 100 }),
+            ev (1.0, { 0x81, 60, 40 }), ev (1.0, { 0xd1, 0 }), ev (1.0, { 0xd2, 127 }),
+            ev (1.25, { 0xe2, 32, 31 }),
+            ev (1.5, { 0x82, 64, 0 }) };
+
+        c.check ("recorded MIDI: played with expression of each note's own, or not",
+                 song::playedWithExpression (played)
+                   && ! song::playedWithExpression ({ ev (0.0, { 0x90, 60, 100 }, 1.0), ev (0.2, { 0xe0, 0, 70 }), ev (0.5, { 0x90, 64, 100 }, 1.0) })
+                   && ! song::playedWithExpression ({ ev (0.0, { 0x91, 60, 100 }, 1.0), ev (0.5, { 0x92, 64, 100 }, 1.0), ev (0.6, { 0xb3, 7, 100 }) })
+                   && ! song::playedWithExpression ({ ev (0.0, { 0x91, 60, 100 }, 1.0), ev (0.5, { 0x92, 64, 100 }, 1.0), ev (0.6, { 0xe0, 0, 90 }) })
+                   && ! song::playedWithExpression ({ ev (0.0, { 0x91, 60, 100 }, 1.0), ev (0.2, { 0xd1, 50 }) }));
+
+        {
+            Tree mpeTree (Xml::read (R"(<EDIT><TRACK id="1"><MIDICLIP id="2" start="0" length="4" offset="0">
+                  <SEQUENCE ver="1" channelNumber="4"/></MIDICLIP></TRACK></EDIT>)"));
+            song::TreeWriter mw (mpeTree);
+            song::mergeRecorded (mw, tempo, mpeTree.root().child (0).child (0), played, 0.0, 0);
+            auto& mpeClip = mpeTree.root().child (0).child (0);
+            auto& notes = mpeClip.child (0);
+
+            c.check ("recorded MIDI: played with expression, the clip plays each note with its own, on channel 1",
+                     Values::getBool (mpeClip, "mpeMode", false) && Values::getInt (notes, "channelNumber", 0) == 1);
+            c.check ("recorded MIDI: each note keeps what it started with, how it changed, and how fast it was let go of",
+                     notes.numChildren() == 3 && notes.child (0).hasType ("NOTE") && notes.child (0).numChildren() == 3
+                       && Values::getInt (notes.child (0), "lift", 0) == 40 && Values::getDouble (notes.child (0), "pres", 0.0) == 10.0 / 127.0
+                       && notes.child (1).hasType ("NOTE") && notes.child (1).numChildren() == 2 && ! notes.child (1).has ("bend")
+                       && notes.child (2).hasType ("CONTROL") && Values::getInt (notes.child (2), "type", 0) == 64);
+
+            // Played back: the same messages, on the channels they were played on, at the same
+            // times (each note let go of a moment before its end, as notes are)
+            std::vector<song::MidiEvent> back;
+            std::string whyNot;
+            const bool ok = song::MidiClip { { mpeClip } }.playback (tempo, [] (int bank) { return bank; }, back, whyNot);
+            const std::vector<song::MidiEvent> expected {
+                { 0.0, { 0xe1, 40, 70 } }, { 0.0, { 0xd1, 10 } }, { 0.0, { 0xb1, 74, 30 } }, { 0.0, { 0x91, 60, 100 } },
+                { 0.1, { 0xb0, 64, 127 } },
+                { 0.25, { 0xe1, 96, 93 } },
+                { 0.5, { 0xd1, 64 } },
+                { 0.5, { 0xe2, 0, 64 } }, { 0.5, { 0xd2, 0 } }, { 0.5, { 0xb2, 74, 64 } }, { 0.5, { 0x92, 64, 80 } },
+                { 0.75, { 0xb1, 74, 100 } },
+                { 0.9999, { 0x81, 60, 40 } },
+                { 1.0, { 0xd2, 127 } },
+                { 1.25, { 0xe2, 32, 31 } },
+                { 1.4999, { 0x82, 64, 0 } } };
+
+            bool same = ok && back.size() == expected.size();
+            std::ostringstream got;
+
+            for (size_t i = 0; i < back.size(); ++i)
+            {
+                got << back[i].seconds << ":";
+                for (auto b : back[i].bytes) got << " " << std::hex << (int) b << std::dec;
+                got << "; ";
+
+                if (same)
+                    same = std::abs (back[i].seconds - expected[i].seconds) < 1.0e-9 && back[i].bytes == expected[i].bytes;
+            }
+
+            c.check ("recorded MIDI: played with expression, it plays back as it was played", same, whyNot + got.str());
+        }
+
+        {
+            // Every pitch wheel position a note's bent to, recorded and played back as it was
+            std::vector<song::RecordedEvent> bends { up (0.0, { 0x91, 60, 100 }, 20.0, 0), up (0.0, { 0x92, 64, 100 }, 20.0, 0) };
+
+            for (int pos = 0; pos < 16384; ++pos)
+                bends.push_back (ev (0.001 + pos * 0.001, { 0xe1, (uint8_t) (pos & 127), (uint8_t) (pos >> 7) }));
+
+            Tree bendTree (Xml::read (R"(<EDIT><TRACK id="1"><MIDICLIP id="2" start="0" length="30" offset="0">
+                  <SEQUENCE ver="1" channelNumber="1"/></MIDICLIP></TRACK></EDIT>)"));
+            song::TreeWriter bw (bendTree);
+            song::mergeRecorded (bw, tempo, bendTree.root().child (0).child (0), bends, 0.0, 0);
+
+            std::vector<song::MidiEvent> back;
+            std::string whyNot;
+            song::MidiClip { { bendTree.root().child (0).child (0) } }.playback (tempo, [] (int bank) { return bank; }, back, whyNot);
+            int next = 0, wrong = -1;
+
+            for (auto& e : back)
+                if (e.bytes.size() == 3 && e.bytes[0] == 0xe1 && e.seconds > 0.0)
+                {
+                    if (wrong < 0 && (e.bytes[1] | (e.bytes[2] << 7)) != next)
+                        wrong = next;
+
+                    ++next;
+                }
+
+            c.check ("recorded MIDI: every pitch wheel position a note's bent to plays back as it was played",
+                     next == 16384 && wrong < 0, std::to_string (next) + " bends, first wrong at " + std::to_string (wrong));
+        }
     }
 
     //==============================================================================

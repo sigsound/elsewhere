@@ -35,7 +35,12 @@ namespace
             e.bytes.assign (m.getRawData(), m.getRawData() + m.getRawDataSize());
 
             if (m.isNoteOn())
+            {
                 e.releaseTime = ms.getTimeOfMatchingKeyUp (i);
+
+                if (auto* up = ms.getEventPointer (i)->noteOffObject)
+                    e.releaseVelocity = up->message.isNoteOff (false) ? up->message.getVelocity() : 0;
+            }
 
             events.push_back (std::move (e));
         }

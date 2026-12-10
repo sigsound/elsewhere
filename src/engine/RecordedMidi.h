@@ -18,7 +18,24 @@ namespace song
         double time = 0.0;
         std::vector<uint8_t> bytes;
         double releaseTime = 0.0;
+        int releaseVelocity = 0;    ///< for a note's start, how fast it was let go of (0 if not told)
     };
+
+    /** Whether a recording was played with expression of each note's own (MPE): its notes on
+        two or more of the member channels (2 to 16) and none on channel 1, with some member
+        channel's pitch bend, pressure or timbre (controller 74) moving while a note's held.
+        A keyboard played on one channel never is. */
+    bool playedWithExpression (const std::vector<RecordedEvent>&);
+
+    /** Adds a recording played with expression to a SEQUENCE, timed from the song time where
+        its beat 0 is: each note on a member channel with its expression, what it started with
+        (its channel's since the note before on it let go, or none) and how it changed while
+        held (timed in beats from its start), and how fast it was let go of; what came on
+        channel 1 (the controllers that apply to every note, such as the sustain pedal) and
+        system exclusive messages as usual, on channel 1. A bend's taken over 48 semitones,
+        as such notes are played. */
+    void importRecordedWithExpression (Writer&, const TempoMap&, const Node& sequence, const std::vector<RecordedEvent>&,
+                                       double startOfSource, int noteColour);
 
     /**
         What a MIDI recording leaves in the song, put there the way recordings always have been.
@@ -26,7 +43,9 @@ namespace song
         Recorded messages go into a clip's notes, controllers and system exclusive messages on
         the clip's channel (each message moved to it first), at beats worked out from the
         song's tempo: a note as long as it was held, aftertouch, pitch bend, controllers,
-        programs and channel pressure as the clip's controllers.
+        programs and channel pressure as the clip's controllers. A recording played with
+        expression of each note's own (MPE) keeps it: its notes keep their expression, and the
+        clip plays each note with its own (it's MPE, on channel 1).
     */
 
     /** Adds recorded messages to a SEQUENCE: those on its channel and system exclusive ones,

@@ -7,6 +7,8 @@
 #include "Values.h"
 
 #include <algorithm>
+#include <optional>
+#include <string_view>
 
 namespace elsewhere::engine::song
 {
@@ -74,6 +76,39 @@ namespace
         w.apply (Op::insert (sequence.path(), sequence.numChildren(), std::move (n)));
     }
 
+    /** A pitch wheel position as a bend in semitones, over 48 either way: the middle of the
+        positions a bend plays as, so it plays back as the same position; the centre as none. */
+    double wheelToBend (int pos)
+    {
+        pos = std::clamp (pos, 0, 16383);
+
+        if (pos == 8192)
+            return 0.0;
+
+        return pos > 8192 ? std::min (48.0, ((double) pos + 0.5 - 8192.0) * 48.0 / 8191.0)
+                          : 48.0 * ((double) pos + 0.5) / 8192.0 - 48.0;
+    }
+
+    bool isNoteOn (const RecordedEvent& e)      { return e.bytes.size() >= 3 && (e.bytes[0] & 0xf0) == 0x90 && e.bytes[2] != 0; }
+    int channelOf (const RecordedEvent& e)      { return e.bytes.empty() || e.bytes[0] >= 0xf0 ? 0 : (e.bytes[0] & 0x0f) + 1; }
+
+    /** What a message does to a note's expression, if anything: which, and to what. */
+    std::optional<std::pair<const char*, double>> expressionOf (const RecordedEvent& e)
+    {
+        if (e.bytes.empty())
+            return std::nullopt;
+
+        switch (e.bytes[0] & 0xf0)
+        {
+            case 0xe0: return std::pair { "PITCHBEND", wheelToBend (byte (e, 1) | (byte (e, 2) << 7)) };
+            case 0xd0: return std::pair { "PRESSURE", byte (e, 1) / 127.0 };
+            case 0xb0: if (byte (e, 1) == 74) return std::pair { "TIMBRE", byte (e, 2) / 127.0 }; break;
+            default: break;
+        }
+
+        return std::nullopt;
+    }
+
     double earliest (const std::vector<RecordedEvent>& events)    { return events.empty() ? 0.0 : events.front().time; }
     double latest (const std::vector<RecordedEvent>& events)      { return events.empty() ? 0.0 : events.back().time; }
 }
@@ -130,6 +165,130 @@ void importRecorded (Writer& w, const TempoMap& tempo, const Node& sequence, con
             default: break;
         }
     }
+}
+
+bool playedWithExpression (const std::vector<RecordedEvent>& events)
+{
+    bool channels[17] {};
+    int numChannels = 0;
+    double heldUntil[17] {};
+    bool moved = false;
+
+    for (auto& e : events)
+    {
+        const auto channel = channelOf (e);
+
+        if (channel == 0)
+            continue;
+
+        if (isNoteOn (e))
+        {
+            if (channel == 1)
+                return false;
+
+            if (! channels[channel])
+            {
+                channels[channel] = true;
+                ++numChannels;
+            }
+
+            heldUntil[channel] = std::max (heldUntil[channel], e.releaseTime > 0.0 ? e.releaseTime : 1.0e300);
+            continue;
+        }
+
+        if (channel >= 2 && e.time < heldUntil[channel] && expressionOf (e).has_value())
+            moved = true;
+    }
+
+    return numChannels >= 2 && moved;
+}
+
+void importRecordedWithExpression (Writer& w, const TempoMap& tempo, const Node& sequence, const std::vector<RecordedEvent>& events,
+                                   double startOfSource, int noteColour)
+{
+    const auto path = sequence.path();
+    const auto firstBeat = tempo.toBeats (startOfSource);
+
+    // What came on channel 1, and system exclusive messages, as any recording's
+    std::vector<RecordedEvent> everyNote;
+
+    for (auto& e : events)
+        if (channelOf (e) <= 1)
+            everyNote.push_back (e);
+
+    // Each member channel's expression since the note before on it let go
+    struct Start { double bend = 0.0, pressure = 0.0, timbre = 0.5; };
+    Start since[17];
+    double heldUntil[17] {};
+
+    for (size_t i = 0; i < events.size(); ++i)
+    {
+        auto& e = events[i];
+        const auto channel = channelOf (e);
+
+        if (channel < 2)
+            continue;
+
+        if (! isNoteOn (e))
+        {
+            // Expression between notes: what the next note starts with
+            if (e.time >= heldUntil[channel])
+                if (auto x = expressionOf (e))
+                {
+                    auto& v = since[channel];
+                    (std::string_view (x->first) == "PITCHBEND" ? v.bend : std::string_view (x->first) == "PRESSURE" ? v.pressure : v.timbre) = x->second;
+                }
+
+            continue;
+        }
+
+        const auto beat = tempo.toBeats (e.time) - firstBeat;
+        const auto release = e.releaseTime > 0.0 ? e.releaseTime : latest (events);
+        const auto start = since[channel];
+        auto note = std::make_shared<Node> ("NOTE");
+        note->set ("p", std::to_string (byte (e, 1)));
+        note->set ("b", Values::fromDouble (beat));
+        note->set ("l", Values::fromDouble (std::max (0.0, (tempo.toBeats (release) - firstBeat) - beat)));
+        note->set ("v", std::to_string (byte (e, 2)));
+        note->set ("c", std::to_string (noteColour));
+
+        if (e.releaseVelocity > 0)
+            note->set ("lift", std::to_string (std::clamp (e.releaseVelocity, 0, 127)));
+
+        if (start.bend != 0.0)      note->set ("bend", Values::fromDouble (start.bend));
+        if (start.pressure != 0.0)  note->set ("pres", Values::fromDouble (start.pressure));
+        if (start.timbre != 0.5)    note->set ("timb", Values::fromDouble (start.timbre));
+
+        // How it changed while held: what came on its channel from its start to its end
+        for (size_t j = i + 1; j < events.size() && events[j].time <= release; ++j)
+        {
+            if (channelOf (events[j]) != channel)
+                continue;
+
+            if (isNoteOn (events[j]))
+                break;      // (another note on its channel: what follows is that one's)
+
+            if (auto x = expressionOf (events[j]))
+            {
+                if (events[j].time >= release)
+                    break;
+
+                auto change = std::make_unique<Node> (x->first);
+                change->set ("b", Values::fromDouble (std::max (0.0, tempo.toBeats (events[j].time) - firstBeat - beat)));
+                change->set ("v", Values::fromDouble (x->second));
+                note->insert (std::move (change));
+            }
+        }
+
+        heldUntil[channel] = release;
+        since[channel] = {};
+
+        if (auto* seq = w.root().at (path))
+            w.apply (Op::insert (path, seq->numChildren(), std::move (note)));
+    }
+
+    if (auto* seq = w.root().at (path))
+        importRecorded (w, tempo, *seq, everyNote, startOfSource, noteColour);
 }
 
 const Node* midiClipOverlapping (const Node& track, double from, double to)
@@ -212,8 +371,19 @@ void mergeRecorded (Writer& w, const TempoMap& tempo, const Node& clip, std::vec
     if (seq == nullptr)
         return;
 
-    moveToChannel (events, channelOf (*seq));
     const auto p = placeOf (*c);
+
+    // Played with expression of each note's own: kept, the clip playing it so
+    if (playedWithExpression (events))
+    {
+        const auto seqPath = seq->path();
+        setProperty (w, *c, "mpeMode", "1");
+        setProperty (w, *w.root().at (seqPath), "channelNumber", "1");
+        importRecordedWithExpression (w, tempo, *w.root().at (seqPath), events, p.start - p.offset, noteColour);
+        return;
+    }
+
+    moveToChannel (events, channelOf (*seq));
     importRecorded (w, tempo, *seq, events, p.start - p.offset, noteColour);
 }
 
@@ -247,7 +417,17 @@ void addRecordedTake (Writer& w, const TempoMap& tempo, const Node& clip, std::v
     setProperty (w, *w.root().at (path), "currentTake", std::to_string (index));
 
     auto* take = &w.root().at (takesPath)->child (index);
-    setProperty (w, *take, "channelNumber", std::to_string (channel));
+    const bool expressive = playedWithExpression (events);
+    setProperty (w, *take, "channelNumber", std::to_string (expressive ? 1 : channel));
+
+    if (expressive)
+    {
+        setProperty (w, *w.root().at (path), "mpeMode", "1");
+        c = w.root().at (path);
+        const auto p = placeOf (*c);
+        importRecordedWithExpression (w, tempo, w.root().at (takesPath)->child (index), events, p.start - p.offset, noteColour);
+        return;
+    }
 
     moveToChannel (events, channel);
     c = w.root().at (path);
