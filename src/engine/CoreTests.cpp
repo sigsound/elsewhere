@@ -5287,10 +5287,10 @@ namespace
     {
         {
             // Recordings' WAV files
-            c.check ("wav: samples rounded to the nearest step, halves to even, as always",
-                     WavFile::toInt32 (0.0f) == 0 && WavFile::toInt32 (1.0f) == 2147483647 && WavFile::toInt32 (-1.0f) == (-2147483647 - 1)
-                      && WavFile::toInt32 (1.5f) == 2147483647 && WavFile::toInt32 (-3.0f) == (-2147483647 - 1)
-                      && WavFile::toInt32 (0.5f) == 1073741824);
+            c.check ("wav: samples rounded to the nearest step, halves to even",
+                     quantise (0.5f / 32768.0f, 16, nullptr) == 0 && quantise (1.5f / 32768.0f, 16, nullptr) == 2
+                      && quantise (2.5f / 32768.0f, 16, nullptr) == 2 && quantise (-1.5f / 32768.0f, 16, nullptr) == -2
+                      && quantise (1.5f, 24, nullptr) == 8388607 && quantise (-3.0f, 24, nullptr) == -8388608);
 
             WavFile::Broadcast b;
             b.originator = "Elsewhere";

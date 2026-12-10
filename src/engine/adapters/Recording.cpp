@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Recording.h"
+#include "FileWriting.h"
 #include "../RecordedMidi.h"
 
 #include "../MidiRecorder.h"
@@ -112,20 +113,24 @@ namespace
         DBG ("Take plan differs from Tracktion's: " << what);
     }
 
-    /** A take's file: Tracktion's writer for it, as Tracktion would have written it, and the
-        waveform drawn as it records. */
+    /** A take in a format other than WAV (AIFF, FLAC), written by the engine's writers (see
+        FileWriting.h), and drawn as it comes in. */
     class TakeFile final : public RecordingFile
     {
     public:
-        TakeFile (te::Engine& e, std::unique_ptr<te::AudioFileWriter> w, te::RecordingThumbnailManager::Thumbnail::Ptr t)
+        TakeFile (te::Engine& e, std::unique_ptr<AudioWriter> w, te::RecordingThumbnailManager::Thumbnail::Ptr t)
             : engine (e), writer (std::move (w)), thumbnail (std::move (t))
         {
         }
 
+        ~TakeFile() override
+        {
+            writer->close();
+        }
+
         bool write (const float* const* channels, int numChannels, int numSamples) override
         {
-            juce::AudioBuffer<float> buffer (const_cast<float* const*> (channels), numChannels, numSamples);
-            const bool ok = writer->appendBuffer (buffer, numSamples);
+            const bool ok = writer->write (channels, numSamples);
 
             if (! ok && ! warned)
             {
@@ -136,14 +141,17 @@ namespace
             }
 
             if (thumbnail != nullptr)
+            {
+                juce::AudioBuffer<float> buffer (const_cast<float* const*> (channels), numChannels, numSamples);
                 thumbnail->addBlock (buffer, 0, numSamples);
+            }
 
             return ok;
         }
 
     private:
         te::Engine& engine;
-        std::unique_ptr<te::AudioFileWriter> writer;
+        std::unique_ptr<AudioWriter> writer;
         te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
         bool warned = false;
     };
@@ -232,7 +240,7 @@ namespace
 
     std::unique_ptr<RecordingFile> openTakeFile (te::Engine& engine, const TakeFileSettings& s)
     {
-        if (s.formatName != juce::WavAudioFormat().getFormatName() || ! (s.bitDepth == 16 || s.bitDepth == 24 || s.bitDepth == 32)
+        if (s.formatName != juce::WavAudioFormat().getFormatName() || ! (s.bitDepth == 8 || s.bitDepth == 16 || s.bitDepth == 24 || s.bitDepth == 32)
              || s.file == juce::File())
             return {};
 
@@ -457,17 +465,19 @@ namespace
         std::unique_ptr<juce::AudioFormatReader> reader;
     };
 
+    /** A cut take in another format, written by the engine's writers; closed when it's let go. */
     class FileWriter final : public RecordingFile
     {
     public:
-        explicit FileWriter (std::unique_ptr<juce::AudioFormatWriter> w) : writer (std::move (w)) {}
+        explicit FileWriter (std::unique_ptr<AudioWriter> w) : writer (std::move (w)) {}
+        ~FileWriter() override      { writer->close(); }
 
-        bool write (const float* const* channels, int numChannels, int numSamples) override
+        bool write (const float* const* channels, int, int numSamples) override
         {
-            return writer->writeFromFloatArrays (channels, numChannels, numSamples);
+            return writer->write (channels, numSamples);
         }
 
-        std::unique_ptr<juce::AudioFormatWriter> writer;
+        std::unique_ptr<AudioWriter> writer;
     };
 
     /** A file written by the engine's own WAV file, closed when it's let go. */
@@ -554,8 +564,15 @@ namespace
             if (auto wav = openCutTake (to, r))
                 return wav;
 
-            std::unique_ptr<juce::AudioFormatWriter> w (te::AudioFileUtils::createWriterFor (engine, to, r.sampleRate, r.numChannels,
-                                                                                             (int) r.bitsPerSample, r.metadataValues, 0));
+            FileWriting::Request request;
+            request.format = engine.getAudioFileFormatManager().getFormatFromFileName (to);
+            request.file = to;
+            request.numChannels = (int) r.numChannels;
+            request.sampleRate = r.sampleRate;
+            request.bitDepth = (int) r.bitsPerSample;
+            request.metadata = r.metadataValues;
+            juce::String why;
+            auto w = FileWriting::open (engine, request, why);
             return w != nullptr ? std::make_unique<FileWriter> (std::move (w)) : nullptr;
         });
 
@@ -1131,12 +1148,25 @@ namespace
 
             if (recording == nullptr)
             {
-                juce::StringPairArray metadata;
-                te::AudioFileUtils::addBWAVStartToMetadata (metadata, s.timeReference);
-                auto writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (edit.engine, file), format, numChannels,
-                                                                     sampleRate, device.getBitDepth(), metadata, 0, device.getChannelSet());
+                FileWriting::Request request;
+                request.format = format;
+                request.file = file;
+                request.numChannels = numChannels;
+                request.sampleRate = sampleRate;
+                request.bitDepth = device.getBitDepth();
+                request.layout = device.getChannelSet();
+                te::AudioFileUtils::addBWAVStartToMetadata (request.metadata, s.timeReference);
 
-                if (! writer->isOpen())
+                juce::String why;
+                auto writer = FileWriting::open (edit.engine, request, why);
+
+                if (writer == nullptr && ! request.layout.isDisabled())
+                {
+                    request.layout = {};
+                    writer = FileWriting::open (edit.engine, request, why);
+                }
+
+                if (writer == nullptr)
                     return tl::unexpected (TRANS ("Couldn't record!") + "\n\n"
                                              + TRANS ("Couldn't create the file: XZZX").replace ("XZZX", file.getFullPathName()));
 

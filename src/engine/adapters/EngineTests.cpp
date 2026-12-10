@@ -32,6 +32,7 @@
 #include "LivePlayback.h"
 #include "AudioDevices.h"
 #include "RenderPlanning.h"
+#include "FileWriting.h"
 #include "../BeatClock.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
@@ -6502,7 +6503,11 @@ namespace
 
     /** Where two WAV files differ, apart from the broadcast extension's originator, date and
         time; empty if they don't. */
-    static juce::String differentBytes (const juce::MemoryBlock& ours, const juce::MemoryBlock& theirsAsWritten)
+    /** Where a WAV file's own chunks differ from Tracktion's writing of the same, but for who
+        wrote it and when, and its samples, each of which is Tracktion's or a step above it:
+        Tracktion rounded each sample down, the engine to the nearest. Nothing if they're the
+        same that way. Counts the samples a step above. */
+    static juce::String differentBytes (const juce::MemoryBlock& ours, const juce::MemoryBlock& theirsAsWritten, int* stepsAbove = nullptr)
     {
         const auto theirs = withoutSamplerChunk (theirsAsWritten);
 
@@ -6512,16 +6517,35 @@ namespace
         auto* a = static_cast<const uint8_t*> (ours.getData());
         auto* b = static_cast<const uint8_t*> (theirs.getData());
         const auto size = ours.getSize();
-        size_t bext = size;
+        size_t bext = size, data = size;
+        int bits = 0;
+        bool floating = false;
 
-        for (size_t i = 12; i + 8 <= std::min (size, (size_t) 512); ++i)
+        // Its chunks, walked
+        for (size_t i = 12; i + 8 <= size;)
+        {
+            const auto chunkSize = (size_t) (a[i + 4] | (a[i + 5] << 8) | (a[i + 6] << 16) | ((uint32_t) a[i + 7] << 24));
+
             if (std::memcmp (a + i, "bext", 4) == 0)
-            {
                 bext = i + 8;
+
+            if (std::memcmp (a + i, "fmt ", 4) == 0 && i + 8 + 16 <= size)
+            {
+                bits = a[i + 8 + 14] | (a[i + 8 + 15] << 8);
+                const auto tag = a[i + 8] | (a[i + 8 + 1] << 8);
+                floating = tag == 3 || (tag == 0xfffe && i + 8 + 25 <= size && a[i + 8 + 24] == 3);
+            }
+
+            if (std::memcmp (a + i, "data", 4) == 0)
+            {
+                data = i + 8;
                 break;
             }
 
-        for (size_t i = 0; i < size; ++i)
+            i += 8 + chunkSize + (chunkSize & 1);
+        }
+
+        for (size_t i = 0; i < std::min (data, size); ++i)
         {
             const bool whoOrWhen = bext < size && i >= bext + 256 && i < bext + 288        // originator
                                     || bext < size && i >= bext + 320 && i < bext + 338;   // date and time
@@ -6529,6 +6553,40 @@ namespace
             if (a[i] != b[i] && ! whoOrWhen)
                 return "byte " + juce::String ((juce::int64) i) + " differs";
         }
+
+        const auto bytes = (size_t) bits / 8;
+        int above = 0;
+
+        for (size_t i = data; i < size; i += std::max ((size_t) 1, bytes))
+        {
+            if (floating || bytes < 2 || bytes > 3 || i + bytes > size)
+            {
+                if (std::memcmp (a + i, b + i, std::min (std::max ((size_t) 1, bytes), size - i)) != 0)
+                    return "byte " + juce::String ((juce::int64) i) + " differs";
+
+                continue;
+            }
+
+            auto value = [bytes] (const uint8_t* p)
+            {
+                int32_t v = 0;
+
+                for (size_t k = 0; k < bytes; ++k)
+                    v |= (int32_t) p[k] << (8 * k);
+
+                return (v << (32 - 8 * (int) bytes)) >> (32 - 8 * (int) bytes);
+            };
+
+            const auto d = value (a + i) - value (b + i);
+
+            if (d != 0 && d != 1)
+                return "the sample at byte " + juce::String ((juce::int64) i) + " is " + juce::String (d) + " steps from Tracktion's";
+
+            above += d;
+        }
+
+        if (stepsAbove != nullptr)
+            *stepsAbove = above;
 
         return {};
     }
@@ -6605,17 +6663,63 @@ namespace
             juce::MemoryBlock a, written;
             oursFile.loadFileAsData (a);
             theirsFile.loadFileAsData (written);
-            const auto b = withoutSamplerChunk (written);
-            size_t at = 0;
+            int above = 0;
+            const auto why = differentBytes (a, written, &above);
 
-            while (at < std::min (a.getSize(), b.getSize()) && a[at] == b[at])
-                ++at;
+            // A rounded-down sample is a step below the nearest more often than not
+            c.check ("take files: " + juce::String (k.name) + ", written by the engine as Tracktion writes it, but for its samples rounded to the nearest step"
+                       + (k.bits == 32 ? " (none: it's float)" : "") + " and without its sampler chunk (" + juce::String ((juce::int64) a.getSize()) + " bytes)",
+                     a.getSize() > 0 && why.isEmpty() && (k.bits == 32 || numSamples == 0 ? above == 0 : above > numSamples * k.channels / 4),
+                     why + " " + juce::String (above) + " a step above");
+        }
 
-            c.check ("take files: " + juce::String (k.name) + ", written by the engine byte for byte as Tracktion writes it, without its sampler chunk ("
-                       + juce::String ((juce::int64) a.getSize()) + " bytes)",
-                     a.getSize() > 0 && a == b,
-                     juce::String ((juce::int64) a.getSize()) + " bytes against " + juce::String ((juce::int64) b.getSize())
-                       + ", first differing at " + juce::String ((juce::int64) at));
+        // Takes in other formats, written by the engine's writers: each sample the nearest step
+        for (auto* format : { (juce::AudioFormat*) engine.getAudioFileFormatManager().getAiffFormat(), (juce::AudioFormat*) engine.getAudioFileFormatManager().getFlacFormat() })
+        {
+            const int numSamples = 30000, bits = 24;
+            juce::AudioBuffer<float> audio (2, numSamples);
+
+            for (int ch = 0; ch < 2; ++ch)
+                for (int i = 0; i < numSamples; ++i)
+                    audio.setSample (ch, i, random.nextFloat() * 1.6f - 0.8f);
+
+            engine::FileWriting::Request request;
+            request.format = format;
+            request.file = folder.getChildFile ("take." + format->getFileExtensions()[0].trimCharactersAtStart ("."));
+            request.numChannels = 2;
+            request.sampleRate = rate;
+            request.bitDepth = bits;
+            juce::String error;
+
+            if (auto w = engine::FileWriting::open (engine, request, error))
+            {
+                for (int at = 0; at < numSamples;)
+                {
+                    const int n = std::min (numSamples - at, 1 + random.nextInt (700));
+                    juce::AudioBuffer<float> block (audio.getArrayOfWritePointers(), 2, at, n);
+                    w->write (block.getArrayOfReadPointers(), n);
+                    at += n;
+                }
+
+                w->close();
+            }
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (request.file));
+            bool nearest = reader != nullptr && reader->lengthInSamples == numSamples && (int) reader->bitsPerSample == bits;
+
+            if (nearest)
+            {
+                juce::AudioBuffer<float> back (2, numSamples);
+                reader->read (&back, 0, numSamples, 0, true, true);
+
+                for (int ch = 0; nearest && ch < 2; ++ch)
+                    for (int i = 0; nearest && i < numSamples; ++i)
+                        nearest = (int) std::lround (back.getSample (ch, i) * 8388608.0) == (int) std::nearbyint (audio.getSample (ch, i) * 8388608.0);
+            }
+
+            c.check ("take files: a " + format->getFormatName() + " take, written by the engine's writers, each sample the nearest 24-bit step", nearest, error);
         }
     }
 
@@ -7710,11 +7814,19 @@ namespace
                         for (auto v : samples[ch])
                             loudest = std::max (loudest, std::abs (v));
 
-                        if (samples[ch] != expectedSamples[ch])
+                        // Each the same, or a 16- or 24-bit step above, where Tracktion's rounded down
+                        auto withinAStep = [] (float ours, float theirs)
+                        {
+                            const auto d = (double) ours - (double) theirs;
+                            return d == 0.0 || std::abs (d - 1.0 / 8388608.0) < 1.0e-9 || std::abs (d - 1.0 / 32768.0) < 1.0e-9;
+                        };
+
+                        if (samples[ch].size() != expectedSamples[ch].size()
+                             || ! std::equal (samples[ch].begin(), samples[ch].end(), expectedSamples[ch].begin(), withinAStep))
                         {
                             size_t at = 0;
 
-                            while (at < std::min (samples[ch].size(), expectedSamples[ch].size()) && samples[ch][at] == expectedSamples[ch][at])
+                            while (at < std::min (samples[ch].size(), expectedSamples[ch].size()) && withinAStep (samples[ch][at], expectedSamples[ch][at]))
                                 ++at;
 
                             differences << " " << name << " channel " << (int) ch << ": " << (int) samples[ch].size() << " samples, not "
@@ -7723,7 +7835,7 @@ namespace
                     }
                 }
 
-                c.check (label + ": the same " + juce::String ((int) expectedRecordings.size()) + " files as Tracktion's, to the sample (longest "
+                c.check (label + ": the same " + juce::String ((int) expectedRecordings.size()) + " files as Tracktion's, to the sample but for rounding to the nearest step (longest "
                            + juce::String (longest, 2) + " s, peak " + juce::String (loudest, 3) + ")",
                          differences.isEmpty() && loudest > 0.1f, differences);
 
@@ -7735,7 +7847,7 @@ namespace
                     if (auto why = differentBytes (rig.recordingBytes[f], expectedBytes[f]); why.isNotEmpty())
                         byteDifferences << " " << rig.recordings[f].first << ": " << why;
 
-                c.check (label + ": the same files as Tracktion's, byte for byte, but for who wrote them and when, and its sampler chunk",
+                c.check (label + ": the same files as Tracktion's, byte for byte, but for who wrote them and when, its sampler chunk, and samples rounded to the nearest step",
                          rig.recordingBytes.size() == expectedBytes.size() && byteDifferences.isEmpty(), byteDifferences);
             }
 

@@ -1363,9 +1363,18 @@ nothing that plays sound depends on Tracktion's objects.
         writers with their tags, as the engine's, in place of `te::Ditherer`,
         `te::LoudnessMeter` and `te::AudioFileWriter` for renders. (Recorded takes and
         stretched clips still write through Tracktion's writer until 15e-4.)
-      - **15e-4, audio files and stretching.** The engine's own audio file information and
-        cache, waveforms included, in place of `te::AudioFile` and Tracktion's audio file
-        manager, and the stretch segments planned by the engine.
+      - **15e-4, audio files and stretching.** In three parts:
+        - **15e-4a, one WAV writer, and every take written by the engine.** The engine's
+          WAV file for recorded takes and rendered files alike, and takes in other formats
+          (AIFF, FLAC) and the takes cut from a loop recording written by the engine's
+          writers, in place of `te::AudioFileWriter`.
+        - **15e-4b, audio file information and cache.** What the engine knows of a file (its
+          length, rate, channels, and the tempo and loop it carries), read and kept by the
+          engine and refreshed when the file changes, in place of `te::AudioFile` and
+          Tracktion's audio file manager.
+        - **15e-4c, stretching planned.** The stretch segments worked out by the engine, and
+          a stretched clip's file written by its writers, in place of Tracktion's segment list
+          and proxy writer.
     - **15f, the song.** The engine's tree owns the song: projects opened and saved through
       `TreeXml`, the selection and the views' state, and the app's views, importers, exporters
       and collaboration reading the song through the engine (`engine::song`) and writing it
@@ -2396,6 +2405,21 @@ nothing that plays sound depends on Tracktion's objects.
     and FLAC at 16 and 24 bits rounded the same way, a float AIFF, Ogg and MP3 much as
     Tracktion's, a WAV's tags and broadcast chunk read back by JUCE, and a 24-bit bounce as
     Tracktion's but a step higher wherever Tracktion's was rounded down (`EngineTests.cpp`).
+
+    15e-4a is done: there's one WAV writer, and every take's written by the engine. The WAV
+    file recorded takes were written with (`WavFile.h`) is now the one rendered files are
+    written with too, and has what each had: the header kept up to date as it's written and
+    RF64 past 4 GB, 8-bit files, dither, the tags in a LIST INFO chunk and the loudness in
+    version 2 of the broadcast extension. A take in another format (AIFF, FLAC), and the takes
+    cut from a loop recording, are written by the engine's writers (`FileWriting.h`) in place
+    of Tracktion's. One thing's fixed: a take's samples were rounded down to the step below,
+    as renders' were before 15e-3, copied from how Tracktion wrote them; they're rounded to the
+    nearest step now (halves to even), so a recording sits where it was played rather than
+    half a step low. Test: core, rounding halves to even (`CoreTests.cpp`); app, takes in every
+    layout and depth the same as Tracktion's byte for byte in their headers, each sample the
+    same or a step above where Tracktion's was rounded down (none for float), live recordings
+    the same way, and AIFF and FLAC takes read back each the nearest 24-bit step
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

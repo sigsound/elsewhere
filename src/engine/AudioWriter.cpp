@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "AudioWriter.h"
+#include "WavFile.h"
 
 #include <algorithm>
 #include <cmath>
@@ -43,7 +44,7 @@ int32_t quantise (float sample, int bits, Dither* dither) noexcept
     if (! (x == x))     // not a number: silence
         return 0;
 
-    return (int32_t) std::clamp (std::floor (x + 0.5), -scale, scale - 1.0);
+    return (int32_t) std::clamp (std::nearbyint (x), -scale, scale - 1.0);     // halves to even
 }
 
 //==============================================================================
@@ -166,189 +167,6 @@ namespace
 
         return error.empty();
     }
-
-    //==============================================================================
-    class WavWriter final : public AudioWriter
-    {
-    public:
-        WavWriter (const std::string& path, const AudioWriters::Options& o)
-            : options (o), out (path), packer (o, false, true)
-        {
-            writeHeader();
-        }
-
-        ~WavWriter() override       { close(); }
-
-        bool ok()                   { return out.ok(); }
-
-        bool write (const float* const* channels, int numSamples) override
-        {
-            if (closed || numSamples <= 0)
-                return ! closed && out.ok();
-
-            auto& bytes = packer.pack (channels, numSamples);
-            out.bytes (bytes.data(), bytes.size());
-            dataBytes += bytes.size();
-            return out.ok();
-        }
-
-        void setLoudness (const Loudness& l) override       { loudness = l; hasLoudness = true; }
-
-        bool close() override
-        {
-            if (closed)
-                return result;
-
-            closed = true;
-
-            if (dataBytes & 1)
-                out.zeros (1);
-
-            const auto end = (uint64_t) out.position();
-            const bool rf64 = end - 8 > 0xffffffffull;
-            const auto frames = dataBytes / (uint64_t) std::max (1, packer.bytesPerSample() * options.numChannels);
-
-            out.seek (0);
-            out.tag (rf64 ? "RF64" : "RIFF");
-            out.le32 (rf64 ? 0xffffffffu : (uint32_t) (end - 8));
-
-            out.seek (ds64At);
-
-            if (rf64)
-            {
-                out.tag ("ds64");
-                out.le32 (28);
-                out.le64 (end - 8);
-                out.le64 (dataBytes);
-                out.le64 (frames);
-                out.le32 (0);
-            }
-
-            if (bextAt > 0 && hasLoudness)
-            {
-                // Version 2: the loudness, in hundredths
-                out.seek (bextAt + 8 + 346);
-                out.le16 (2);
-                out.seek (bextAt + 8 + 412);
-
-                auto hundredths = [] (double v) { return (uint32_t) (uint16_t) (int16_t) std::clamp (std::lround (v * 100.0), -32767L, 32766L); };
-                out.le16 (hundredths (loudness.integratedLufs));
-                out.le16 (hundredths (loudness.rangeLu));
-                out.le16 (hundredths (loudness.truePeakDb));
-                out.le16 (hundredths (loudness.maxMomentaryLufs));
-                out.le16 (hundredths (loudness.maxShortTermLufs));
-            }
-
-            out.seek (dataAt + 4);
-            out.le32 (rf64 ? 0xffffffffu : (uint32_t) dataBytes);
-            result = out.finish();
-            return result;
-        }
-
-    private:
-        AudioWriters::Options options;
-        FileOut out;
-        Packer packer;
-        int64_t ds64At = 0, bextAt = 0, dataAt = 0;
-        uint64_t dataBytes = 0;
-        Loudness loudness;
-        bool hasLoudness = false, closed = false, result = false;
-
-        void writeHeader()
-        {
-            const bool isFloat = options.bitDepth == 32;
-            const auto blockAlign = (uint32_t) (options.numChannels * options.bitDepth / 8);
-            const bool extensible = options.channelMask != 0;
-
-            out.tag ("RIFF");
-            out.le32 (0);
-            out.tag ("WAVE");
-
-            // Room for a ds64 chunk, should it pass 4 GB
-            ds64At = out.position();
-            out.tag ("JUNK");
-            out.le32 (28);
-            out.zeros (28);
-
-            out.tag ("fmt ");
-            out.le32 (extensible ? 40 : 16);
-            out.le16 (extensible ? 0xfffe : (isFloat ? 3 : 1));
-            out.le16 ((uint32_t) options.numChannels);
-            out.le32 ((uint32_t) options.sampleRate);
-            out.le32 ((uint32_t) (blockAlign * (uint32_t) options.sampleRate));
-            out.le16 (blockAlign);
-            out.le16 ((uint32_t) options.bitDepth);
-
-            if (extensible)
-            {
-                out.le16 (22);
-                out.le16 ((uint32_t) options.bitDepth);
-                out.le32 (options.channelMask);
-                out.le32 (isFloat ? 3 : 1);
-                const uint8_t rest[12] { 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 };
-                out.bytes (rest, sizeof (rest));
-            }
-
-            if (options.hasTimeReference || ! options.originator.empty())
-            {
-                // A broadcast chunk (EBU Tech 3285): version 1 until there's a loudness for it
-                bextAt = out.position();
-                out.tag ("bext");
-                out.le32 (602);
-                auto field = [this] (const std::string& v, size_t size)
-                {
-                    const auto n = std::min (v.size(), size);
-                    out.bytes (v.data(), n);
-                    out.zeros (size - n);
-                };
-
-                field ({}, 256);
-                field (options.originator, 32);
-                field ({}, 32);
-                field (options.originationDate, 10);
-                field (options.originationTime, 8);
-                out.le32 ((uint32_t) (uint64_t) options.timeReference);
-                out.le32 ((uint32_t) ((uint64_t) options.timeReference >> 32));
-                out.le16 (1);
-                out.zeros (64);
-                for (int i = 0; i < 5; ++i)
-                    out.le16 (0x7fff);     // loudness not known
-                out.zeros (180);
-            }
-
-            // The tags, as LIST INFO
-            static const std::pair<const char*, const char*> infoKeys[] {
-                { "title", "INAM" }, { "artist", "IART" }, { "album", "IPRD" }, { "genre", "IGNR" },
-                { "date", "ICRD" }, { "comment", "ICMT" }, { "trackNumber", "ITRK" } };
-
-            std::vector<uint8_t> info;
-
-            for (auto& [key, fourCC] : infoKeys)
-                if (auto v = tagValue (options, key); ! v.empty())
-                {
-                    const auto size = (uint32_t) v.size() + 1;
-                    info.insert (info.end(), fourCC, fourCC + 4);
-                    for (int b = 0; b < 4; ++b)
-                        info.push_back ((uint8_t) (size >> (8 * b)));
-                    info.insert (info.end(), v.begin(), v.end());
-                    info.push_back (0);
-                    if (size & 1)
-                        info.push_back (0);
-                }
-
-            if (! info.empty())
-            {
-                out.tag ("LIST");
-                out.le32 ((uint32_t) info.size() + 4);
-                out.tag ("INFO");
-                out.bytes (info.data(), info.size());
-            }
-
-            dataAt = out.position();
-            out.tag ("data");
-            out.le32 (0);
-        }
-    };
 
     //==============================================================================
     class AiffWriter final : public AudioWriter
@@ -485,9 +303,22 @@ std::unique_ptr<AudioWriter> AudioWriters::wav (const std::string& path, const O
     if (! validOptions (o, wavBitDepths(), error))
         return {};
 
-    auto w = std::make_unique<WavWriter> (path, o);
+    WavFile::Format f;
+    f.sampleRate = o.sampleRate;
+    f.numChannels = o.numChannels;
+    f.bitsPerSample = o.bitDepth;
+    f.channelMask = o.channelMask;
+    f.dither = o.dither;
+    f.tags = o.tags;
+    f.broadcast = o.hasTimeReference || ! o.originator.empty();
+    f.bext.originator = o.originator;
+    f.bext.date = o.originationDate;
+    f.bext.time = o.originationTime;
+    f.bext.timeReference = o.timeReference;
 
-    if (! w->ok())
+    auto w = WavFile::create (path, f);
+
+    if (w == nullptr)
     {
         error = "Couldn't write to the file";
         return {};

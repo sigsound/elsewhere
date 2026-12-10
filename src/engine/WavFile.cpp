@@ -34,14 +34,34 @@ namespace
     }
 }
 
-int32_t WavFile::toInt32 (float sample) noexcept
+std::vector<uint8_t> WavFile::infoChunk (const std::vector<std::pair<std::string, std::string>>& tags)
 {
-    const double v = sample;
+    static const std::pair<const char*, const char*> keys[] {
+        { "title", "INAM" }, { "artist", "IART" }, { "album", "IPRD" }, { "genre", "IGNR" },
+        { "date", "ICRD" }, { "comment", "ICMT" }, { "trackNumber", "ITRK" } };
 
-    if (v <= -1.0)  return std::numeric_limits<int32_t>::min();
-    if (v >= 1.0)   return std::numeric_limits<int32_t>::max();
+    std::vector<uint8_t> out;
 
-    return (int32_t) std::nearbyint ((double) std::numeric_limits<int32_t>::max() * v);
+    for (auto& [key, fourCC] : keys)
+        for (auto& [k, v] : tags)
+            if (k == key && ! v.empty())
+            {
+                if (out.empty())
+                    tag (out, "INFO");
+
+                const auto size = (uint32_t) v.size() + 1;
+                tag (out, fourCC);
+                le32 (out, size);
+                out.insert (out.end(), v.begin(), v.end());
+                out.push_back (0);
+
+                if (size & 1)
+                    out.push_back (0);
+
+                break;
+            }
+
+    return out;
 }
 
 std::vector<uint8_t> WavFile::broadcastChunk (const Broadcast& b)
@@ -63,8 +83,27 @@ std::vector<uint8_t> WavFile::broadcastChunk (const Broadcast& b)
 
     putText (out, fixed, b.codingHistory, size - fixed);
 
+    // Version 2 carries the loudness, in hundredths
+    if (b.hasLoudness)
+    {
+        out[346] = 2;
+
+        auto put16 = [&out] (size_t at, double v)
+        {
+            const auto h = (uint16_t) (int16_t) std::clamp (std::lround (v * 100.0), -32767L, 32766L);
+            out[at] = (uint8_t) h;
+            out[at + 1] = (uint8_t) (h >> 8);
+        };
+
+        put16 (412, b.loudness.integratedLufs);
+        put16 (414, b.loudness.rangeLu);
+        put16 (416, b.loudness.truePeakDb);
+        put16 (418, b.loudness.maxMomentaryLufs);
+        put16 (420, b.loudness.maxShortTermLufs);
+    }
+
     const bool any = ! b.description.empty() || ! b.originator.empty() || ! b.date.empty() || ! b.time.empty()
-                      || ! b.codingHistory.empty() || b.timeReference != 0;
+                      || ! b.codingHistory.empty() || b.timeReference != 0 || b.hasLoudness;
     return any ? out : std::vector<uint8_t>();
 }
 
@@ -140,7 +179,8 @@ bool WavFile::setTimeReference (const std::string& path, int64_t samples)
 
 std::unique_ptr<WavFile> WavFile::create (const std::string& path, const Format& f)
 {
-    if (f.numChannels <= 0 || ! (f.bitsPerSample == 16 || f.bitsPerSample == 24 || f.bitsPerSample == 32))
+    if (f.numChannels <= 0 || f.numChannels > 64 || ! (f.bitsPerSample == 8 || f.bitsPerSample == 16 || f.bitsPerSample == 24 || f.bitsPerSample == 32)
+         || ! (f.sampleRate >= 1000.0 && f.sampleRate <= 1.0e6))
         return {};
 
    #if defined (_WIN32)
@@ -174,6 +214,23 @@ WavFile::WavFile (std::FILE* fp, const Format& f) : file (fp), format (f)
 {
     if (format.broadcast)
         bext = broadcastChunk (format.bext);
+
+    info = infoChunk (format.tags);
+
+    if (format.dither && format.bitsPerSample < 32)
+        for (int c = 0; c < format.numChannels; ++c)
+            dithers.emplace_back (c);
+}
+
+void WavFile::setLoudness (const Loudness& l)
+{
+    if (! format.broadcast)
+        return;
+
+    // The same size as before, so the header still fits ahead of the samples
+    format.bext.hasLoudness = true;
+    format.bext.loudness = l;
+    bext = broadcastChunk (format.bext);
 }
 
 WavFile::~WavFile()
@@ -210,11 +267,13 @@ bool WavFile::write (const float* const* channels, int numChannels, int numSampl
             }
             else
             {
-                const auto i = toInt32 (v);
-                const auto shifted = format.bitsPerSample == 24 ? (i >> 8) : (i >> 16);
+                auto q = quantise (v, format.bitsPerSample, dithers.empty() ? nullptr : &dithers[(size_t) ch]);
+
+                if (format.bitsPerSample == 8)
+                    q += 128;       // 8-bit WAVs are unsigned
 
                 for (size_t b = 0; b < bytesPerSample; ++b)
-                    out[b] = (uint8_t) ((uint32_t) shifted >> (8 * b));
+                    out[b] = (uint8_t) ((uint32_t) q >> (8 * b));
             }
 
             out += bytesPerSample;
@@ -260,11 +319,11 @@ bool WavFile::writeHeader()
     const bool floating = format.bitsPerSample == 32;
     const auto chunkSize = [] (const std::vector<uint8_t>& c) { return c.empty() ? (uint64_t) 0 : 8 + (uint64_t) c.size(); };
 
-    auto riffSize = (int64_t) (4 + 8 + 40 + 8 + dataSize + (dataSize & 1) + chunkSize (bext) + (8 + 28));
+    auto riffSize = (int64_t) (4 + 8 + 40 + 8 + dataSize + (dataSize & 1) + chunkSize (bext) + chunkSize (info) + (8 + 28));
     riffSize += (riffSize & 1);
 
     std::vector<uint8_t> h;
-    h.reserve (200 + bext.size());
+    h.reserve (200 + bext.size() + info.size());
 
     if (rf64)
     {
@@ -311,6 +370,12 @@ bool WavFile::writeHeader()
     {
         tag (h, "bext"); le32 (h, (uint32_t) bext.size());
         h.insert (h.end(), bext.begin(), bext.end());
+    }
+
+    if (! info.empty())
+    {
+        tag (h, "LIST"); le32 (h, (uint32_t) info.size());
+        h.insert (h.end(), info.begin(), info.end());
     }
 
     tag (h, "data"); le32 (h, rf64 ? 0xffffffffu : (uint32_t) (lengthInSamples * bytesPerFrame));
