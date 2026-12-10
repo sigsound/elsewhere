@@ -52,6 +52,7 @@
 #include "engine/adapters/MackieSurface.h"
 #include "engine/adapters/InputSettings.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -3066,11 +3067,11 @@ private:
                 if (clip == nullptr) return fail ("Alice's recording never appeared");
                 auto f = clip->getOriginalFile();
                 auto arrived = Project::getArrivedFolder (mainComponent->getProject().getEditFile());
-                te::AudioFile af (edit.engine, f);
-                std::cout << "NET B recording: " << f.getFullPathName() << (af.isValid() ? ", playable" : ", not playable")
+                auto af = engine::FileInfo::of (edit.engine, f);
+                std::cout << "NET B recording: " << f.getFullPathName() << (af->valid ? ", playable" : ", not playable")
                           << ", waiting for " << mainComponent->getCollab()->getWaitingMedia().size() << " file(s)" << std::endl;
                 if (! f.isAChildOf (arrived)) fail ("the recording didn't come over the connection");
-                if (! af.isValid() || af.getLength() < 0.9) fail ("the recording that arrived isn't playable");
+                if (! af->valid || af->lengthInSeconds() < 0.9) fail ("the recording that arrived isn't playable");
             });
 
             // 9. Alice sets a loop; Bob's loop is the same

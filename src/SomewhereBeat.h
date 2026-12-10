@@ -12,6 +12,7 @@
 #include "devices/OrganicDevice.h"
 #include "devices/PolyDevice.h"
 #include "drums/DrumTrack.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -549,9 +550,9 @@ namespace SomewhereBeat
         for (size_t i = 0; i < beat.stems.size() && (int) i < stemFiles.size(); ++i)
         {
             auto& s = beat.stems[i];
-            te::AudioFile af (edit.engine, stemFiles[(int) i]);
+            auto af = engine::FileInfo::of (edit.engine, stemFiles[(int) i]);
 
-            if (! af.isValid())
+            if (! af->valid)
                 continue;
 
             auto* track = detail::newTrack (edit, after, s.file.getFileNameWithoutExtension());
@@ -563,7 +564,7 @@ namespace SomewhereBeat
             r.stems.add (track);
 
             if (auto clip = engine::edits::insertWaveClip (*track, s.file.getFileNameWithoutExtension(), stemFiles[(int) i],
-                                                           { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
+                                                           { { start, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
             {
                 engine::edits::setAutoTempo (*clip, false);
                 engine::edits::setFadeIn (*clip, {});

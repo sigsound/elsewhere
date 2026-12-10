@@ -13,6 +13,7 @@
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/RenderQueue.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -211,9 +212,9 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     engine::edits::setName (*newTrack, track.getName() + " (bounce)");
     engine::edits::setColour (*newTrack, track.getColour());
     newTrack->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
-    te::AudioFile af (edit.engine, file);
+    auto af = engine::FileInfo::of (edit.engine, file);
 
-    if (auto clip = engine::edits::insertWaveClip (*newTrack, newTrack->getName(), file, { { 0s, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
+    if (auto clip = engine::edits::insertWaveClip (*newTrack, newTrack->getName(), file, { { 0s, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
     {
         engine::edits::setAutoTempo (*clip, false);
         engine::edits::setFadeIn (*clip, {});

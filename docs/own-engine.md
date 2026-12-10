@@ -2420,6 +2420,26 @@ nothing that plays sound depends on Tracktion's objects.
     same or a step above where Tracktion's was rounded down (none for float), live recordings
     the same way, and AIFF and FLAC takes read back each the nearest 24-bit step
     (`EngineTests.cpp`).
+
+    15e-4b is done: what's known of an audio file is the engine's. Its length, rate, channels,
+    depth and metadata are read once with the formats' readers and kept by the engine
+    (`AudioFiles.h`) until the file changes on disk or the app says it's rewritten it, and
+    whoever's listening hears. A loop's beats, time signature, key and tempo are read by the
+    engine from what the file carries: a WAV's ACID chunk (or the loop info an earlier version
+    saved in it), an AIFF's loop chunk, the tags of a file the system decodes, or else a tempo
+    named in a cue or the file's name, when it makes whole bars. The app's imports, takes,
+    recordings, collaboration and project exchange ask the engine (`FileInfo.h`) in place of
+    `te::AudioFile`, and a file written, moved or deleted is said to have changed through it;
+    Tracktion's own cache is still told, for its waveforms and stretched files, until 15e-4c
+    and 15h. Two things are fixed in reading a decoded file's tags: a time signature of "3/4"
+    was read as four beats of a third, and a tempo from a beat count was divided by 60 where it
+    should have been multiplied. One isn't: Tracktion meant to take a WAV's sampler chunk's
+    unity note as its key where the ACID chunk gives none, and by accident never did; the
+    engine doesn't either, on purpose, since writers put middle C there by default and a drum
+    hit taken to be in C would be transposed with the song. Test: core, loop info from each
+    kind of file and a file's name, and the cache read once, again when the file changes or is
+    said to (`CoreTests.cpp`); app, ten files of every format the same as Tracktion's file info
+    and loop info, and a rewritten file read afresh (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

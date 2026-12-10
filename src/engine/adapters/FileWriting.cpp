@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "FileWriting.h"
+#include "FileInfo.h"
 
 namespace elsewhere::engine::FileWriting
 {
@@ -94,9 +95,7 @@ namespace
             closedOk = inner->close();
             inner.reset();
 
-            te::AudioFile af (engine, file);
-            engine.getAudioFileManager().releaseFile (af);
-            engine.getAudioFileManager().checkFileForChanges (af);
+            FileInfo::changed (engine, file);
             return closedOk;
         }
 
@@ -151,8 +150,7 @@ std::unique_ptr<AudioWriter> open (te::Engine& engine, const Request& r, juce::S
         return {};
     }
 
-    te::AudioFile af (engine, r.file);
-    engine.getAudioFileManager().releaseFile (af);
+    FileInfo::release (engine, r.file);
 
     if (! r.file.getParentDirectory().createDirectory())
     {

@@ -8,6 +8,7 @@
 #include "engine/Values.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/Waveform.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -227,7 +228,7 @@ namespace Takes
         for (auto& f : files)
         {
             // The last pass can be cut short when recording stops part way round
-            auto fileLength = te::TimeDuration::fromSeconds (te::AudioFile (edit.engine, f).getLength());
+            auto fileLength = te::TimeDuration::fromSeconds (engine::FileInfo::of (edit.engine, f)->lengthInSeconds());
             auto length = juce::jmin (pos.getLength(), fileLength - pos.getOffset());
 
             if (length > 0.1s)

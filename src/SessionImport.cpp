@@ -9,6 +9,7 @@
 #include "Cubase.h"
 #include "Mixing.h"
 #include "engine/adapters/RenderQueue.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere::SessionImport
 {
@@ -236,14 +237,14 @@ void finish (te::Edit& edit, const std::set<te::AudioTrack*>& midiTracks, const 
 
     for (auto& f : audioFiles)
     {
-        te::AudioFile af (edit.engine, f);
+        auto af = engine::FileInfo::of (edit.engine, f);
 
-        if (! af.isValid())
+        if (! af->valid)
             continue;
 
         if (summary.firstSampleRate == 0.0)
-            summary.firstSampleRate = af.getSampleRate();
-        else if (! juce::approximatelyEqual (summary.firstSampleRate, af.getSampleRate()))
+            summary.firstSampleRate = af->sampleRate;
+        else if (! juce::approximatelyEqual (summary.firstSampleRate, af->sampleRate))
             summary.mixedSampleRates = true;
     }
 }

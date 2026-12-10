@@ -7,6 +7,7 @@
 #include "engine/Collaboration.h"
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
+#include "engine/adapters/FileInfo.h"
 
 #include <limits>
 
@@ -1293,10 +1294,10 @@ namespace Collab
                     continue;
                 }
 
-                te::AudioFile af (edit.engine, file);
-                edit.engine.getAudioFileManager().forceFileUpdate (af);
+                engine::FileInfo::changed (edit.engine, file);
+                auto af = engine::FileInfo::of (edit.engine, file);
 
-                if (! af.isValid() || af.getLength() <= 0.0)
+                if (! af->valid || af->lengthInSeconds() <= 0.0)
                 {
                     noteWaiting();
                     continue;

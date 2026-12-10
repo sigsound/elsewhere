@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EditSongWriter.h"
+#include "FileInfo.h"
 #include "EditHistory.h"
 #include "../Values.h"
 #include "../../Hosted.h"
@@ -510,9 +511,10 @@ namespace edits
             if (! file.exists())
                 return;
 
-            auto loopInfo = te::AudioFile (edit.engine, file).getInfo().loopInfo;
+            const auto info = FileInfo::of (edit.engine, file);
+            const auto& loopInfo = info->loopInfo;
 
-            if (loopInfo.getRootNote() != -1)
+            if (loopInfo.rootNote != -1)
                 clip.set ("autoPitch", toText (true));
 
             if (loopInfo.isLoopable())
@@ -522,7 +524,7 @@ namespace edits
 
                 auto& ts = edit.tempoSequence;
                 auto startBeat = ts.toBeats (te::TimePosition::fromSeconds (Values::getDouble (clip, "start", 0.0)));
-                auto endBeat = startBeat + te::BeatDuration::fromBeats (loopInfo.getNumBeats());
+                auto endBeat = startBeat + te::BeatDuration::fromBeats (loopInfo.numBeats);
                 clip.set ("length", toText ((ts.toTime (endBeat) - ts.toTime (startBeat)).inSeconds()));
             }
             else if (clip.hasType ("EDITCLIP"))
@@ -530,10 +532,8 @@ namespace edits
                 clip.set ("autoTempo", toText (true));
             }
 
-            auto loopState = loopInfo.state;
-
-            if (loopState.getNumProperties() > 0 || loopState.getNumChildren() > 0)
-                clip.insert (toNode (loopState.createCopy()));
+            if (info->valid)
+                clip.insert (FileInfo::loopInfoNode (*info));
         }
 
         // A clip still the default colour takes its track's hue

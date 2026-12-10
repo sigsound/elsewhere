@@ -17,6 +17,7 @@
 #include "drums/DrumSectionEditor.h"
 #include "engine/adapters/TransientsOf.h"
 #include "engine/adapters/Waveform.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -1643,8 +1644,8 @@ public:
 
         g.setColour (Colours::textDim);
         g.setFont (juce::FontOptions (10.5f));
-        auto af = te::AudioFile (clip->edit.engine, clip->getOriginalFile());
-        g.drawText (af.getFile().getFileName() + "  " + juce::String (af.getSampleRate() / 1000.0, 1) + " kHz",
+        const auto file = clip->getOriginalFile();
+        g.drawText (file.getFileName() + "  " + juce::String (engine::FileInfo::of (clip->edit.engine, file)->sampleRate / 1000.0, 1) + " kHz",
                     left.removeFromTop (14).reduced (10, 0), juce::Justification::centredLeft, true);
     }
 

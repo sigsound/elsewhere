@@ -10,6 +10,7 @@
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/InputSettings.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere
 {
@@ -168,11 +169,11 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             return {};
 
         edit.getUndoManager().beginNewTransaction ("Somewhere take");
-        te::AudioFile af (engine, f);
+        auto af = engine::FileInfo::of (engine, f);
         auto start = edit.tempoSequence.toTime (te::BeatPosition::fromBeats (beat));
 
         if (auto clip = engine::edits::insertWaveClip (*track, f.getFileNameWithoutExtension(), f,
-                                                       { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
+                                                       { { start, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
             engine::edits::setAutoTempo (*clip, false);   // it was played at this tempo: no warping
 
         return name;
@@ -506,12 +507,12 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
     if (f.hasFileExtension (te::soundFileExtensions))
     {
         auto local = project->importAudioFile (f);
-        te::AudioFile af (engine, local);
+        auto af = engine::FileInfo::of (engine, local);
 
-        if (! af.isValid())
+        if (! af->valid)
             return;
 
-        auto len = te::TimeDuration::fromSeconds (af.getLength());
+        auto len = te::TimeDuration::fromSeconds (af->lengthInSeconds());
 
         if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { { time, len }, {} }))
             selectionManager.selectOnly (clip.get());
@@ -741,9 +742,9 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
             continue;
         }
 
-        te::AudioFile af (engine, f);
+        auto af = engine::FileInfo::of (engine, f);
 
-        if (! af.isValid())
+        if (! af->valid)
         {
             failed.add (originals[i].getFileName());
             engine::edits::deleteTrack (track.get());
@@ -751,13 +752,13 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
             continue;
         }
 
-        auto rate = af.getSampleRate();
+        auto rate = af->sampleRate;
         if (firstRate == 0.0) firstRate = rate;
         else if (! juce::approximatelyEqual (rate, firstRate)) mixedRates = true;
 
         // Stems play exactly as exported: no warping, no fades
         if (auto clip = engine::edits::insertWaveClip (*track, originals[i].getFileNameWithoutExtension(), f,
-                                                       { { start, te::TimeDuration::fromSeconds (af.getLength()) }, {} }))
+                                                       { { start, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
         {
             engine::edits::setAutoTempo (*clip, false);
             engine::edits::setFadeIn (*clip, {});
@@ -814,13 +815,13 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
     if (f.hasFileExtension (te::soundFileExtensions))
     {
         auto local = project->importAudioFile (f);
-        te::AudioFile af (engine, local);
+        auto af = engine::FileInfo::of (engine, local);
 
-        if (! af.isValid())
+        if (! af->valid)
             return;
 
         if (auto wc = engine::edits::insertWaveClip (slot, f.getFileNameWithoutExtension(), local,
-                                                      { { 0_tp, te::TimeDuration::fromSeconds (af.getLength()) } }, true))
+                                                      { { 0_tp, te::TimeDuration::fromSeconds (af->lengthInSeconds()) } }, true))
         {
             // Loops follow the song tempo in Session view
             engine::edits::setAutoTempo (*wc, true);

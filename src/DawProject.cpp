@@ -3,6 +3,7 @@
 
 #include "DawProject.h"
 #include "Mixing.h"
+#include "engine/adapters/FileInfo.h"
 
 namespace elsewhere::DawProject
 {
@@ -871,9 +872,9 @@ struct Importer::Impl
         }
 
         auto file = found->second;
-        te::AudioFile af (edit->engine, file);
+        auto af = engine::FileInfo::of (edit->engine, file);
 
-        if (! af.isValid())
+        if (! af->valid)
         {
             summary.missingFiles.addIfNotAlreadyThere (archiveNameFor (path));
             return;
@@ -883,7 +884,7 @@ struct Importer::Impl
 
         auto algorithm = audio.getStringAttribute ("algorithm").toLowerCase();
         bool stretch = ! (algorithm.contains ("repitch") || algorithm.contains ("varispeed") || algorithm == "raw");
-        auto fileLength = af.getLength();
+        auto fileLength = af->lengthInSeconds();
 
         // Unwarped (or a single anchor): plays at its own speed, so source time follows real time
         if (warp.size() < 2)
@@ -946,8 +947,8 @@ struct Importer::Impl
         if (t1 - t0 < 1.0e-4 || s1 - s0 < 1.0e-6)
             return;     // empty, or played backwards (not supported)
 
-        te::AudioFile af (edit->engine, file);
-        auto fileLength = af.getLength();
+        auto af = engine::FileInfo::of (edit->engine, file);
+        auto fileLength = af->lengthInSeconds();
 
         // Keep within the file
         auto rate = (s1 - s0) / (t1 - t0);
@@ -1535,7 +1536,7 @@ namespace
             if (c.getIsReversed())
                 ++reversed;
 
-            te::AudioFile af (edit.engine, file);
+            auto af = engine::FileInfo::of (edit.engine, file);
             auto path = archivePathFor (file);
             auto algorithm = (! c.getAutoTempo() && ! c.getWarpTime() && c.getTimeStretchMode() == te::TimeStretcher::disabled) ? "repitch" : "stretch";
             auto spans = spansFor (c);
@@ -1582,9 +1583,9 @@ namespace
 
                 auto* audio = warps->createNewChildElement ("Audio");
                 audio->setAttribute ("algorithm", algorithm);
-                audio->setAttribute ("channels", af.getNumChannels());
-                audio->setAttribute ("duration", af.getLength());
-                audio->setAttribute ("sampleRate", (int) af.getSampleRate());
+                audio->setAttribute ("channels", af->numChannels);
+                audio->setAttribute ("duration", af->lengthInSeconds());
+                audio->setAttribute ("sampleRate", (int) af->sampleRate);
                 audio->setAttribute ("id", id());
                 audio->createNewChildElement ("File")->setAttribute ("path", path);
 

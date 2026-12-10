@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "RenderQueue.h"
+#include "FileInfo.h"
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
 #include "../Render.h"
@@ -822,7 +823,7 @@ void RenderQueue::startNextJob()
 
         // A file already there goes first: writing over it would add to its end
         if (params.destFile.existsAsFile() && params.edit != nullptr)
-            te::AudioFile (params.edit->engine, params.destFile).deleteFile();
+            FileInfo::deleteFile (params.edit->engine, params.destFile);
 
         if (onJobStarted != nullptr)
             onJobStarted (job);

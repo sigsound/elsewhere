@@ -47,6 +47,7 @@
 #include "TempoMap.h"
 #include "Tree.h"
 #include "TreeXml.h"
+#include "AudioFiles.h"
 #include "Values.h"
 #include "VolumeAndPan.h"
 #include "TakePlan.h"
@@ -3581,6 +3582,116 @@ namespace
         }
     }
 
+    void audioFileChecks (Checks& c, const std::string& folder)
+    {
+        using M = std::map<std::string, std::string>;
+        const double rate = 48000.0;
+
+        // A WAV's ACID chunk: two bars of 4/4 over 4 s is 120 BPM
+        {
+            auto l = loopInfoFrom (FileKind::wav, M { { "acid beats", "8" }, { "acid numerator", "4" }, { "acid denominator", "4" },
+                                                      { "acid root set", "1" }, { "acid root note", "62" } }, rate, 4 * 48000);
+            c.check ("loop info: a WAV's ACID chunk, its beats, time and root", l.numBeats == 8.0 && l.numerator == 4 && l.denominator == 4
+                       && l.rootNote == 62 && ! l.oneShot && std::abs (l.bpm - 120.0) < 1e-9 && l.isLoopable());
+            c.check ("loop info: beats a second over its markers", std::abs (l.beatsPerSecond (rate, 4 * 48000) - 2.0) < 1e-12
+                       && LoopInfo().beatsPerSecond (0.0, 0) == 2.0);
+        }
+
+        // A WAV's sampler chunk's unity note isn't its key (it's middle C by default); another
+        // format's is
+        c.check ("loop info: a WAV's sampler chunk doesn't give its key; another format's does",
+                 loopInfoFrom (FileKind::wav, M { { "acid beats", "4" }, { "MidiUnityNote", "57" } }, rate, 48000).rootNote == -1
+                  && loopInfoFrom (FileKind::wav, M { { "acid root set", "1" }, { "acid root note", "64" }, { "MidiUnityNote", "57" } }, rate, 48000).rootNote == 64
+                  && loopInfoFrom (FileKind::flac, M { { "MidiUnityNote", "50" } }, rate, 48000).rootNote == 50);
+
+        c.check ("loop info: a one-shot isn't loopable",
+                 ! loopInfoFrom (FileKind::wav, M { { "acid beats", "4" }, { "acid numerator", "4" }, { "acid denominator", "4" }, { "acid one shot", "1" } }, rate, 48000).isLoopable());
+
+        // An AIFF's loop chunk, and its tags
+        {
+            auto l = loopInfoFrom (FileKind::aiff, M { { "apple beats", "16" }, { "apple numerator", "3" }, { "apple denominator", "4" },
+                                                       { "apple root set", "1" }, { "apple root note", "48" }, { "apple tag", "drums;dry" }, { "apple key", "minor" } }, rate, 8 * 48000);
+            c.check ("loop info: an AIFF's loop chunk and tags", l.numBeats == 16.0 && l.numerator == 3 && l.denominator == 4 && l.rootNote == 48
+                       && std::abs (l.bpm - 120.0) < 1e-9 && l.tags == std::vector<std::string> { "drums", "dry", "minor" });
+        }
+
+        // What an earlier version of the app saved in a WAV
+        {
+            auto l = loopInfoFrom (FileKind::wav, M { { "tracktion loop info", "<LOOPINFO numBeats=\"6\" numerator=\"6\" denominator=\"8\" rootNote=\"65\" "
+                                                                             "oneShot=\"0\" bpm=\"90\" inMarker=\"10\" outMarker=\"-1\">"
+                                                                             "<LOOPPOINTS><LOOPPOINT value=\"100\" type=\"1\"/></LOOPPOINTS>"
+                                                                             "<TAGS><TAG name=\"major\"/></TAGS></LOOPINFO>" },
+                                                      { "acid beats", "99" } }, rate, 48000);
+            c.check ("loop info: saved by an earlier version, ahead of the ACID chunk", l.numBeats == 6.0 && l.numerator == 6 && l.denominator == 8
+                       && l.rootNote == 65 && l.bpm == 90.0 && l.inMarker == 10 && l.outMarker == -1
+                       && l.loopPoints == std::vector<LoopInfo::LoopPoint> { { 100, 1 } } && l.tags == std::vector<std::string> { "major" });
+        }
+
+        // Fixed: the system decoder's time signature the right way round, and a beat count's tempo
+        {
+            auto l = loopInfoFrom (FileKind::native, M { { "beat count", "8" }, { "time signature", "3/4" }, { "key signature", "F#m" } }, rate, 4 * 48000);
+            c.check ("loop info: a decoded file's tags, its time signature numerator first and its tempo from a beat count",
+                     l.numerator == 3 && l.denominator == 4 && l.numBeats == 8.0 && std::abs (l.bpm - 120.0) < 1e-9
+                       && l.rootNote == 66 && l.tags == std::vector<std::string> { "minor" });
+            auto t = loopInfoFrom (FileKind::native, M { { "tempo", "100" } }, rate, 6 * 48000);
+            c.check ("loop info: a decoded file's tempo", t.bpm == 100.0 && std::abs (t.numBeats - 10.0) < 1e-9);
+        }
+
+        // Tempo from a file's name or a cue, when it makes whole bars
+        {
+            auto l = loopInfoFrom (FileKind::wav, {}, rate, 4 * 48000, "Funk Drums 120bpm Am");
+            c.check ("loop info: a loop's tempo and key from its name", l.numBeats == 8.0 && l.numerator == 4 && l.denominator == 4
+                       && std::abs (l.bpm - 120.0) < 1e-9 && l.rootNote == 57);
+            c.check ("loop info: a number in its name that isn't whole bars isn't its tempo",
+                     loopInfoFrom (FileKind::wav, {}, rate, 4 * 48000, "take_97").bpm == 0.0
+                      && loopInfoFrom (FileKind::wav, {}, rate, 4 * 48000, "pad_090_g#").bpm == 0.0
+                      && loopInfoFrom (FileKind::wav, {}, rate, 2 * 48000, "pad_120_g#").rootNote == 68);
+            c.check ("loop info: a cue naming the tempo, ahead of its name",
+                     std::abs (loopInfoFrom (FileKind::wav, M { { "CueLabel0Text", "Tempo: 60" } }, rate, 8 * 48000, "beat 120").bpm - 60.0) < 1e-9);
+            c.check ("loop info: too short or too long to be a loop",
+                     loopInfoFrom (FileKind::wav, {}, rate, 48000, "120bpm").bpm == 0.0 && loopInfoFrom (FileKind::wav, {}, rate, 64 * 48000, "120bpm").bpm == 0.0);
+        }
+
+        // The cache: read once, again when the file changes or is said to have
+        {
+            const auto path = folder + "/a.wav";
+            int probed = 0;
+            AudioFiles files ([&] (const std::string& p) -> std::optional<AudioFiles::Probe>
+            {
+                ++probed;
+                AudioFiles::Probe r;
+                r.kind = FileKind::wav;
+                r.sampleRate = rate;
+                r.lengthInSamples = (int64_t) AudioFiles::stampOf (p).first;
+                r.numChannels = 2;
+                r.bitsPerSample = 24;
+                return r;
+            });
+
+            std::vector<std::string> heard;
+            const auto n = files.addListener ([&] (const std::string& p) { heard.push_back (p); });
+
+            auto write = [&] (int bytes) { std::ofstream (path, std::ios::binary) << std::string ((size_t) bytes, 'x'); };
+
+            c.check ("audio files: a missing file isn't valid", ! files.get (path)->valid && probed == 0);
+            write (100);
+            auto first = files.get (path);
+            auto again = files.get (path);
+            c.check ("audio files: read once, then kept", first->valid && first->lengthInSamples == 100 && first == again && probed == 1
+                       && first->numChannels == 2 && std::abs (first->lengthInSeconds() - 100.0 / rate) < 1e-12);
+            write (250);
+            c.check ("audio files: read again when it changes on disk", files.get (path)->lengthInSamples == 250 && probed == 2);
+            files.changed (path);
+            c.check ("audio files: read again when it's said to have changed, and whoever listens hears", files.get (path)->lengthInSamples == 250
+                       && probed == 3 && heard == std::vector<std::string> { path } && first->lengthInSamples == 100);
+            files.removeListener (n);
+            files.changed (path);
+            c.check ("audio files: a listener removed hears no more", heard.size() == 1 && files.getNumReads() == 4);
+            std::filesystem::remove (path);
+            c.check ("audio files: a file deleted isn't valid", ! files.get (path)->valid);
+        }
+    }
+
     void loudnessChecks (Checks& c)
     {
         const double rate = 48000.0;
@@ -6545,6 +6656,7 @@ int run (std::ostream& log)
         const auto folder = std::filesystem::temp_directory_path() / "elsewhere-core-writers";
         std::filesystem::create_directories (folder);
         audioWriterChecks (c, folder.string());
+        audioFileChecks (c, folder.string());
         std::filesystem::remove_all (folder);
     }
     loudnessChecks (c);

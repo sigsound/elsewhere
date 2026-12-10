@@ -3,6 +3,7 @@
 
 #include "Recording.h"
 #include "FileWriting.h"
+#include "FileInfo.h"
 #include "../RecordedMidi.h"
 
 #include "../MidiRecorder.h"
@@ -189,9 +190,7 @@ namespace
             wav->close();
 
             // What's cached of the file is out of date now
-            te::AudioFile audioFile (engine, file);
-            engine.getAudioFileManager().releaseFile (audioFile);
-            engine.getAudioFileManager().checkFileForChanges (audioFile);
+            FileInfo::changed (engine, file);
         }
 
         bool write (const float* const* channels, int numChannels, int numSamples) override
@@ -256,8 +255,7 @@ namespace
         format.bext.time = now.formatted ("%H:%M:%S").toStdString();
         format.bext.timeReference = (int64_t) s.timeReference;
 
-        te::AudioFile audioFile (engine, s.file);
-        engine.getAudioFileManager().releaseFile (audioFile);
+        FileInfo::release (engine, s.file);
 
         if (auto wav = WavFile::create (s.file.getFullPathName().toStdString(), format))
             return std::make_unique<EngineTakeFile> (engine, s.file, std::move (wav), s.thumbnail);
@@ -583,9 +581,11 @@ namespace
 
         if (cutDown != juce::File())
         {
-            engine.getAudioFileManager().releaseFile (te::AudioFile (engine, file));
+            FileInfo::release (engine, file);
+            const bool moved = cutDown.moveFileTo (file);
+            FileInfo::changed (engine, file);
 
-            if (! cutDown.moveFileTo (file))
+            if (! moved)
                 return false;
         }
 
@@ -740,7 +740,7 @@ namespace
 
         auto nothingFrom = [&] (const juce::String& why) -> tl::expected<te::Clip::Array, juce::String>
         {
-            te::AudioFile (edit.engine, file).deleteFile();
+            FileInfo::deleteFile (edit.engine, file);
             tellFinished (edit, target, {});
             return tl::unexpected (why);
         };
@@ -793,13 +793,13 @@ namespace
         }
 
         // Each take's file says where in the song it starts
-        const auto rate = te::AudioFile (edit.engine, file).getSampleRate();
+        const auto rate = FileInfo::of (edit.engine, file)->sampleRate;
         const auto startSample = (int64_t) te::toSamples (clip->getPosition().getStartOfSource(), rate > 0.0 ? rate : 44100.0);
 
         for (auto& f : layout.takes)
         {
             WavFile::setTimeReference (f.getFullPathName().toStdString(), startSample);
-            edit.engine.getAudioFileManager().forceFileUpdate (te::AudioFile (edit.engine, f));
+            FileInfo::changed (edit.engine, f);
         }
 
         if (layout.takes.size() > 1)
@@ -1240,7 +1240,7 @@ namespace
             auto nothing = [&] (bool deleteFile) -> tl::expected<te::Clip::Array, juce::String>
             {
                 if (deleteFile)
-                    te::AudioFile (edit.engine, file).deleteFile();
+                    FileInfo::deleteFile (edit.engine, file);
 
                 tellFinished (edit, target, {});
                 return te::Clip::Array();
@@ -1258,8 +1258,8 @@ namespace
             if (params.discardRecordings || owner == nullptr)
                 return nothing (true);
 
-            const te::AudioFile recorded (edit.engine, file);
-            edit.engine.getAudioFileManager().forceFileUpdate (recorded);
+            FileInfo::changed (edit.engine, file);
+            const auto recorded = FileInfo::of (edit.engine, file);
 
             // A clip slot's never recorded round a loop or between punch markers
             const bool slot = dynamic_cast<te::ClipSlot*> (owner) != nullptr;
@@ -1268,8 +1268,8 @@ namespace
             f.file = file;
             f.punchIn = punchIn;
             f.stoppedAt = params.unloopedTimeToEndRecording;
-            f.fileSamples = recorded.getLengthInSamples();
-            f.sampleRate = recorded.getSampleRate();
+            f.fileSamples = recorded->lengthInSamples;
+            f.sampleRate = recorded->sampleRate;
             f.hitThreshold = hitThreshold;
             f.looping = ! slot && params.isLooping;
             f.punching = ! slot && edit.recordingPunchInOut;

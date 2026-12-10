@@ -33,6 +33,7 @@
 #include "AudioDevices.h"
 #include "RenderPlanning.h"
 #include "FileWriting.h"
+#include "FileInfo.h"
 #include "../BeatClock.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
@@ -6589,6 +6590,107 @@ namespace
             *stepsAbove = above;
 
         return {};
+    }
+
+    /** What the engine knows of audio files, against Tracktion's file info: the same, loops and
+        a file named for its tempo, and read again when a file changes. */
+    static void audioFilesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("audio files");
+        folder.deleteRecursively();
+        folder.createDirectory();
+        const double rate = 44100.0;
+
+        auto write = [&] (const juce::File& f, juce::AudioFormat& format, int channels, int bits, int numSamples, std::map<juce::String, juce::String> metadata)
+        {
+            f.deleteFile();
+            juce::AudioBuffer<float> audio (channels, numSamples);
+
+            for (int ch = 0; ch < channels; ++ch)
+                for (int i = 0; i < numSamples; ++i)
+                    audio.setSample (ch, i, 0.3f * std::sin ((float) i * 0.05f * (float) (ch + 1)));
+
+            std::unordered_map<juce::String, juce::String> values (metadata.begin(), metadata.end());
+            auto options = juce::AudioFormatWriterOptions{}.withSampleRate (rate).withNumChannels (channels).withBitsPerSample (bits).withMetadataValues (values);
+            std::unique_ptr<juce::OutputStream> out (std::make_unique<juce::FileOutputStream> (f));
+
+            if (auto w = format.createWriterFor (out, options))
+                w->writeFromAudioSampleBuffer (audio, 0, numSamples);
+        };
+
+        juce::WavAudioFormat wav;
+        juce::AiffAudioFormat aiff;
+        juce::FlacAudioFormat flac;
+        juce::OggVorbisAudioFormat ogg;
+
+        struct Case { juce::String name; juce::AudioFormat* format; int channels, bits, samples; std::map<juce::String, juce::String> metadata; };
+        const Case cases[] = {
+            { "plain.wav", &wav, 2, 24, 44100, {} },
+            { "acid loop.wav", &wav, 2, 16, 4 * 44100, { { "acid beats", "8" }, { "acid numerator", "4" }, { "acid denominator", "4" },
+                                                         { "acid root set", "1" }, { "acid root note", "62" }, { "acid stretch", "1" } } },
+            { "acid one shot.wav", &wav, 1, 24, 44100, { { "acid one shot", "1" }, { "acid beats", "2" } } },
+            { "sampler root.wav", &wav, 1, 24, 44100, { { "acid beats", "2" }, { "acid numerator", "4" }, { "acid denominator", "4" },
+                                                       { "MidiUnityNote", "57" }, { "NumSampleLoops", "0" } } },
+            { "Funk Drums 120bpm Am.wav", &wav, 2, 24, 4 * 44100, {} },
+            { "pad_90.wav", &wav, 2, 24, 3 * 44100, {} },
+            { "saved loop.wav", &wav, 2, 32, 2 * 44100, { { "tracktion loop info", "<LOOPINFO numBeats=\"4.0\" numerator=\"4\" denominator=\"4\" rootNote=\"65\" "
+                                                                                    "oneShot=\"0\" bpm=\"120.0\" inMarker=\"10\" outMarker=\"-1\"/>" } } },
+            { "plain.aiff", &aiff, 2, 24, 22050, {} },
+            { "plain 100bpm.flac", &flac, 2, 24, 48 * 44100 / 10, {} },
+            { "plain.ogg", &ogg, 2, 16, 44100, {} },
+        };
+
+        juce::String apart;
+
+        for (auto& k : cases)
+        {
+            auto f = folder.getChildFile (k.name);
+            write (f, *k.format, k.channels, k.bits, k.samples, k.metadata);
+
+            const auto ours = engine::FileInfo::of (engine, f);
+            const te::AudioFile af (engine, f);
+            const auto theirs = af.getInfo();
+            const auto& l = ours->loopInfo;
+            const auto& t = theirs.loopInfo;
+
+            const bool sameFile = ours->valid == af.isValid() && ours->sampleRate == theirs.sampleRate && ours->lengthInSamples == theirs.lengthInSamples
+                                   && ours->numChannels == theirs.numChannels && ours->bitsPerSample == theirs.bitsPerSample
+                                   && ours->floatingPoint == theirs.isFloatingPoint && ours->metadata.size() == (size_t) theirs.metadata.size();
+            const bool sameLoop = l.numBeats == t.getNumBeats() && l.numerator == t.getNumerator() && l.denominator == t.getDenominator()
+                                   && l.oneShot == t.isOneShot() && std::abs (l.bpm - (double) t.state.getProperty (te::IDs::bpm)) < 1e-6
+                                   && l.inMarker == t.getInMarker() && l.outMarker == t.getOutMarker() && l.isLoopable() == t.isLoopable();
+            const bool sameRoot = l.rootNote == t.getRootNote();
+
+            if (! sameFile || ! sameLoop || ! sameRoot)
+                apart << " " << k.name << " (" << (ours->valid ? "" : "not valid, ") << ours->lengthInSamples << " samples, " << l.numBeats << " beats "
+                      << l.numerator << "/" << l.denominator << " root " << l.rootNote << " at " << l.bpm << " BPM; Tracktion's "
+                      << theirs.lengthInSamples << ", " << t.getNumBeats() << " beats " << t.getNumerator() << "/" << t.getDenominator()
+                      << " root " << t.getRootNote() << ")";
+
+        }
+
+        c.check ("audio files: what the engine knows of " + juce::String ((int) std::size (cases)) + " files, the same as Tracktion's file info, "
+                   "and their loops' beats, time and tempo", apart.isEmpty(), apart);
+
+        // A file that isn't audio, or isn't there
+        auto text = folder.getChildFile ("notes.wav");
+        text.replaceWithText ("not audio");
+        c.check ("audio files: a file that isn't audio, or isn't there, isn't valid",
+                 ! engine::FileInfo::of (engine, text)->valid && ! engine::FileInfo::of (engine, folder.getChildFile ("nowhere.wav"))->valid
+                  && ! te::AudioFile (engine, text).isValid());
+
+        // Read once; again when it's rewritten
+        {
+            auto f = folder.getChildFile ("plain.wav");
+            const auto reads = engine::FileInfo::files (engine).getNumReads();
+            const auto first = engine::FileInfo::of (engine, f);
+            const bool kept = engine::FileInfo::of (engine, f) == first && engine::FileInfo::files (engine).getNumReads() == reads;
+            write (f, wav, 2, 24, 3000, {});
+            engine::FileInfo::changed (engine, f);
+            const auto after = engine::FileInfo::of (engine, f);
+            c.check ("audio files: read once, and again when it's written", kept && after->lengthInSamples == 3000
+                       && te::AudioFile (engine, f).getLengthInSamples() == 3000, juce::String (after->lengthInSamples));
+        }
     }
 
     /** Takes written by the engine's own WAV file, against the same written by Tracktion's
@@ -15781,6 +15883,16 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("renders").contains (only))
             rendersAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("audio files").contains (only))
+            audioFilesAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("clip edits").contains (only))
+        {
+            clipsMadeAgainstTracktion (c, engine, outDir);
+            clipsSplitAgainstTracktion (c, engine, outDir);
+            clipLevelsAgainstTracktion (c, engine, outDir);
+        }
+
         if (juce::String ("device fingerprints").contains (only))
             deviceFingerprints (c, engine, outDir, deviceBaseline);
 
@@ -15888,6 +16000,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     takePlansAgainstTracktion (c, plansMade, plansDiffering, named, namesDiffering);
     recordingNamesDoneBetter (c, engine, outDir);
     takeFilesAgainstTracktion (c, engine, outDir);
+    audioFilesAgainstTracktion (c, engine, outDir);
 
     if (haveHostedPlugins)
         c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "
