@@ -1882,7 +1882,7 @@ nothing that plays sound depends on Tracktion's objects.
         same names as now, apart from where they were wrong;
       - 15d-4d, audio recording started, stopped and put in the song by the engine, from the
         inputs it reads, into tracks and slots, with Tracktion's input instances no longer
-        recording, and the change to an input's settings rebuilding the engine's graph alone:
+        recording:
         what's recorded read from the engine's own reading of the inputs (4d-1); takes stopped
         by the engine, at the punch out or where playing stops (4d-2); recorded clips put in
         the song, and told to the app, by the engine (4d-3); recording started by the engine
@@ -1895,7 +1895,9 @@ nothing that plays sound depends on Tracktion's objects.
     - 15d-6, Tracktion's playback context out of the live path: the engine's graph played
       straight from the outer callback, with the overload mute, the outputs' channels, other
       outputs, the click, MIDI clock and MIDI out, and the last of the app's direct uses of
-      Tracktion's transport and device manager gone.
+      Tracktion's transport and device manager gone; and the change to an input's settings
+      rebuilding the engine's graph alone (moved here from 15d-4d: until then the engine's
+      graph is built as Tracktion builds its own, which is where it learns the inputs).
 
     15d-1 is done. `engine/LiveCallback.h` is the engine's own callback from an audio device:
     everything that plays through the device goes through it, as its guests (the song's
@@ -2082,6 +2084,24 @@ nothing that plays sound depends on Tracktion's objects.
     case's audio takes put in by the engine, with the same clips as before, and the app told of
     the same recordings with the same clips; a clip named past one in a Session slot
     (`EngineTests.cpp`).
+
+    15d-4d-4 is done. With the engine on, an audio input's recordings are the engine's: each
+    of Tracktion's input instances hands everything about recording to the engine
+    (`EngineInputRecording` in `Recording.cpp`, through `hostRecordsInput` in
+    `tracktion_engine-host-records.patch`). That covers getting takes ready for the inputs
+    armed, into tracks and clip slots (each file named and opened, its plan worked out),
+    starting them, and keeping them as blocks come in. It covers stopping them, at once or
+    once they've all they'll keep, and putting their clips in. It also covers what's asked of
+    an input while it records: whether it's recording, its file, and whether its track's
+    clips are silent under it. Tracktion's instance keeps no recordings of its own, so the
+    parts of the patch that fed, finished and placed Tracktion's takes for the engine are
+    gone, about 240 lines of it. What's left is the naming and planning Tracktion's fallback
+    still compares with the engine's, and the hand-over. Tracktion's input still hands over
+    each block that comes in while playing, with where it is in the song, until the engine's
+    own callback takes over (15d-6). Tests: every live recording case, recording stopped
+    while playing on, and the record suite, all on the engine's own recording; the tests now
+    set an input's merge mode through the engine's settings, as the app does, rather than on
+    Tracktion's device.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

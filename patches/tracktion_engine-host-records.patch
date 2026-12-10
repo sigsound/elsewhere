@@ -211,7 +211,39 @@ index 98763b221db..479ece2aff9 100644
      struct MidiKeyChangeDispatcher
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.cpp
-@@ -326,7 +326,13 @@
+@@ -232,8 +232,13 @@
+           inputBuffer (1, 128)
+     {
+         getWaveInput().addInstance (this);
++
++        if (WaveInputDevice::hostRecordsInput)
++            hostRecording = WaveInputDevice::hostRecordsInput (*this, c);
+     }
+ 
++    bool recordsThroughHost() const override        { return hostRecording != nullptr; }
++
+     ~WaveInputDeviceInstance() override
+     {
+         StopRecordingParameters params;
+@@ -263,11 +268,17 @@
+ 
+     bool isRecordingQueuedToStop (EditItemID targetID) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecordingQueuedToStop (targetID);
++
+         return getRecordStopper().isQueued (targetID);
+     }
+ 
+     bool shouldTrackContentsBeMuted (const Track& t) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->shouldTrackContentsBeMuted (t);
++
+         bool isTrackRecordingWithPunch = false, muteTrackNow = false,
+             muteTrackContentsWhilstRecording = false, isActivelyRecording = false;
+ 
+@@ -326,7 +337,13 @@
              auto file = juce::File (expandPatterns (ed, filenameMask, track, ++take) + fileExtension);
  
              if (! file.exists())
@@ -226,7 +258,7 @@ index 98763b221db..479ece2aff9 100644
          }
      }
  
-@@ -384,6 +390,7 @@
+@@ -384,6 +401,7 @@
              auto recordedFile = res.value();
              auto rc = std::make_unique<WaveRecordingContext> (context, targetID, recordedFile);
              rc->sampleRate = edit.engine.getDeviceManager().getSampleRate();
@@ -234,11 +266,10 @@ index 98763b221db..479ece2aff9 100644
  
              juce::StringPairArray metadata;
              AudioFileUtils::addBWAVStartToMetadata (metadata, (SampleCount) tracktion::toSamples (punchRange.getStart(), rc->sampleRate));
-@@ -432,6 +439,22 @@
-                 rc->punchTimes = punchRange;
+@@ -433,6 +451,22 @@
                  rc->recordingBlockRange = rc->punchTimes.withEnd (rc->punchTimes.getEnd() + adjustSeconds);
                  rc->hasHitThreshold = (wi.recordTriggerDb <= -50.0f);
-+
+ 
 +                if (WaveInputDevice::hostPlansTake)
 +                {
 +                    WaveInputDevice::HostTakePlan plan { rc->punchTimes, rc->muteTimes, rc->recordingBlockRange,
@@ -254,392 +285,123 @@ index 98763b221db..479ece2aff9 100644
 +                    rc->hasHitThreshold = plan.startsAtOnce;
 +                    punchRange = plan.punch;
 +                }
- 
++
                  if (edit.engine.getUIBehaviour().shouldGenerateLiveWaveformsWhenRecording())
                  {
-@@ -442,6 +465,30 @@
-                     }
-                 }
+                     if ((rc->thumbnail = edit.engine.getRecordingThumbnailManager().getThumbnailFor (recordedFile)))
+@@ -462,6 +496,9 @@
+         CRASH_TRACER
+         TRACKTION_ASSERT_MESSAGE_THREAD
+         assert (params.punchRange.getEnd() < TimePosition::fromSeconds (std::numeric_limits<double>::max()));
++
++        if (hostRecording != nullptr)
++            return hostRecording->prepareToRecord (std::move (params));
  
-+                if (WaveInputDevice::hostRecords)
-+                {
-+                    WaveInputDevice::HostTakeSettings settings;
-+                    settings.sampleRate = rc->sampleRate;
-+                    settings.numChannels = (int) wi.getChannels().getNumChannels();
-+                    settings.punch = rc->punchTimes;
-+                    settings.mute = rc->muteTimes;
-+                    settings.blocks = rc->recordingBlockRange;
-+                    settings.adjustSamples = rc->adjustSamples;
-+                    settings.triggerDb = wi.recordTriggerDb;
-+                    settings.writer = std::move (rc->fileWriter);
-+                    settings.thumbnail = rc->thumbnail;
-+                    settings.file = recordedFile;
-+                    settings.formatName = format->getFormatName();
-+                    settings.bitDepth = wi.bitDepth;
-+                    settings.channelSet = wi.getChannelSet();
-+                    settings.timeReference = (SampleCount) tracktion::toSamples (punchAskedFor.getStart(), rc->sampleRate);
-+
-+                    rc->hostTake = WaveInputDevice::hostRecords (wi, edit, settings);
-+
-+                    if (rc->hostTake == nullptr)
-+                        rc->fileWriter = std::move (settings.writer);
-+                }
-+
-                 return rc;
-             }
-             else
-@@ -521,7 +568,8 @@
+         std::vector<tl::expected<std::unique_ptr<RecordingContext>, juce::String>> results;
  
-             for (auto& recContext : recordingContexts)
-                 if (recContext->targetID == targetID)
--                    return recContext->punchTimes.getStart();
-+                    return recContext->hostTake != nullptr ? recContext->hostTake->getPunchIn()
-+                                                           : recContext->punchTimes.getStart();
-         }
+@@ -479,6 +516,9 @@
+     std::vector<std::unique_ptr<RecordingContext>> startRecording (std::vector<std::unique_ptr<RecordingContext>> newContexts) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->startRecording (std::move (newContexts));
+         bool hasAddedContexts = false;
  
-         return edit.getTransport().getTimeWhenStarted();
-@@ -566,6 +614,66 @@
-         std::vector<std::unique_ptr<WaveRecordingContext>> contextsToStop;
-         contextsToStop.reserve (numContextsRecording);
+         for (auto& recContext : newContexts)
+@@ -529,11 +569,17 @@
  
-+        // Takes a host records, playing on, may go on until they've all they'll keep, and stop then
-+        if (params.letHostTakesFinish)
-+        {
-+            std::vector<EditItemID> finishing;
+     bool isRecording (EditItemID targetID) override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecording (targetID);
 +
-+            {
-+                const std::unique_lock sl (contextLock);
-+
-+                for (auto& recContext : recordingContexts)
-+                {
-+                    if (! params.targetsToStop.empty())
-+                        if (! contains_v (params.targetsToStop, recContext->targetID))
-+                            continue;
-+
-+                    if (recContext->hostTake != nullptr && recContext->hostTake->takesBlocksItself()
-+                         && context.isPlaying() && ! params.discardRecordings)
-+                    {
-+                        recContext->unloopedStopTime = params.unloopedTimeToEndRecording;
-+                        recContext->recordingBlockRange = recContext->recordingBlockRange.withEnd (recContext->unloopedStopTime
-+                                                                                                   + recContext->adjustDurationAtStart);
-+                        recContext->hostTake->setBlocksEnd (recContext->recordingBlockRange.getEnd());
-+                        recContext->stopParams = params;
-+                        recContext->stopParams.letHostTakesFinish = false;
-+                        recContext->stopParams.targetsToStop = { recContext->targetID };
-+                        finishing.push_back (recContext->targetID);
-+                    }
-+                    else
-+                    {
-+                        recContext->stopRecording();
-+                    }
-+                }
-+            }
-+
-+            for (auto targetID : finishing)
-+                getRecordStopper().addTargetToStop (targetID);
-+
-+            if (! finishing.empty())
-+            {
-+                auto others = params;
-+                others.letHostTakesFinish = false;
-+                others.targetsToStop.clear();
-+
-+                {
-+                    const std::shared_lock sl (contextLock);
-+
-+                    for (auto& recContext : recordingContexts)
-+                        if (! contains_v (finishing, recContext->targetID)
-+                             && (params.targetsToStop.empty() || contains_v (params.targetsToStop, recContext->targetID)))
-+                            others.targetsToStop.push_back (recContext->targetID);
-+                }
-+
-+                if (others.targetsToStop.empty())
-+                    return Clip::Array();
-+
-+                return stopRecording (others);
-+            }
-+
-+            params.letHostTakesFinish = false;
-+        }
-+
-         // Stop the relevant contexts
-         {
-             const std::unique_lock sl (contextLock);
-@@ -594,13 +702,16 @@
-             const auto targetID = recContext->targetID;
-             auto stopCallback = std::move (recContext->stopCallback);
-             context.transport.callRecordingAboutToStopListeners (*this, targetID);
-+            hostPutInLastTake = false;
-             auto res = applyRecording (std::move (recContext),
-                                        params.unloopedTimeToEndRecording,
-                                        params.isLooping, params.markedRange,
-                                        params.discardRecordings);
--            context.transport.callRecordingFinishedListeners (*this, targetID,
--                                                              res.value_or (Clip::Array()));
- 
-+            if (! hostPutInLastTake)     // the host has told its app of the ones it put in
-+                context.transport.callRecordingFinishedListeners (*this, targetID,
-+                                                                  res.value_or (Clip::Array()));
-+
-             if (stopCallback)
-                 stopCallback (res);
- 
-@@ -652,6 +763,9 @@
-                 recContext->recordingBlockRange = recContext->recordingBlockRange.withEnd (recContext->unloopedStopTime
-                                                                                            + recContext->adjustDurationAtStart);
- 
-+                if (recContext->hostTake != nullptr)
-+                    recContext->hostTake->setBlocksEnd (recContext->recordingBlockRange.getEnd());
-+
-                 // Unlock whilst doing potentially allocating ops to avoid priority inversion
-                 {
-                     contextLock.unlock();
-@@ -703,6 +817,7 @@
- 
-         std::mutex fileWriterLock;
-         std::unique_ptr<AudioFileWriter> fileWriter;
-+        std::unique_ptr<WaveInputDevice::HostTake> hostTake;     // the host records it, if set
- 
-         DiskSpaceCheckTask diskSpaceChecker { engine, file };
-         RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
-@@ -728,6 +843,9 @@
-         {
-             assert (! isWaitingToClose.load (std::memory_order_acquire));
-             isWaitingToClose.store (true, std::memory_order_release);
-+
-+            if (hostTake != nullptr)
-+                hostTake->stopTaking();
-         }
- 
-         /** Blocks until there are no more pending samples to be written to this context.
-@@ -738,6 +856,15 @@
-             assert (isWaitingToClose);
- 
-             CRASH_TRACER
-+
-+            if (hostTake != nullptr)
-+            {
-+                hostTake->stopTaking();
-+                hostTake->finish();
-+                punchTimes = punchTimes.withStart (hostTake->getPunchIn());
-+                hasHitThreshold = hostTake->hasHitThreshold();
-+                return;
-+            }
-             auto extractedFileWriter = [this]
-             {
-                 std::scoped_lock sl (fileWriterLock);
-@@ -805,6 +932,24 @@
-         auto& afm = engine.getAudioFileManager();
-         afm.forceFileUpdate (recordedFile);
- 
-+        if (WaveInputDevice::hostLaysOutTake && getProjectForEdit (edit) == nullptr)
-+        {
-+            WaveInputDevice::HostTakeFacts facts;
-+            facts.file = recordedFile.getFile();
-+            facts.punchIn = rc.punchTimes.getStart();
-+            facts.stoppedAt = recordedRange.getEnd();
-+            facts.fileSamples = recordedFile.getLengthInSamples();
-+            facts.sampleRate = recordedFile.getSampleRate();
-+            facts.hitThreshold = rc.hasHitThreshold;
-+            facts.looping = isLooping;
-+            facts.punching = isPunching;
-+            facts.replacing = getWaveInput().mergeMode == 1;
-+            facts.loop = { edit.getTransport().getLoopRange().getStart(), loopEnd };
-+
-+            if (auto layout = WaveInputDevice::hostLaysOutTake (getWaveInput(), facts))
-+                return applyHostLayout (rc, recordedFile, destClipOwner, *layout);
-+        }
-+
-         auto recordedFileLength = TimeDuration::fromSeconds (recordedFile.getLength());
- 
-         if (recordedFileLength <= 1ms)
-@@ -851,6 +996,77 @@
- 
-         return applyLastRecording (rc, nullptr, recordedFile, destClipOwner,
-                                     recordedFileLength, newClipLen, isLooping, isPunching, loopEnd);
-+    }
-+
-+    /** Puts a take where the host said it goes. */
-+    tl::expected<Clip::Array, juce::String> applyHostLayout (const WaveRecordingContext& rc, const AudioFile& recordedFile,
-+                                                             ClipOwner& destClipOwner, const WaveInputDevice::HostTakeLayout& layout)
-+    {
-+        using Outcome = WaveInputDevice::HostTakeLayout::Outcome;
-+        auto& afm = edit.engine.getAudioFileManager();
-+
-+        if (WaveInputDevice::hostPutsInTake)
-+            if (auto put = WaveInputDevice::hostPutsInTake (getWaveInput(), edit, destClipOwner, rc.targetID, recordedFile.getFile(), layout))
-+            {
-+                hostPutInLastTake = true;
-+                return *put;
-+            }
-+
-+        switch (layout.outcome)
-+        {
-+            case Outcome::nothing:
-+                return {};
-+
-+            case Outcome::neverHitThreshold:
-+                recordedFile.deleteFile();
-+                return tl::unexpected (TRANS("The device \"XZZX\" \nnever reached the trigger threshold set for recording (THRX).")
-+                                         .replace ("XZZX", getWaveInput().getName())
-+                                         .replace ("THRX", gainToDbString (dbToGain (getWaveInput().recordTriggerDb))));
-+
-+            case Outcome::neverReachedPunchIn:
-+                recordedFile.deleteFile();
-+                return tl::unexpected (TRANS("The device \"XZZX\" \nnever got as far as the punch-in marker, so didn't start recording!")
-+                                         .replace ("XZZX", getWaveInput().getName()));
-+
-+            case Outcome::tooShort:
-+                recordedFile.deleteFile();
-+                return tl::unexpected (TRANS("The device \"XZZX\" \nrecorded a zero-length file which won't be added to the edit")
-+                                         .replace ("XZZX", getWaveInput().getName()));
-+
-+            case Outcome::couldntCutTakes:
-+                return tl::unexpected (TRANS("Couldn't create audio files for multiple takes"));
-+
-+            case Outcome::clip:
-+                break;
-+        }
-+
-+        const auto name = getNameForNewClip (destClipOwner);
-+
-+        if (layout.clear)
-+            deleteRegion (destClipOwner, *layout.clear);
-+
-+        auto newClip = insertWaveClip (destClipOwner, name, recordedFile.getFile(), layout.clip, DeleteExistingClips::no);
-+
-+        if (newClip == nullptr)
-+        {
-+            TRACKTION_LOG_ERROR ("Couldn't insert new clip after recording");
-+            edit.engine.getUIBehaviour().showWarningMessage (TRANS("Couldn't add the new recording to the project!"));
-+            return {};
-+        }
-+
-+        for (auto& f : layout.takes)
-+        {
-+            AudioFileUtils::applyBWAVStartTime (f, (SampleCount) tracktion::toSamples (newClip->getPosition().getStartOfSource(), rc.sampleRate));
-+            afm.forceFileUpdate (AudioFile (edit.engine, f));
-+        }
-+
-+        if (layout.takes.size() > 1)
-+            for (auto& f : layout.takes)
-+                newClip->addTake (f);
-+
-+        Clip::Array clips;
-+        clips.add (newClip.get());
-+        return clips;
+         return getContextForID (targetID) != nullptr;
      }
  
-     tl::expected<Clip::Array, juce::String> applyLastRecording (const WaveRecordingContext& rc, const ProjectItem::Ptr projectItem,
-@@ -1242,6 +1458,14 @@
- 
-             for (auto& recordingContext : recordingContexts)
-             {
-+                if (recordingContext->hostTake != nullptr)
-+                {
-+                    recordingContext->muteTargetNow = recordingContext->hostTake->takesBlocksItself()
-+                                                        ? recordingContext->hostTake->addBlockFromHost (blockStart, numSamples)
-+                                                        : recordingContext->hostTake->addBlock (blockStart, inputBuffer, numSamples);
-+                    continue;
-+                }
+     bool isRecording() override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->isRecording();
 +
-                 const TimeRange blockRange (blockStart, TimeDuration::fromSamples (numSamples, recordingContext->sampleRate));
+         const std::shared_lock sl (contextLock);
+         return ! recordingContexts.empty();
+     }
+@@ -541,6 +587,9 @@
+     void prepareToStopRecording (std::vector<EditItemID> targetsToStop) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->prepareToStopRecording (std::move (targetsToStop));
+         const std::shared_lock sl (contextLock);
  
-                 recordingContext->muteTargetNow = recordingContext->muteTimes.overlaps (blockRange);
-@@ -1307,6 +1531,7 @@
+         for (auto& recContext : recordingContexts)
+@@ -556,6 +605,9 @@
+     tl::expected<Clip::Array, juce::String> stopRecording (StopRecordingParameters params) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++            return hostRecording->stopRecording (std::move (params));
+         // Reserve to avoid allocating whilst
+         const auto numContextsRecording = [this]
+                                           {
+@@ -618,6 +670,16 @@
+                         std::function<void (tl::expected<Clip::Array, juce::String>)> callback) override
+     {
+         TRACKTION_ASSERT_MESSAGE_THREAD
++
++        if (hostRecording != nullptr)
++        {
++            auto res = hostRecording->stopRecording (std::move (params));
++
++            if (callback)
++                callback (res);
++
++            return;
++        }
+         // Reserve to avoid allocating whilst
+         const auto getNumContextsRecording = [this]
+                                              {
+@@ -670,6 +732,9 @@
+ 
+     juce::File getRecordingFile (EditItemID targetID) const override
+     {
++        if (hostRecording != nullptr)
++            return hostRecording->getRecordingFile (targetID);
++
+         const std::shared_lock sl (contextLock);
+ 
+         if (auto rc = getContextForID (targetID))
+@@ -1234,7 +1299,13 @@
+         // If we haven't actually started playing yet, don't record the block as we
+         // might get more than one block for the same position
+         if (! context.isPlaying())
++            return;
++
++        if (hostRecording != nullptr)
++        {
++            hostRecording->addBlock (context.globalStreamTimeToEditTimeUnlooped (streamTime), numSamples);
+             return;
++        }
+ 
+         {
+             const auto blockStart = context.globalStreamTimeToEditTimeUnlooped (streamTime);
+@@ -1307,6 +1378,7 @@
      mutable std::shared_mutex contextLock;
      std::vector<std::unique_ptr<WaveRecordingContext>> recordingContexts;
      std::unique_ptr<RecordStopper> recordStopper;
-+    bool hostPutInLastTake = false;     // whether the host put in (and told of) the take just applied
++    std::unique_ptr<WaveInputDevice::HostRecording> hostRecording;   // the host's, if it records this input itself
  
      juce::AudioBuffer<float> inputBuffer;
  
-@@ -1333,7 +1558,12 @@
- 
-                                                                  if (auto recContext = getContextForID (targetID))
-                                                                  {
--                                                                     if (unloopedTimeNow >= recContext->recordingBlockRange.getEnd())
-+                                                                     // A host's take that has all it'll keep, or that won't get
-+                                                                     // any more as playing's stopped, stops now
-+                                                                     const bool takeComplete = recContext->hostTake != nullptr
-+                                                                                                && (recContext->hostTake->isComplete() || ! context.isPlaying());
-+
-+                                                                     if (takeComplete || unloopedTimeNow >= recContext->recordingBlockRange.getEnd())
-                                                                      {
-                                                                          auto stopParams = recContext->stopParams;
-                                                                          recContext->stopRecording();
-@@ -1345,6 +1575,11 @@
- 
-                                                                          return RecordStopper::HasFinished::yes;
-                                                                      }
-+                                                                 }
-+
-+                                                                 else
-+                                                                 {
-+                                                                     return RecordStopper::HasFinished::yes;   // stopped some other way
-                                                                  }
- 
-                                                                   return RecordStopper::HasFinished::no;
 --- a/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_WaveInputDevice.h
-@@ -92,6 +92,117 @@
+@@ -92,6 +92,51 @@
      void updateRetrospectiveBufferLength (double length) override;
  
      //==============================================================================
-+    /** A take recorded by the host in place of the device: given each block of the input, it
-+        keeps what belongs in the take and writes it to the take's file.
-+    */
-+    struct HostTake
-+    {
-+        virtual ~HostTake() = default;
-+
-+        /** A block of the input (after its gain), starting at this time in the Edit, as if it
-+            hadn't looped. Returns whether the target's own clips should be muted now. Audio thread. */
-+        virtual bool addBlock (TimePosition blockStart, const juce::AudioBuffer<float>&, int numSamples) = 0;
-+
-+        /** Where the take starts: the punch-in, or where the trigger level was reached. */
-+        virtual TimePosition getPunchIn() const = 0;
-+        virtual bool hasHitThreshold() const = 0;
-+
-+        /** Records blocks up to this time, as if it hadn't looped. */
-+        virtual void setBlocksEnd (TimePosition) = 0;
-+
-+        /** Keeps nothing more. */
-+        virtual void stopTaking() = 0;
-+
-+        /** Blocks until everything kept is written, then closes the file. */
-+        virtual void finish() = 0;
-+
-+        /** If true, the take reads the input's blocks itself, from the host's own reading of the
-+            device: addBlockFromHost() is called in place of addBlock(), when and where the
-+            device would have handed it the block. */
-+        virtual bool takesBlocksItself() const      { return false; }
-+
-+        /** Whether the take has been handed every block up to where it records to, so it can
-+            be stopped now (rather than waiting for the play head to pass its end). */
-+        virtual bool isComplete() const             { return false; }
-+        virtual bool addBlockFromHost (TimePosition blockStart, int numSamples)    { (void) blockStart; (void) numSamples; return false; }
-+    };
-+
-+    /** What a take is to record, as the device would have recorded it. */
-+    struct HostTakeSettings
-+    {
-+        double sampleRate = 44100.0;
-+        int numChannels = 2;
-+        TimeRange punch, mute, blocks;
-+        int adjustSamples = 0;
-+        float triggerDb = 0.0f;
-+        std::unique_ptr<AudioFileWriter> writer;
-+        RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
-+
-+        // What the writer was opened with, for a host that writes the file itself
-+        juce::File file;
-+        juce::String formatName;
-+        int bitDepth = 24;
-+        juce::AudioChannelSet channelSet;
-+        SampleCount timeReference = 0;      ///< the broadcast extension's start, in samples
-+    };
-+
 +    /** A take's plan: what part of the Edit it keeps, what it keeps of what comes in, what's
 +        muted under it, and how far what comes in is moved. */
 +    struct HostTakePlan
@@ -659,42 +421,30 @@ index 98763b221db..479ece2aff9 100644
 +        asked for, and changes the plan if it says otherwise. */
 +    static inline std::function<void (WaveInputDevice&, Edit&, EditPlaybackContext&, TimeRange punchAskedFor, HostTakePlan&)> hostPlansTake;
 +
-+    /** If set and it returns a take, the host records it in place of the device (taking the
-+        writer); otherwise the device records it. */
-+    static inline std::function<std::unique_ptr<HostTake> (WaveInputDevice&, Edit&, HostTakeSettings&)> hostRecords;
-+
-+    /** What happened as a take recorded, for the host to say where it goes. */
-+    struct HostTakeFacts
++    /** A host that records an input itself: once one's given to an input's instance, the
++        instance keeps no recordings of its own, and hands everything about recording to it. */
++    struct HostRecording
 +    {
-+        juce::File file;                ///< the recorded file
-+        TimePosition punchIn, stoppedAt;
-+        SampleCount fileSamples = 0;
-+        double sampleRate = 44100.0;
-+        bool hitThreshold = true, looping = false, punching = false, replacing = false;
-+        TimeRange loop;
++        virtual ~HostRecording() = default;
++
++        virtual InputDeviceInstance::PreparedContext prepareToRecord (InputDeviceInstance::RecordingParameters) = 0;
++        virtual std::vector<std::unique_ptr<InputDeviceInstance::RecordingContext>>
++            startRecording (std::vector<std::unique_ptr<InputDeviceInstance::RecordingContext>>) = 0;
++        virtual void prepareToStopRecording (std::vector<EditItemID> targetsToStop) = 0;
++        virtual tl::expected<Clip::Array, juce::String> stopRecording (InputDeviceInstance::StopRecordingParameters) = 0;
++        virtual bool isRecording (EditItemID) = 0;
++        virtual bool isRecording() = 0;
++        virtual bool isRecordingQueuedToStop (EditItemID) = 0;
++        virtual bool shouldTrackContentsBeMuted (const Track&) = 0;
++        virtual juce::File getRecordingFile (EditItemID) const = 0;
++
++        /** A block has come in, starting this far into the song (as if it hadn't looped), while
++            playing. Audio thread. */
++        virtual void addBlock (TimePosition blockStart, int numSamples) = 0;
 +    };
 +
-+    /** Where a recorded take goes. */
-+    struct HostTakeLayout
-+    {
-+        enum class Outcome { clip, nothing, neverHitThreshold, neverReachedPunchIn, tooShort, couldntCutTakes };
-+
-+        Outcome outcome = Outcome::nothing;
-+        ClipPosition clip;
-+        std::optional<TimeRange> clear;     ///< cleared first, if set
-+        juce::Array<juce::File> takes;      ///< the clip's takes, the recorded file first; just it if there's one
-+    };
-+
-+    /** If set and it returns a layout, the host decides where a recorded take goes (cutting a
-+        loop recording into takes itself), and the device puts it there. */
-+    static inline std::function<std::optional<HostTakeLayout> (WaveInputDevice&, const HostTakeFacts&)> hostLaysOutTake;
-+
-+    /** If set and it returns a result, the host puts a laid-out take in the song itself (the
-+        clips it made, or why there are none), and tells its app; the device tells its
-+        listeners nothing more of it. */
-+    static inline std::function<std::optional<tl::expected<Clip::Array, juce::String>> (WaveInputDevice&, Edit&, ClipOwner&,
-+                                                                                         EditItemID target, const juce::File& file,
-+                                                                                         const HostTakeLayout&)> hostPutsInTake;
++    /** If set and it gives one, an input's instance (as it's made) records through the host. */
++    static inline std::function<std::unique_ptr<HostRecording> (InputDeviceInstance&, EditPlaybackContext&)> hostRecordsInput;
 +
 +    //==============================================================================
      WaveDeviceDescription deviceDescription;

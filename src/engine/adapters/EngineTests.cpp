@@ -6241,8 +6241,13 @@ namespace
                         m->replaceExistingClips = false;
                     }
 
-                    if (auto* w = dynamic_cast<te::WaveInputDevice*> (&device))
-                        w->setMergeMode (te::WaveInputDevice::getMergeModes()[0]);
+                    if (dynamic_cast<te::WaveInputDevice*> (&device) != nullptr)
+                    {
+                        // Recording takes (through the engine's settings, as the app sets it)
+                        auto s = engine::inputSettingsOf (device);
+                        s.mergeMode = 0;
+                        engine::setInputSettings (device, s);
+                    }
 
                     [[maybe_unused]] auto r = in->setTarget (t->itemID, false, nullptr);
                     in->setRecordingEnabled (t->itemID, armed);
@@ -6479,8 +6484,13 @@ namespace
             te::getAudioTracks (e)[0]->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
         }, { routeKeeping (true, [] (te::InputDevice& d)
         {
-            if (auto* w = dynamic_cast<te::WaveInputDevice*> (&d))
-                w->setMergeMode (te::WaveInputDevice::getMergeModes()[1]);
+            if (dynamic_cast<te::WaveInputDevice*> (&d) != nullptr)
+            {
+                // Replacing what's there (through the engine's settings, as the app sets it)
+                auto s = engine::inputSettingsOf (d);
+                s.mergeMode = 1;
+                engine::setInputSettings (d, s);
+            }
         }), punchFrom (1.6, 4.1), sound } });
 
         cases.push_back ({ "recording an audio input round a loop, starting partway round", [&] (te::Edit& e)

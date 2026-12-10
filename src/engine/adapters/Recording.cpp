@@ -189,7 +189,20 @@ namespace
 
     /** The engine's own file for a take, in place of Tracktion's writer (closed first); null
         where it doesn't write that kind of file, to leave it to Tracktion's. */
-    std::unique_ptr<RecordingFile> openTakeFile (te::Engine& engine, te::WaveInputDevice::HostTakeSettings& s)
+    /** What a take's file is opened with. */
+    struct TakeFileSettings
+    {
+        double sampleRate = 44100.0;
+        int numChannels = 2;
+        te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
+        juce::File file;
+        juce::String formatName;
+        int bitDepth = 24;
+        juce::AudioChannelSet channelSet;
+        int64_t timeReference = 0;      ///< the broadcast extension's start, in samples
+    };
+
+    std::unique_ptr<RecordingFile> openTakeFile (te::Engine& engine, const TakeFileSettings& s)
     {
         if (s.formatName != juce::WavAudioFormat().getFormatName() || ! (s.bitDepth == 16 || s.bitDepth == 24 || s.bitDepth == 32)
              || s.file == juce::File())
@@ -207,16 +220,13 @@ namespace
         format.bext.time = now.formatted ("%H:%M:%S").toStdString();
         format.bext.timeReference = (int64_t) s.timeReference;
 
-        s.writer.reset();   // (Tracktion's, opened at the same place)
-
         te::AudioFile audioFile (engine, s.file);
         engine.getAudioFileManager().releaseFile (audioFile);
 
         if (auto wav = WavFile::create (s.file.getFullPathName().toStdString(), format))
             return std::make_unique<EngineTakeFile> (engine, s.file, std::move (wav), s.thumbnail);
 
-        // Opened a moment ago by Tracktion, and now not: as a disk that stops taking what's
-        // written does, everything stops
+        // Couldn't be opened: as a disk that stops taking what's written does, everything stops
         struct Unwritable final : public RecordingFile
         {
             explicit Unwritable (te::Engine& e) : engine (e) {}
@@ -243,7 +253,9 @@ namespace
     std::atomic<int64_t> blocksFed { 0 };
     std::atomic<int> stoppedByEngine { 0 };
 
-    class EngineTake final : public te::WaveInputDevice::HostTake
+    /** An audio take the engine records: what it keeps, read from the engine's own reading of
+        the input. */
+    class EngineTake final
     {
     public:
         EngineTake (std::unique_ptr<Recorder::Take> t, te::RecordingThumbnailManager::Thumbnail::Ptr thumb)
@@ -264,14 +276,14 @@ namespace
             scratch.resize (8192);
         }
 
-        ~EngineTake() override
+        ~EngineTake()
         {
             take->finish();
             --recording;
         }
 
-        bool takesBlocksItself() const override     { return live != nullptr; }
-        bool isComplete() const override
+        /** Whether it's been handed every block up to where it records to. */
+        bool isComplete() const
         {
             const bool complete = take->isComplete();
 
@@ -281,9 +293,10 @@ namespace
             return complete;
         }
 
-        /** The block Tracktion's input would have handed over, read from the engine's own
-            reading of it (audio thread). */
-        bool addBlockFromHost (te::TimePosition blockStart, int numSamples) override
+        /** A block that came in, starting this far into the song (as if it hadn't looped),
+            read from the engine's own reading of the input. Returns whether the target's clips
+            should be silent for it. Audio thread. */
+        bool addBlock (te::TimePosition blockStart, int numSamples)
         {
             if (numSamples <= 0)
                 return false;
@@ -316,23 +329,13 @@ namespace
             return mute;
         }
 
-        bool addBlock (te::TimePosition blockStart, const juce::AudioBuffer<float>& buffer, int numSamples) override
-        {
-            const bool hadHit = take->hasHitThreshold();
-            const bool mute = take->addBlock (blockStart.inSeconds(), buffer.getArrayOfReadPointers(), numSamples);
+        te::TimePosition getPunchIn() const                 { return te::TimePosition::fromSeconds (take->getPunchIn()); }
+        bool hasHitThreshold() const                        { return take->hasHitThreshold(); }
+        void setBlocksEnd (te::TimePosition end)            { take->setBlocksEnd (end.inSeconds()); }
+        void stopTaking()                                   { take->stopTaking(); }
 
-            if (! hadHit && take->hasHitThreshold() && thumbnail != nullptr)
-                thumbnail->punchInTime = getPunchIn();
-
-            return mute;
-        }
-
-        te::TimePosition getPunchIn() const override        { return te::TimePosition::fromSeconds (take->getPunchIn()); }
-        bool hasHitThreshold() const override               { return take->hasHitThreshold(); }
-        void setBlocksEnd (te::TimePosition end) override   { take->setBlocksEnd (end.inSeconds()); }
-        void stopTaking() override                          { take->stopTaking(); }
-
-        void finish() override
+        /** Waits until all it kept has been written, and lets go of the file. */
+        void finish()
         {
             take->finish();
 
@@ -554,9 +557,31 @@ namespace
         return true;
     }
 
-    std::optional<te::WaveInputDevice::HostTakeLayout> layOutTake (te::Engine& engine, const te::WaveInputDevice::HostTakeFacts& f)
+    /** What happened as a take recorded, to say where it goes. */
+    struct TakeFacts
     {
-        using Outcome = te::WaveInputDevice::HostTakeLayout::Outcome;
+        juce::File file;                ///< the recorded file
+        te::TimePosition punchIn, stoppedAt;
+        int64_t fileSamples = 0;
+        double sampleRate = 44100.0;
+        bool hitThreshold = true, looping = false, punching = false, replacing = false;
+        te::TimeRange loop;
+    };
+
+    /** Where a recorded take goes. */
+    struct TakePlacing
+    {
+        enum class Outcome { clip, nothing, neverHitThreshold, neverReachedPunchIn, tooShort, couldntCutTakes };
+
+        Outcome outcome = Outcome::nothing;
+        te::ClipPosition clip;
+        std::optional<te::TimeRange> clear;     ///< cleared first, if set
+        juce::Array<juce::File> takes;          ///< the clip's takes, the recorded file first; just it if there's one
+    };
+
+    TakePlacing layOutTake (te::Engine& engine, const TakeFacts& f)
+    {
+        using Outcome = TakePlacing::Outcome;
 
         TakeLayout::AudioFacts facts;
         facts.punchIn = f.punchIn.inSeconds();
@@ -570,7 +595,7 @@ namespace
         facts.loop = rangeOf (f.loop);
 
         const auto l = TakeLayout::layOutAudio (facts);
-        te::WaveInputDevice::HostTakeLayout out;
+        TakePlacing out;
         ++takesLaidOut;
 
         switch (l.outcome)
@@ -673,9 +698,9 @@ namespace
     /** Puts a laid-out take in the song, through the engine's own edits, and tells the app. */
     tl::expected<te::Clip::Array, juce::String> putInTake (te::WaveInputDevice& device, te::Edit& edit, te::ClipOwner& owner,
                                                             te::EditItemID target, const juce::File& file,
-                                                            const te::WaveInputDevice::HostTakeLayout& layout)
+                                                            const TakePlacing& layout)
     {
-        using Outcome = te::WaveInputDevice::HostTakeLayout::Outcome;
+        using Outcome = TakePlacing::Outcome;
         const auto inputName = device.getName();
 
         auto nothingFrom = [&] (const juce::String& why) -> tl::expected<te::Clip::Array, juce::String>
@@ -753,6 +778,459 @@ namespace
         return clips;
     }
 
+    //==============================================================================
+    /** What a recording's file is named after. */
+    recordingNames::Facts namingFactsFor (te::Edit& ed, te::Track* track, const juce::String& pattern)
+    {
+        const auto now = juce::Time::getCurrentTime();
+
+        recordingNames::Facts f;
+        f.pattern = pattern.toStdString();
+        f.folder = folderFor (ed).getFullPathName().toStdString();
+        f.songName = ed.getName().toStdString();
+        f.trackName = track != nullptr ? track->getName().toStdString() : std::string();
+        f.date = (juce::String (now.getDayOfMonth()) + juce::Time::getMonthName (now.getMonth(), true)
+                   + juce::String (now.getYear())).toStdString();
+        f.time = juce::String::formatted ("%d%02d%02d", now.getHours(), now.getMinutes(), now.getSeconds()).toStdString();
+        return f;
+    }
+
+    /** The engine's file for a recording: the first take's name that's free. */
+    juce::File recordingFileFor (const recordingNames::Facts& f, const juce::String& extension)
+    {
+        ++namesMade;
+        return juce::File (recordingNames::firstFree (f, extension.toStdString(),
+                                                      [] (const std::string& path) { return juce::File (path).exists(); }));
+    }
+
+    //==============================================================================
+    /** An audio input recorded by the engine: in place of Tracktion's instance keeping its own
+        recordings, the engine prepares, starts, keeps, stops and puts in each take itself,
+        and answers what's asked of the input about recording. Tracktion's input still hands
+        over each block that comes in while playing, with where it is in the song (until the
+        engine's own callback takes over, 15d-6). */
+    class EngineInputRecording final : public te::WaveInputDevice::HostRecording,
+                                       private juce::Timer
+    {
+    public:
+        EngineInputRecording (te::InputDeviceInstance& i, te::EditPlaybackContext& c, te::WaveInputDevice& d)
+            : instance (i), context (c), edit (c.edit), device (d)
+        {
+        }
+
+        ~EngineInputRecording() override
+        {
+            stopTimer();
+        }
+
+        //==============================================================================
+        te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
+        {
+            if (params.targets.empty())
+                for (auto dest : instance.destinations)
+                    if (dest->recordEnabled)
+                        params.targets.push_back (dest->targetID);
+
+            te::InputDeviceInstance::PreparedContext results;
+
+            for (auto target : params.targets)
+                results.emplace_back (prepare (target, params.punchRange));
+
+            return results;
+        }
+
+        std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>>
+            startRecording (std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> contexts) override
+        {
+            std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> others;
+            bool started = false;
+
+            for (auto& c : contexts)
+            {
+                auto* prepared = dynamic_cast<Prepared*> (c.get());
+
+                if (prepared == nullptr || prepared->take == nullptr)
+                {
+                    others.push_back (std::move (c));
+                    continue;
+                }
+
+                const auto target = prepared->take->target;
+
+                {
+                    const std::unique_lock sl (lock);
+                    takes.push_back (std::move (prepared->take));
+                }
+
+                started = true;
+                context.transport.callRecordingAboutToStartListeners (instance, target);
+            }
+
+            if (started)
+            {
+                // The meter's gate closed, so it shows it's waiting for the trigger level
+                if (inputSettingsOf (device).triggerDb > -50.0f)
+                    device.setMeterGateClosed (true);
+
+                if (! edit.getTransport().isPlaying())
+                    edit.getTransport().play (false);
+            }
+
+            return others;
+        }
+
+        void addBlock (te::TimePosition blockStart, int numSamples) override
+        {
+            const std::shared_lock sl (lock);
+
+            for (auto& t : takes)
+                t->muteNow.store (t->take->addBlock (blockStart, numSamples), std::memory_order_relaxed);
+        }
+
+        //==============================================================================
+        void prepareToStopRecording (std::vector<te::EditItemID> targets) override
+        {
+            const std::shared_lock sl (lock);
+
+            for (auto& t : takes)
+                if (targets.empty() || contains (targets, t->target))
+                    t->take->stopTaking();
+        }
+
+        tl::expected<te::Clip::Array, juce::String> stopRecording (te::InputDeviceInstance::StopRecordingParameters params) override
+        {
+            std::vector<std::unique_ptr<Take>> stopping;
+
+            {
+                const std::unique_lock sl (lock);
+
+                for (auto& t : takes)
+                {
+                    if (! params.targetsToStop.empty() && ! contains (params.targetsToStop, t->target))
+                        continue;
+
+                    // Playing on: it records on until it has what was played up to the stop
+                    if (params.letHostTakesFinish && context.isPlaying() && ! params.discardRecordings)
+                    {
+                        t->take->setBlocksEnd (params.unloopedTimeToEndRecording + t->adjustAtStart);
+                        t->stopParams = params;
+                        t->stopParams.letHostTakesFinish = false;
+                        t->stopParams.targetsToStop = { t->target };
+                        t->finishing = true;
+                        continue;
+                    }
+
+                    stopping.push_back (std::move (t));
+                }
+
+                takes.erase (std::remove (takes.begin(), takes.end(), nullptr), takes.end());
+            }
+
+            if (params.letHostTakesFinish && ! isTimerRunning())
+                for (auto& t : takes)
+                    if (t->finishing)
+                        { startTimerHz (10); break; }
+
+            te::Clip::Array clips;
+            juce::String error;
+
+            for (auto& t : stopping)
+            {
+                const auto target = t->target;
+                context.transport.callRecordingAboutToStopListeners (instance, target);
+                auto res = apply (std::move (t), params);
+
+                res.map ([&] (auto c) { clips.addArray (std::move (c)); })
+                   .map_error ([&] (auto e) { error = e; });
+            }
+
+            if (error.isNotEmpty())
+                return tl::unexpected (error);
+
+            return clips;
+        }
+
+        //==============================================================================
+        bool isRecording (te::EditItemID target) override       { return find (target) != nullptr; }
+
+        bool isRecording() override
+        {
+            const std::shared_lock sl (lock);
+            return ! takes.empty();
+        }
+
+        bool isRecordingQueuedToStop (te::EditItemID target) override
+        {
+            auto* t = find (target);
+            return t != nullptr && t->finishing;
+        }
+
+        juce::File getRecordingFile (te::EditItemID target) const override
+        {
+            auto* t = find (target);
+            return t != nullptr ? t->file : juce::File();
+        }
+
+        bool shouldTrackContentsBeMuted (const te::Track& track) override
+        {
+            auto* t = find (track.itemID);
+
+            if (t == nullptr)
+                return false;
+
+            // Silent while it records, if that's asked for, once it has started
+            if (edit.engine.getEngineBehaviour().muteTrackContentsWhilstRecording() && t->take->hasHitThreshold())
+                return true;
+
+            // Replacing what's there, between the punch markers
+            return t->punched && t->muteNow.load (std::memory_order_relaxed)
+                    && inputSettingsOf (device).mergeMode == 1;
+        }
+
+    private:
+        /** A take recording into one of the input's targets. */
+        struct Take
+        {
+            te::EditItemID target;
+            juce::File file;
+            std::unique_ptr<EngineTake> take;
+            te::TimeDuration adjustAtStart;
+            bool punched = false, finishing = false;
+            std::atomic<bool> muteNow { false };
+            te::InputDeviceInstance::StopRecordingParameters stopParams;
+        };
+
+        /** A take ready to start. */
+        struct Prepared final : public te::InputDeviceInstance::RecordingContext
+        {
+            Prepared (std::unique_ptr<Take> t) : RecordingContext (t->target), take (std::move (t)) {}
+            std::unique_ptr<Take> take;
+        };
+
+        te::InputDeviceInstance& instance;
+        te::EditPlaybackContext& context;
+        te::Edit& edit;
+        te::WaveInputDevice& device;
+
+        mutable std::shared_mutex lock;     // the takes: changed on the message thread, read on the audio thread
+        std::vector<std::unique_ptr<Take>> takes;
+
+        static bool contains (const std::vector<te::EditItemID>& ids, te::EditItemID id)
+        {
+            return std::find (ids.begin(), ids.end(), id) != ids.end();
+        }
+
+        Take* find (te::EditItemID target) const
+        {
+            const std::shared_lock sl (lock);
+
+            for (auto& t : takes)
+                if (t->target == target)
+                    return t.get();
+
+            return nullptr;
+        }
+
+        /** Gets a take ready: its file named and opened, its plan worked out, and what it keeps
+            to be read from the engine's own reading of the input. */
+        tl::expected<std::unique_ptr<te::InputDeviceInstance::RecordingContext>, juce::String> prepare (te::EditItemID target,
+                                                                                                       te::TimeRange punchAskedFor)
+        {
+            if (find (target) != nullptr)
+                return tl::unexpected (TRANS ("Recording already in progress"));
+
+            auto* format = edit.engine.getAudioFileFormatManager().getNamedFormat (device.getOutputFormat());
+
+            if (format == nullptr)
+                return tl::unexpected (TRANS ("Unable to start recording"));
+
+            // Its file
+            auto* track = te::findTrackForID (edit, target);
+
+            if (track == nullptr)
+                if (auto* slot = te::findClipSlotForID (edit, target))
+                    track = &slot->track;
+
+            const auto extension = format->getFileExtensions()[0];
+            auto file = track != nullptr ? edit.engine.getEngineBehaviour().getFileForNewAudioRecording (*track, extension) : juce::File();
+
+            if (file == juce::File())
+                file = recordingFileFor (namingFactsFor (edit, track, device.getFilenameMask()), extension);
+
+            if (! file.getParentDirectory().createDirectory())
+                return tl::unexpected (TRANS ("The folder\nXZZX\ncouldn't be made, so nothing can be recorded into it.")
+                                         .replace ("XZZX", file.getParentDirectory().getFullPathName()));
+
+            if (! file.getParentDirectory().hasWriteAccess())
+                return tl::unexpected (TRANS ("The folder\nXZZX\ncan't be written to, so nothing can be recorded into it.")
+                                         .replace ("XZZX", file.getParentDirectory().getFullPathName()));
+
+            // An input of a track's own takes the track's channels
+            if (device.isTrackDevice())
+                for (auto t : te::getAudioTracks (edit))
+                    if (&t->getWaveInputDevice() == &device)
+                        { device.setChannelConfiguration (t->getChannelConfiguration()); break; }
+
+            // Its plan
+            const auto settings = inputSettingsOf (device);
+            const auto sampleRate = edit.engine.getDeviceManager().getSampleRate();
+            const auto numChannels = (int) device.getChannels().getNumChannels();
+
+            takePlan::Input in;
+            in.sampleRate = sampleRate;
+            in.tracksOwn = device.isTrackDevice();
+            in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
+                                                          edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
+            in.latencySamples = context.getLatencySamples();
+            in.triggerDb = settings.triggerDb;
+
+            const auto plan = takePlan::takeOf (songFor (context, 0.0, 0.0), rangeOfTime (punchAskedFor), in);
+            ++plansMade;
+
+            // Its waveform drawn as it records
+            te::RecordingThumbnailManager::Thumbnail::Ptr thumbnail;
+
+            if (edit.engine.getUIBehaviour().shouldGenerateLiveWaveformsWhenRecording())
+                if ((thumbnail = edit.engine.getRecordingThumbnailManager().getThumbnailFor (file)))
+                {
+                    thumbnail->reset (numChannels, sampleRate);
+                    thumbnail->punchInTime = te::TimePosition::fromSeconds (plan.punch.start);
+                }
+
+            // Its file opened: the engine's own for WAV, Tracktion's writer for anything else
+            TakeFileSettings s;
+            s.sampleRate = sampleRate;
+            s.numChannels = numChannels;
+            s.thumbnail = thumbnail;
+            s.file = file;
+            s.formatName = format->getFormatName();
+            s.bitDepth = device.getBitDepth();
+            s.channelSet = device.getChannelSet();
+            s.timeReference = (int64_t) te::toSamples (punchAskedFor.getStart(), sampleRate);
+
+            std::unique_ptr<RecordingFile> recording = openTakeFile (edit.engine, s);
+
+            if (recording == nullptr)
+            {
+                juce::StringPairArray metadata;
+                te::AudioFileUtils::addBWAVStartToMetadata (metadata, s.timeReference);
+                auto writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (edit.engine, file), format, numChannels,
+                                                                     sampleRate, device.getBitDepth(), metadata, 0, device.getChannelSet());
+
+                if (! writer->isOpen())
+                    return tl::unexpected (TRANS ("Couldn't record!") + "\n\n"
+                                             + TRANS ("Couldn't create the file: XZZX").replace ("XZZX", file.getFullPathName()));
+
+                recording = std::make_unique<TakeFile> (edit.engine, std::move (writer), thumbnail);
+            }
+
+            Recorder::TakeSettings ts;
+            ts.sampleRate = sampleRate;
+            ts.numChannels = numChannels;
+            ts.punch = plan.punch;
+            ts.mute = plan.mute;
+            ts.blocks = plan.blocks;
+            ts.adjustSamples = plan.adjustSamples;
+            ts.triggerDb = settings.triggerDb;
+
+            ++takesStarted;
+            auto t = std::make_unique<Take>();
+            t->target = target;
+            t->file = file;
+            t->adjustAtStart = te::TimeDuration::fromSeconds (plan.adjustSecondsAtStart);
+            t->punched = plan.punched;
+            t->take = std::make_unique<EngineTake> (recorder().startTake (ts, std::move (recording)), thumbnail);
+            t->take->readFrom (liveInputsFor (edit.engine), device, numChannels);
+
+            return std::make_unique<Prepared> (std::move (t));
+        }
+
+        /** Takes that record on, playing, until they have all they'll keep: each stopped once it
+            has, or once playing stops (when nothing more will come). */
+        void timerCallback() override
+        {
+            std::vector<te::InputDeviceInstance::StopRecordingParameters> done;
+
+            {
+                const std::shared_lock sl (lock);
+
+                for (auto& t : takes)
+                    if (t->finishing && (t->take->isComplete() || ! context.isPlaying()))
+                        done.push_back (t->stopParams);
+            }
+
+            for (auto& p : done)
+                stopRecording (p);
+
+            bool any = false;
+
+            {
+                const std::shared_lock sl (lock);
+
+                for (auto& t : takes)
+                    any = any || t->finishing;
+            }
+
+            if (! any)
+                stopTimer();
+        }
+
+        /** What a stopped take leaves: its clip put in the song, or nothing, and the app told. */
+        tl::expected<te::Clip::Array, juce::String> apply (std::unique_ptr<Take> t, const te::InputDeviceInstance::StopRecordingParameters& params)
+        {
+            t->take->stopTaking();
+            t->take->finish();
+
+            const auto punchIn = t->take->getPunchIn();
+            const bool hitThreshold = t->take->hasHitThreshold();
+            const auto target = t->target;
+            const auto file = t->file;
+            t.reset();
+
+            auto nothing = [&] (bool deleteFile) -> tl::expected<te::Clip::Array, juce::String>
+            {
+                if (deleteFile)
+                    te::AudioFile (edit.engine, file).deleteFile();
+
+                tellFinished (edit, target, {});
+                return te::Clip::Array();
+            };
+
+            // Stopped before it got as far as anything to keep
+            if (punchIn >= context.getUnloopedPosition())
+                return nothing (true);
+
+            if (! file.existsAsFile() || file.getSize() == 0)
+                return nothing (false);
+
+            auto* owner = te::findClipOwnerForID (edit, target);
+
+            if (params.discardRecordings || owner == nullptr)
+                return nothing (true);
+
+            const te::AudioFile recorded (edit.engine, file);
+            edit.engine.getAudioFileManager().forceFileUpdate (recorded);
+
+            // A clip slot's never recorded round a loop or between punch markers
+            const bool slot = dynamic_cast<te::ClipSlot*> (owner) != nullptr;
+
+            TakeFacts f;
+            f.file = file;
+            f.punchIn = punchIn;
+            f.stoppedAt = params.unloopedTimeToEndRecording;
+            f.fileSamples = recorded.getLengthInSamples();
+            f.sampleRate = recorded.getSampleRate();
+            f.hitThreshold = hitThreshold;
+            f.looping = ! slot && params.isLooping;
+            f.punching = ! slot && edit.recordingPunchInOut;
+            f.replacing = inputSettingsOf (device).mergeMode == 1;
+            f.loop = { edit.getTransport().getLoopRange().getStart(), params.markedRange.getEnd() };
+
+            const auto layout = layOutTake (edit.engine, f);
+            return putInTake (device, edit, *owner, target, file, layout);
+        }
+    };
+
     std::optional<std::vector<te::MidiInputDevice::HostMidiClip>> layOutMidi (const juce::MidiMessageSequence& sequence,
                                                                               const te::MidiInputDevice::HostMidiFacts& f)
     {
@@ -806,20 +1284,8 @@ void install (te::Engine&)
     te::WaveInputDevice::hostNamesRecording = [] (te::Edit& ed, te::Track* track, const juce::String& extension,
                                                   const juce::String& pattern, const juce::File& theirs) -> juce::File
     {
-        const auto now = juce::Time::getCurrentTime();
-
-        recordingNames::Facts f;
-        f.pattern = pattern.toStdString();
-        f.folder = folderFor (ed).getFullPathName().toStdString();
-        f.songName = ed.getName().toStdString();
-        f.trackName = track != nullptr ? track->getName().toStdString() : std::string();
-        f.date = (juce::String (now.getDayOfMonth()) + juce::Time::getMonthName (now.getMonth(), true)
-                   + juce::String (now.getYear())).toStdString();
-        f.time = juce::String::formatted ("%d%02d%02d", now.getHours(), now.getMinutes(), now.getSeconds()).toStdString();
-
-        const juce::File ours (recordingNames::firstFree (f, extension.toStdString(),
-                                                          [] (const std::string& path) { return juce::File (path).exists(); }));
-        ++namesMade;
+        const auto f = namingFactsFor (ed, track, pattern);
+        const auto ours = recordingFileFor (f, extension);
 
         // Where the engine does better (names with characters a file can't have, or a folder
         // that has them), Tracktion's isn't the one to match
@@ -894,33 +1360,17 @@ void install (te::Engine&)
         plan.startsAtOnce = ours.startsAtOnce;
     };
 
-    te::WaveInputDevice::hostRecords = [] (te::WaveInputDevice& device, te::Edit& edit, te::WaveInputDevice::HostTakeSettings& s)
-        -> std::unique_ptr<te::WaveInputDevice::HostTake>
+
+    // An audio input recorded by the engine itself (an edit in a project is left to Tracktion)
+    te::WaveInputDevice::hostRecordsInput = [] (te::InputDeviceInstance& instance, te::EditPlaybackContext& context)
+        -> std::unique_ptr<te::WaveInputDevice::HostRecording>
     {
-        if (! isOwn() || s.writer == nullptr)
+        auto* device = dynamic_cast<te::WaveInputDevice*> (&instance.owner);
+
+        if (! isOwn() || device == nullptr || te::getProjectForEdit (context.edit) != nullptr)
             return {};
 
-        Recorder::TakeSettings settings;
-        settings.sampleRate = s.sampleRate;
-        settings.numChannels = s.numChannels;
-        settings.punch = rangeOf (s.punch);
-        settings.mute = rangeOf (s.mute);
-        settings.blocks = rangeOf (s.blocks);
-        settings.adjustSamples = s.adjustSamples;
-        settings.triggerDb = s.triggerDb;
-
-        std::unique_ptr<RecordingFile> file = openTakeFile (edit.engine, s);
-
-        if (file == nullptr)
-            file = std::make_unique<TakeFile> (edit.engine, std::move (s.writer), s.thumbnail);
-
-        ++takesStarted;
-        auto take = std::make_unique<EngineTake> (recorder().startTake (settings, std::move (file)), s.thumbnail);
-
-        // What comes in, read by the engine itself
-        take->readFrom (liveInputsFor (edit.engine), device, s.numChannels);
-
-        return take;
+        return std::make_unique<EngineInputRecording> (instance, context, *device);
     };
 
     te::MidiInputDevice::hostRecordsMidi = [] (te::MidiInputDevice&, te::Edit&) -> std::unique_ptr<te::MidiInputDevice::HostMidiTake>
@@ -932,25 +1382,7 @@ void install (te::Engine&)
         return std::make_unique<EngineMidiTake>();
     };
 
-    te::WaveInputDevice::hostLaysOutTake = [] (te::WaveInputDevice& device, const te::WaveInputDevice::HostTakeFacts& f)
-        -> std::optional<te::WaveInputDevice::HostTakeLayout>
-    {
-        if (! isOwn())
-            return std::nullopt;
 
-        return layOutTake (device.engine, f);
-    };
-
-    te::WaveInputDevice::hostPutsInTake = [] (te::WaveInputDevice& device, te::Edit& edit, te::ClipOwner& owner,
-                                              te::EditItemID target, const juce::File& file,
-                                              const te::WaveInputDevice::HostTakeLayout& layout)
-        -> std::optional<tl::expected<te::Clip::Array, juce::String>>
-    {
-        if (! isOwn())
-            return std::nullopt;
-
-        return putInTake (device, edit, owner, target, file, layout);
-    };
 
     te::MidiInputDevice::hostLaysOutMidi = [] (te::MidiInputDevice&, const juce::MidiMessageSequence& sequence,
                                                const te::MidiInputDevice::HostMidiFacts& f)

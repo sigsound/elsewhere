@@ -1,6 +1,17 @@
 --- a/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_InputDevice.h
-@@ -191,6 +191,8 @@
+@@ -132,6 +132,10 @@
+         and it wants the existing track contents to be muted.
+     */
+     virtual bool shouldTrackContentsBeMuted (const Track&)   { return false; }
++
++    /** Whether a host records this input in place of the instance (and so stops its takes
++        itself, letting them finish if asked to). */
++    virtual bool recordsThroughHost() const                 { return false; }
+ 
+     //==============================================================================
+     //** The parameters used to configure a recording operation. */
+@@ -191,6 +195,8 @@
          bool isLooping = false;                     /**< Whether to treat the stopped recordings as looped or not. */
          TimeRange markedRange;                      /**< The marked range used for either loop or punch times. */
          bool discardRecordings = false;             /**< Whether to discard recordings or keep them. */
@@ -42,11 +53,11 @@
      auto allInputs = getAllInputs();
  
 -    // Prepare all to stop first to avoid extra audio blocks
-+    // Prepare all to stop first to avoid extra audio blocks (audio inputs whose takes may
-+    // finish themselves prepare their others as they stop them)
++    // Prepare all to stop first to avoid extra audio blocks (but not inputs a host records,
++    // whose takes may finish themselves)
      for (auto in : allInputs)
 -        in->prepareToStopRecording (params.targetsToStop);
-+        if (! (letHostTakesFinish && dynamic_cast<WaveInputDevice*> (&in->owner) != nullptr))
++        if (! (letHostTakesFinish && in->recordsThroughHost()))
 +            in->prepareToStopRecording (params.targetsToStop);
  
      for (auto in : allInputs)

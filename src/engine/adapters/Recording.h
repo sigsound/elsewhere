@@ -12,8 +12,9 @@ namespace elsewhere::engine::Recording
         kept by an `engine::MidiTake`, and what each MIDI input played lately by an
         `engine::MidiHistory`, to be captured; and once recording stops, decides where each take
         goes (`engine::TakeLayout`), cutting loop recordings into takes, puts each audio take's clip
-        in the song through its own edits and tells the app. Tracktion still decides when takes
-        start, and puts MIDI's clips where the engine says. */
+        in the song through its own edits and tells the app. Audio inputs' recordings are the
+        engine's from start to finish (Tracktion's input instances hand them over); Tracktion
+        still starts MIDI's, and puts MIDI's clips where the engine says. */
     void install (te::Engine&);
 
     /** How many audio takes the engine has recorded since launch, and how many it's recording now. */
