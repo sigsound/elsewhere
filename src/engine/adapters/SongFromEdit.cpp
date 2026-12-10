@@ -2223,9 +2223,9 @@ te::Plugin::Array hostedPluginsIn (const Song& song)
     return plugins;
 }
 
-HostedPluginsRendering::HostedPluginsRendering (const Song& song) : plugins (hostedPluginsIn (song))
+HostedPluginsRendering::HostedPluginsRendering (const Song& song, bool realTime) : plugins (hostedPluginsIn (song))
 {
-    te::Renderer::RenderTask::setAllPluginsRealtime (plugins, false);
+    te::Renderer::RenderTask::setAllPluginsRealtime (plugins, realTime);
 }
 
 HostedPluginsRendering::~HostedPluginsRendering()

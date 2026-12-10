@@ -1353,12 +1353,16 @@ nothing that plays sound depends on Tracktion's objects.
       - **15e-1, renders planned.** What a render's asked to make, its formats, and the jobs
         checked and planned by the engine, for the export and mastering views.
       - **15e-2, every render played by the engine.** What's still handed to Tracktion's
-        renderer (a MIDI file, a render in real time, some clips only, without devices,
-        silence trimmed, normalising by RMS, a tail wrapped round to the start, mono and wider
-        than stereo), and the track bounce, freeze and the command line's export.
+        renderer, in two parts: 15e-2a, how a render's written (in real time, silence
+        trimmed, normalised by RMS, a tail wrapped round to the start, mono and wider than
+        stereo); 15e-2b, what it plays (a MIDI file, some clips only, without devices), with
+        the track bounce, freeze and the command line's export asked of the engine directly
+        rather than through Tracktion's renderer.
       - **15e-3, the files written.** Dither, loudness and true-peak normalising, and the
         writers with their tags, as the engine's, in place of `te::Ditherer`,
-        `te::LoudnessMeter` and `te::AudioFileWriter`.
+        `te::LoudnessMeter` and `te::AudioFileWriter`. A render that's normalised, trimmed or
+        wrapped is dithered twice, as Tracktion's are: once into its float file, and again
+        when the file asked for is written from it. It should be dithered once, at the end.
       - **15e-4, audio files and stretching.** The engine's own audio file information and
         cache, waveforms included, in place of `te::AudioFile` and Tracktion's audio file
         manager, and the stretch segments planned by the engine.
@@ -2314,6 +2318,25 @@ nothing that plays sound depends on Tracktion's objects.
     keyed compressor, sends and returns and a rack on two tracks, planned as Tracktion plans
     them field by field, 10 refused as Tracktion refuses them, and the wrapped tail as it
     should be (`EngineTests.cpp`).
+
+    15e-2a is done: the engine writes every kind of render file. A render in real time, one
+    with its silence trimmed, normalised by RMS, with its tail wrapped round to the start, in
+    mono, or wider than stereo (5.1, 7.1, or as wide as the outputs the song plays to) is
+    played by the engine now, not handed to Tracktion. A file wider than stereo has the song's
+    left and right where its layout puts them and silence in the rest. Trimming, normalising
+    and wrapping are done in one pass over the float file the render's written to first,
+    measuring the loudness of what's kept. In real time, each block's written no sooner than
+    it would have played, timed from the start rather than block by block, so it doesn't
+    drift; hosted plug-ins are left working in real time for it. Two things are fixed:
+    trimming the silence dropped the last sample of sound, and now keeps it; and a mono file
+    was the left channel alone, losing whatever was panned right (and its tail stopped once
+    the left had gone quiet), and is now the two sides averaged, as long as the stereo file.
+    Test: a song with a track panned left and one right with a reverb, rendered by the engine
+    and by Tracktion in each of these ways: 5.1, 7.1, as wide as the outputs, normalised by
+    RMS, a wrapped tail (and one normalised by loudness), in real time (taking as long as it
+    plays) and stereo, the same to the bit; silence trimmed, the same but for the last sample;
+    mono, the stereo file's two sides averaged, where Tracktion's is its left
+    (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

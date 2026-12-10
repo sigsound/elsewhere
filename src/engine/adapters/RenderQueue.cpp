@@ -37,46 +37,11 @@ namespace
         if (p.edit == nullptr || p.engine == nullptr)   return "no song";
         if (p.createMidiFile)                           return "a MIDI file";
         if (p.audioFormat == nullptr)                   return "no file format";
-        if (p.realTimeRender)                           return "a render in real time";
         if (! p.allowedClips.isEmpty())                 return "a render of some clips only";
         if (! p.usePlugins)                             return "a render without devices";
-        if (p.trimSilenceAtEnds)                        return "trimming silence";
-        if (p.shouldNormaliseByRMS)                     return "normalising by RMS";
-        if (p.wrapRemainder)                            return "a tail wrapped round to the start";
-        if (p.mustRenderInMono)                         return "a mono render";
         if (p.time.getLength() <= te::TimeDuration())   return "nothing to render";
 
-        if (! p.channelConfig.isEmpty())
-        {
-            const auto& c = p.channelConfig;
-
-            if (c.getNumChannels() != 2 || c[0].indexInDevice != 0 || c[1].indexInDevice != 1)
-                return "a render in other than stereo";
-        }
-
         return {};
-    }
-
-    /** Reads a whole file through a loudness meter, as normalising to a loudness always has. */
-    te::LoudnessMeter::Readings measureLoudness (juce::AudioFormatReader& reader)
-    {
-        const int blockSize = 16384;
-        const auto numChannels = (int) reader.numChannels;
-
-        te::LoudnessMeter meter;
-        meter.prepare (reader.sampleRate, numChannels, blockSize);
-        juce::AudioBuffer<float> buffer (numChannels, blockSize);
-
-        for (juce::int64 pos = 0; pos < reader.lengthInSamples;)
-        {
-            auto num = (int) std::min ((juce::int64) blockSize, reader.lengthInSamples - pos);
-            reader.read (&buffer, 0, num, pos, true, numChannels > 1);
-            meter.process (buffer.getArrayOfReadPointers(), numChannels, num);
-            pos += num;
-        }
-
-        meter.flush();
-        return meter.getReadings();
     }
 }
 
@@ -162,7 +127,7 @@ private:
     Render::Session session;
     std::unique_ptr<juce::TemporaryFile> intermediate;
     std::unique_ptr<te::AudioFileWriter> writer;
-    bool normalising = false;
+    bool finishing = false;     // written to a float file first, then finished into the one asked for
     Done done;
     std::thread thread;
     std::atomic<bool> cancelled { false };
@@ -172,7 +137,15 @@ private:
     int rmsNum = 0;
     juce::int64 written = 0, rangeSamples = 0;
 
+    /** Where each channel of the file comes from: the song's left (0) or right (1), or
+        nothing; or both, averaged, for a file in mono. */
+    std::vector<int> channelSources { 0, 1 };
+    bool mono = false;
+    juce::AudioChannelSet layout = juce::AudioChannelSet::stereo();
+
     explicit EngineRender (const te::Renderer::Parameters& p) : target (p), r (p) {}
+
+    int getNumOutputChannels() const    { return (int) channelSources.size(); }
 
     bool prepare (const Song& song, const TempoMap& tempo, juce::String& whyNot)
     {
@@ -187,8 +160,30 @@ private:
         o.numChannels = 2;
         o.transport = transportStateOf (*r.edit);
 
+        // The file's channels. Mono is the song's two sides averaged (Tracktion's took the
+        // left alone, losing whatever was on the right); a file wider than stereo has the
+        // song's left and right where its layout puts them, and silence in the rest
+        if (r.mustRenderInMono)
+        {
+            mono = true;
+            channelSources = { 0 };
+            layout = juce::AudioChannelSet::mono();
+        }
+        else if (! r.channelConfig.isEmpty())
+        {
+            channelSources.clear();
+
+            for (size_t i = 0; i < r.channelConfig.getNumChannels(); ++i)
+            {
+                const auto from = r.channelConfig[i].indexInDevice;
+                channelSources.push_back (from == 0 || from == 1 ? from : -1);
+            }
+
+            layout = r.channelConfig.toChannelSet();
+        }
+
         std::string error;
-        hosted = std::make_unique<HostedPluginsRendering> (song);
+        hosted = std::make_unique<HostedPluginsRendering> (song, r.realTimeRender);
 
         if (! session.prepare (song, tempo, o, error))
         {
@@ -204,24 +199,25 @@ private:
         if (r.destFile == juce::File())
             return true;
 
-        // Normalising renders to a float file first, then writes the file asked for from it
-        if (r.shouldNormalise || r.shouldNormaliseByLUFS)
+        // Normalising, trimming the silence or wrapping the tail round renders to a float file
+        // first, then finishes the file asked for from it
+        if (r.shouldNormalise || r.shouldNormaliseByLUFS || r.shouldNormaliseByRMS || r.trimSilenceAtEnds || r.wrapRemainder)
         {
-            normalising = true;
+            finishing = true;
             r.audioFormat = r.engine->getAudioFileFormatManager().getFrozenFileFormat();
             intermediate = std::make_unique<juce::TemporaryFile> (r.destFile.withFileExtension (r.audioFormat->getFileExtensions()[0]));
             r.destFile = intermediate->getFile();
-            r.shouldNormalise = false;
-            r.shouldNormaliseByLUFS = false;
+            r.shouldNormalise = r.shouldNormaliseByLUFS = r.shouldNormaliseByRMS = r.trimSilenceAtEnds = r.wrapRemainder = false;
         }
 
         te::AudioFileUtils::addBWAVStartToMetadata (r.metadata, te::toSamples (r.time.getStart(), r.sampleRateForAudio));
 
-        writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, 2, r.sampleRateForAudio,
-                                                        r.bitDepth, r.metadata, r.quality, te::ChannelConfiguration::stereo().toChannelSet());
+        const auto numOut = getNumOutputChannels();
+        writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, numOut, r.sampleRateForAudio,
+                                                        r.bitDepth, r.metadata, r.quality, layout);
 
         if (! writer->isOpen())
-            writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, 2, r.sampleRateForAudio,
+            writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, numOut, r.sampleRateForAudio,
                                                             r.bitDepth, r.metadata, r.quality);
 
         if (! writer->isOpen())
@@ -237,30 +233,53 @@ private:
     {
         juce::FloatVectorOperations::disableDenormalisedNumberSupport();
 
-        Ditherers ditherers (2, r.bitDepth);
+        const auto numOut = getNumOutputChannels();
+        Ditherers ditherers (numOut, r.bitDepth);
         const bool dither = r.ditheringEnabled && r.bitDepth < 32;
         bool writeFailed = false;
         std::string error;
+        juce::AudioBuffer<float> out (numOut, std::max (r.blockSizeForAudio, 512) + 256);
+        const auto started = juce::Time::getMillisecondCounterHiRes();
 
         const bool ok = session.run ([&] (float* const* channels, int numChannels, int num)
         {
             if (cancelled)
                 return false;
 
-            juce::AudioBuffer<float> buffer (channels, numChannels, num);
+            if (out.getNumSamples() < num)
+                out.setSize (numOut, num, false, false, true);
+
+            for (int c = 0; c < numOut; ++c)
+            {
+                const auto from = channelSources[(size_t) c];
+
+                if (mono)
+                {
+                    out.copyFrom (c, 0, channels[0], num, 0.5f);
+                    out.addFrom (c, 0, channels[std::min (1, numChannels - 1)], num, 0.5f);
+                }
+                else if (from >= 0 && from < numChannels)
+                {
+                    out.copyFrom (c, 0, channels[from], num);
+                }
+                else
+                {
+                    out.clear (c, 0, num);
+                }
+            }
 
             if (dither)
-                ditherers.apply (buffer, num);
+                ditherers.apply (out, num);
 
-            peak = std::max (peak, buffer.getMagnitude (0, num));
+            peak = std::max (peak, out.getMagnitude (0, num));
 
-            for (int c = numChannels; --c >= 0;)
+            for (int c = numOut; --c >= 0;)
             {
-                rmsTotal += buffer.getRMSLevel (c, 0, num);
+                rmsTotal += out.getRMSLevel (c, 0, num);
                 ++rmsNum;
             }
 
-            if (num > 0 && writer != nullptr && ! writer->appendBuffer (buffer, num))
+            if (num > 0 && writer != nullptr && ! writer->appendBuffer (out, num))
             {
                 writeFailed = true;
                 return false;
@@ -268,7 +287,17 @@ private:
 
             written += num;
             auto p = (float) written / (float) std::max ((juce::int64) 1, rangeSamples);
-            progress = juce::jlimit (0.0f, 1.0f, normalising ? p * 0.9f : p);
+            progress = juce::jlimit (0.0f, 1.0f, finishing ? p * 0.9f : p);
+
+            // In real time: no sooner than it would have played
+            if (r.realTimeRender)
+            {
+                const auto due = started + 1000.0 * (double) written / r.sampleRateForAudio;
+
+                for (auto now = juce::Time::getMillisecondCounterHiRes(); now < due && ! cancelled; now = juce::Time::getMillisecondCounterHiRes())
+                    std::this_thread::sleep_for (std::chrono::microseconds ((long long) std::min (5000.0, (due - now) * 1000.0)));
+            }
+
             return true;
         }, error);
 
@@ -291,11 +320,11 @@ private:
         if (! ok)
             return done (false, error);
 
-        if (normalising)
+        if (finishing)
         {
             juce::String problem;
 
-            if (! normalise (problem))
+            if (! finish (problem))
                 return done (false, problem);
         }
 
@@ -303,8 +332,79 @@ private:
         done (true, {});
     }
 
-    /** Writes the file asked for from the float one, at the gain that brings it to its level. */
-    bool normalise (juce::String& problem)
+    /** What the float file holds that goes into the file asked for: from where the sound
+        starts to where it ends, if the silence is trimmed; the song's time with what played on
+        past its end added in from its start (as many times round as it takes), if the tail's
+        wrapped; else all of it. */
+    struct Finished
+    {
+        juce::AudioFormatReader& reader;
+        juce::int64 start = 0, length = 0, region = 0;
+        bool wrap = false;
+        juce::AudioBuffer<float> tail;
+
+        void read (juce::AudioBuffer<float>& buffer, juce::int64 pos, int num)
+        {
+            const auto numChannels = (int) reader.numChannels;
+            reader.read (&buffer, 0, num, start + pos, true, numChannels > 1);
+
+            if (! wrap)
+                return;
+
+            if (tail.getNumSamples() < num)
+                tail.setSize (numChannels, num);
+
+            for (auto tailPos = region + pos; tailPos < reader.lengthInSamples; tailPos += region)
+            {
+                auto n = (int) std::min ((juce::int64) num, reader.lengthInSamples - tailPos);
+                reader.read (&tail, 0, n, tailPos, true, numChannels > 1);
+
+                for (int c = 0; c < numChannels; ++c)
+                    buffer.addFrom (c, 0, tail, c, 0, n);
+            }
+        }
+    };
+
+    /** Where the sound in a float file starts and ends, keeping its last sample above the
+        threshold (Tracktion's dropped it), or nothing if it's silent throughout. The
+        threshold's Tracktion's: twice -70 dB, as its trimming always took. */
+    static std::optional<std::pair<juce::int64, juce::int64>> soundIn (juce::AudioFormatReader& reader)
+    {
+        const auto threshold = 2.0f * juce::Decibels::decibelsToGain (-70.0f);
+        const int blockSize = 32768;
+        const auto numChannels = (int) reader.numChannels;
+        juce::AudioBuffer<float> buffer (numChannels, blockSize);
+        juce::int64 first = -1, last = -1;
+
+        for (juce::int64 pos = 0; pos < reader.lengthInSamples; pos += blockSize)
+        {
+            auto num = (int) std::min ((juce::int64) blockSize, reader.lengthInSamples - pos);
+            reader.read (&buffer, 0, num, pos, true, numChannels > 1);
+
+            for (int c = 0; c < numChannels; ++c)
+            {
+                auto* d = buffer.getReadPointer (c);
+
+                for (int i = 0; i < num; ++i)
+                    if (std::abs (d[i]) > threshold)
+                    {
+                        if (first < 0 || pos + i < first)
+                            first = pos + i;
+
+                        last = std::max (last, pos + i);
+                    }
+            }
+        }
+
+        if (first < 0)
+            return {};
+
+        return std::pair { first, last + 1 };
+    }
+
+    /** Finishes the file asked for from the float one: its tail wrapped round, or its
+        silence trimmed, then brought to its level. */
+    bool finish (juce::String& problem)
     {
         std::unique_ptr<juce::AudioFormatReader> reader (te::AudioFileUtils::createReaderFor (*target.engine, r.destFile));
 
@@ -312,6 +412,35 @@ private:
         {
             problem = "Couldn't read intermediate file";
             return false;
+        }
+
+        Finished section { *reader };
+        section.length = reader->lengthInSamples;
+
+        if (target.trimSilenceAtEnds)
+        {
+            progress = 0.94f;
+            auto sound = soundIn (*reader);
+
+            if (! sound.has_value())
+            {
+                problem = "It was silent all the way through, so no file was written";
+                return false;
+            }
+
+            section.start = sound->first;
+            section.length = sound->second - sound->first;
+        }
+        else if (target.wrapRemainder)
+        {
+            const auto region = te::toSamples (target.time.getLength(), target.sampleRateForAudio);
+
+            if (region > 0 && reader->lengthInSamples > region)
+            {
+                section.wrap = true;
+                section.region = region;
+                section.length = region;
+            }
         }
 
         te::AudioFileWriter out (te::AudioFile (*target.engine, target.destFile), target.audioFormat, (int) reader->numChannels,
@@ -328,7 +457,7 @@ private:
 
         if (target.shouldNormaliseByLUFS)
         {
-            const auto readings = measureLoudness (*reader);
+            const auto readings = measureLoudness (section);
             progress = 0.98f;
 
             // Nothing passed the loudness gates: there's no level to bring it to
@@ -342,6 +471,11 @@ private:
                 gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (gainDb));
             }
         }
+        else if (target.shouldNormaliseByRMS)
+        {
+            const auto rms = rmsNum > 0 ? (float) (rmsTotal / (double) rmsNum) : 0.0f;
+            gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) / (rms + 2.0f / 32768.0f));
+        }
         else if (target.shouldNormalise)
         {
             gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) * (1.0f / (peak * 1.005f + 2.0f / 32768.0f)));
@@ -351,7 +485,7 @@ private:
         const int blockSize = 16384;
         juce::AudioBuffer<float> buffer ((int) reader->numChannels, blockSize + 256);
 
-        for (juce::int64 pos = 0; pos < reader->lengthInSamples;)
+        for (juce::int64 pos = 0; pos < section.length;)
         {
             if (cancelled)
             {
@@ -359,8 +493,8 @@ private:
                 return false;
             }
 
-            auto num = (int) std::min ((juce::int64) blockSize, reader->lengthInSamples - pos);
-            reader->read (&buffer, 0, num, pos, true, reader->numChannels > 1);
+            auto num = (int) std::min ((juce::int64) blockSize, section.length - pos);
+            section.read (buffer, pos, num);
             buffer.applyGain (0, num, gain);
 
             if (target.ditheringEnabled && target.bitDepth < 32)
@@ -376,6 +510,28 @@ private:
         }
 
         return true;
+    }
+
+    /** The section's loudness, as normalising to a loudness always measures it. */
+    static te::LoudnessMeter::Readings measureLoudness (Finished& section)
+    {
+        const int blockSize = 16384;
+        const auto numChannels = (int) section.reader.numChannels;
+
+        te::LoudnessMeter meter;
+        meter.prepare (section.reader.sampleRate, numChannels, blockSize);
+        juce::AudioBuffer<float> buffer (numChannels, blockSize);
+
+        for (juce::int64 pos = 0; pos < section.length;)
+        {
+            auto num = (int) std::min ((juce::int64) blockSize, section.length - pos);
+            section.read (buffer, pos, num);
+            meter.process (buffer.getArrayOfReadPointers(), numChannels, num);
+            pos += num;
+        }
+
+        meter.flush();
+        return meter.getReadings();
     }
 };
 

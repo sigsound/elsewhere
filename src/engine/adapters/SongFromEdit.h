@@ -150,8 +150,9 @@ namespace elsewhere::engine
     class HostedPluginsRendering
     {
     public:
-        /** Before the render's prepared. */
-        explicit HostedPluginsRendering (const Song&);
+        /** Before the render's prepared. A render in real time leaves them working in real
+            time, as they would playing live. */
+        explicit HostedPluginsRendering (const Song&, bool realTime = false);
         ~HostedPluginsRendering();
 
         /** Once it's prepared. */

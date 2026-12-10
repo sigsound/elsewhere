@@ -19,9 +19,11 @@ namespace elsewhere::engine
     playing each through the engine when it can.
 
     Jobs are planned by the engine (RenderPlanning::plan from a RenderPlan::Spec). A job the
-    engine can play is played by it, on a thread of its own, and written exactly as renders
-    always have been (the same file formats, dither, normalising and loudness). A job it can't
-    play yet (something in the song it doesn't play, or a kind of render it doesn't do) is
+    engine can play is played by it, on a thread of its own, and written as renders always have
+    been (the same file formats, dither, normalising and loudness), but for a mono file (the
+    song's two sides averaged) and trimmed silence (keeping the last sample of sound). A job it
+    can't play yet (something in the song it doesn't play: a MIDI file, some clips only, or
+    without devices) is
     handed to Tracktion's renderer instead, with the reason logged; so is every job while the
     engine is switched off (see OwnEngine.h).
 

@@ -8702,6 +8702,190 @@ namespace
                  juce::String ((int) engine::RenderPlanning::abilitiesOf (engine, Format::flac).bitDepths.size()));
     }
 
+    /** The renders the engine used to hand to Tracktion, played by the engine beside Tracktion:
+        wider than stereo, normalised by RMS, a tail wrapped round to the start and in real
+        time, the same to the bit; silence trimmed, the same but for the last sample of sound,
+        which Tracktion dropped; and mono, the song's two sides averaged, where Tracktion took
+        the left alone (and stopped its tail once the left went quiet). */
+    void rendersAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        using engine::RenderPlan::Format;
+        auto folder = outDir.getChildFile ("renders");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("renders.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (2);
+        auto tracks = te::getAudioTracks (*edit);
+
+        for (int i = 0; i < 2; ++i)
+        {
+            auto* t = tracks[i];
+            t->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+
+            if (auto clip = t->insertMIDIClip (te::TimeRange (te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (2.0)), nullptr))
+                for (int n = 0; n < 3; ++n)
+                    clip->getSequence().addNote (48 + i * 7 + n * 4, te::BeatPosition::fromBeats (1.0 + n * 0.5), te::BeatDuration::fromBeats (0.4), 100, 0, nullptr);
+
+            if (auto vp = t->getVolumePlugin())
+                vp->setPan (i == 0 ? -1.0f : 0.6f);
+        }
+
+        tracks[1]->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewhereReverb", {}), -1, nullptr);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+
+        auto read = [&] (const juce::File& f)
+        {
+            juce::AudioBuffer<float> b;
+
+            if (std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f)); reader != nullptr)
+            {
+                b.setSize ((int) reader->numChannels, (int) reader->lengthInSamples);
+                reader->read (&b, 0, b.getNumSamples(), 0, true, true);
+            }
+
+            return b;
+        };
+
+        auto sameFor = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b, int length, juce::String& why)
+        {
+            if (a.getNumChannels() != b.getNumChannels())
+            {
+                why = juce::String (a.getNumChannels()) + " channels, not " + juce::String (b.getNumChannels());
+                return false;
+            }
+
+            for (int ch = 0; ch < a.getNumChannels(); ++ch)
+                for (int i = 0; i < length; ++i)
+                    if (a.getSample (ch, i) != b.getSample (ch, i))
+                    {
+                        why = "channel " + juce::String (ch) + " differs at " + juce::String (i);
+                        return false;
+                    }
+
+            return true;
+        };
+
+        struct Rendered { juce::AudioBuffer<float> own, theirs; bool byEngine = false; double seconds = 0.0; juce::String whyNot; };
+
+        auto render = [&] (const juce::String& name, std::function<void (engine::RenderPlan::Spec&)> change)
+        {
+            Rendered result;
+            engine::RenderPlan::Spec spec;
+            spec.format = Format::wav;
+            spec.bitDepth = 32;
+            spec.sampleRate = 44100.0;
+            spec.channelLayout = "stereo";
+            spec.useMasterPlugins = false;
+            change (spec);
+
+            const bool wasOwn = engine::isOwn();
+
+            for (const bool own : { true, false })
+            {
+                auto file = folder.getChildFile (name + (own ? " engine" : " tracktion") + ".wav");
+                spec.destination = file.getFullPathName().toStdString();
+                juce::String error;
+                auto job = engine::RenderPlanning::plan (*edit, spec, error);
+
+                if (! job.has_value())
+                {
+                    result.whyNot = error;
+                    continue;
+                }
+
+                engine::setOwn (own);
+                const auto started = juce::Time::getMillisecondCounterHiRes();
+                const auto byEngine = engine::RenderQueue::renderAndWait ({ *job });
+
+                if (own)
+                {
+                    result.byEngine = byEngine == 1;
+                    result.seconds = (juce::Time::getMillisecondCounterHiRes() - started) / 1000.0;
+                    result.own = read (file);
+                }
+                else
+                {
+                    result.theirs = read (file);
+                }
+            }
+
+            engine::setOwn (wasOwn);
+            return result;
+        };
+
+        auto checkSame = [&] (const juce::String& what, std::function<void (engine::RenderPlan::Spec&)> change)
+        {
+            auto r = render (what, change);
+            juce::String why;
+            const bool ok = r.byEngine && r.own.getNumSamples() > 0 && r.own.getNumSamples() == r.theirs.getNumSamples()
+                            && sameFor (r.own, r.theirs, r.own.getNumSamples(), why);
+            c.check ("renders: " + what + ", played by the engine, the same to the bit as Tracktion's", ok,
+                     (r.byEngine ? juce::String() : "not by the engine " + r.whyNot + "; ") + why + " ("
+                       + juce::String (r.own.getNumSamples()) + " and " + juce::String (r.theirs.getNumSamples()) + " samples, "
+                       + juce::String (r.own.getNumChannels()) + " channels)");
+            return r;
+        };
+
+        checkSame ("5.1", [] (auto& s) { s.channelLayout = "5.1"; });
+        checkSame ("7.1", [] (auto& s) { s.channelLayout = "7.1"; });
+        checkSame ("as wide as the outputs", [] (auto& s) { s.channelLayout = ""; });
+        checkSame ("normalised by RMS", [] (auto& s) { s.normaliseByRMS = true; s.normaliseToLevelDb = -12.0f; });
+        checkSame ("a tail wrapped round to the start", [] (auto& s) { s.time = std::pair { 0.0, 1.5 }; s.wrapRemainder = true; });
+        checkSame ("a tail wrapped round, normalised by loudness", [] (auto& s) { s.time = std::pair { 0.0, 1.5 }; s.wrapRemainder = true; s.normaliseByLUFS = true; s.normaliseToLevelDb = -16.0f; });
+
+        {
+            auto r = checkSame ("in real time", [] (auto& s) { s.time = std::pair { 0.5, 1.5 }; s.realTime = true; s.includeTails = false; });
+            c.check ("renders: in real time, it takes as long as it plays", r.seconds >= 0.95, juce::String (r.seconds) + " s");
+        }
+
+        {
+            auto r = render ("silence trimmed", [] (auto& s) { s.trimSilence = true; });
+            juce::String why;
+            c.check ("renders: silence trimmed, played by the engine, the same as Tracktion's but for the last sample of sound, which it dropped",
+                     r.byEngine && r.theirs.getNumSamples() > 1000 && r.own.getNumSamples() == r.theirs.getNumSamples() + 1
+                       && sameFor (r.own, r.theirs, r.theirs.getNumSamples(), why)
+                       && std::abs (r.own.getSample (0, 0)) + std::abs (r.own.getSample (1, 0)) > 0.0f
+                       && std::max (std::abs (r.own.getSample (0, r.own.getNumSamples() - 1)), std::abs (r.own.getSample (1, r.own.getNumSamples() - 1)))
+                            > 2.0f * juce::Decibels::decibelsToGain (-70.0f),
+                     (r.byEngine ? juce::String() : "not by the engine " + r.whyNot + "; ") + why + " (" + juce::String (r.own.getNumSamples()) + " and "
+                       + juce::String (r.theirs.getNumSamples()) + ")");
+        }
+
+        {
+            auto stereo = checkSame ("stereo", [] (auto&) {});
+            auto r = render ("mono", [] (auto& s) { s.channelLayout = "mono"; });
+            bool averaged = r.byEngine && r.own.getNumChannels() == 1 && r.own.getNumSamples() == stereo.own.getNumSamples();
+            bool left = r.theirs.getNumChannels() == 1 && r.theirs.getNumSamples() <= stereo.theirs.getNumSamples();
+            float rightAlone = 0.0f;
+
+            for (int i = 0; averaged && i < r.own.getNumSamples(); ++i)
+                averaged = r.own.getSample (0, i) == 0.5f * stereo.own.getSample (0, i) + 0.5f * stereo.own.getSample (1, i);
+
+            juce::String firstDiff;
+
+            for (int i = 0; i < r.theirs.getNumSamples() && i < stereo.theirs.getNumSamples(); ++i)
+            {
+                if (left && r.theirs.getSample (0, i) != stereo.theirs.getSample (0, i))
+                {
+                    left = false;
+                    firstDiff = juce::String (i) + ": " + juce::String (r.theirs.getSample (0, i)) + " vs L " + juce::String (stereo.theirs.getSample (0, i))
+                                + " R " + juce::String (stereo.theirs.getSample (1, i));
+                }
+
+                rightAlone = std::max (rightAlone, std::abs (stereo.theirs.getSample (1, i)));
+            }
+
+            c.check ("renders: mono, played by the engine, is the song's two sides averaged, as long as the stereo render; Tracktion's was the left alone, losing what's on the right (and its tail cut when the left went quiet)",
+                     averaged && left && rightAlone > 0.01f, juce::String (r.own.getNumChannels()) + " averaged " + juce::String ((int) averaged) + " left " + juce::String ((int) left)
+                       + " right " + juce::String (rightAlone) + " lengths " + juce::String (r.own.getNumSamples()) + " " + juce::String (r.theirs.getNumSamples())
+                       + " " + juce::String (stereo.theirs.getNumSamples()) + " " + juce::String (r.theirs.getNumChannels()) + " " + firstDiff);
+        }
+    }
+
     void bounceAndFreezeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("bounce");
@@ -15162,13 +15346,15 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("own-type hosted saved").contains (only))
             hostedTypeAgainstTracktion (c, engine, outDir);
-    pluginListAgainstJuce (c);
 
         if (juce::String ("plug-in list").contains (only))
             pluginListAgainstJuce (c);
 
         if (juce::String ("render plans").contains (only))
             renderPlansAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("renders").contains (only))
+            rendersAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("device fingerprints").contains (only))
             deviceFingerprints (c, engine, outDir, deviceBaseline);
@@ -15226,6 +15412,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     }
 
     xmlAgainstJuce (c);
+    pluginListAgainstJuce (c);
     mirrorFuzz (c);
 
     auto made = mirrorOfAnEdit (c, engine, outDir.getChildFile ("projects"));
@@ -15324,6 +15511,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
     renderPlansAgainstTracktion (c, engine, outDir);
+    rendersAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
