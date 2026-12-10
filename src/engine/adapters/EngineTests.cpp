@@ -15643,6 +15643,7 @@ namespace
                 return clip->getPlaybackFile().isValid();
             };
 
+            const auto writtenBefore = engine::StretchedClips::getNumFilesWritten();
             const auto first = clip->getPlaybackFile().getFile();
             const bool firstMade = made();
 
@@ -15664,7 +15665,9 @@ namespace
 
             if (own == 1)
             {
-                c.check ("stretched file: made by the engine", firstMade && nudgedMade);
+                c.check ("stretched file: made by the engine, and written by it", firstMade && nudgedMade
+                           && engine::StretchedClips::getNumFilesWritten() >= writtenBefore + 2,
+                         juce::String (engine::StretchedClips::getNumFilesWritten() - writtenBefore));
                 c.check ("stretched file: made again when the tempo moves by a twentieth of a beat a minute", nudged != first,
                          first.getFileName() + " then " + nudged.getFileName());
                 c.check ("stretched file: not made again when the clip only moves", moved == nudged);
@@ -15672,6 +15675,146 @@ namespace
             }
         }
 
+        engine::setOwn (wasOwn);
+    }
+
+    /** What to stretch, worked out by the engine, against Tracktion's segment list, for every
+        kind of stretched clip. */
+    void stretchPlansAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("stretch plans");
+        folder.createDirectory();
+        const auto stereo48 = writeTone (folder.getChildFile ("stereo48.wav"), 48000.0, 2, 24, 6.0, 51);
+        const auto mono44 = writeTone (folder.getChildFile ("mono44.wav"), 44100.0, 1, 16, 7.3, 52);
+        const bool wasOwn = engine::isOwn();
+        engine::setOwn (true);
+
+        struct Case { juce::String name; juce::File file; std::function<void (te::Edit&, te::WaveAudioClip&)> make; };
+        std::vector<Case> cases;
+
+        auto follow = [] (te::WaveAudioClip& clip, double fileBpm)
+        {
+            clip.getLoopInfo().setBpm (fileBpm, te::AudioFile (clip.edit.engine, clip.getOriginalFile()).getInfo());
+            clip.setAutoTempo (true);
+        };
+
+        auto beats = [] (double b) { return te::BeatPosition::fromBeats (b); };
+
+        cases.push_back ({ "following a faster tempo", stereo48, [&] (te::Edit&, te::WaveAudioClip& k) { follow (k, 100.0); } });
+        cases.push_back ({ "following a slower tempo, offset", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.getTempo (0)->setBpm (87.0);
+            follow (k, 100.0);
+            k.setOffset (te::TimeDuration::fromSeconds (0.37));
+        } });
+        cases.push_back ({ "following the tempo round a loop", mono44, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.getTempo (0)->setBpm (80.0);
+            follow (k, 104.0);
+            k.setLoopRangeBeats ({ beats (1.0), beats (3.5) });
+        } });
+        cases.push_back ({ "following the tempo round a loop, offset into it", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.getTempo (0)->setBpm (133.0);
+            follow (k, 96.0);
+            k.setLoopRangeBeats ({ beats (0.0), beats (2.0) });
+            k.setOffset (te::TimeDuration::fromSeconds (0.61));
+        } });
+        cases.push_back ({ "following tempo changes, stepped and curved", mono44, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.insertTempo (beats (2.5), 140.0, 0.0f);
+            e.tempoSequence.insertTempo (beats (5.0), 90.0, 0.6f);
+            e.tempoSequence.insertTempo (beats (7.0), 110.0, 0.0f);
+            follow (k, 110.0);
+        } });
+        cases.push_back ({ "following the tempo in 6/8", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.getTimeSig (0)->setStringTimeSig ("6/8");
+            follow (k, 120.0);
+            k.getLoopInfo().setNumerator (6);
+            k.getLoopInfo().setDenominator (8);
+        } });
+        cases.push_back ({ "following the tempo, its beats where it says", mono44, [&] (te::Edit&, te::WaveAudioClip& k)
+        {
+            follow (k, 100.0);
+            for (auto at : { 0, 20000, 47000, 61000, 99000, 150000 })
+                k.getLoopInfo().addLoopPoint (at, te::LoopInfo::LoopPointType::manual);
+        } });
+        cases.push_back ({ "following the tempo and the key, the key changing", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            follow (k, 100.0);
+            k.getLoopInfo().setRootNote (57);
+            k.setAutoPitch (true);
+            k.setTranspose (2);
+            e.pitchSequence.insertPitch (te::BeatPosition::fromBeats (4.0), 62);
+        } });
+        cases.push_back ({ "at its own speed, the key changing", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            k.setAutoTempo (false);
+            k.getLoopInfo().setRootNote (50);
+            k.setAutoPitch (true);
+            k.setTimeStretchMode (te::TimeStretcher::signalsmithDefault);
+            e.pitchSequence.insertPitch (te::BeatPosition::fromBeats (3.4), 65);
+            e.pitchSequence.insertPitch (te::BeatPosition::fromBeats (6.2), 59);
+        } });
+        cases.push_back ({ "transposed with its timing kept", mono44, [&] (te::Edit&, te::WaveAudioClip& k)
+        {
+            k.setAutoTempo (false);
+            k.setPitchChange (-4.0f);
+        } });
+        cases.push_back ({ "slower with its pitch kept, offset", stereo48, [&] (te::Edit&, te::WaveAudioClip& k)
+        {
+            k.setAutoTempo (false);
+            k.setTimeStretchMode (te::TimeStretcher::signalsmithCheaper);
+            k.setSpeedRatio (0.7);
+            k.setOffset (te::TimeDuration::fromSeconds (0.4));
+        } });
+        cases.push_back ({ "faster with its pitch kept, looped", mono44, [&] (te::Edit&, te::WaveAudioClip& k)
+        {
+            k.setAutoTempo (false);
+            k.setTimeStretchMode (te::TimeStretcher::signalsmithDefault);
+            k.setSpeedRatio (1.3);
+            k.setLoopRange ({ te::TimePosition::fromSeconds (0.25), te::TimePosition::fromSeconds (1.4) });
+            k.setOffset (te::TimeDuration::fromSeconds (0.3));
+        } });
+
+        juce::String apart;
+        int compared = 0;
+
+        for (size_t i = 0; i < cases.size(); ++i)
+        {
+            auto& k = cases[i];
+            const auto editFile = folder.getChildFile ("plan-" + juce::String ((int) i + 1) + ".tracktionedit");
+            auto edit = te::createEmptyEdit (engine, editFile);
+            edit->filePathResolver = [folder] (const juce::String& path) { return folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName()); };
+            edit->tempoSequence.getTempo (0)->setBpm (120.0);
+            edit->ensureNumberOfAudioTracks (1);
+            auto clip = te::getAudioTracks (*edit).getFirst()->insertWaveClip ("clip", k.file, { { te::TimePosition::fromSeconds (0.5), te::TimeDuration::fromSeconds (4.5) } }, false);
+
+            if (clip == nullptr)
+            {
+                apart << " " << k.name << ": no clip";
+                continue;
+            }
+
+            k.make (*edit, *clip);
+            const auto before = engine::StretchedClips::getNumPlannedDifferently();
+            const auto plannedBefore = engine::StretchedClips::getNumPlanned();
+            auto info = clip->createProxyRenderingInfo();
+            const auto theirs = engine::StretchedClips::tracktionSegmentsOf (*info);
+            engine::Stretch::Job ours;
+            const bool planned = engine::StretchedClips::getNumPlanned() == plannedBefore + 1 && engine::StretchedClips::jobFor (*info, ours);
+
+            if (! planned || theirs.empty())
+                apart << " " << k.name << ": " << (planned ? "Tracktion planned nothing" : "the engine didn't plan it");
+            else if (engine::StretchedClips::getNumPlannedDifferently() != before)
+                apart << " " << k.name << ": " << engine::StretchedClips::getFirstDifference();
+            else
+                ++compared;
+        }
+
+        c.check ("stretch plans: what to stretch, worked out by the engine, the same as Tracktion's for " + juce::String ((int) cases.size())
+                   + " kinds of clip", apart.isEmpty() && compared == (int) cases.size(), apart);
         engine::setOwn (wasOwn);
     }
 
@@ -15886,6 +16029,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("audio files").contains (only))
             audioFilesAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("stretch plans").contains (only))
+            stretchPlansAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("clip edits").contains (only))
         {
             clipsMadeAgainstTracktion (c, engine, outDir);
@@ -16011,6 +16157,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         log << "SKIP hosted plug-ins: Surge XT isn't installed" << std::endl;
 
     HostedTransport::setChecking (false);
+    stretchPlansAgainstTracktion (c, engine, outDir);
     stretchedClipsAgainstTracktion (c, engine, outDir);
     stretchedFilesMadeAgain (c, engine, outDir);
     undoAgainstTracktion (c, engine, outDir);

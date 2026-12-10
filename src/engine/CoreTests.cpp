@@ -48,6 +48,7 @@
 #include "Tree.h"
 #include "TreeXml.h"
 #include "AudioFiles.h"
+#include "StretchPlan.h"
 #include "Values.h"
 #include "VolumeAndPan.h"
 #include "TakePlan.h"
@@ -3692,6 +3693,112 @@ namespace
         }
     }
 
+    void stretchPlanChecks (Checks& c)
+    {
+        using Segs = std::vector<Stretch::Segment>;
+        const double rate = 48000.0;
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1e-9; };
+
+        // At its own speed
+        {
+            StretchPlan::Clip k;
+            k.sampleRate = rate;
+            k.fileLength = 10 * 48000;
+            k.start = 2.0;
+            k.length = 3.0;
+            k.offset = 0.5;
+            const auto s = StretchPlan::segmentsFor (k, TempoMap(), {});
+            c.check ("stretch plan: a clip at its own speed is one segment", s.size() == 1 && near (s[0].startSeconds, 0.0) && near (s[0].lengthSeconds, 3.0)
+                       && s[0].startSample == 24000 && s[0].lengthSamples == 144000 && s[0].ratio == 1.0f && s[0].followedBySilence
+                       && ! s[0].fadeIn && ! s[0].fadeOut);
+
+            k.speedRatio = 2.0;
+            const auto f = StretchPlan::segmentsFor (k, TempoMap(), {});
+            c.check ("stretch plan: twice as fast plays twice as much of the file", f.size() == 1 && f[0].startSample == 48000
+                       && f[0].lengthSamples == 288000 && f[0].ratio == 2.0f);
+        }
+
+        // Looped at its own speed: a pass each, crossfading
+        {
+            StretchPlan::Clip k;
+            k.sampleRate = rate;
+            k.fileLength = 48000;
+            k.length = 2.5;
+            k.looping = true;
+            k.loopLength = 1.0;
+            const auto s = StretchPlan::segmentsFor (k, TempoMap(), {});
+            c.check ("stretch plan: a loop at its own speed, a pass each, crossfading into the next", s.size() == 3
+                       && near (s[0].lengthSeconds, 1.012) && s[0].lengthSamples == 48576 && ! s[0].fadeIn && s[0].fadeOut && ! s[0].followedBySilence
+                       && near (s[1].startSeconds, 1.0) && s[1].fadeIn && s[1].fadeOut
+                       && near (s[2].startSeconds, 2.0) && near (s[2].lengthSeconds, 0.5) && s[2].lengthSamples == 24000 && s[2].fadeIn
+                       && ! s[2].fadeOut && s[2].followedBySilence);
+        }
+
+        // Following the tempo: four beats at 120 over four of the song's
+        {
+            StretchPlan::Clip k;
+            k.sampleRate = rate;
+            k.fileLength = 96000;
+            k.numBeats = 4.0;
+            k.followsTempo = true;
+            k.length = 2.0;
+            k.lengthBeats = 4.0;
+            const auto same = StretchPlan::segmentsFor (k, TempoMap(), {});
+            c.check ("stretch plan: following the song's own tempo, its beats are one segment", same.size() == 1 && same[0].startSample == 0
+                       && same[0].lengthSamples == 96000 && near (same[0].lengthSeconds, 2.0) && same[0].ratio == 1.0f && same[0].followedBySilence);
+
+            const TempoMap slow ({ TempoChange { 0.0, 60.0, 1.0f } }, { TimeSigChange { 0.0, 4, 4, false } });
+            k.length = 4.0;
+            const auto s = StretchPlan::segmentsFor (k, slow, {});
+            c.check ("stretch plan: following a slower tempo, stretched to it", s.size() == 1 && near (s[0].lengthSeconds, 4.0) && s[0].ratio == 0.5f);
+
+            // A tempo change halfway: the beats either side stretched apart
+            const TempoMap change ({ TempoChange { 0.0, 120.0, 1.0f }, TempoChange { 2.0, 60.0, 1.0f } }, { TimeSigChange { 0.0, 4, 4, false } });
+            k.length = 3.0;
+            const auto t = StretchPlan::segmentsFor (k, change, {});
+            c.check ("stretch plan: a tempo change cuts it where its beats change speed", t.size() == 2 && t[0].ratio == 1.0f && t[1].ratio == 0.5f
+                       && t[0].lengthSamples == 48000 + 576 && t[1].startSample == 48000 && near (t[1].startSeconds, 1.0) && t[1].fadeIn,
+                     std::to_string (t.size()));
+
+            // Looped: two beats round and round, from a file whose in marker isn't at its start
+            StretchPlan::Clip l = k;
+            l.inMarker = 4800;
+            l.fileLength = 96000 + 4800;
+            l.length = 2.0;
+            l.looping = true;
+            l.loopLengthBeats = 2.0;
+            const auto r = StretchPlan::segmentsFor (l, TempoMap(), {});
+            bool fromInMarker = r.size() >= 2;
+
+            for (auto& seg : r)
+                fromInMarker = fromInMarker && seg.startSample == 4800 && (seg.lengthSamples == 48000 + 576 || seg.lengthSamples == 48000);
+
+            c.check ("stretch plan: a loop following the tempo repeats from its in marker every pass", fromInMarker && r.size() == 2,
+                     std::to_string (r.size()));
+        }
+
+        // Following the key: from its own to the song's, the nearest way
+        {
+            StretchPlan::Clip k;
+            k.sampleRate = rate;
+            k.fileLength = 10 * 48000;
+            k.length = 2.0;
+            k.followsKey = true;
+            k.rootNote = 57;
+            const auto up = StretchPlan::segmentsFor (k, TempoMap(), { { 0.0, 60 } });
+            k.rootNote = 50;
+            k.transpose = 12;
+            const auto down = StretchPlan::segmentsFor (k, TempoMap(), { { 0.0, 60 } });
+            c.check ("stretch plan: following the key, the nearest way, and transposed on top", up.size() == 1 && up[0].semitones == 3.0f
+                       && down.size() == 1 && down[0].semitones == 10.0f);
+
+            k.transpose = 0;
+            const auto changes = StretchPlan::segmentsFor (k, TempoMap(), { { 0.0, 60 }, { 1.0, 62 } });
+            c.check ("stretch plan: cut where the key changes", changes.size() == 2 && changes[0].semitones == -2.0f && changes[1].semitones == 0.0f
+                       && near (changes[1].startSeconds, 1.0) && changes[1].startSample == 48000 && changes[0].fadeOut && changes[1].fadeIn);
+        }
+    }
+
     void loudnessChecks (Checks& c)
     {
         const double rate = 48000.0;
@@ -6660,6 +6767,7 @@ int run (std::ostream& log)
         std::filesystem::remove_all (folder);
     }
     loudnessChecks (c);
+    stretchPlanChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

@@ -20,9 +20,9 @@ namespace elsewhere::engine
 
     The clip is described as segments: each a stretch of the file played over a stretch of the
     clip, at its own ratio and transposition, with short crossfades where one hands over to the
-    next. Each is stretched with Signalsmith Stretch (libs/signalsmith). How the segments are
-    worked out (from the tempo, the clip's loop and its warp markers) is still Tracktion's
-    while it holds songs.
+    next. Each is stretched with Signalsmith Stretch (libs/signalsmith). The segments are
+    worked out by the engine (StretchPlan.h), but for a warped clip's, which are still
+    Tracktion's while it holds songs.
 */
 namespace Stretch
 {

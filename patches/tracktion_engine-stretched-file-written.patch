@@ -1,0 +1,47 @@
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.h
+@@ -508,6 +508,20 @@
+         ProxyRenderingInfo();
+         /** Destructor. */
+         ~ProxyRenderingInfo();
++
++        /** What the host worked out of the clip when this was made (see planner). */
++        std::shared_ptr<const void> hostPlan;
++
++        /** Lets the host work out what to stretch itself, as each of these is made for a clip:
++            it keeps what it needs in hostPlan. Set it before any clip plays. */
++        static inline std::function<void (AudioClipBase&, ProxyRenderingInfo&)> planner;
++
++        /** Lets the host write a clip's proxy file itself: given what to stretch (nullptr to
++            copy it at its own speed), the source and the file to write. Returns nothing to
++            leave it to Tracktion's writer. Set it before any clip plays. */
++        using FileWriter = std::function<std::optional<bool> (const ProxyRenderingInfo*, const AudioFile& source, const juce::File& destination,
++                                                              juce::ThreadPoolJob*, std::atomic<float>& progress)>;
++        static inline FileWriter fileWriter;
+ 
+         std::unique_ptr<AudioSegmentList> audioSegmentList;
+         TimeRange clipTime;
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+@@ -146,6 +146,11 @@
+     bool render (const AudioFile& tempFile)
+     {
+         CRASH_TRACER
++
++        if (AudioClipBase::ProxyRenderingInfo::fileWriter)
++            if (auto written = AudioClipBase::ProxyRenderingInfo::fileWriter (proxyInfo.get(), original, tempFile.getFile(), this, progress))
++                return *written;
++
+         AudioFileInfo sourceInfo (original.getInfo());
+ 
+         // need to strip AIFF metadata to write to wav files
+@@ -2321,6 +2326,9 @@
+                  : TimeStretcher::defaultMode;
+     p->options = elastiqueProOptions;
+ 
++    if (ProxyRenderingInfo::planner)
++        ProxyRenderingInfo::planner (*this, *p);
++
+     return p;
+ }
+ 

@@ -2440,6 +2440,29 @@ nothing that plays sound depends on Tracktion's objects.
     kind of file and a file's name, and the cache read once, again when the file changes or is
     said to (`CoreTests.cpp`); app, ten files of every format the same as Tracktion's file info
     and loop info, and a rewritten file read afresh (`EngineTests.cpp`).
+
+    15e-4c is done: a stretched clip's file is planned and written by the engine. What of the
+    file is stretched over what of the clip is worked out by the engine (`StretchPlan.h`): a
+    clip that follows the tempo cut at each of its beats (or the beat points its file
+    carries), each stretched over the same beat of the song, looped beat by beat to its end; one
+    at its own speed a segment each pass of its loop; one that follows the key transposed the
+    nearest way from its own key to the song's, and cut where that changes; neighbours
+    crossfading. The file's written with the engine's WAV writer, and one only copied at its
+    own speed (from a compressed file) is too, both through a small Tracktion patch
+    (`patches/tracktion_engine-stretched-file-written.patch`) in place of its segment list
+    and proxy writer. Tracktion's own plan is still made alongside, and checked: every plan the
+    engine makes is compared with it, and any difference counted. One thing's fixed: looping
+    a clip that follows the tempo, every pass after the first started from the loop's start
+    measured from the file's start, not from its in marker; the engine measures it from the
+    in marker, as the first pass does. Left with Tracktion until 15h: a clip following a chord
+    track (which the app doesn't make), and a warped clip's file, which Tracktion's warp
+    render writes (the engine still stretches it). Test: core, a clip at its own speed, looped,
+    following a steady and a changing tempo, looped from an in marker, and following a changing
+    key (`CoreTests.cpp`); app, twelve kinds of stretched clip (following faster, slower and
+    changing tempos, in 6/8, round loops, offset, from its file's beat points, following the
+    key as it changes, transposed, slower and faster with their pitch kept) planned the same as
+    Tracktion's, every stretched file made the same to the bit as Tracktion's, and made
+    stretched files written by the engine (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
