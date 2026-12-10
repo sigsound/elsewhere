@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LivePlayback.h"
+#include "../BeatClock.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
 #include "Recording.h"
@@ -370,7 +371,7 @@ namespace
         }
 
         /** Whether the last build() made a song the engine plays. */
-        bool isLive() const noexcept                { return live; }
+        bool isLive() const noexcept                { return live.load (std::memory_order_acquire); }
 
         /** Where a modulator the engine plays is now: its place in its cycle and its output. */
         std::optional<std::pair<float, float>> shownModulator (const te::Modifier& m) const
@@ -591,7 +592,7 @@ namespace
         te::ScopedListener playSlotsListener { edit.engine.getBackToArrangerUpdateTimer(), playSlotsUpdater };
         ProcessSpec spec;
         int latency = 0;
-        bool live = false;
+        std::atomic<bool> live { false };   // (read on the audio thread by the song's clock)
 
         Inputs inputs;
         std::map<std::pair<te::EditItemID, size_t>, std::shared_ptr<LiveInputSlot>> slots;
@@ -1427,6 +1428,88 @@ namespace
 //==============================================================================
 namespace
 {
+    std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 };
+
+    te::SyncPoint toTracktion (const SyncPoint& p)
+    {
+        return { p.referenceSample, { te::BeatPosition::fromBeats (p.monotonicBeat) }, te::TimePosition::fromSeconds (p.unloopedTime),
+                 te::TimePosition::fromSeconds (p.time), te::BeatPosition::fromBeats (p.beat) };
+    }
+
+    SyncPoint fromTracktion (const te::SyncPoint& p)
+    {
+        return { p.referenceSamplePosition, p.monotonicBeat.v.inBeats(), p.unloopedTime.inSeconds(), p.time.inSeconds(), p.beat.inBeats() };
+    }
+
+    /** A song's clock as it plays live, as far as Tracktion's concerned: the engine's, kept
+        from its own play head and tempo map whenever the engine plays the song, carrying on
+        from Tracktion's count when it takes over. Tracktion still works its own out each
+        block, which is compared. */
+    class EngineClock final : public te::HostSongClock
+    {
+    public:
+        explicit EngineClock (std::shared_ptr<LiveSong> s) : song (std::move (s)) {}
+
+        ~EngineClock() override
+        {
+            releaseOnMainThread (song);
+        }
+
+        std::optional<te::SyncRange> advance (juce::Range<int64_t> reference, juce::Range<int64_t> timeline,
+                                              int64_t unloopedEnd, double sampleRate, const te::SyncRange& worked) override
+        {
+            const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
+
+            if (tempo == nullptr)
+            {
+                following = false;
+                clock.continueFrom (fromTracktion (worked.end));
+                return std::nullopt;
+            }
+
+            if (! following)
+            {
+                clock.continueFrom (fromTracktion (worked.start));
+                following = true;
+            }
+
+            const auto r = clock.advance ({ reference.getStart(), reference.getEnd() }, { timeline.getStart(), timeline.getEnd() },
+                                          unloopedEnd, sampleRate, *tempo);
+            blocksClocked.fetch_add (1, std::memory_order_relaxed);
+
+            auto apart = [] (const SyncPoint& a, const te::SyncPoint& b)
+            {
+                return std::abs (a.monotonicBeat - b.monotonicBeat.v.inBeats()) > 1.0e-6 || std::abs (a.beat - b.beat.inBeats()) > 1.0e-6
+                    || std::abs (a.time - b.time.inSeconds()) > 1.0e-9 || a.referenceSample != b.referenceSamplePosition;
+            };
+
+            if (apart (r.start, worked.start) || apart (r.end, worked.end))
+                clockDifferences.fetch_add (1, std::memory_order_relaxed);
+
+            return te::SyncRange { toTracktion (r.start), toTracktion (r.end) };
+        }
+
+        /** Where the song is now, if the engine's keeping its clock. Any thread. */
+        std::optional<SyncPoint> getSyncPoint() const noexcept
+        {
+            if (! following)
+                return std::nullopt;
+
+            return clock.getSyncPoint();
+        }
+
+    private:
+        std::shared_ptr<LiveSong> song;
+        BeatClock clock;
+        std::atomic<bool> following { false };
+    };
+
+    std::map<te::Edit*, std::weak_ptr<EngineClock>>& engineClocks()
+    {
+        static std::map<te::Edit*, std::weak_ptr<EngineClock>> clocks;
+        return clocks;
+    }
+
     //==============================================================================
     /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
         every call goes to the engine's Transport. */
@@ -1496,6 +1579,20 @@ std::pair<int, int> LivePlayback::getWorkers (te::Edit& edit)
     return {};
 }
 
+std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
+{
+    auto& clocks = engineClocks();
+
+    if (auto i = clocks.find (&edit); i != clocks.end())
+        if (auto clock = i->second.lock())
+            return clock->getSyncPoint();
+
+    return std::nullopt;
+}
+
+int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
+int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
+
 int64_t LivePlayback::getNumTimedBlocks() noexcept
 {
     return blocksTimed.load();
@@ -1518,6 +1615,22 @@ void LivePlayback::install (te::Engine& engine)
                 return 0;
 
         return {};
+    };
+
+    // Each song's clock as it plays: the engine's
+    te::EditPlaybackContext::makeClock = [] (te::Edit& edit) -> std::shared_ptr<te::HostSongClock>
+    {
+        if (! isOwn())
+            return {};
+
+        auto clock = std::make_shared<EngineClock> (liveSongFor (edit));
+        auto& clocks = engineClocks();
+
+        for (auto i = clocks.begin(); i != clocks.end();)
+            i = i->second.expired() ? clocks.erase (i) : std::next (i);
+
+        clocks[&edit] = clock;
+        return clock;
     };
 
     te::EditPlaybackContext::makePlayHead = [] (te::Edit&) -> std::unique_ptr<tracktion::graph::PlayHead>

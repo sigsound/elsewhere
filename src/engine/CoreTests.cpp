@@ -18,6 +18,7 @@
 #include "InputRouting.h"
 #include "SongTransport.h"
 #include "Launcher.h"
+#include "BeatClock.h"
 #include "LiveMidiInput.h"
 #include "MidiIntake.h"
 #include "NoDenormals.h"
@@ -749,6 +750,41 @@ namespace
             history.add (message (5.0, 0x90, 60), 10.0);
             c.check ("midi history: a message older than the cutoff isn't kept, and taking empties it",
                      history.size() == 0 && history.take().empty());
+        }
+
+        {
+            // A song's clock: beats since it started, counting on through jumps and loops
+            BeatClock clock;
+            const TempoMap tempo;    // 120 BPM: a beat is half a second
+            const double rate = 48000.0;
+            auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+
+            clock.advance ({ 0, 512 }, { 0, 512 }, 512, rate, tempo);
+            auto r = clock.advance ({ 512, 1024 }, { 512, 1024 }, 1024, rate, tempo);
+            c.check ("beat clock: counts the beats played, and says where in the song each block started and ended",
+                     near (r.end.monotonicBeat, 1024.0 / 24000.0) && near (r.start.monotonicBeat, 512.0 / 24000.0)
+                       && r.end.referenceSample == 1024 && r.start.referenceSample == 512
+                       && near (r.start.time, 512.0 / rate) && near (r.end.beat, 1024.0 / 24000.0) && near (r.end.unloopedTime, 1024.0 / rate));
+
+            // A jump to beat 10, then going round a loop: the count goes on
+            r = clock.advance ({ 1024, 1536 }, { 240000, 240512 }, 1536, rate, tempo);
+            const auto afterJump = r.end.monotonicBeat;
+            c.check ("beat clock: a jump doesn't move the count, only where it is",
+                     near (afterJump, 1536.0 / 24000.0) && near (r.start.beat, 10.0) && near (r.start.monotonicBeat, 1024.0 / 24000.0));
+
+            r = clock.advance ({ 1536, 2048 }, { 0, 0 }, 2048, rate, tempo);
+            c.check ("beat clock: stopped, it stands still", near (r.end.monotonicBeat, afterJump) && r.end.referenceSample == 2048);
+
+            // On a tempo map that speeds up: each piece's beats as the map has them
+            const TempoMap faster ({ { 0.0, 60.0, 0.0f }, { 4.0, 120.0, 0.0f } }, { { 0.0, 4, 4, false } }, {});
+            clock.reset();
+            double sum = 0.0;
+
+            for (int64_t s0 = 0; s0 < 48000 * 6; s0 += 480)
+                sum = clock.advance ({ s0, s0 + 480 }, { s0, s0 + 480 }, s0 + 480, rate, faster).end.monotonicBeat;
+
+            c.check ("beat clock: on a changing tempo, the count's the map's beats", near (sum, faster.toBeats (6.0)),
+                     std::to_string (sum) + " for " + std::to_string (faster.toBeats (6.0)));
         }
 
         {

@@ -1,0 +1,82 @@
+--- a/modules/tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h
++++ b/modules/tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h
+@@ -12,6 +12,17 @@
+ 
+ namespace tracktion::inline engine {
+ 
++/** Elsewhere: a host that keeps a ProcessState's clock itself. Each piece of a block played
++    is handed to it (the device's samples, where they fall in the edit, where its end falls as
++    if the edit hadn't looped, and the range the state worked out); the range it gives back is
++    the one kept, or the state's own if it gives none. Audio thread. */
++struct HostSongClock
++{
++    virtual ~HostSongClock() = default;
++    virtual std::optional<SyncRange> advance (juce::Range<int64_t> reference, juce::Range<int64_t> timeline,
++                                              int64_t unloopedEnd, double sampleRate, const SyncRange& worked) = 0;
++};
++
+ /**
+     Holds the state of a process call.
+ */
+@@ -76,6 +87,9 @@
+     /** @internal. */
+     void setSyncRange (SyncRange);
+ 
++    /** Elsewhere: a host that keeps the clock itself (see HostSongClock). */
++    std::shared_ptr<HostSongClock> hostClock;
++
+     tracktion::graph::PlayHeadState& playHeadState;
+     double sampleRate = 44100.0, playbackSpeedRatio = 1.0;
+     int numSamples = 0;
+--- a/modules/tracktion_engine/playback/graph/tracktion_TracktionEngineNode.cpp
++++ b/modules/tracktion_engine/playback/graph/tracktion_TracktionEngineNode.cpp
+@@ -75,8 +75,14 @@
+ 
+     oldSyncPoint.time = editTimeRange.getStart();
+     oldSyncPoint.beat = beatStart;
+-    syncRange.store ({ oldSyncPoint, newSyncPoint });
++    SyncRange worked { oldSyncPoint, newSyncPoint };
+ 
++    if (hostClock != nullptr)
++        if (auto kept = hostClock->advance (referenceSampleRange, timelineSampleRange, unloopTimelineSample, sampleRate, worked))
++            worked = *kept;
++
++    syncRange.store (worked);
++
+     if (onContinuityUpdated)
+         onContinuityUpdated();
+ }
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -14,6 +14,8 @@
+ 
+ //==========================================================================
+ //==========================================================================
++struct HostSongClock;
++
+ class EditPlaybackContext
+ {
+ public:
+@@ -165,6 +167,10 @@
+         which may reduce the memory use at the cost of some additional overhead.
+     */
+     static void enablePooledMemory (bool);
++
++    /** Elsewhere: makes the clock an edit's beats are kept by as it plays live, for a host that
++        keeps them itself; null (or no function) to keep them here. */
++    static inline std::function<std::shared_ptr<HostSongClock> (Edit&)> makeClock;
+ 
+     /** Enables reusing of audio buffers during graph processing
+         which may reduce the memory use at the cost of some additional overhead.
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -198,6 +198,9 @@
+         setNumThreads (numThreads);
+         player.enablePooledMemoryAllocations (EditPlaybackContextInternal::getPooledMemoryFlag());
+         player.enableNodeMemorySharing (EditPlaybackContextInternal::getNodeMemorySharingFlag());
++
++        if (EditPlaybackContext::makeClock)
++            processState.hostClock = EditPlaybackContext::makeClock (editPlaybackContext.edit);
+     }
+ 
+     void setNumThreads (size_t numThreads)

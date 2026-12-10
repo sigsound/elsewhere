@@ -30,6 +30,7 @@
 #include "HostedPlugin.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
+#include "../BeatClock.h"
 #include "LiveMidiInputNode.h"
 #include "InputSettings.h"
 #include "../WavFile.h"
@@ -3058,6 +3059,8 @@ namespace
             const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
+            const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
+            const auto clockDifferencesBefore = engine::LivePlayback::getNumClockDifferences();
             const auto takesBefore = engine::Recording::getNumTakesStarted();
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
             const auto midiKeptBefore = engine::Recording::getNumMidiMessagesKept();
@@ -3113,6 +3116,9 @@ namespace
             clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
             workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
+            clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
+            clockDifferences = engine::LivePlayback::getNumClockDifferences() - clockDifferencesBefore;
+            engineSyncPoint = engine::LivePlayback::syncPointOf (*edit);
             blocksPlayed = numBlocks;
             capturedNotes.clear();
 
@@ -3191,6 +3197,8 @@ namespace
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
+        std::optional<engine::SyncPoint> engineSyncPoint;  ///< where the engine's clock had the song at the end
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
         int engineTakes = 0;        ///< how many takes the engine recorded, the last time
@@ -7251,6 +7259,7 @@ namespace
             auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
+            c.check (label + ": and its own beats", rig.clockedBlocks == 0 && ! rig.engineSyncPoint.has_value(), juce::String (rig.clockedBlocks));
             c.check (label + ": Tracktion keeps its own launch handles when the engine's off", rig.launchBlocks == 0, juce::String ((int) rig.launchBlocks));
             c.check (label + ": Tracktion records its own takes when the engine's off", rig.engineTakes == 0, juce::String (rig.engineTakes));
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
@@ -7301,6 +7310,11 @@ namespace
                      juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips");
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+            c.check (label + ": and the song's beats, as its clock has them", rig.clockedBlocks >= rig.blocksPlayed && rig.engineSyncPoint.has_value()
+                       && rig.engineSyncPoint->monotonicBeat > 0.0,
+                     juce::String (rig.clockedBlocks) + " blocks, at beat " + juce::String (rig.engineSyncPoint ? rig.engineSyncPoint->monotonicBeat : -1.0));
+            c.check (label + ": counted as Tracktion counts them", rig.clockDifferences == 0,
+                     juce::String (rig.clockDifferences) + " of " + juce::String (rig.clockedBlocks) + " blocks apart");
             c.check (label + ": with workers helping, all run as real-time audio work",
                      workers.first > 0 && workers.second == workers.first,
                      juce::String (workers.second) + " of " + juce::String (workers.first));

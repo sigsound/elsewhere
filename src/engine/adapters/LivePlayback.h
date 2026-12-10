@@ -10,6 +10,7 @@
 namespace elsewhere::engine
 {
     class LiveInputs;
+    struct SyncPoint;
 
     /** The engine's own reading of an engine's audio inputs, each block (made the first time
         it's asked for, on the main thread). */
@@ -55,6 +56,15 @@ namespace elsewhere::engine
         /** How many threads help the audio thread play a song live, and how many of them the
             system agreed to run as real-time audio work, for tests. */
         std::pair<int, int> getWorkers (te::Edit&);
+
+        /** Where a song is now by the engine's clock (the end of the block last played), if the
+            engine's keeping it. Any thread. */
+        std::optional<SyncPoint> syncPointOf (te::Edit&);
+
+        /** How many blocks the engine's clocks have kept, and how many of those Tracktion
+            worked out differently, for tests. */
+        int64_t getNumClockedBlocks() noexcept;
+        int64_t getNumClockDifferences() noexcept;
 
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;

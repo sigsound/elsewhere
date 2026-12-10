@@ -1902,6 +1902,16 @@ nothing that plays sound depends on Tracktion's objects.
       Tracktion's transport and device manager gone; and the change to an input's settings
       rebuilding the engine's graph alone (moved here from 15d-4d: until then the engine's
       graph is built as Tracktion builds its own, which is where it learns the inputs).
+      In parts:
+      - 15d-6a, the song's beat clock the engine's: where each block starts and ends in the
+        song, and the count of beats since it started playing, which launches, the Session and
+        MIDI out go by;
+      - 15d-6b, the engine's graph played from the outer callback, with its inputs' blocks and
+        MIDI handed over there, in place of the node inside Tracktion's graph;
+      - 15d-6c, the click, MIDI clock and MIDI out, other outputs, the outputs' channels and the
+        overload mute played by the engine;
+      - 15d-6d, an input's settings rebuilding the engine's graph alone, and the app's last
+        direct uses of Tracktion's transport and device manager gone.
     - 15d-7, an MPE controller recorded with each note's expression kept (moved here from
       15d-4e). Until now a recording puts every note on one channel, as Tracktion did, unless
       it records to note expression, which the app never asks for; keeping what each note
@@ -2169,6 +2179,20 @@ nothing that plays sound depends on Tracktion's objects.
     track, recorded into a slot. The take is the engine's and lands in the slot with what was
     played, looping in whole bars and launched. The input stays the track's and armed, and the
     track records nothing (`EngineTests.cpp`).
+
+    15d-6a is done. With the engine on, each song's beat clock is the engine's
+    (`engine/BeatClock.h`). Each piece of a block played moves it on, from where the engine's
+    play head puts the song and the engine's tempo map. It says where the block started and
+    ended in time and beats, and counts the beats since the song started playing, on through
+    jumps and round loops and standing still while stopped. Launch quantisation, the Session
+    clips and MIDI clock all go by that count. Tracktion still works its own out each block, but
+    the engine's is the one kept (`tracktion_engine-host-tells-time.patch`, which hands each
+    piece to a clock the host makes). When the engine takes over a song already playing, its
+    clock carries on from Tracktion's count, so nothing queued jumps. Tests: the clock through
+    blocks, a jump, a stop and a speeding-up tempo map (`CoreTests.cpp`); and every live case
+    through the pretend interface, where the engine's clock keeps every block and its count
+    matches Tracktion's to a millionth of a beat, block by block. With the engine off,
+    Tracktion keeps its own (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
