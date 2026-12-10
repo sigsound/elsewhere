@@ -6,6 +6,8 @@
 #include "SongFromEdit.h"
 #include "../Render.h"
 #include "../MidiFile.h"
+#include "../Loudness.h"
+#include "FileWriting.h"
 #include "RenderPlanning.h"
 
 #include <thread>
@@ -15,23 +17,6 @@ namespace elsewhere::engine
 namespace
 {
     /** One ditherer a channel, as renders have always dithered. */
-    struct Ditherers
-    {
-        Ditherers (int num, int bitDepth) : each ((size_t) num)
-        {
-            for (auto& d : each)
-                d.reset (bitDepth);
-        }
-
-        void apply (juce::AudioBuffer<float>& buffer, int numSamples)
-        {
-            for (int c = 0; c < buffer.getNumChannels(); ++c)
-                each[(size_t) c].process (buffer.getWritePointer (c), numSamples);
-        }
-
-        std::vector<te::Ditherer> each;
-    };
-
     /** Why the engine can't play a render like this yet, or nothing if it can. */
     juce::String whyNotForRender (const te::Renderer::Parameters& p)
     {
@@ -145,7 +130,8 @@ private:
     std::unique_ptr<HostedPluginsRendering> hosted;     // (made before the session, so it goes after it)
     Render::Session session;
     std::unique_ptr<juce::TemporaryFile> intermediate;
-    std::unique_ptr<te::AudioFileWriter> writer;
+    std::unique_ptr<AudioWriter> writer;
+    std::unique_ptr<Loudness> meter;          // what's written, measured for a WAV's broadcast chunk
     bool finishing = false;     // written to a float file first, then finished into the one asked for
     Done done;
     std::thread thread;
@@ -267,33 +253,84 @@ private:
             return true;
 
         // Normalising, trimming the silence or wrapping the tail round renders to a float file
-        // first, then finishes the file asked for from it
+        // first, then finishes the file asked for from it, rounded and dithered once, there
         if (r.shouldNormalise || r.shouldNormaliseByLUFS || r.shouldNormaliseByRMS || r.trimSilenceAtEnds || r.wrapRemainder)
         {
             finishing = true;
-            r.audioFormat = r.engine->getAudioFileFormatManager().getFrozenFileFormat();
-            intermediate = std::make_unique<juce::TemporaryFile> (r.destFile.withFileExtension (r.audioFormat->getFileExtensions()[0]));
+            r.audioFormat = r.engine->getAudioFileFormatManager().getWavFormat();
+            r.bitDepth = 32;
+            r.ditheringEnabled = false;
+            intermediate = std::make_unique<juce::TemporaryFile> (r.destFile.withFileExtension ("wav"));
             r.destFile = intermediate->getFile();
             r.shouldNormalise = r.shouldNormaliseByLUFS = r.shouldNormaliseByRMS = r.trimSilenceAtEnds = r.wrapRemainder = false;
         }
 
         te::AudioFileUtils::addBWAVStartToMetadata (r.metadata, te::toSamples (r.time.getStart(), r.sampleRateForAudio));
 
-        const auto numOut = getNumOutputChannels();
-        writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, numOut, r.sampleRateForAudio,
-                                                        r.bitDepth, r.metadata, r.quality, layout);
+        juce::String error2;
+        writer = openWriter (r, getNumOutputChannels(), layout, error2);
 
-        if (! writer->isOpen())
-            writer = std::make_unique<te::AudioFileWriter> (te::AudioFile (*r.engine, r.destFile), r.audioFormat, numOut, r.sampleRateForAudio,
-                                                            r.bitDepth, r.metadata, r.quality);
-
-        if (! writer->isOpen())
+        if (writer == nullptr)
         {
-            whyNot = "the file can't be written";      // Tracktion says so in its own words
+            whyNot = "the file can't be written (" + error2 + ")";
             return false;
         }
 
+        if (! finishing)
+            meter = meterFor (r, getNumOutputChannels(), layout);
+
         return true;
+    }
+
+    /** The writer for a render's file: rounded and dithered (if asked) by the engine as it's
+        written. In its layout if the format can, else without one. */
+    static std::unique_ptr<AudioWriter> openWriter (const te::Renderer::Parameters& p, int numChannels,
+                                                    const juce::AudioChannelSet& channelLayout, juce::String& error)
+    {
+        FileWriting::Request request;
+        request.format = p.audioFormat;
+        request.file = p.destFile;
+        request.numChannels = numChannels;
+        request.sampleRate = p.sampleRateForAudio;
+        request.bitDepth = p.bitDepth;
+        request.quality = p.quality;
+        request.layout = channelLayout;
+        request.dither = p.ditheringEnabled && p.bitDepth < 32;
+        request.metadata = p.metadata;
+
+        auto w = FileWriting::open (*p.engine, request, error);
+
+        if (w == nullptr && ! request.layout.isDisabled())
+        {
+            request.layout = {};
+            error = {};
+            w = FileWriting::open (*p.engine, request, error);
+        }
+
+        return w;
+    }
+
+    /** A meter for what's written, if it's a WAV (whose broadcast chunk keeps the loudness). */
+    static std::unique_ptr<Loudness> meterFor (const te::Renderer::Parameters& p, int numChannels, const juce::AudioChannelSet& channelLayout)
+    {
+        if (dynamic_cast<juce::WavAudioFormat*> (p.audioFormat) == nullptr)
+            return {};
+
+        auto m = std::make_unique<Loudness>();
+        m->prepare (p.sampleRateForAudio, Loudness::weightsFor (numChannels, FileWriting::channelMaskOf (channelLayout)));
+        return m;
+    }
+
+    static AudioWriter::Loudness loudnessOf (const Loudness& m)
+    {
+        const auto readings = m.getReadings();
+        AudioWriter::Loudness l;
+        l.integratedLufs = readings.integratedValid ? readings.integratedLufs : Loudness::silence;
+        l.rangeLu = readings.rangeLu;
+        l.truePeakDb = readings.truePeakDb;
+        l.maxMomentaryLufs = readings.maxMomentaryLufs;
+        l.maxShortTermLufs = readings.maxShortTermLufs;
+        return l;
     }
 
     void run()
@@ -301,8 +338,6 @@ private:
         juce::FloatVectorOperations::disableDenormalisedNumberSupport();
 
         const auto numOut = getNumOutputChannels();
-        Ditherers ditherers (numOut, r.bitDepth);
-        const bool dither = r.ditheringEnabled && r.bitDepth < 32;
         bool writeFailed = false;
         std::string error;
         juce::AudioBuffer<float> out (numOut, std::max (r.blockSizeForAudio, 512) + 256);
@@ -335,9 +370,6 @@ private:
                 }
             }
 
-            if (dither)
-                ditherers.apply (out, num);
-
             peak = std::max (peak, out.getMagnitude (0, num));
 
             for (int c = numOut; --c >= 0;)
@@ -346,7 +378,10 @@ private:
                 ++rmsNum;
             }
 
-            if (num > 0 && writer != nullptr && ! writer->appendBuffer (out, num))
+            if (meter != nullptr)
+                meter->process (out.getArrayOfReadPointers(), num);
+
+            if (num > 0 && writer != nullptr && ! writer->write (out.getArrayOfReadPointers(), num))
             {
                 writeFailed = true;
                 return false;
@@ -369,7 +404,13 @@ private:
         }, error);
 
         if (writer != nullptr)
-            writer->closeForWriting();
+        {
+            if (meter != nullptr)
+                writer->setLoudness (loudnessOf (*meter));
+
+            writeFailed = ! writer->close() || writeFailed;
+            writer.reset();
+        }
 
         hosted->finish();       // hosted plug-ins back to playing in real time, as soon as it's over
 
@@ -510,14 +551,18 @@ private:
             }
         }
 
-        te::AudioFileWriter out (te::AudioFile (*target.engine, target.destFile), target.audioFormat, (int) reader->numChannels,
-                                 target.sampleRateForAudio, target.bitDepth, target.metadata, target.quality, reader->getChannelLayout());
+        auto metadata = target;
+        te::AudioFileUtils::addBWAVStartToMetadata (metadata.metadata, te::toSamples (target.time.getStart(), target.sampleRateForAudio));
+        juce::String why;
+        auto out = openWriter (metadata, (int) reader->numChannels, layout, why);
 
-        if (! out.isOpen())
+        if (out == nullptr)
         {
             problem = "Couldn't write to target file";
             return false;
         }
+
+        auto finalMeter = meterFor (target, (int) reader->numChannels, layout);
 
         progress = 0.96f;
         float gain = 1.0f;
@@ -532,10 +577,10 @@ private:
             {
                 auto gainDb = target.normaliseToLevelDb - readings.integratedLufs;
 
-                if (target.limitTruePeak && readings.truePeakDb > te::LoudnessMeter::silenceFloorDb)
+                if (target.limitTruePeak && readings.truePeakDb > Loudness::silence)
                     gainDb = std::min (gainDb, target.truePeakCeilingDb - readings.truePeakDb);
 
-                gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (gainDb));
+                gain = juce::jlimit (0.0f, 100.0f, te::dbToGain ((float) gainDb));
             }
         }
         else if (target.shouldNormaliseByRMS)
@@ -548,7 +593,6 @@ private:
             gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) * (1.0f / (peak * 1.005f + 2.0f / 32768.0f)));
         }
 
-        Ditherers ditherers ((int) reader->numChannels, target.bitDepth);
         const int blockSize = 16384;
         juce::AudioBuffer<float> buffer ((int) reader->numChannels, blockSize + 256);
 
@@ -564,10 +608,10 @@ private:
             section.read (buffer, pos, num);
             buffer.applyGain (0, num, gain);
 
-            if (target.ditheringEnabled && target.bitDepth < 32)
-                ditherers.apply (buffer, num);
+            if (finalMeter != nullptr)
+                finalMeter->process (buffer.getArrayOfReadPointers(), num);
 
-            if (! out.appendBuffer (buffer, num))
+            if (! out->write (buffer.getArrayOfReadPointers(), num))
             {
                 problem = "Couldn't write to target file";
                 return false;
@@ -576,28 +620,36 @@ private:
             pos += num;
         }
 
+        if (finalMeter != nullptr)
+            out->setLoudness (loudnessOf (*finalMeter));
+
+        if (! out->close())
+        {
+            problem = "Couldn't write to target file";
+            return false;
+        }
+
         return true;
     }
 
     /** The section's loudness, as normalising to a loudness always measures it. */
-    static te::LoudnessMeter::Readings measureLoudness (Finished& section)
+    Loudness::Readings measureLoudness (Finished& section) const
     {
         const int blockSize = 16384;
         const auto numChannels = (int) section.reader.numChannels;
 
-        te::LoudnessMeter meter;
-        meter.prepare (section.reader.sampleRate, numChannels, blockSize);
+        Loudness meter;
+        meter.prepare (section.reader.sampleRate, Loudness::weightsFor (numChannels, FileWriting::channelMaskOf (layout)));
         juce::AudioBuffer<float> buffer (numChannels, blockSize);
 
         for (juce::int64 pos = 0; pos < section.length;)
         {
             auto num = (int) std::min ((juce::int64) blockSize, section.length - pos);
             section.read (buffer, pos, num);
-            meter.process (buffer.getArrayOfReadPointers(), numChannels, num);
+            meter.process (buffer.getArrayOfReadPointers(), num);
             pos += num;
         }
 
-        meter.flush();
         return meter.getReadings();
     }
 };

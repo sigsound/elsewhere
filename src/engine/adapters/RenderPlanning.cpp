@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "RenderPlanning.h"
+#include "../AudioWriter.h"
 
 namespace elsewhere::engine::RenderPlanning
 {
@@ -105,8 +106,12 @@ RenderPlan::Abilities abilitiesOf (te::Engine& engine, Format format)
         for (auto r : writer->getPossibleSampleRates())
             a.sampleRates.push_back (r);
 
-        for (auto d : writer->getPossibleBitDepths())
-            a.bitDepths.push_back (d);
+        // WAV and AIFF are written by the engine, at the depths it can write
+        if (format == Format::wav)          a.bitDepths = AudioWriters::wavBitDepths();
+        else if (format == Format::aiff)    a.bitDepths = AudioWriters::aiffBitDepths();
+        else
+            for (auto d : writer->getPossibleBitDepths())
+                a.bitDepths.push_back (d);
     }
 
     return a;

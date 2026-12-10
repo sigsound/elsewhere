@@ -8801,7 +8801,7 @@ namespace
 
             for (const bool own : { true, false })
             {
-                auto file = folder.getChildFile (name + (own ? " engine" : " tracktion") + ".wav");
+                auto file = folder.getChildFile (name + (own ? " engine" : " tracktion") + juce::String (std::string (engine::RenderPlan::extensionOf (spec.format))));
                 spec.destination = file.getFullPathName().toStdString();
                 juce::String error;
                 auto job = engine::RenderPlanning::plan (*edit, spec, error);
@@ -8850,7 +8850,176 @@ namespace
         checkSame ("as wide as the outputs", [] (auto& s) { s.channelLayout = ""; });
         checkSame ("normalised by RMS", [] (auto& s) { s.normaliseByRMS = true; s.normaliseToLevelDb = -12.0f; });
         checkSame ("a tail wrapped round to the start", [] (auto& s) { s.time = std::pair { 0.0, 1.5 }; s.wrapRemainder = true; });
-        checkSame ("a tail wrapped round, normalised by loudness", [] (auto& s) { s.time = std::pair { 0.0, 1.5 }; s.wrapRemainder = true; s.normaliseByLUFS = true; s.normaliseToLevelDb = -16.0f; });
+
+        // Loudness, measured by Tracktion's meter as a referee
+        auto measured = [] (const juce::AudioBuffer<float>& b)
+        {
+            te::LoudnessMeter m;
+            m.prepare (44100.0, b.getNumChannels(), 4096);
+            m.process (b.getArrayOfReadPointers(), b.getNumChannels(), b.getNumSamples());
+            m.flush();
+            return m.getReadings();
+        };
+
+        auto gainBetween = [] (const juce::AudioBuffer<float>& a, const juce::AudioBuffer<float>& b)
+        {
+            // The one gain that takes b to a, and how far from it any sample is
+            double ab = 0.0, bb = 0.0;
+
+            for (int ch = 0; ch < std::min (a.getNumChannels(), b.getNumChannels()); ++ch)
+                for (int i = 0; i < std::min (a.getNumSamples(), b.getNumSamples()); ++i)
+                {
+                    ab += (double) a.getSample (ch, i) * b.getSample (ch, i);
+                    bb += (double) b.getSample (ch, i) * b.getSample (ch, i);
+                }
+
+            const auto g = bb > 0.0 ? ab / bb : 0.0;
+            double worst = 0.0;
+
+            for (int ch = 0; ch < std::min (a.getNumChannels(), b.getNumChannels()); ++ch)
+                for (int i = 0; i < std::min (a.getNumSamples(), b.getNumSamples()); ++i)
+                    worst = std::max (worst, std::abs ((double) a.getSample (ch, i) - g * b.getSample (ch, i)));
+
+            return std::pair { g, worst };
+        };
+
+        {
+            auto r = render ("a tail wrapped round, normalised by loudness", [] (auto& s) { s.time = std::pair { 0.0, 1.5 }; s.wrapRemainder = true; s.normaliseByLUFS = true; s.normaliseToLevelDb = -16.0f; s.limitTruePeak = false; });
+            const auto [g, worst] = gainBetween (r.own, r.theirs);
+            const auto own = measured (r.own);
+            c.check ("renders: normalised by loudness, played by the engine and measured by its own meter, is Tracktion's file at a gain within 0.05 dB, and -16 LUFS",
+                     r.byEngine && r.own.getNumSamples() == r.theirs.getNumSamples() && std::abs (20.0 * std::log10 (g)) < 0.05 && worst < 1.0e-5
+                       && std::abs (own.integratedLufs + 16.0f) < 0.1f,
+                     juce::String (20.0 * std::log10 (g), 4) + " dB, " + juce::String (worst) + ", " + juce::String (own.integratedLufs, 3) + " LUFS");
+
+            auto limited = render ("normalised by loudness, its true peak held", [] (auto& s) { s.normaliseByLUFS = true; s.normaliseToLevelDb = -6.0f; s.truePeakCeilingDb = -1.0f; });
+            const auto l = measured (limited.own);
+            c.check ("renders: normalised by loudness with its true peak held under -1 dBTP: held there, quieter than asked",
+                     limited.byEngine && l.truePeakDb <= -0.9f && l.truePeakDb > -1.3f && l.integratedLufs < -6.0f,
+                     juce::String (l.truePeakDb, 3) + " dBTP, " + juce::String (l.integratedLufs, 3) + " LUFS");
+        }
+
+        // Rounding and dither, against the same render in float
+        {
+            auto asFloat = render ("float", [] (auto& s) { s.includeTails = false; });
+            auto plain = render ("16-bit", [] (auto& s) { s.includeTails = false; s.bitDepth = 16; });
+            auto dithered = render ("16-bit dithered", [] (auto& s) { s.includeTails = false; s.bitDepth = 16; s.dither = true; });
+            auto again = render ("16-bit dithered again", [] (auto& s) { s.includeTails = false; s.bitDepth = 16; s.dither = true; });
+            auto twice = render ("16-bit dithered, normalised", [] (auto& s) { s.includeTails = false; s.bitDepth = 16; s.dither = true; s.normalise = true; s.normaliseToLevelDb = -3.0f; });
+            auto twiceFloat = render ("float, normalised", [] (auto& s) { s.includeTails = false; s.normalise = true; s.normaliseToLevelDb = -3.0f; });
+
+            // Each sample's error in steps of 16 bits: its mean, and its spread
+            auto errorOf = [] (const juce::AudioBuffer<float>& quantised, const juce::AudioBuffer<float>& exact, bool& rounded)
+            {
+                double sum = 0.0, squares = 0.0;
+                int n = 0;
+                rounded = quantised.getNumSamples() == exact.getNumSamples() && quantised.getNumSamples() > 0;
+
+                for (int ch = 0; rounded && ch < exact.getNumChannels(); ++ch)
+                    for (int i = 0; i < exact.getNumSamples(); ++i)
+                    {
+                        const auto x = (double) exact.getSample (ch, i) * 32768.0;
+
+                        if (x == 0.0)
+                            continue;
+
+                        const auto e = (double) quantised.getSample (ch, i) * 32768.0 - x;
+                        rounded = rounded && (std::abs (e) <= 0.5 || std::abs (x) >= 32767.0);
+                        sum += e;
+                        squares += e * e;
+                        ++n;
+                    }
+
+                const auto mean = n > 0 ? sum / n : 0.0;
+                return std::pair { mean, n > 0 ? squares / n - mean * mean : 0.0 };
+            };
+
+            bool ownRounded = false, theirsRounded = false, unused = false;
+            const auto [ownMean, ownSpread] = errorOf (plain.own, asFloat.own, ownRounded);
+            const auto [theirMean, theirSpread] = errorOf (plain.theirs, asFloat.theirs, theirsRounded);
+            c.check ("renders: 16-bit, written by the engine, each sample rounded to the nearest step; Tracktion's were rounded down, half a step low on average",
+                     plain.byEngine && ownRounded && std::abs (ownMean) < 0.02 && ! theirsRounded && theirMean < -0.45,
+                     juce::String (ownMean, 4) + " " + juce::String (theirMean, 4));
+
+            const auto [dMean, dSpread] = errorOf (dithered.own, asFloat.own, unused);
+            const auto [tdMean, tdSpread] = errorOf (dithered.theirs, asFloat.theirs, unused);
+            juce::String why;
+            c.check ("renders: 16-bit dithered by the engine: no offset, the noise of one triangular dither, and the same file every time",
+                     dithered.byEngine && std::abs (dMean) < 0.02 && dSpread > 0.22 && dSpread < 0.28
+                       && again.own.getNumSamples() == dithered.own.getNumSamples() && sameFor (again.own, dithered.own, again.own.getNumSamples(), why),
+                     juce::String (dMean, 4) + " " + juce::String (dSpread, 4) + " (Tracktion's " + juce::String (tdMean, 4) + " " + juce::String (tdSpread, 4) + ") " + why);
+
+            const auto [nMean, nSpread] = errorOf (twice.own, twiceFloat.own, unused);
+            const auto [tnMean, tnSpread] = errorOf (twice.theirs, twiceFloat.theirs, unused);
+            c.check ("renders: normalised and dithered, the engine dithers once, when the file's written; Tracktion dithered twice, with more noise",
+                     twice.byEngine && std::abs (nMean) < 0.02 && nSpread > 0.22 && nSpread < 0.28 && tnSpread > nSpread * 1.2,
+                     juce::String (nSpread, 4) + " against Tracktion's " + juce::String (tnSpread, 4));
+        }
+
+        // Other formats: the samples as rounded as the WAV's, or the codec's
+        {
+            auto asFloat = render ("float, for formats", [] (auto& s) { s.includeTails = false; });
+
+            for (auto [format, bits] : { std::pair { Format::aiff, 24 }, std::pair { Format::flac, 24 }, std::pair { Format::aiff, 16 }, std::pair { Format::flac, 16 } })
+            {
+                const auto name = juce::String (std::string (engine::RenderPlan::displayNameOf (format))) + " " + juce::String (bits);
+                auto r = render (name, [format = format, bits = bits] (auto& s) { s.includeTails = false; s.format = format; s.bitDepth = bits; });
+                const auto scale = std::ldexp (1.0, bits - 1);
+                bool rounded = r.byEngine && r.own.getNumSamples() == asFloat.own.getNumSamples() && r.own.getNumSamples() > 0;
+
+                for (int ch = 0; rounded && ch < 2; ++ch)
+                    for (int i = 0; rounded && i < r.own.getNumSamples(); ++i)
+                    {
+                        const auto x = (double) asFloat.own.getSample (ch, i) * scale;
+                        rounded = std::abs ((double) r.own.getSample (ch, i) * scale - x) <= 0.5 || std::abs (x) >= scale - 1.0;
+                    }
+
+                c.check ("renders: " + name + "-bit, written by the engine, each sample rounded to the nearest step", rounded,
+                         juce::String (r.own.getNumSamples()) + " " + r.whyNot);
+            }
+
+            {
+                auto aiffFloat = render ("AIFF float", [] (auto& s) { s.includeTails = false; s.format = Format::aiff; s.bitDepth = 32; });
+                c.check ("renders: a 32-bit float AIFF, which Tracktion couldn't write",
+                         aiffFloat.byEngine && aiffFloat.own.getNumSamples() == asFloat.own.getNumSamples()
+                           && std::abs (aiffFloat.own.getSample (0, 30000) - asFloat.own.getSample (0, 30000)) == 0.0f,
+                         juce::String (aiffFloat.own.getNumSamples()) + " " + aiffFloat.whyNot);
+            }
+
+            for (auto format : { Format::ogg, Format::mp3 })
+            {
+                const auto name = juce::String (std::string (engine::RenderPlan::displayNameOf (format)));
+                auto r = render (name, [format = format] (auto& s) { s.includeTails = false; s.format = format; s.bitDepth = 16; });
+                const auto [g, worst] = gainBetween (r.own, r.theirs);
+                c.check ("renders: " + name + ", encoded from the engine's samples, much the same as Tracktion's",
+                         r.byEngine && r.own.getNumSamples() > 40000 && std::abs (r.own.getNumSamples() - r.theirs.getNumSamples()) < 4096 && std::abs (g - 1.0) < 0.05,
+                         juce::String (r.own.getNumSamples()) + " " + juce::String (r.theirs.getNumSamples()) + " " + juce::String (g) + " " + r.whyNot);
+            }
+        }
+
+        // A WAV's tags and broadcast chunk, read back
+        {
+            render ("tagged", [] (auto& s) { s.time = std::pair { 0.5, 1.5 }; s.includeTails = false; s.bitDepth = 24;
+                                            s.metadata = { { "id3title", "Night Song" }, { "id3artist", "The Band" }, { "id3comment", "Mixed" } }; });
+            const auto file = folder.getChildFile ("tagged engine.wav");
+            std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
+            juce::StringPairArray m;
+            if (reader != nullptr) m = reader->metadataValues;
+            const auto bytes = [&] { juce::MemoryBlock b; file.loadFileAsData (b); return b; }();
+            const auto* raw = static_cast<const uint8_t*> (bytes.getData());
+            int at = -1;
+            for (size_t i = 0; at < 0 && i + 4 < bytes.getSize(); ++i)
+                if (std::memcmp (raw + i, "bext", 4) == 0)
+                    at = (int) i;
+            const auto loudnessHundredths = at > 0 ? (int16_t) (raw[at + 8 + 412] | (raw[at + 8 + 413] << 8)) : 0;
+            const auto version = at > 0 ? (raw[at + 8 + 346] | (raw[at + 8 + 347] << 8)) : 0;
+            const auto ownLoudness = reader != nullptr ? measured (read (file)).integratedLufs : 0.0f;
+            c.check ("renders: a WAV's tags, read back as RIFF INFO; its broadcast chunk made by Elsewhere, with where it starts and its loudness",
+                     m["INAM"] == "Night Song" && m["IART"] == "The Band" && m["ICMT"] == "Mixed"
+                       && m[juce::WavAudioFormat::bwavTimeReference] == "22050" && m[juce::WavAudioFormat::bwavOriginator] == "Elsewhere"
+                       && version == 2 && std::abs (loudnessHundredths / 100.0 - ownLoudness) < 0.15,
+                     m.getDescription() + " " + juce::String (loudnessHundredths) + " " + juce::String (ownLoudness));
+        }
 
         {
             auto r = checkSame ("in real time", [] (auto& s) { s.time = std::pair { 0.5, 1.5 }; s.realTime = true; s.includeTails = false; });
@@ -9113,7 +9282,25 @@ namespace
         engine::setOwn (wasOwn);
 
         juce::String why;
-        c.check ("bounce: a track with what's routed into it, the same to the bit as Tracktion's", same (bounced[1], bounced[0], why), why);
+        {
+            // 24-bit: the engine rounds each sample to the nearest step, where Tracktion rounded
+            // down, so the engine's is the same or a step above
+            const auto step = 1.0 / 8388608.0;
+            bool within = bounced[1].getNumSamples() == bounced[0].getNumSamples() && bounced[1].getNumChannels() == bounced[0].getNumChannels()
+                          && bounced[1].getNumSamples() > 0;
+            int above = 0;
+
+            for (int ch = 0; within && ch < bounced[1].getNumChannels(); ++ch)
+                for (int i = 0; within && i < bounced[1].getNumSamples(); ++i)
+                {
+                    const auto d = std::round (((double) bounced[1].getSample (ch, i) - bounced[0].getSample (ch, i)) / step);
+                    within = d == 0.0 || d == 1.0;
+                    above += d == 1.0 ? 1 : 0;
+                }
+
+            c.check ("bounce: a track with what's routed into it, as Tracktion's but rounded to the nearest 24-bit step (Tracktion's rounded down)",
+                     within && above > 0, juce::String (above) + " a step above");
+        }
         why = {};
         c.check ("freeze: the same to the bit as Tracktion's", same (frozen[1], frozen[0], why), why);
         c.check ("bounce and freeze: rendered by the engine when it's on, by Tracktion when it's off",
@@ -15472,6 +15659,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("plug-in list").contains (only))
             pluginListAgainstJuce (c);
+
+        if (juce::String ("bounce and freeze").contains (only))
+            bounceAndFreezeAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("render plans").contains (only))
             renderPlansAgainstTracktion (c, engine, outDir);

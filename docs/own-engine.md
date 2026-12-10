@@ -1361,9 +1361,8 @@ nothing that plays sound depends on Tracktion's objects.
         which hands the render to the engine, until 15f takes freezing over.
       - **15e-3, the files written.** Dither, loudness and true-peak normalising, and the
         writers with their tags, as the engine's, in place of `te::Ditherer`,
-        `te::LoudnessMeter` and `te::AudioFileWriter`. A render that's normalised, trimmed or
-        wrapped is dithered twice, as Tracktion's are: once into its float file, and again
-        when the file asked for is written from it. It should be dithered once, at the end.
+        `te::LoudnessMeter` and `te::AudioFileWriter` for renders. (Recorded takes and
+        stretched clips still write through Tracktion's writer until 15e-4.)
       - **15e-4, audio files and stretching.** The engine's own audio file information and
         cache, waveforms included, in place of `te::AudioFile` and Tracktion's audio file
         manager, and the stretch segments planned by the engine.
@@ -2362,6 +2361,41 @@ nothing that plays sound depends on Tracktion's objects.
     the bounce is) the same to the bit and played by the engine, and a MIDI file with
     devices on and off holding the notes Tracktion's holds, a track for each part
     (`EngineTests.cpp`).
+
+    15e-3 is done: a render's file is written by the engine. WAV and AIFF are the engine's
+    own writers (`AudioWriter.h`); FLAC, Ogg Vorbis and MP3 are still encoded by JUCE's
+    codecs, behind `FileWriting.h`, with a FLAC's samples rounded and dithered by the engine
+    first and Ogg and MP3 given the float samples. Three things are fixed. Samples were
+    rounded down to the step below (JUCE takes a float to 32 bits and drops the bits it
+    doesn't need), so an undithered file sat half a step low; they're rounded to the nearest
+    now. Tracktion's dither added half a step to make up for that, from the process-wide
+    `rand()`, with noise shaping that made it louder than it needs to be; the engine's is plain
+    triangular dither a step either side, with no offset, from a generator of its own for each
+    channel, so the same render makes the same file. And a render that's normalised, trimmed
+    or wrapped was dithered twice, into its float file and again into the file asked for; it's
+    dithered once now, as the file asked for is written (the float file is a float WAV,
+    undithered). The loudness is measured by the engine (`Loudness.h`): BS.1770-4 and EBU
+    R128 with every block kept, so the gates are exact rather than to the nearest 0.1 LU; the
+    loudness range as EBU Tech 3342 has it; the true peak four times oversampled; and each
+    channel counted by its speaker, the surrounds 1.41 and the LFE not at all (Tracktion took
+    a quad file's rear channels as fronts). A WAV's broadcast chunk is version 2, with the
+    file's loudness, range and true peak measured as it's written, and says it was made by
+    Elsewhere on the day it was (Tracktion's said "tracktion" and no time). Its tags are in a
+    LIST INFO chunk, the genre and track number under the keys most readers know (IGNR, ITRK).
+    An AIFF has its title, artist and comment as NAME, AUTH and ANNO chunks, and can be 32-bit
+    float (an AIFF-C), which Tracktion couldn't write. A WAV past 4 GB becomes RF64. Test:
+    core, rounding and its range, the dither's noise and offset measured over 400,000
+    samples, the same dither every time and different on each channel, a 16-bit, 8-bit, float
+    5.1 WAV and a 24-bit and float AIFF read back byte by byte with their tags, and the
+    loudness of EBU's test tones (-23 LUFS, a range of 10 LU, gating, surround weights, a true
+    peak between samples) (`CoreTests.cpp`); app, a render normalised by loudness the same as
+    Tracktion's but for a gain within 0.05 dB and at the loudness asked for by Tracktion's
+    meter, one held under its true-peak ceiling, 16-bit files rounded to the nearest step
+    where Tracktion's sat half a step low, dither with the noise of one triangular dither and
+    the same file every time where Tracktion's double dither had five times the noise, AIFF
+    and FLAC at 16 and 24 bits rounded the same way, a float AIFF, Ogg and MP3 much as
+    Tracktion's, a WAV's tags and broadcast chunk read back by JUCE, and a 24-bit bounce as
+    Tracktion's but a step higher wherever Tracktion's was rounded down (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

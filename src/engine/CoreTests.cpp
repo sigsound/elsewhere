@@ -25,6 +25,9 @@
 #include "RecordedMidi.h"
 #include "RenderPlan.h"
 #include "MidiFile.h"
+#include "AudioWriter.h"
+#include "Loudness.h"
+#include <fstream>
 #include "MidiSending.h"
 #include "MidiRecorder.h"
 #include "Processor.h"
@@ -3397,6 +3400,247 @@ namespace
                  && tracks[1].size() == 10 && MidiFile::countNotes ({ keys, empty, bass }, 0.5, 6.0) == 3, dump (tracks[1]));
     }
 
+    void ditherChecks (Checks& c)
+    {
+        c.check ("quantise: rounded to the nearest step, held in range",
+                 quantise (0.0f, 16, nullptr) == 0 && quantise (1.0f / 32768.0f, 16, nullptr) == 1
+                 && quantise (1.49f / 32768.0f, 16, nullptr) == 1 && quantise (1.51f / 32768.0f, 16, nullptr) == 2
+                 && quantise (-1.49f / 32768.0f, 16, nullptr) == -1 && quantise (-1.51f / 32768.0f, 16, nullptr) == -2
+                 && quantise (1.0f, 16, nullptr) == 32767 && quantise (-1.0f, 16, nullptr) == -32768 && quantise (3.0f, 24, nullptr) == 8388607
+                 && quantise (-3.0f, 8, nullptr) == -128 && quantise (0.5f, 24, nullptr) == 4194304);
+
+        // Dithered: no offset, the error a step's TPDF noise plus rounding (a quarter of a step squared)
+        Dither d (0);
+        std::mt19937 rng (3);
+        std::uniform_real_distribution<float> u (-0.01f, 0.01f);
+        double sum = 0.0, squares = 0.0;
+        const int n = 400000;
+        bool silentStaysSilent = true;
+
+        for (int i = 0; i < n; ++i)
+        {
+            const auto x = u (rng);
+            const auto e = (double) quantise (x, 16, &d) - (double) x * 32768.0;
+            sum += e;
+            squares += e * e;
+            silentStaysSilent = silentStaysSilent && quantise (0.0f, 16, &d) == 0;
+        }
+
+        const auto mean = sum / n, variance = squares / n - mean * mean;
+        c.check ("dither: no offset, and as much noise as triangular dither of a step adds, no more", std::abs (mean) < 0.01 && variance > 0.24 && variance < 0.26 && silentStaysSilent,
+                 std::to_string (mean) + " " + std::to_string (variance));
+
+        // The same every time; channels apart
+        Dither a (0), b (0), other (1);
+        bool same = true, apart = false;
+
+        for (int i = 0; i < 1000; ++i)
+        {
+            const auto x = a.next(), y = b.next(), z = other.next();
+            same = same && x == y && x >= -1.0 && x <= 1.0;
+            apart = apart || x != z;
+        }
+
+        c.check ("dither: the same noise every time, a different noise on each channel", same && apart);
+    }
+
+    void audioWriterChecks (Checks& c, const std::string& folder)
+    {
+        auto readFile = [] (const std::string& path)
+        {
+            std::ifstream in (path, std::ios::binary);
+            return std::vector<uint8_t> ((std::istreambuf_iterator<char> (in)), std::istreambuf_iterator<char>());
+        };
+
+        auto le32 = [] (const std::vector<uint8_t>& b, size_t i) { return (uint32_t) (b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | ((uint32_t) b[i + 3] << 24)); };
+        auto le16 = [] (const std::vector<uint8_t>& b, size_t i) { return (uint32_t) (b[i] | (b[i + 1] << 8)); };
+        auto be32 = [] (const std::vector<uint8_t>& b, size_t i) { return (uint32_t) (((uint32_t) b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]); };
+        auto is = [] (const std::vector<uint8_t>& b, size_t i, const char* tag) { return i + 4 <= b.size() && std::memcmp (b.data() + i, tag, 4) == 0; };
+
+        // Finds a chunk: its data's offset, or 0
+        auto findChunk = [&] (const std::vector<uint8_t>& b, const char* tag, bool big)
+        {
+            for (size_t i = 12; i + 8 <= b.size();)
+            {
+                const auto size = big ? be32 (b, i + 4) : le32 (b, i + 4);
+
+                if (is (b, i, tag))
+                    return i + 8;
+
+                i += 8 + size + (size & 1);
+            }
+
+            return (size_t) 0;
+        };
+
+        const float left[] { 0.0f, 0.5f, -0.25f, 1.0f, -1.0f }, right[] { 0.1f, -0.1f, 0.0f, 0.75f, 2.0f };
+        const float* stereo[] { left, right };
+
+        {
+            AudioWriters::Options o;
+            o.bitDepth = 16;
+            o.timeReference = 48000;
+            o.hasTimeReference = true;
+            o.tags = { { "title", "Song" }, { "artist", "Band" }, { "trackNumber", "3" } };
+            std::string error;
+            const auto path = folder + "/16.wav";
+            auto w = AudioWriters::wav (path, o, error);
+            bool ok = w != nullptr && w->write (stereo, 3) && w->write (stereo, 0);
+            const float* rest[] { left + 3, right + 3 };
+            ok = ok && w->write (rest, 2);
+            AudioWriter::Loudness l;
+            l.integratedLufs = -14.25; l.truePeakDb = -1.0; l.rangeLu = 6.5; l.maxMomentaryLufs = -9.0; l.maxShortTermLufs = -11.0;
+            w->setLoudness (l);
+            ok = ok && w->close();
+            auto b = readFile (path);
+            const auto fmt = findChunk (b, "fmt ", false), data = findChunk (b, "data", false), bext = findChunk (b, "bext", false), list = findChunk (b, "LIST", false);
+
+            ok = ok && is (b, 0, "RIFF") && le32 (b, 4) == b.size() - 8 && is (b, 8, "WAVE") && fmt > 0 && data > 0
+                 && le16 (b, fmt) == 1 && le16 (b, fmt + 2) == 2 && le32 (b, fmt + 4) == 44100 && le16 (b, fmt + 12) == 4 && le16 (b, fmt + 14) == 16
+                 && le32 (b, data - 4) == 20;
+
+            std::vector<int16_t> samples;
+            for (size_t i = 0; ok && i < 10; ++i)
+                samples.push_back ((int16_t) le16 (b, data + 2 * i));
+
+            const std::vector<int16_t> expected { 0, 3277, 16384, -3277, -8192, 0, 32767, 24576, -32768, 32767 };
+            c.check ("WAV: a 16-bit file, its header and samples, rounded and held in range", ok && samples == expected);
+
+            c.check ("WAV: a broadcast chunk with the time reference and the loudness (version 2, in hundredths)",
+                     bext > 0 && le32 (b, bext + 338) == 48000 && le16 (b, bext + 346) == 2 && (int16_t) le16 (b, bext + 412) == -1425
+                     && le16 (b, bext + 414) == 650 && (int16_t) le16 (b, bext + 416) == -100);
+
+            std::string info (b.begin() + (long) list, b.begin() + (long) list + (long) le32 (b, list - 4));
+            c.check ("WAV: the tags in a LIST INFO chunk",
+                     list > 0 && is (b, list, "INFO") && info.find (std::string ("INAM\x05\0\0\0Song\0", 13)) != std::string::npos
+                     && info.find (std::string ("IART\x05\0\0\0Band\0", 13)) != std::string::npos && info.find (std::string ("ITRK\x02\0\0\0" "3\0", 10)) != std::string::npos);
+        }
+
+        {
+            AudioWriters::Options o;
+            o.bitDepth = 32;
+            o.numChannels = 6;
+            o.channelMask = 0x3f;
+            o.sampleRate = 48000.0;
+            std::string error;
+            const auto path = folder + "/float.wav";
+            auto w = AudioWriters::wav (path, o, error);
+            const float* six[] { left, right, left, right, left, right };
+            bool ok = w != nullptr && w->write (six, 5) && w->close();
+            auto b = readFile (path);
+            const auto fmt = findChunk (b, "fmt ", false), data = findChunk (b, "data", false);
+            float back = 0.0f;
+            if (data > 0) { auto v = le32 (b, data + 4 * 6 * 4 + 4); std::memcpy (&back, &v, 4); }
+            ok = ok && fmt > 0 && le16 (b, fmt) == 0xfffe && le16 (b, fmt + 14) == 32 && le32 (b, fmt + 20) == 0x3f && le32 (b, fmt + 24) == 3
+                 && le32 (b, data - 4) == 5 * 6 * 4 && back == 2.0f && findChunk (b, "bext", false) == 0;
+            c.check ("WAV: 32-bit is float, with a channel mask in an extensible header when it has a layout", ok);
+        }
+
+        {
+            AudioWriters::Options o;
+            o.bitDepth = 8;
+            std::string error;
+            auto w = AudioWriters::wav (folder + "/8.wav", o, error);
+            bool ok = w != nullptr && w->write (stereo, 3) && w->close();
+            auto b = readFile (folder + "/8.wav");
+            const auto data = findChunk (b, "data", false);
+            ok = ok && data > 0 && b[data] == 128 && b[data + 2] == 192 && b[data + 4] == 96 && le32 (b, data - 4) == 6;
+            c.check ("WAV: 8-bit samples are unsigned", ok);
+
+            std::string why;
+            o.bitDepth = 12;
+            c.check ("WAV: a bit depth it can't write is refused, saying so", AudioWriters::wav (folder + "/12.wav", o, why) == nullptr && ! why.empty());
+        }
+
+        {
+            AudioWriters::Options o;
+            o.bitDepth = 24;
+            o.tags = { { "title", "Song" }, { "comment", "Odd" } };
+            std::string error;
+            const auto path = folder + "/24.aif";
+            auto w = AudioWriters::aiff (path, o, error);
+            bool ok = w != nullptr && w->write (stereo, 5) && w->close();
+            auto b = readFile (path);
+            const auto comm = findChunk (b, "COMM", true), ssnd = findChunk (b, "SSND", true), name = findChunk (b, "NAME", true), anno = findChunk (b, "ANNO", true);
+            const uint8_t rate44100[10] { 0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0 };
+            ok = ok && is (b, 0, "FORM") && be32 (b, 4) == b.size() - 8 && is (b, 8, "AIFF") && comm > 0 && ssnd > 0
+                 && ((b[comm] << 8) | b[comm + 1]) == 2 && be32 (b, comm + 2) == 5 && ((b[comm + 6] << 8) | b[comm + 7]) == 24
+                 && std::memcmp (b.data() + comm + 8, rate44100, 10) == 0 && be32 (b, ssnd - 4) == 8 + 5 * 2 * 3
+                 // 0.5 on the left of the second frame: 0x400000, big-endian
+                 && b[ssnd + 8 + 6] == 0x40 && b[ssnd + 8 + 7] == 0 && b[ssnd + 8 + 8] == 0
+                 && name > 0 && std::string (b.begin() + (long) name, b.begin() + (long) name + 4) == "Song"
+                 && anno > 0 && std::string (b.begin() + (long) anno, b.begin() + (long) anno + 3) == "Odd";
+            c.check ("AIFF: a 24-bit file, its header, its rate as an 80-bit float, big-endian samples and its tags", ok);
+
+            o.bitDepth = 32;
+            auto f = AudioWriters::aiff (folder + "/32.aif", o, error);
+            ok = f != nullptr && f->write (stereo, 5) && f->close();
+            auto fb = readFile (folder + "/32.aif");
+            const auto fcomm = findChunk (fb, "COMM", true);
+            c.check ("AIFF: 32-bit is float, in an AIFF-C", ok && is (fb, 8, "AIFC") && findChunk (fb, "FVER", true) > 0 && fcomm > 0 && is (fb, fcomm + 18, "fl32"));
+        }
+    }
+
+    void loudnessChecks (Checks& c)
+    {
+        const double rate = 48000.0;
+
+        auto measure = [&] (int numChannels, uint32_t mask, std::function<float (int channel, int64_t i)> signal, double seconds)
+        {
+            Loudness l;
+            l.prepare (rate, Loudness::weightsFor (numChannels, mask));
+            const int block = 1000;
+            std::vector<std::vector<float>> b ((size_t) numChannels, std::vector<float> (block));
+            std::vector<const float*> p;
+            for (auto& ch : b) p.push_back (ch.data());
+
+            for (int64_t pos = 0; pos < (int64_t) (seconds * rate); pos += block)
+            {
+                for (int ch = 0; ch < numChannels; ++ch)
+                    for (int i = 0; i < block; ++i)
+                        b[(size_t) ch][(size_t) i] = signal (ch, pos + i);
+
+                l.process (p.data(), block);
+            }
+
+            return l.getReadings();
+        };
+
+        auto sine = [&] (double db, double hz) { return [=] (int, int64_t i) { return (float) (std::pow (10.0, db / 20.0) * std::sin (2.0 * 3.14159265358979 * hz * (double) i / rate)); }; };
+
+        // EBU Tech 3341: a 1 kHz sine at -23 dBFS on both channels is -23 LUFS
+        auto r = measure (2, 0, sine (-23.0, 1000.0), 20.0);
+        c.check ("loudness: a 1 kHz sine at -23 dBFS in stereo is -23 LUFS", r.integratedValid && std::abs (r.integratedLufs + 23.0) < 0.1
+                 && std::abs (r.maxMomentaryLufs + 23.0) < 0.1 && std::abs (r.maxShortTermLufs + 23.0) < 0.1 && r.rangeLu < 0.1,
+                 std::to_string (r.integratedLufs) + " " + std::to_string (r.rangeLu));
+
+        // Silence doesn't count, nor does what's more than 10 LU quieter than the rest
+        auto gated = measure (2, 0, [&] (int ch, int64_t i) { return i < (int64_t) (10 * rate) ? sine (-23.0, 1000.0) (ch, i) : i < (int64_t) (20 * rate) ? 0.0f : sine (-36.0, 1000.0) (ch, i); }, 30.0);
+        c.check ("loudness: silence and what's far quieter are gated out", gated.integratedValid && std::abs (gated.integratedLufs + 23.0) < 0.1, std::to_string (gated.integratedLufs));
+
+        // EBU Tech 3342: 10 s at -20 then 10 s at -30 has a range of 10 LU
+        auto range = measure (2, 0, [&] (int ch, int64_t i) { return i < (int64_t) (10 * rate) ? sine (-20.0, 1000.0) (ch, i) : sine (-30.0, 1000.0) (ch, i); }, 20.0);
+        c.check ("loudness: a range of 10 LU from -20 and -30 LUFS", std::abs (range.rangeLu - 10.0) < 0.5, std::to_string (range.rangeLu));
+
+        // Surround channels count 1.41 times, the LFE not at all
+        auto onChannel = [&] (int which) { return [=] (int ch, int64_t i) { return ch == which ? sine (-20.0, 1000.0) (ch, i) : 0.0f; }; };
+        auto front = measure (6, 0x3f, onChannel (0), 5.0), surround = measure (6, 0x3f, onChannel (4), 5.0), lfe = measure (6, 0x3f, onChannel (3), 5.0);
+        auto quadRear = measure (4, 0x33, onChannel (2), 5.0);
+        c.check ("loudness: in 5.1 a surround channel is 1.5 dB louder than a front one, the LFE isn't counted; in quad, the rear channels are surrounds",
+                 std::abs (surround.integratedLufs - front.integratedLufs - 1.4925) < 0.01 && ! lfe.integratedValid
+                 && std::abs (quadRear.integratedLufs - surround.integratedLufs) < 0.01,
+                 std::to_string (front.integratedLufs) + " " + std::to_string (surround.integratedLufs) + " " + std::to_string (quadRear.integratedLufs));
+
+        // A sine at a quarter of the rate, 45 degrees out: samples at 0.707 of its peak, a true peak of 1/2
+        auto tp = measure (1, 0, [&] (int, int64_t i) { return (float) (0.5 * std::sin (3.14159265358979 / 2.0 * (double) i + 3.14159265358979 / 4.0)); }, 2.0);
+        c.check ("loudness: the true peak is found between the samples", std::abs (tp.samplePeakDb - 20.0 * std::log10 (0.5 * 0.70710678)) < 0.01 && std::abs (tp.truePeakDb + 6.0206) < 0.15,
+                 std::to_string (tp.samplePeakDb) + " " + std::to_string (tp.truePeakDb));
+
+        Loudness empty;
+        empty.prepare (rate, Loudness::weightsFor (2));
+        c.check ("loudness: nothing measured is silence, not valid", ! empty.getReadings().integratedValid && empty.getReadings().truePeakDb == Loudness::silence);
+    }
+
     void renderPlanChecks (Checks& c)
     {
         using namespace RenderPlan;
@@ -6296,6 +6540,14 @@ int run (std::ostream& log)
     recordedMidiChecks (c);
     renderPlanChecks (c);
     midiFileChecks (c);
+    ditherChecks (c);
+    {
+        const auto folder = std::filesystem::temp_directory_path() / "elsewhere-core-writers";
+        std::filesystem::create_directories (folder);
+        audioWriterChecks (c, folder.string());
+        std::filesystem::remove_all (folder);
+    }
+    loudnessChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }
