@@ -4,6 +4,7 @@
 #include "OpenSong.h"
 #include "EditSongWriter.h"
 #include "SongState.h"
+#include "SongTempo.h"
 
 namespace elsewhere::engine
 {
@@ -102,6 +103,16 @@ void OpenSong::change (const juce::String& undoName, const std::function<void (s
 
     EditSongWriter w (edit);
     f (w);
+}
+
+std::shared_ptr<const TempoMap> OpenSong::tempo() const
+{
+    return tempoOf (edit);
+}
+
+void OpenSong::newStep (const juce::String& undoName)
+{
+    edit.getUndoManager().beginNewTransaction (undoName);
 }
 
 te::Track* OpenSong::tracktionTrack (uint64_t id) const

@@ -260,7 +260,7 @@ public:
     /** The piano roll shows other tracks' notes faintly behind the clip being edited, apart from
         the tracks turned off here. */
     bool showOtherTrackNotes = false;
-    std::set<te::EditItemID> hiddenNoteTracks;
+    std::set<uint64_t> hiddenNoteTracks;      // the tracks whose notes don't show behind the piano roll, by id
 
     // Tracks showing an automation lane, and which parameter it shows
     std::map<te::EditItemID, te::AutomatableParameter::Ptr> automationLanes;

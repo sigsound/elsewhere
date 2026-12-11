@@ -2730,6 +2730,31 @@ nothing that plays sound depends on Tracktion's objects.
     close the group, undo and redo. At every step the Arrangement shows the rows and clips it
     showed of Tracktion's tracks, each clip where Tracktion's clip lies, and the songs are the
     same (`EngineTests.cpp`); the layout run.
+    15f-9c-4, the detail views and lanes, is done in parts too: 15f-9c-4a the piano roll;
+    15f-9c-4b the audio clip's editors and the drum section editor; 15f-9c-4c the automation
+    and take lanes; 15f-9c-4d the comments and the collaborators' pointers.
+    15f-9c-4a is done: the piano roll is on the song. The detail view opens the clip selected
+    by id (with the MIDI clips selected with it), keeps showing it when a track's selected,
+    and lets go of it when it leaves the song. The piano roll holds its clip and the clips
+    opened with it by id, and their notes as the song's: it draws them, and other tracks'
+    notes behind them, from the song, and drawing, moving, resizing, deleting, transposing
+    and quantising notes are song edits, a drag one step that undoes. The lanes under it
+    (velocity and controllers) hold the clip by id and edit the song the same way. The
+    piano roll listens to the engine's tree and lets go of selected notes as soon as they
+    leave the song. A click on overlapping notes takes the one drawn on top (the last the
+    clip keeps), where it took the first in Tracktion's order of start times. Fixed:
+    Shift-Up and Shift-Down transpose by an octave; they did nothing, as a key with Shift
+    held never matched. Still Tracktion's, found by id, until 15f-9c-5: hearing a note as
+    it's drawn (through the track), and where a Session clip has got to as it plays.
+    Test: app, 600 random steps on two copies of a song (MIDI clips on three tracks, one
+    looped), one edited Tracktion's way and one through the piano roll's own mouse and keys:
+    notes drawn (109) and dragged (174: moved, resized from either end, with and without the
+    grid), Shift-clicked, double-clicked away, deleted, transposed, all selected and
+    quantised, a second clip opened with it and closed, that clip moved, the grid changed,
+    undo and redo. At every step the piano roll draws each note where Tracktion's lies,
+    selects the same notes, and the songs are the same; the detail view opens the clip
+    selected by id with the MIDI clip selected with it and closes it when it's removed
+    (`EngineTests.cpp`); the MIDI lanes suite, now on the song; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -20,6 +20,7 @@
 #include "../../TrackList.h"
 #include "../../MixerView.h"
 #include "../../ArrangementView.h"
+#include "../../DetailView.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -12603,6 +12604,469 @@ namespace
                    + juce::String (moves) + " moves to other tracks)", songsDiffer == 0 && drags > 60 && moves > 10, firstSong);
     }
 
+    /** The piano roll, on the song by id, against what it did on Tracktion's clips and notes:
+        notes drawn (by clicking and dragging), moved, resized from either end, selected,
+        deleted, transposed and quantised, in the clip being edited and in one opened with it,
+        with undo and redo, and where every note is drawn. */
+    void pianoRollAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("piano roll");
+        folder.createDirectory();
+
+        juce::String xml;
+        uint64_t idA = 0, idB = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("piano roll.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (3);
+            auto tracks = te::getAudioTracks (*edit);
+            auto beats = [&] (double b) { return engine::toTime (*edit, b); };
+            auto a = engine::edits::insertMIDIClip (*tracks[0], "target", { beats (0.0), beats (16.0) });
+            auto b = engine::edits::insertMIDIClip (*tracks[1], "other", { beats (4.0), beats (12.0) });
+            auto l = engine::edits::insertMIDIClip (*tracks[2], "looped", { beats (8.0), beats (14.0) });
+            juce::Random random (31);
+
+            for (auto* clip : { a.get(), b.get(), l.get() })
+                for (int i = 0; i < 6; ++i)
+                    engine::edits::addNote (*clip, { 50 + random.nextInt (20), random.nextInt (24) * 0.25, 0.25 + random.nextInt (6) * 0.25, 60 + random.nextInt (60), 0 });
+
+            engine::edits::setLoopRangeBeats (*l, { te::BeatPosition(), te::BeatPosition::fromBeats (2.0) });
+            idA = a->itemID.getRawID();
+            idB = b->itemID.getRawID();
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, drawn = 0, drags = 0, steps = 600;
+        bool detailOpens = false, detailLetsGo = false;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto roll = std::make_unique<PianoRoll> (viewB, idA);
+            roll->setSize (1000, 600);
+            roll->setView ({ 100.0, 0.0, 624.0f });     // 100 px a beat from beat 0; note 60 at y = 180
+            constexpr float keysW = 56.0f, keyH = 12.0f;
+            const int notesBottom = 600 - roll->getLane().getHeight();
+            auto xOf = [&] (double beat) { return keysW + (float) beat * 100.0f; };
+            auto yOf = [&] (int pitch) { return (float) (127 - pitch) * keyH - 624.0f; };
+
+            // Tracktion's way: its clips and notes, edited as the piano roll did through the engine's edits
+            auto clipA = [&] (uint64_t id) { return dynamic_cast<te::MidiClip*> (te::findClipForID (*editA, te::EditItemID::fromRawID (id))); };
+            std::vector<uint64_t> editedA { idA };
+            std::vector<juce::ValueTree> selectedA;
+            double lastLength = 0.0, grid = 0.25;
+
+            auto contentStart = [] (te::Clip& cl) { return cl.getStartBeat().inBeats() - cl.getOffsetInBeats().inBeats(); };
+            auto shiftA = [&] (uint64_t id) { return contentStart (*clipA (id)) - contentStart (*clipA (idA)); };
+            auto noteOf = [&] (const juce::ValueTree& v, uint64_t& owner) -> te::MidiNote*
+            {
+                for (auto id : editedA)
+                    if (auto* cl = clipA (id))
+                        for (auto* n : cl->getSequence().getNotes())
+                            if (n->state == v)
+                                return owner = id, n;
+
+                return owner = 0, nullptr;
+            };
+            // A clip's notes in the order the song keeps them (its take's), as Tracktion has them
+            auto notesInOrder = [&] (uint64_t id)
+            {
+                std::vector<te::MidiNote*> notes;
+                auto* cl = clipA (id);
+                auto& list = cl->getSequence();
+
+                for (auto child : list.state)
+                    for (auto* n : list.getNotes())
+                        if (n->state == child)
+                            notes.push_back (n);
+
+                return notes;
+            };
+            auto rectOf = [&] (te::MidiNote& n, double shift)
+            {
+                auto x1 = xOf (n.getStartBeat().inBeats() + shift), x2 = xOf (n.getStartBeat().inBeats() + shift + n.getLengthBeats().inBeats());
+                return juce::Rectangle<float> (x1, yOf (n.getNoteNumber()) + 0.5f, juce::jmax (3.0f, x2 - x1), keyH - 1.0f);
+            };
+            auto isSelectedA = [&] (const juce::ValueTree& v) { return std::find (selectedA.begin(), selectedA.end(), v) != selectedA.end(); };
+            auto pruneA = [&]
+            {
+                selectedA.erase (std::remove_if (selectedA.begin(), selectedA.end(), [&] (auto& v) { uint64_t o; return noteOf (v, o) == nullptr; }),
+                                 selectedA.end());
+            };
+            // The note a click lands on: the target's first, and in each clip the last drawn
+            auto hitA = [&] (juce::Point<float> p) -> std::pair<uint64_t, te::MidiNote*>
+            {
+                for (auto id : editedA)
+                {
+                    auto notes = notesInOrder (id);
+
+                    for (auto it = notes.rbegin(); it != notes.rend(); ++it)
+                        if (rectOf (**it, shiftA (id)).contains (p))
+                            return { id, *it };
+                }
+
+                return { 0, nullptr };
+            };
+            auto snapDelta = [&] (double start, double delta) { return start + std::round (delta / grid) * grid; };
+
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto source = juce::Desktop::getInstance().getMainMouseSource();
+            auto event = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent (source, p, m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, roll.get(), roll.get(), now, down, now, 1, false);
+            };
+            auto gesture = [&] (juce::Point<float> from, juce::Point<float> to, juce::ModifierKeys extra)
+            {
+                const auto mods = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier).withFlags (extra.getRawFlags());
+                roll->mouseDown (event (from, from, mods));
+                roll->mouseDrag (event (from, from, mods));
+                roll->mouseDrag (event (to, from, mods));
+                roll->mouseUp (event (to, from, {}));
+            };
+
+            // What each shows: every note of the clips open where it's drawn, and which are selected
+            auto expected = [&]
+            {
+                juce::StringArray out;
+
+                for (auto id : editedA)
+                    if (clipA (id) != nullptr)
+                        for (auto* n : notesInOrder (id))
+                        {
+                            auto r = rectOf (*n, shiftA (id));
+                            out.add (juce::String ((juce::int64) id) + " " + juce::String (r.getX(), 2) + "," + juce::String (r.getY(), 2) + " "
+                                     + juce::String (r.getWidth(), 2) + (isSelectedA (n->state) ? " selected" : ""));
+                        }
+
+                return out.joinIntoString ("\n");
+            };
+            auto shown = [&]
+            {
+                juce::StringArray out;
+                auto& sel = roll->getSelectedNotes();
+
+                for (auto id : roll->getEditedClips())
+                    for (auto* n : roll->notesOf (id))
+                    {
+                        auto r = roll->getNoteBounds (*n);
+                        out.add (juce::String ((juce::int64) id) + " " + juce::String (r.getX(), 2) + "," + juce::String (r.getY(), 2) + " "
+                                 + juce::String (r.getWidth(), 2) + (std::find (sel.begin(), sel.end(), n) != sel.end() ? " selected" : ""));
+                    }
+
+                return out.joinIntoString ("\n");
+            };
+
+            const char* kinds[] = { "a note drawn", "notes dragged", "a note shift-clicked", "a note double-clicked away",
+                                    "the selection deleted", "transposed", "all selected", "quantised", "undone", "redone",
+                                    "a clip opened with it or closed", "the other clip moved", "the grid changed" };
+            juce::Random random (4242);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int r = random.nextInt (20);
+                const int kind = r < 13 ? r : r < 17 ? 1 : 0;      // (drags and new notes most often)
+                const auto shiftKey = random.nextInt (4) == 0;
+                const auto cmd = random.nextInt (6) == 0;
+                const auto dxBeats = (random.nextFloat() - 0.5f) * 3.0f;
+                const auto dy = (random.nextFloat() - 0.5f) * 80.0f;
+                const auto where = random.nextInt (3);     // a note's middle, its end or its start
+
+                // A note to click on, picked from what Tracktion has
+                std::vector<std::pair<uint64_t, te::MidiNote*>> all;
+                for (auto id : editedA)
+                    for (auto* n : notesInOrder (id))
+                        all.push_back ({ id, n });
+
+                auto pick = all.empty() ? std::pair<uint64_t, te::MidiNote*> { 0, nullptr } : all[(size_t) random.nextInt ((int) all.size())];
+                auto pointOn = [&] (te::MidiNote& n, uint64_t id)
+                {
+                    auto r = rectOf (n, shiftA (id));
+                    const auto x = where == 1 ? r.getRight() - 1.0f : where == 2 && r.getWidth() >= 9.0f ? r.getX() + 1.0f : r.getCentreX();
+                    return juce::Point<float> (x, r.getCentreY()).roundToInt().toFloat();     // the mouse moves in whole pixels
+                };
+                auto onScreen = [&] (juce::Point<float> p) { return p.x >= keysW + 1.0f && p.x < 999.0f && p.y >= 0.0f && p.y < (float) notesBottom; };
+
+                switch (kind)
+                {
+                    case 0:     // click an empty place and drag out a new note
+                    {
+                        const auto p = juce::Point<float> (xOf (random.nextInt (64) * 0.125) + 3.0f, yOf (48 + random.nextInt (24)) + 6.0f).roundToInt().toFloat();
+
+                        if (! onScreen (p) || hitA (p).second != nullptr)
+                            break;
+
+                        const auto to = p.translated ((float) juce::roundToInt (dxBeats * 100.0f), 0.0f);
+                        const auto start = std::floor (((p.x - keysW) / 100.0) / grid) * grid;
+                        const auto pitch = juce::jlimit (0, 127, 127 - (int) std::floor ((p.y + 624.0f) / keyH));
+                        const auto length = lastLength > 0.0 ? lastLength : grid;
+
+                        editA->getUndoManager().beginNewTransaction ("Edit notes");
+                        auto* n = engine::edits::addNote (*clipA (idA), { pitch, start, length, 100, 0 });
+
+                        if (n == nullptr)
+                            break;
+
+                        // Dragged out from the note as it's kept
+                        selectedA = { n->state };
+                        const auto delta = (to.x - p.x) / 100.0;
+                        const auto kept = n->getStartBeat().inBeats(), keptLength = n->getLengthBeats().inBeats();
+                        const auto end = cmd ? kept + keptLength + delta : snapDelta (kept + keptLength, delta);
+                        lastLength = juce::jmax (1.0 / 64.0, end - kept);
+                        engine::edits::setNote (*clipA (idA), *n, pitch, kept, lastLength);
+
+                        gesture (p, to, cmd ? juce::ModifierKeys::commandModifier : 0);
+                        ++drawn;
+                        break;
+                    }
+
+                    case 1:     // press on a note and drag: move or resize what's selected
+                    case 2:     // or shift-click it, to add it to the selection or take it out
+                    {
+                        if (pick.second == nullptr)
+                            break;
+
+                        const auto p = pointOn (*pick.second, pick.first);
+                        auto [owner, hit] = hitA (p);
+
+                        if (! onScreen (p) || hit == nullptr)
+                            break;
+
+                        const bool shift = kind == 2 || shiftKey;
+                        const auto to = kind == 2 ? p : p.translated ((float) juce::roundToInt (dxBeats * 100.0f), (float) juce::roundToInt (dy));
+                        editA->getUndoManager().beginNewTransaction ("Edit notes");
+
+                        if (shift)
+                        {
+                            if (isSelectedA (hit->state)) selectedA.erase (std::find (selectedA.begin(), selectedA.end(), hit->state));
+                            else selectedA.push_back (hit->state);
+                        }
+                        else if (! isSelectedA (hit->state))
+                        {
+                            selectedA = { hit->state };
+                        }
+
+                        auto r = rectOf (*hit, shiftA (owner));
+                        auto handle = juce::jlimit (3.0f, 8.0f, r.getWidth() / 3.0f);
+                        const int mode = p.x >= r.getRight() - handle ? 1 : (r.getWidth() >= 9.0f && p.x < r.getX() + handle) ? 2 : 0;
+
+                        struct Start { juce::ValueTree v; double start, length; int pitch; };
+                        std::vector<Start> starts;
+                        for (auto& v : selectedA)
+                        {
+                            uint64_t o;
+                            if (auto* n = noteOf (v, o))
+                                starts.push_back ({ v, n->getStartBeat().inBeats(), n->getLengthBeats().inBeats(), n->getNoteNumber() });
+                        }
+
+                        const auto delta = (to.x - p.x) / 100.0;
+                        const auto deltaNotes = -juce::roundToInt ((to.y - p.y) / keyH);
+                        auto snapped = [&] (double from) { return cmd ? from + delta : snapDelta (from, delta); };
+
+                        for (auto& st : starts)
+                        {
+                            uint64_t o;
+                            auto* n = noteOf (st.v, o);
+
+                            if (n == nullptr)
+                                continue;
+
+                            if (mode == 0)
+                            {
+                                engine::edits::setNote (*clipA (o), *n, juce::jlimit (0, 127, st.pitch + deltaNotes), juce::jmax (0.0, snapped (st.start)), st.length);
+                            }
+                            else if (mode == 2)
+                            {
+                                const auto end = st.start + st.length;
+                                const auto ns = juce::jlimit (0.0, end - 1.0 / 64.0, snapped (st.start));
+                                engine::edits::setNote (*clipA (o), *n, n->getNoteNumber(), ns, end - ns);
+                                lastLength = end - ns;
+                            }
+                            else
+                            {
+                                const auto len = juce::jmax (1.0 / 64.0, snapped (st.start + st.length) - st.start);
+                                engine::edits::setNote (*clipA (o), *n, n->getNoteNumber(), st.start, len);
+                                lastLength = len;
+                            }
+                        }
+
+                        gesture (p, to, (shift ? juce::ModifierKeys::shiftModifier : 0) | (cmd ? juce::ModifierKeys::commandModifier : 0));
+                        ++drags;
+                        break;
+                    }
+
+                    case 3:
+                    {
+                        if (pick.second == nullptr)
+                            break;
+
+                        const auto p = pointOn (*pick.second, pick.first);
+                        auto [owner, hit] = hitA (p);
+
+                        if (! onScreen (p) || hit == nullptr)
+                            break;
+
+                        editA->getUndoManager().beginNewTransaction ("Delete note");
+                        engine::edits::removeNote (*clipA (owner), *hit);
+                        roll->mouseDoubleClick (event (p, p, juce::ModifierKeys::leftButtonModifier));
+                        break;
+                    }
+
+                    case 4:
+                    {
+                        editA->getUndoManager().beginNewTransaction ("Delete notes");
+
+                        for (auto& v : std::exchange (selectedA, {}))
+                        {
+                            uint64_t o;
+                            if (auto* n = noteOf (v, o))
+                                engine::edits::removeNote (*clipA (o), *n);
+                        }
+
+                        roll->keyPressed (juce::KeyPress (juce::KeyPress::deleteKey));
+                        break;
+                    }
+
+                    case 5:
+                    {
+                        const auto delta = (shiftKey ? 12 : 1) * (dy > 0 ? 1 : -1);
+                        editA->getUndoManager().beginNewTransaction ("Transpose");
+
+                        for (auto& v : selectedA)
+                        {
+                            uint64_t o;
+                            if (auto* n = noteOf (v, o))
+                                engine::edits::setNote (*clipA (o), *n, n->getNoteNumber() + delta, n->getStartBeat().inBeats(), n->getLengthBeats().inBeats());
+                        }
+
+                        roll->keyPressed (juce::KeyPress (dy > 0 ? juce::KeyPress::upKey : juce::KeyPress::downKey,
+                                                          shiftKey ? juce::ModifierKeys::shiftModifier : juce::ModifierKeys(), 0));
+                        break;
+                    }
+
+                    case 6:
+                        selectedA.clear();
+                        for (auto& [id, n] : all)
+                            selectedA.push_back (n->state);
+                        roll->keyPressed (juce::KeyPress ('a', juce::ModifierKeys::commandModifier, 0));
+                        break;
+
+                    case 7:
+                    {
+                        std::vector<juce::ValueTree> notes = selectedA;
+
+                        if (notes.empty())
+                            for (auto& [id, n] : all)
+                                notes.push_back (n->state);
+
+                        editA->getUndoManager().beginNewTransaction ("Quantise");
+
+                        for (auto& v : notes)
+                        {
+                            uint64_t o;
+                            if (auto* n = noteOf (v, o))
+                            {
+                                const auto shift = shiftA (o);
+                                const auto st = juce::jmax (0.0, std::round ((n->getStartBeat().inBeats() + shift) / grid) * grid - shift);
+                                engine::edits::setNote (*clipA (o), *n, n->getNoteNumber(), st, n->getLengthBeats().inBeats());
+                            }
+                        }
+
+                        roll->keyPressed (juce::KeyPress ('q'));
+                        break;
+                    }
+
+                    case 8: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 9: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+
+                    case 10:
+                        if (editedA.size() == 1) editedA.push_back (idB); else editedA = { idA };
+                        roll->setOtherEditedClips (editedA);
+                        break;
+
+                    case 11:
+                    {
+                        const auto beat = 2.0 + random.nextInt (16) * 0.5;
+
+                        for (auto* e : { editA.get(), editB.get() })
+                            if (auto* cl = te::findClipForID (*e, te::EditItemID::fromRawID (idB)))
+                            {
+                                e->getUndoManager().beginNewTransaction ("Move clip");
+                                engine::edits::setClipStart (*cl, engine::toTime (*e, beat), false, true);
+                            }
+                        break;
+                    }
+
+                    case 12:
+                    {
+                        const double grids[] = { 0.125, 0.25, 0.5, 1.0 };
+                        grid = grids[random.nextInt (4)];
+                        roll->gridOverride = grid;
+                        break;
+                    }
+
+                    default: break;
+                }
+
+                pruneA();
+                settle();
+
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe piano roll:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            roll.reset();
+
+            // The detail view opens the clip selected, by id, with the MIDI clips selected with it,
+            // and lets go of it when it leaves the song
+            {
+                DetailView detail (viewB);
+                detail.setSize (1000, 600);
+                auto& sel = selB.getSelection();
+                sel.selectOnly ({ { engine::Selection::Kind::clip, idA }, { engine::Selection::Kind::clip, idB } });
+                settle();
+                auto* opened = detail.getPianoRoll();
+                const auto edited = opened != nullptr ? opened->getEditedClips() : std::vector<uint64_t> {};
+                detailOpens = edited == std::vector<uint64_t> { idA, idB };
+
+                editB->getUndoManager().beginNewTransaction ("Remove clip");
+                engine::edits::removeClip (*te::findClipForID (*editB, te::EditItemID::fromRawID (idA)));
+                settle();
+                settle();
+                detailLetsGo = detail.getPianoRoll() == nullptr || detail.getPianoRoll()->getClipId() != idA;
+            }
+        }
+
+        c.check ("piano roll: the detail view opens the clip selected by id, with the MIDI clip selected with it, and closes it when it's removed",
+                 detailOpens && detailLetsGo);
+        c.check ("piano roll: draws and selects the notes it did of Tracktion's notes through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("piano roll: notes drawn, dragged, deleted, transposed and quantised on the song just as on Tracktion's clips ("
+                   + juce::String (drawn) + " drawn, " + juce::String (drags) + " drags)", songsDiffer == 0 && drawn > 20 && drags > 60, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -18387,6 +18851,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("arrangement").contains (only))
             arrangementAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("piano roll").contains (only))
+            pianoRollAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -18569,6 +19036,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     trackListAgainstTracktion (c, engine, outDir);
     headersAndMixerAgainstTracktion (c, engine, outDir);
     arrangementAgainstTracktion (c, engine, outDir);
+    pianoRollAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

@@ -7,8 +7,7 @@
 #include "Theme.h"
 #include "engine/SongEdits.h"
 #include "engine/Values.h"
-#include "engine/adapters/EditSongWriter.h"
-#include "engine/adapters/SongState.h"
+#include "engine/adapters/OpenSong.h"
 
 #include <set>
 
@@ -32,8 +31,8 @@ namespace elsewhere
 namespace MidiLanes
 {
     inline constexpr int velocityType = -1;
-    inline constexpr int pitchType = te::MidiControllerEvent::pitchWheelType;
-    inline constexpr int pressureType = te::MidiControllerEvent::channelPressureType;
+    inline constexpr int pitchType = 0x1005;        // as the song numbers pitch bend
+    inline constexpr int pressureType = 0x1007;     // and channel pressure
 
     inline juce::String laneName (int type)
     {
@@ -90,40 +89,25 @@ namespace MidiLanes
     }
 
     //==============================================================================
+    using engine::Node;
+    using Undo = engine::song::Writer::Undo;
+
     /** A MIDI clip's current take as the song has it, or nullptr. */
-    inline const engine::Node* sequenceOf (te::MidiClip& clip)
+    inline const Node* sequenceOf (const Node& clip)
     {
-        auto* node = engine::nodeOf (clip);
-        return node != nullptr ? engine::song::MidiClip { *node }.sequence() : nullptr;
+        return engine::song::MidiClip { clip }.sequence();
     }
 
-    /** The song's node for each of these notes. */
-    inline std::set<const engine::Node*> nodesOf (te::MidiClip& clip, const juce::Array<te::MidiNote*>& notes)
+    /** Edits on a clip's MIDI, through the engine, so the lane and the tests share them. */
+    inline void setNoteVelocity (engine::song::Writer& w, const Node& note, int velocity, Undo undo = Undo::yes)
     {
-        std::set<const engine::Node*> nodes;
-
-        for (auto n : notes)
-            if (auto* node = engine::nodeOf (clip.edit, n->state))
-                nodes.insert (node);
-
-        return nodes;
+        engine::song::setVelocity (w, note, juce::jlimit (1, 127, velocity), undo);
     }
 
-    /** Edits on a clip's MIDI, through the engine, so the lane and the tests share them. A
-        note or controller change is named by where it is in the take. */
-    inline void setVelocity (te::MidiClip& clip, size_t note, int velocity, bool undoable = true)
-    {
-        engine::edits::setVelocity (clip, note, juce::jlimit (1, 127, velocity), undoable);
-    }
-
-    inline void setVelocity (te::MidiClip& clip, te::MidiNote& note, int velocity, bool undoable = true)
-    {
-        if (auto* node = engine::nodeOf (clip.edit, note.state); node != nullptr && node->parent() != nullptr)
-            setVelocity (clip, (size_t) node->parent()->indexOf (*node), velocity, undoable);
-    }
-
-    /** Paints velocities from (b1, v1) to (b2, v2), on the notes starting in between. */
-    inline void paintVelocities (te::MidiClip& clip, const juce::Array<te::MidiNote*>& only, double b1, int v1, double b2, int v2, bool undoable = true)
+    /** Paints velocities from (b1, v1) to (b2, v2), on the notes starting in between (only
+        those in `only`, unless it's empty). */
+    inline void paintVelocities (engine::song::Writer& w, const Node& clip, const std::set<const Node*>& only,
+                                 double b1, int v1, double b2, int v2, Undo undo = Undo::yes)
     {
         if (b2 < b1)
             std::swap (b1, b2), std::swap (v1, v2);
@@ -133,8 +117,7 @@ namespace MidiLanes
         if (seq == nullptr)
             return;
 
-        const auto chosen = nodesOf (clip, only);
-        std::vector<std::pair<size_t, int>> changes;
+        std::vector<std::pair<const Node*, int>> changes;
 
         for (size_t i = 0; i < seq->numChildren(); ++i)
         {
@@ -145,19 +128,19 @@ namespace MidiLanes
 
             auto b = engine::song::Note { n }.startBeat();
 
-            if (b < b1 - 1.0e-6 || b > b2 + 1.0e-6 || (! chosen.empty() && chosen.count (&n) == 0))
+            if (b < b1 - 1.0e-6 || b > b2 + 1.0e-6 || (! only.empty() && only.count (&n) == 0))
                 continue;
 
             auto t = b2 - b1 > 1.0e-9 ? (b - b1) / (b2 - b1) : 0.0;
-            changes.push_back ({ i, juce::roundToInt (v1 + (v2 - v1) * t) });
+            changes.push_back ({ &n, juce::roundToInt (v1 + (v2 - v1) * t) });
         }
 
-        for (auto [i, v] : changes)
-            setVelocity (clip, i, v, undoable);
+        for (auto [n, v] : changes)
+            setNoteVelocity (w, *n, v, undo);
     }
 
     /** A controller's changes in the clip, in order of their beats. */
-    inline std::vector<engine::song::Controller> getEvents (te::MidiClip& clip, int type)
+    inline std::vector<engine::song::Controller> getEvents (const Node& clip, int type)
     {
         if (auto* seq = sequenceOf (clip))
             return engine::song::controllersOf (*seq, type);
@@ -173,13 +156,19 @@ namespace MidiLanes
 
     /** Draws a line of controller values from (b1, v1) to (b2, v2), replacing what was there,
         a point every `step` beats. */
-    inline void drawControllers (te::MidiClip& clip, int type, double b1, int v1, double b2, int v2, double step, bool undoable = true)
+    inline void drawControllers (engine::song::Writer& w, const Node& clip, int type, double b1, int v1, double b2, int v2, double step,
+                                 Undo undo = Undo::yes)
     {
+        auto* seq = sequenceOf (clip);
+
+        if (seq == nullptr)
+            return;
+
         if (b2 < b1)
             std::swap (b1, b2), std::swap (v1, v2);
 
         b1 = juce::jmax (0.0, b1);
-        engine::edits::removeControllersBetween (clip, type, b1 - 1.0e-6, b2 + 1.0e-6, undoable);
+        engine::song::removeControllersBetween (w, *seq, type, b1 - 1.0e-6, b2 + 1.0e-6, undo);
 
         int last = -1;
 
@@ -190,13 +179,13 @@ namespace MidiLanes
 
             // A held value needs only one point
             if (v != last)
-                engine::edits::addController (clip, b, type, v, undoable);
+                engine::song::addController (w, *seq, b, type, v, undo);
 
             last = v;
         }
     }
 
-    inline bool hasData (te::MidiClip& clip, int type)
+    inline bool hasData (const Node& clip, int type)
     {
         auto* seq = sequenceOf (clip);
 
@@ -221,7 +210,7 @@ namespace MidiLanes
         std::function<double (float)> xToBeat;
         std::function<double (double)> snap;                // to the grid (nearest)
         std::function<double()> getGrid;
-        std::function<juce::Array<te::MidiNote*>()> getSelection;
+        std::function<std::set<const engine::Node*>()> getSelection;    // the notes selected
         std::function<juce::Colour()> getColour;
         std::function<void (const juce::MouseEvent&, const juce::MouseWheelDetails&)> wheel;
         int keyboardW = 56;
@@ -232,7 +221,8 @@ namespace MidiLanes
     public:
         static constexpr int openHeight = 88, closedHeight = 20;
 
-        Lane (te::MidiClip& c, Host h) : clip (&c), host (std::move (h)) {}
+        /** The lane for a MIDI clip of the song, by its id. */
+        Lane (engine::OpenSong& s, uint64_t clip, Host h) : song (s), clipId (clip), host (std::move (h)) {}
 
         int getType() const     { return type; }
         void setType (int t)    { type = t; lastType() = t; repaint(); }
@@ -312,7 +302,12 @@ namespace MidiLanes
             if (e.mods.isPopupMenu())
                 return showLaneMenu();
 
-            um().beginNewTransaction (type == velocityType ? "Velocity" : "Edit " + laneName (type));
+            auto* clip = node();
+
+            if (clip == nullptr)
+                return;
+
+            song.newStep (type == velocityType ? "Velocity" : "Edit " + laneName (type));
             lastPos = e.position;
 
             if (type == velocityType)
@@ -325,7 +320,7 @@ namespace MidiLanes
                 {
                     // Dragging a selected note's stem moves all the selected notes together
                     const auto* seq = sequenceOf (*clip);
-                    const auto sel = nodesOf (*clip, host.getSelection());
+                    const auto sel = selection();
 
                     if (seq != nullptr && sel.count (&seq->child ((size_t) grabbed)) > 0)
                     {
@@ -341,12 +336,12 @@ namespace MidiLanes
                     for (auto i : grabNotes)
                         grabStarts.push_back (velocityOf (i));
 
-                    setVelocity (*clip, (size_t) grabbed, valueAt ((float) e.y));
+                    edit ([&] (auto& w) { setNoteVelocity (w, seq->child ((size_t) grabbed), valueAt ((float) e.y)); });
                 }
                 else
                 {
-                    paintVelocities (*clip, host.getSelection(), beatAt (e.position.x), valueAt (e.position.y),
-                                     beatAt (e.position.x), valueAt (e.position.y));
+                    edit ([&] (auto& w) { paintVelocities (w, *clip, selection(), beatAt (e.position.x), valueAt (e.position.y),
+                                                           beatAt (e.position.x), valueAt (e.position.y)); });
                 }
             }
             else
@@ -357,7 +352,7 @@ namespace MidiLanes
                 {
                     // A new point where you click, which the drag then draws on from
                     auto b = snappedBeat (e.position.x, e.mods);
-                    drawControllers (*clip, type, b, valueAt (e.position.y), b, valueAt (e.position.y), drawStep());
+                    edit ([&] (auto& w) { drawControllers (w, *clip, type, b, valueAt (e.position.y), b, valueAt (e.position.y), drawStep()); });
                     lastBeat = b;
                 }
             }
@@ -367,7 +362,10 @@ namespace MidiLanes
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            if (! open || e.getMouseDownX() < host.keyboardW)
+            auto* clip = node();
+            auto* seq = clip != nullptr ? sequenceOf (*clip) : nullptr;
+
+            if (! open || e.getMouseDownX() < host.keyboardW || seq == nullptr)
                 return;
 
             if (type == velocityType)
@@ -377,24 +375,29 @@ namespace MidiLanes
                     // Relative for a selection, so its shape is kept
                     auto delta = valueAt (e.position.y) - valueAt ((float) e.getMouseDownY());
 
-                    for (size_t i = 0; i < grabNotes.size(); ++i)
-                        setVelocity (*clip, grabNotes[i], grabNotes.size() == 1 ? valueAt (e.position.y) : grabStarts[i] + delta);
+                    edit ([&] (auto& w)
+                    {
+                        for (size_t i = 0; i < grabNotes.size(); ++i)
+                            if (grabNotes[i] < seq->numChildren())
+                                setNoteVelocity (w, seq->child (grabNotes[i]), grabNotes.size() == 1 ? valueAt (e.position.y) : grabStarts[i] + delta);
+                    });
                 }
                 else
                 {
-                    paintVelocities (*clip, host.getSelection(), beatAt (lastPos.x), valueAt (lastPos.y),
-                                     beatAt (e.position.x), valueAt (e.position.y));
+                    edit ([&] (auto& w) { paintVelocities (w, *clip, selection(), beatAt (lastPos.x), valueAt (lastPos.y),
+                                                           beatAt (e.position.x), valueAt (e.position.y)); });
                 }
             }
             else if (movingEvent >= 0)
             {
-                engine::edits::setController (*clip, (size_t) movingEvent, juce::jmax (0.0, snappedBeat (e.position.x, e.mods)),
-                                              quantiseValue (type, valueAt (e.position.y)));
+                if ((size_t) movingEvent < seq->numChildren())
+                    edit ([&] (auto& w) { engine::song::setController (w, seq->child ((size_t) movingEvent), juce::jmax (0.0, snappedBeat (e.position.x, e.mods)),
+                                                                       quantiseValue (type, valueAt (e.position.y))); });
             }
             else
             {
                 auto b = juce::jmax (0.0, std::round (beatAt (e.position.x) / drawStep()) * drawStep());
-                drawControllers (*clip, type, lastBeat, valueAt (lastPos.y), b, valueAt (e.position.y), drawStep());
+                edit ([&] (auto& w) { drawControllers (w, *clip, type, lastBeat, valueAt (lastPos.y), b, valueAt (e.position.y), drawStep()); });
                 lastBeat = b;
             }
 
@@ -415,7 +418,11 @@ namespace MidiLanes
         {
             if (type != velocityType && open)
                 if (auto ev = getEventAt (e.position); ev >= 0)
-                    engine::edits::removeController (*clip, (size_t) ev);
+                    if (auto* seq = sequence(); seq != nullptr && (size_t) ev < seq->numChildren())
+                    {
+                        song.newStep ("Edit " + laneName (type));
+                        edit ([&] (auto& w) { engine::song::removeController (w, seq->child ((size_t) ev)); });
+                    }
         }
 
         void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
@@ -425,7 +432,8 @@ namespace MidiLanes
         }
 
     private:
-        te::MidiClip::Ptr clip;
+        engine::OpenSong& song;
+        uint64_t clipId;
         Host host;
         int type = lastType();
         bool open = lastOpen();
@@ -438,19 +446,25 @@ namespace MidiLanes
         int movingEvent = -1;               // the controller change being moved, likewise
 
         /** A note's velocity, or a change's value, as the song has it. */
+        const Node* node() const        { return song.clip (clipId); }
+        const Node* sequence() const    { auto* c = node(); return c != nullptr ? sequenceOf (*c) : nullptr; }
+        std::set<const Node*> selection() const  { return host.getSelection ? host.getSelection() : std::set<const Node*> {}; }
+
+        /** A change to the song, joining the step the gesture started. */
+        template <typename Fn>
+        void edit (Fn&& fn)     { song.change ({}, [&] (engine::song::Writer& w) { fn (w); }); }
+
         int velocityOf (size_t i) const
         {
-            auto* seq = sequenceOf (*clip);
+            auto* seq = sequence();
             return seq != nullptr && i < seq->numChildren() ? engine::song::Note { seq->child (i) }.velocity() : 0;
         }
 
         int valueOfChange (size_t i) const
         {
-            auto* seq = sequenceOf (*clip);
+            auto* seq = sequence();
             return seq != nullptr && i < seq->numChildren() ? engine::Values::getInt (seq->child (i), "val", 0) : 0;
         }
-
-        juce::UndoManager& um()     { return clip->edit.getUndoManager(); }
 
         juce::Rectangle<float> getValueArea() const
         {
@@ -489,7 +503,7 @@ namespace MidiLanes
             int best = -1;
             float bestD = 5.0f;
 
-            if (auto* seq = sequenceOf (*clip))
+            if (auto* seq = sequence())
                 for (size_t i = 0; i < seq->numChildren(); ++i)
                     if (seq->child (i).hasType ("NOTE"))
                         if (auto d = std::abs (host.beatToX (engine::song::Note { seq->child (i) }.startBeat()) - x); d < bestD)
@@ -500,9 +514,10 @@ namespace MidiLanes
 
         int getEventAt (juce::Point<float> p) const
         {
-            for (auto& ev : getEvents (*clip, type))
-                if (juce::Point<float> (host.beatToX (ev.beat), valueToY (ev.value)).getDistanceFrom (p) < 6.0f)
-                    return indexOf (ev);
+            if (auto* clip = node())
+                for (auto& ev : getEvents (*clip, type))
+                    if (juce::Point<float> (host.beatToX (ev.beat), valueToY (ev.value)).getDistanceFrom (p) < 6.0f)
+                        return indexOf (ev);
 
             return -1;
         }
@@ -523,8 +538,8 @@ namespace MidiLanes
 
         void paintVelocity (juce::Graphics& g, juce::Rectangle<float> area, juce::Colour colour)
         {
-            const auto sel = nodesOf (*clip, host.getSelection());
-            auto* seq = sequenceOf (*clip);
+            const auto sel = selection();
+            auto* seq = sequence();
 
             for (size_t i = 0; seq != nullptr && i < seq->numChildren(); ++i)
             {
@@ -565,7 +580,8 @@ namespace MidiLanes
                 g.drawHorizontalLine (juce::roundToInt (valueToY (8192)), area.getX(), area.getRight());
             }
 
-            auto events = getEvents (*clip, type);
+            auto* clip = node();
+            auto events = clip != nullptr ? getEvents (*clip, type) : std::vector<engine::song::Controller> {};
 
             if (events.empty())
             {
@@ -643,7 +659,7 @@ namespace MidiLanes
             juce::PopupMenu m;
             auto item = [&] (juce::PopupMenu& menu, int t)
             {
-                menu.addItem (laneName (t) + (t != velocityType && hasData (*clip, t) ? juce::String::fromUTF8 ("  \xe2\x80\xa2") : juce::String()),
+                menu.addItem (laneName (t) + (t != velocityType && node() != nullptr && hasData (*node(), t) ? juce::String::fromUTF8 ("  \xe2\x80\xa2") : juce::String()),
                               true, t == type, [this, t] { if (! open) toggleOpen(); setType (t); });
             };
 
@@ -666,23 +682,28 @@ namespace MidiLanes
             if (type == velocityType)
             {
                 for (int v : { 127, 100, 80, 64 })
-                    m.addItem ("Set " + juce::String (host.getSelection().isEmpty() ? "All" : "Selected") + " to " + juce::String (v), [this, v]
+                    m.addItem ("Set " + juce::String (selection().empty() ? "All" : "Selected") + " to " + juce::String (v), [this, v]
                     {
-                        um().beginNewTransaction ("Velocity");
-                        const auto sel = nodesOf (*clip, host.getSelection());
+                        const auto sel = selection();
 
-                        if (auto* seq = sequenceOf (*clip))
-                            for (size_t i = 0; i < seq->numChildren(); ++i)
-                                if (seq->child (i).hasType ("NOTE") && (sel.empty() || sel.count (&seq->child (i)) > 0))
-                                    setVelocity (*clip, i, v);
+                        if (auto* seq = sequence())
+                            song.change ("Velocity", [&] (engine::song::Writer& w)
+                            {
+                                for (size_t i = 0; i < seq->numChildren(); ++i)
+                                    if (seq->child (i).hasType ("NOTE") && (sel.empty() || sel.count (&seq->child (i)) > 0))
+                                        setNoteVelocity (w, seq->child (i), v);
+                            });
                     });
             }
             else
             {
-                m.addItem ("Clear " + laneName (type), hasData (*clip, type), false, [this]
+                m.addItem ("Clear " + laneName (type), node() != nullptr && hasData (*node(), type), false, [this]
                 {
-                    um().beginNewTransaction ("Clear " + laneName (type));
-                    engine::edits::removeControllersBetween (*clip, type, -1.0e12, 1.0e12);
+                    if (auto* seq = sequence())
+                        song.change ("Clear " + laneName (type), [&] (engine::song::Writer& w)
+                        {
+                            engine::song::removeControllersBetween (w, *seq, type, -1.0e12, 1.0e12);
+                        });
                 });
             }
 

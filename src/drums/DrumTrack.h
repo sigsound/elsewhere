@@ -5,6 +5,7 @@
 
 #include "../Theme.h"
 #include "DrumPatterns.h"
+#include "../engine/Values.h"
 #include "../engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
@@ -50,6 +51,7 @@ namespace DrumTrack
     inline bool isDrumTrack (const te::Track& t)      { return (bool) t.state.getProperty (trackProp, false); }
     inline bool isSection (const juce::ValueTree& clipState) { return (bool) clipState.getProperty (Props::section, false); }
     inline bool isSection (const te::Clip& c)          { return isSection (c.state); }
+    inline bool isSection (const engine::Node& clip)   { return engine::Values::getBool (clip, "tdSection", false); }
 
     //==============================================================================
     inline drums::SectionSettings readSettings (const juce::ValueTree& v)

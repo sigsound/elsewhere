@@ -6,6 +6,7 @@
 #include "../../Common.h"
 #include "../Song.h"
 #include "../SongEdits.h"
+#include "../TempoMap.h"
 #include "../Tree.h"
 #include "EditSelection.h"
 
@@ -53,6 +54,13 @@ public:
 
     /** How deep in folders a track is (0 for one in none). */
     static int depthOf (const Node& track);
+
+    /** The song's tempo map, as it is now. */
+    std::shared_ptr<const TempoMap> tempo() const;
+
+    /** Starts a step that can be undone, named for the Undo menu, that the changes after it
+        (made with no name) join: a drag, say. */
+    void newStep (const juce::String& undoName);
 
     /** Makes a change as one step that can be undone, named for the Undo menu (or as part of
         the last step, with no name). */

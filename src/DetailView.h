@@ -590,22 +590,24 @@ private:
     target (the clip selected first). With other tracks shown, the notes of every other MIDI clip
     on the timeline sit faintly behind; clicking one edits its clip instead, and Shift-clicking
     one opens its clip alongside. Everything is lined up in song time (see PianoRollLayers). */
-class PianoRoll : public juce::Component, private juce::ValueTree::Listener, private juce::Timer
+class PianoRoll : public juce::Component, private engine::OpenSong::Listener, private juce::Timer
 {
 public:
+    using Node = engine::Node;
     static constexpr int keyboardW = 56;
 
-    PianoRoll (EditViewState& evs, te::MidiClip& c) : viewState (evs), clip (&c)
+    /** The piano roll for a MIDI clip of the song, by its id. */
+    PianoRoll (EditViewState& evs, uint64_t clip) : viewState (evs), song (evs.song()), clipId (clip)
     {
-        clip->state.addListener (this);
+        song.addListener (this);
         int lowest = 128, highest = -1;
 
-        for (auto n : clip->getSequence().getNotes())
-            if (auto v = valuesOf (*n))
-            {
-                lowest = juce::jmin (lowest, v->pitch);
-                highest = juce::jmax (highest, v->pitch);
-            }
+        for (auto* n : notesOf (clipId))
+        {
+            const engine::song::Note v { *n };
+            lowest = juce::jmin (lowest, v.pitch());
+            highest = juce::jmax (highest, v.pitch());
+        }
 
         auto centreNote = highest >= 0 ? (lowest + highest) / 2 : 60;
         scrollY = juce::jmax (0.0f, (float) (127 - centreNote) * keyH - 120.0f);
@@ -620,14 +622,13 @@ public:
         host.getSelection = [this]
         {
             // The lane edits the target clip, so it only sees the target's notes
-            auto notes = clip->getSequence().getNotes();
-            juce::Array<te::MidiNote*> sel;
-            for (auto n : selectedNotes)
-                if (notes.contains (n))
-                    sel.add (n);
+            std::set<const Node*> sel;
+            for (auto* n : selectedNotes)
+                if (ownerOf (n) == clipId)
+                    sel.insert (n);
             return sel;
         };
-        host.getColour = [this] { return getClipColour (*clip); };
+        host.getColour = [this] { return colourOf (clipId); };
         host.wheel = [this] (const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
         {
             // Scrolling over the lane moves through time; up and down belongs to the notes
@@ -636,60 +637,57 @@ public:
         };
         host.keyboardW = keyboardW;
 
-        lane = std::make_unique<MidiLanes::Lane> (c, std::move (host));
+        lane = std::make_unique<MidiLanes::Lane> (song, clipId, std::move (host));
         lane->onOpenChanged = [this] { resized(); };
         addAndMakeVisible (*lane);
     }
 
     ~PianoRoll() override
     {
-        if (viewState.localPointer.where == EditViewState::Pointer::Where::pianoRoll && viewState.localPointer.clip == clip->itemID)
+        if (viewState.localPointer.where == EditViewState::Pointer::Where::pianoRoll && viewState.localPointer.clip == itemId())
             viewState.localPointer = {};
 
-        clip->state.removeListener (this);
-        for (auto& o : others)
-            o->state.removeListener (this);
+        song.removeListener (this);
     }
 
-    te::MidiClip& getClip() { return *clip; }
-    MidiLanes::Lane& getLane() { return *lane; }
-    void setSelectedNotes (juce::Array<te::MidiNote*> notes) { selectedNotes = std::move (notes); repaint(); }
-    const juce::Array<te::MidiNote*>& getSelectedNotes() const { return selectedNotes; }
+    uint64_t getClipId() const      { return clipId; }
+    MidiLanes::Lane& getLane()      { return *lane; }
 
-    /** The clips edited alongside the target. The target itself is ignored if it's in the list. */
-    void setOtherEditedClips (const juce::Array<te::MidiClip*>& clips)
+    /** The notes selected, the song's (good until the song next changes: the piano roll lets go
+        of any that leave it). */
+    void setSelectedNotes (std::vector<const Node*> notes) { selectedNotes = std::move (notes); pruneSelection(); repaint(); }
+    const std::vector<const Node*>& getSelectedNotes() const { return selectedNotes; }
+
+    /** The clips edited alongside the target, by id. The target itself is ignored if it's in the list. */
+    void setOtherEditedClips (const std::vector<uint64_t>& clips)
     {
-        juce::Array<te::MidiClip::Ptr> next;
+        std::vector<uint64_t> next;
         for (auto c : clips)
-            if (c != nullptr && c != clip.get())
-                next.addIfNotAlreadyThere (c);
+            if (c != clipId && std::find (next.begin(), next.end(), c) == next.end())
+                next.push_back (c);
 
         if (next == others)
             return;
 
-        for (auto& o : others)
-            o->state.removeListener (this);
-
         others = std::move (next);
-
-        for (auto& o : others)
-            o->state.addListener (this);
-
         pruneSelection();
         repaint();
     }
 
-    /** The target first, then the clips edited with it. */
-    juce::Array<te::MidiClip*> getEditedClips() const
+    /** The target first, then the clips edited with it (those still in the song). */
+    std::vector<uint64_t> getEditedClips() const
     {
-        juce::Array<te::MidiClip*> result { clip.get() };
-        for (auto& o : others)
-            result.add (o.get());
+        std::vector<uint64_t> result;
+
+        for (auto id : withOthers())
+            if (auto* c = song.clip (id); c != nullptr && PianoRollLayers::isMidi (*c))
+                result.push_back (id);
+
         return result;
     }
 
-    /** Asked to edit another clip: its ghost note was clicked (with Shift, to add it to the clips open). */
-    std::function<void (te::MidiClip&, bool add)> onOpenClip;
+    /** Asked to edit another clip, by id: its ghost note was clicked (with Shift, to add it to the clips open). */
+    std::function<void (uint64_t clip, bool add)> onOpenClip;
 
     /** Where the view is, in song beats, so a piano roll for another clip can open at the same place. */
     struct View { double pixelsPerBeat, songBeat; float scrollY; };
@@ -706,10 +704,12 @@ public:
     /** The other tracks' notes in view, as drawn. */
     std::vector<PianoRollLayers::Ghost> getVisibleGhosts() const
     {
-        if (! viewState.showOtherTrackNotes)
+        auto* target = song.clip (clipId);
+
+        if (! viewState.showOtherTrackNotes || target == nullptr)
             return {};
 
-        return PianoRollLayers::getGhosts (*clip, getEditedClips(), viewState.hiddenNoteTracks,
+        return PianoRollLayers::getGhosts (song, *target, withOthers(), viewState.hiddenNoteTracks,
                                            xToBeat ((float) keyboardW), xToBeat ((float) getWidth()));
     }
 
@@ -742,80 +742,90 @@ public:
             }
         }
 
-        // Clip region
-        auto [regionStart, regionEnd] = getRegion();
-        g.setColour (Colours::accent.withAlpha (0.05f));
-        g.fillRect (juce::Rectangle<float> (beatToX (regionStart), 0.0f, beatToX (regionEnd) - beatToX (regionStart), (float) getHeight()));
+        auto* target = song.clip (clipId);
 
-        // Grid
-        auto beatsPerBar = viewState.getBeatsPerBar();
-        auto grid = getGrid();
-        for (double b = std::floor (scrollBeat / grid) * grid; beatToX (b) < (float) getWidth(); b += grid)
+        if (target != nullptr)
         {
-            bool isBar = std::abs (std::fmod (b, beatsPerBar)) < 1e-6;
-            bool isBeat = std::abs (std::fmod (b, 1.0)) < 1e-6;
-            g.setColour (isBar ? Theme::lift (Colours::gridBar, 0.2f) : isBeat ? Colours::gridBar : Colours::gridLine);
-            g.drawVerticalLine (juce::roundToInt (beatToX (b)), 0.0f, (float) getHeight());
-        }
+            // Clip region
+            auto [regionStart, regionEnd] = getRegion();
+            g.setColour (Colours::accent.withAlpha (0.05f));
+            g.fillRect (juce::Rectangle<float> (beatToX (regionStart), 0.0f, beatToX (regionEnd) - beatToX (regionStart), (float) getHeight()));
 
-        // Region edges
-        g.setColour (Colours::accent.withAlpha (0.6f));
-        g.drawVerticalLine (juce::roundToInt (beatToX (regionStart)), 0.0f, (float) getHeight());
-        g.drawVerticalLine (juce::roundToInt (beatToX (regionEnd)), 0.0f, (float) getHeight());
-
-        // Other tracks' notes, faint and behind
-        for (auto& gh : getVisibleGhosts())
-        {
-            auto nr = getBounds (gh.start, gh.length, gh.pitch);
-            auto colour = getClipColour (*gh.clip);
-            g.setColour (colour.withAlpha (0.2f));
-            g.fillRect (nr);
-            g.setColour (colour.withAlpha (0.4f));
-            g.drawRect (nr, 1.0f);
-        }
-
-        // The clips opened with this one: their edges in their colour, then their notes
-        for (auto& o : others)
-        {
-            auto shift = shiftOf (*o);
-            auto colour = getClipColour (*o);
-            const auto b = beatsOf (*o);
-            auto s = b.start - b.contentStart + shift;
-            auto e = b.end - b.contentStart + shift;
-            g.setColour (colour.withAlpha (0.5f));
-            g.drawVerticalLine (juce::roundToInt (beatToX (s)), 0.0f, (float) getHeight());
-            g.drawVerticalLine (juce::roundToInt (beatToX (e)), 0.0f, (float) getHeight());
-        }
-
-        for (auto c : { false, true })
-            for (auto ec : getEditedClips())
+            // Grid
+            auto beatsPerBar = viewState.getBeatsPerBar();
+            auto grid = getGrid();
+            for (double b = std::floor (scrollBeat / grid) * grid; beatToX (b) < (float) getWidth(); b += grid)
             {
-                if ((ec == clip.get()) != c)
-                    continue;   // the target's notes go on top
-
-                auto colour = getClipColour (*ec);
-                auto shift = shiftOf (*ec);
-
-                for (auto n : ec->getSequence().getNotes())
-                {
-                    const auto v = valuesOf (*n);
-                    if (! v) continue;
-                    auto nr = getBounds (v->start + shift, v->length, v->pitch);
-                    if (nr.getRight() < (float) keyboardW || nr.getX() > (float) getWidth()) continue;
-                    bool sel = selectedNotes.contains (n);
-                    auto velAlpha = 0.45f + 0.55f * (float) v->velocity / 127.0f;
-                    g.setColour ((sel ? colour.brighter (0.5f) : colour).withAlpha (velAlpha));
-                    g.fillRect (nr);
-                    g.setColour (sel ? Colours::text : Colours::panelDark);
-                    g.drawRect (nr, 1.0f);
-                }
+                bool isBar = std::abs (std::fmod (b, beatsPerBar)) < 1e-6;
+                bool isBeat = std::abs (std::fmod (b, 1.0)) < 1e-6;
+                g.setColour (isBar ? Theme::lift (Colours::gridBar, 0.2f) : isBeat ? Colours::gridBar : Colours::gridLine);
+                g.drawVerticalLine (juce::roundToInt (beatToX (b)), 0.0f, (float) getHeight());
             }
 
-        // Playhead inside the clip
-        if (auto pos = getPlayheadBeat())
-        {
-            g.setColour (Colours::playhead.withAlpha (0.8f));
-            g.drawVerticalLine (juce::roundToInt (beatToX (*pos)), 0.0f, (float) getHeight());
+            // Region edges
+            g.setColour (Colours::accent.withAlpha (0.6f));
+            g.drawVerticalLine (juce::roundToInt (beatToX (regionStart)), 0.0f, (float) getHeight());
+            g.drawVerticalLine (juce::roundToInt (beatToX (regionEnd)), 0.0f, (float) getHeight());
+
+            // Other tracks' notes, faint and behind
+            for (auto& gh : getVisibleGhosts())
+            {
+                auto nr = getBounds (gh.start, gh.length, gh.pitch);
+                auto colour = colourOf (gh.clip);
+                g.setColour (colour.withAlpha (0.2f));
+                g.fillRect (nr);
+                g.setColour (colour.withAlpha (0.4f));
+                g.drawRect (nr, 1.0f);
+            }
+
+            // The clips opened with this one: their edges in their colour, then their notes
+            const auto tempo = song.tempo();
+
+            for (auto id : getEditedClips())
+            {
+                if (id == clipId)
+                    continue;
+
+                auto& o = *song.clip (id);
+                auto shift = shiftOf (o);
+                auto colour = colourOf (id);
+                const auto b = engine::song::beatsOf (o, *tempo);
+                auto s = b.start - b.contentStart + shift;
+                auto e = b.end - b.contentStart + shift;
+                g.setColour (colour.withAlpha (0.5f));
+                g.drawVerticalLine (juce::roundToInt (beatToX (s)), 0.0f, (float) getHeight());
+                g.drawVerticalLine (juce::roundToInt (beatToX (e)), 0.0f, (float) getHeight());
+            }
+
+            for (auto c : { false, true })
+                for (auto id : getEditedClips())
+                {
+                    if ((id == clipId) != c)
+                        continue;   // the target's notes go on top
+
+                    auto colour = colourOf (id);
+                    auto shift = shiftOf (*song.clip (id));
+
+                    for (auto* n : notesOf (id))
+                    {
+                        const engine::song::Note v { *n };
+                        auto nr = getBounds (v.startBeat() + shift, v.lengthBeats(), v.pitch());
+                        if (nr.getRight() < (float) keyboardW || nr.getX() > (float) getWidth()) continue;
+                        bool sel = isSelected (n);
+                        auto velAlpha = 0.45f + 0.55f * (float) v.velocity() / 127.0f;
+                        g.setColour ((sel ? colour.brighter (0.5f) : colour).withAlpha (velAlpha));
+                        g.fillRect (nr);
+                        g.setColour (sel ? Colours::text : Colours::panelDark);
+                        g.drawRect (nr, 1.0f);
+                    }
+                }
+
+            // Playhead inside the clip
+            if (auto pos = getPlayheadBeat())
+            {
+                g.setColour (Colours::playhead.withAlpha (0.8f));
+                g.drawVerticalLine (juce::roundToInt (beatToX (*pos)), 0.0f, (float) getHeight());
+            }
         }
 
         // Keyboard
@@ -852,45 +862,50 @@ public:
             return;
         }
 
-        auto* um = &clip->edit.getUndoManager();
+        auto* seq = sequenceOf (clipId);
+
+        if (seq == nullptr)
+            return;
 
         if (auto hit = getNoteAt (e.position))
         {
-            um->beginNewTransaction ("Edit notes");
+            song.newStep ("Edit notes");
             auto* n = hit->note;
 
             if (e.mods.isShiftDown())
             {
-                if (selectedNotes.contains (n)) selectedNotes.removeFirstMatchingValue (n);
-                else selectedNotes.add (n);
+                if (isSelected (n)) selectedNotes.erase (std::find (selectedNotes.begin(), selectedNotes.end(), n));
+                else selectedNotes.push_back (n);
             }
-            else if (! selectedNotes.contains (n))
+            else if (! isSelected (n))
             {
                 selectedNotes = { n };
             }
 
-            dragMode = getDragModeAt (*n, shiftOf (*hit->clip), e.position);
+            dragMode = getDragModeAt (*n, shiftOf (*song.clip (hit->clip)), e.position);
             captureDragStart();
-            if (auto v = valuesOf (*n))
-                previewNote (v->pitch, hit->clip);
+            previewNote (engine::song::Note { *n }.pitch(), hit->clip);
         }
         else if (auto ghost = getGhostAt (e.position))
         {
             // Another track's note: edit its clip instead (or with this one, with Shift)
             if (onOpenClip)
-                onOpenClip (*ghost->clip, e.mods.isShiftDown());
+                onOpenClip (ghost->clip, e.mods.isShiftDown());
         }
         else
         {
             // Draw a new note, one grid step long
-            um->beginNewTransaction ("Edit notes");
+            song.newStep ("Edit notes");
             auto beat = snap (xToBeat ((float) e.x), true);
             auto noteNum = yToNote ((float) e.y);
             auto len = lastNoteLength > 0.0 ? lastNoteLength : getGrid();
 
-            if (auto newNote = engine::edits::addNote (*clip, { noteNum, beat, len, 100, 0 }))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::addNote (w, *seq, { noteNum, beat, len, 100, 0 }); });
+
+            // It's the last of the sequence's notes
+            if (auto notes = notesOf (clipId); ! notes.empty())
             {
-                selectedNotes = { newNote };
+                selectedNotes = { notes.back() };
                 dragMode = DragMode::resize;
                 captureDragStart();
                 previewNote (noteNum);
@@ -908,41 +923,51 @@ public:
         auto deltaBeats = e.getDistanceFromDragStartX() / pixelsPerBeat;
         auto deltaNotes = -juce::roundToInt ((float) e.getDistanceFromDragStartY() / keyH);
         auto bypass = e.mods.isCommandDown();
+        int previewed = -1;
+        uint64_t previewedOn = 0;
 
-        for (int i = 0; i < selectedNotes.size() && i < (int) dragStarts.size(); ++i)
+        song.change ({}, [&] (engine::song::Writer& w)
         {
-            auto* n = selectedNotes[i];
-            auto& start = dragStarts[(size_t) i];
-            auto* owner = ownerOf (n);
-            const auto now = valuesOf (*n);
-
-            if (owner == nullptr || ! now)
-                continue;
-
-            if (dragMode == DragMode::move)
+            for (size_t i = 0; i < selectedNotes.size() && i < dragStarts.size(); ++i)
             {
-                auto newStart = juce::jmax (0.0, snapDelta (start.start, deltaBeats, bypass));
-                auto newNote = juce::jlimit (0, 127, start.note + deltaNotes);
-                engine::edits::setNote (*owner, *n, newNote, newStart, start.length);
+                auto* n = selectedNotes[i];
+                auto& start = dragStarts[i];
+                const auto owner = ownerOf (n);
 
-                if (newNote != now->pitch && i == 0)
-                    previewNote (newNote, owner);
+                if (owner == 0)
+                    continue;
+
+                const engine::song::Note now { *n };
+
+                if (dragMode == DragMode::move)
+                {
+                    auto newStart = juce::jmax (0.0, snapDelta (start.start, deltaBeats, bypass));
+                    auto newNote = juce::jlimit (0, 127, start.note + deltaNotes);
+                    const auto pitchBefore = now.pitch();
+                    engine::song::setNote (w, *n, newNote, newStart, start.length);
+
+                    if (newNote != pitchBefore && i == 0)
+                        previewed = newNote, previewedOn = owner;
+                }
+                else if (dragMode == DragMode::resizeStart)
+                {
+                    auto end = start.start + start.length;
+                    auto newStart = juce::jlimit (0.0, end - 1.0 / 64.0, snapDelta (start.start, deltaBeats, bypass));
+                    engine::song::setNote (w, *n, now.pitch(), newStart, end - newStart);
+                    lastNoteLength = end - newStart;
+                }
+                else
+                {
+                    auto end = snapDelta (start.start + start.length, deltaBeats, bypass);
+                    auto newLen = juce::jmax (1.0 / 64.0, end - start.start);
+                    engine::song::setNote (w, *n, now.pitch(), start.start, newLen);
+                    lastNoteLength = newLen;
+                }
             }
-            else if (dragMode == DragMode::resizeStart)
-            {
-                auto end = start.start + start.length;
-                auto newStart = juce::jlimit (0.0, end - 1.0 / 64.0, snapDelta (start.start, deltaBeats, bypass));
-                engine::edits::setNote (*owner, *n, now->pitch, newStart, end - newStart);
-                lastNoteLength = end - newStart;
-            }
-            else
-            {
-                auto end = snapDelta (start.start + start.length, deltaBeats, bypass);
-                auto newLen = juce::jmax (1.0 / 64.0, end - start.start);
-                engine::edits::setNote (*owner, *n, now->pitch, start.start, newLen);
-                lastNoteLength = newLen;
-            }
-        }
+        });
+
+        if (previewed >= 0)
+            previewNote (previewed, previewedOn);
 
         repaint();
     }
@@ -964,7 +989,7 @@ public:
         if (e.x >= keyboardW)
         {
             if (auto hit = getNoteAt (e.position))
-                mode = getDragModeAt (*hit->note, shiftOf (*hit->clip), e.position);
+                mode = getDragModeAt (*hit->note, shiftOf (*song.clip (hit->clip)), e.position);
             else
                 overGhost = getGhostAt (e.position).has_value();
         }
@@ -978,9 +1003,8 @@ public:
     {
         if (auto hit = getNoteAt (e.position))
         {
-            selectedNotes.removeFirstMatchingValue (hit->note);
-            clip->edit.getUndoManager().beginNewTransaction ("Delete note");
-            engine::edits::removeNote (*hit->clip, *hit->note);
+            auto* n = hit->note;
+            song.change ("Delete note", [&] (engine::song::Writer& w) { engine::song::removeNote (w, *n); });
             repaint();
         }
     }
@@ -1008,15 +1032,14 @@ public:
 
     bool keyPressed (const juce::KeyPress& k) override
     {
-        auto* um = &clip->edit.getUndoManager();
-
         if (k == juce::KeyPress::deleteKey || k == juce::KeyPress::backspaceKey)
         {
-            um->beginNewTransaction ("Delete notes");
-            for (auto n : selectedNotes)
-                if (auto owner = ownerOf (n))
-                    engine::edits::removeNote (*owner, *n);
-            selectedNotes.clear();
+            const auto notes = std::exchange (selectedNotes, {});
+            song.change ("Delete notes", [&] (engine::song::Writer& w)
+            {
+                for (auto* n : notes)
+                    engine::song::removeNote (w, *n);
+            });
             repaint();
             return true;
         }
@@ -1034,14 +1057,22 @@ public:
             return true;
         }
 
-        if (k == juce::KeyPress::upKey || k == juce::KeyPress::downKey)
+        // Up and down a semitone, or an octave with Shift (compared by key code: a KeyPress
+        // compared with a key code alone never matches with a modifier held)
+        const auto code = k.getKeyCode();
+        const auto mods = k.getModifiers();
+
+        if ((code == juce::KeyPress::upKey || code == juce::KeyPress::downKey) && ! mods.isCommandDown() && ! mods.isAltDown() && ! mods.isCtrlDown())
         {
-            auto delta = (k == juce::KeyPress::upKey ? 1 : -1) * (k.getModifiers().isShiftDown() ? 12 : 1);
-            um->beginNewTransaction ("Transpose");
-            for (auto n : selectedNotes)
-                if (auto owner = ownerOf (n))
-                    if (auto v = valuesOf (*n))
-                        engine::edits::setNote (*owner, *n, v->pitch + delta, v->start, v->length);
+            auto delta = (code == juce::KeyPress::upKey ? 1 : -1) * (mods.isShiftDown() ? 12 : 1);
+            song.change ("Transpose", [&] (engine::song::Writer& w)
+            {
+                for (auto* n : selectedNotes)
+                {
+                    const engine::song::Note v { *n };
+                    engine::song::setNote (w, *n, v.pitch() + delta, v.startBeat(), v.lengthBeats());
+                }
+            });
             repaint();
             return true;
         }
@@ -1053,20 +1084,21 @@ public:
         target's, so the notes of clips opened with it land on the same lines. */
     void quantise()
     {
-        clip->edit.getUndoManager().beginNewTransaction ("Quantise");
-        auto notes = selectedNotes.isEmpty() ? getAllNotes() : selectedNotes;
+        auto notes = selectedNotes.empty() ? getAllNotes() : selectedNotes;
         auto grid = getGrid();
 
-        for (auto n : notes)
+        song.change ("Quantise", [&] (engine::song::Writer& w)
         {
-            auto owner = ownerOf (n);
-            if (owner == nullptr) continue;
-            auto v = valuesOf (*n);
-            if (! v) continue;
-            auto shift = shiftOf (*owner);
-            auto s = juce::jmax (0.0, std::round ((v->start + shift) / grid) * grid - shift);
-            engine::edits::setNote (*owner, *n, v->pitch, s, v->length);
-        }
+            for (auto* n : notes)
+            {
+                const auto owner = ownerOf (n);
+                if (owner == 0) continue;
+                const engine::song::Note v { *n };
+                auto shift = shiftOf (*song.clip (owner));
+                auto s = juce::jmax (0.0, std::round ((v.startBeat() + shift) / grid) * grid - shift);
+                engine::song::setNote (w, *n, v.pitch(), s, v.lengthBeats());
+            }
+        });
 
         repaint();
     }
@@ -1083,10 +1115,23 @@ public:
     double gridOverride = 0.25;
 
     /** Where a note is drawn, for the tests. */
-    juce::Rectangle<float> getNoteBounds (te::MidiNote& n) const
+    juce::Rectangle<float> getNoteBounds (const Node& n) const
     {
-        auto owner = ownerOf (&n);
-        return getNoteBounds (n, owner != nullptr ? shiftOf (*owner) : 0.0);
+        const auto owner = ownerOf (&n);
+        return getNoteBounds (n, owner != 0 ? shiftOf (*song.clip (owner)) : 0.0);
+    }
+
+    /** A clip's notes as the song has them (its current take's), in its order. */
+    std::vector<const Node*> notesOf (uint64_t clip) const
+    {
+        std::vector<const Node*> notes;
+
+        if (auto* seq = sequenceOf (clip))
+            for (size_t i = 0; i < seq->numChildren(); ++i)
+                if (seq->child (i).hasType ("NOTE"))
+                    notes.push_back (&seq->child (i));
+
+        return notes;
     }
 
 private:
@@ -1094,7 +1139,7 @@ private:
 
     /** Each end of a note is a handle, a third of its width and 3 to 8 pixels wide. A note narrower
         than 9 pixels only has the right-hand one, so it can still be moved. */
-    DragMode getDragModeAt (te::MidiNote& n, double shift, juce::Point<float> p) const
+    DragMode getDragModeAt (const Node& n, double shift, juce::Point<float> p) const
     {
         auto nr = getNoteBounds (n, shift);
         auto handle = juce::jlimit (3.0f, 8.0f, nr.getWidth() / 3.0f);
@@ -1104,20 +1149,39 @@ private:
         return DragMode::move;
     }
     struct NoteStart { double start, length; int note; };
-    struct Hit { te::MidiClip* clip; te::MidiNote* note; };
+    struct Hit { uint64_t clip; const Node* note; };
 
     EditViewState& viewState;
-    te::MidiClip::Ptr clip;
-    juce::Array<te::MidiClip::Ptr> others;
+    engine::OpenSong& song;
+    const uint64_t clipId;
+    std::vector<uint64_t> others;
     double pixelsPerBeat = 60.0, scrollBeat = 0.0, lastNoteLength = 0.0;
     float scrollY = 0.0f;
     static constexpr float keyH = 12.0f;
-    juce::Array<te::MidiNote*> selectedNotes;
+    std::vector<const Node*> selectedNotes;
     std::vector<NoteStart> dragStarts;
     DragMode dragMode = DragMode::none;
     int previewingNote = -1;
-    te::MidiClip::Ptr previewingClip;
+    uint64_t previewingClip = 0;
     std::unique_ptr<MidiLanes::Lane> lane;
+
+    te::EditItemID itemId() const   { return te::EditItemID::fromRawID (clipId); }
+    std::vector<uint64_t> withOthers() const { auto all = others; all.insert (all.begin(), clipId); return all; }
+
+    const Node* sequenceOf (uint64_t clip) const
+    {
+        auto* c = song.clip (clip);
+        return c != nullptr && PianoRollLayers::isMidi (*c) ? MidiLanes::sequenceOf (*c) : nullptr;
+    }
+
+    juce::Colour colourOf (uint64_t clip) const
+    {
+        auto* c = song.clip (clip);
+        auto* t = c != nullptr ? engine::OpenSong::trackOf (*c) : nullptr;
+        return t != nullptr ? Theme::ofTrack (*t) : Colours::accent;
+    }
+
+    bool isSelected (const Node* n) const   { return std::find (selectedNotes.begin(), selectedNotes.end(), n) != selectedNotes.end(); }
 
     int getNotesHeight() const      { return lane != nullptr ? lane->getY() : getHeight(); }
     double getGrid() const          { return gridOverride > 0.0 ? gridOverride : 0.25; }
@@ -1125,31 +1189,21 @@ private:
     double xToBeat (float x) const  { return scrollBeat + (x - keyboardW) / pixelsPerBeat; }
     float noteToY (int n) const     { return (float) (127 - n) * keyH - scrollY; }
     int yToNote (float y) const     { return juce::jlimit (0, 127, 127 - (int) std::floor ((y + scrollY) / keyH)); }
-    double shiftOf (te::MidiClip& c) const { return PianoRollLayers::beatShift (c, *clip); }
-    double songOrigin() const       { return PianoRollLayers::isOnTimeline (*clip) ? beatsOf (*clip).contentStart : 0.0; }
 
-    /** A note as the song has it. */
-    struct NoteValues { double start = 0, length = 0; int pitch = 0, velocity = 0; };
-
-    std::optional<NoteValues> valuesOf (const te::MidiNote& n) const
+    double shiftOf (const Node& c) const
     {
-        if (auto* node = engine::nodeOf (clip->edit, n.state))
-        {
-            const engine::song::Note note { *node };
-            return NoteValues { note.startBeat(), note.lengthBeats(), note.pitch(), note.velocity() };
-        }
+        auto* target = song.clip (clipId);
+        return target != nullptr ? PianoRollLayers::beatShift (c, *target, *song.tempo()) : 0.0;
+    }
 
-        return std::nullopt;
+    double songOrigin() const
+    {
+        auto* target = song.clip (clipId);
+        return target != nullptr && PianoRollLayers::isOnTimeline (*target) ? beatsOf (*target).contentStart : 0.0;
     }
 
     /** A clip in beats, as the song has it. */
-    engine::song::ClipBeats beatsOf (const te::Clip& c) const
-    {
-        if (auto* node = engine::nodeOf (c))
-            return engine::song::beatsOf (*node, *engine::tempoOf (c.edit));
-
-        return {};
-    }
+    engine::song::ClipBeats beatsOf (const Node& c) const   { return engine::song::beatsOf (c, *song.tempo()); }
 
     double snap (double beat, bool floorIt) const
     {
@@ -1165,7 +1219,12 @@ private:
 
     std::pair<double, double> getRegion() const
     {
-        const auto b = beatsOf (*clip);
+        auto* target = song.clip (clipId);
+
+        if (target == nullptr)
+            return { 0.0, 4.0 };
+
+        const auto b = beatsOf (*target);
 
         if (b.loopLength > 0.0)
             return { b.loopStart, b.loopStart + b.loopLength };
@@ -1175,34 +1234,34 @@ private:
 
     std::optional<double> getPlayheadBeat() const
     {
-        Playback transport (clip->edit);
+        auto* target = song.clip (clipId);
 
-        if (clip->getClipSlot() != nullptr)
+        if (target == nullptr)
+            return std::nullopt;
+
+        if (! PianoRollLayers::isOnTimeline (*target))
         {
-            if (const auto status = engine::Launching::statusOf (*clip); status.running && status.played)
-            {
-                auto [s, e] = getRegion();
-                auto len = e - s;
-                if (len > 0.0)
-                    return s + std::fmod (status.played->end - status.played->start, len);
-            }
+            // A Session clip's place in its loop, as Tracktion's launcher has it (until 15f-9c-5)
+            if (auto* c = song.tracktionClip (clipId))
+                if (const auto status = engine::Launching::statusOf (*c); status.running && status.played)
+                {
+                    auto [s, e] = getRegion();
+                    auto len = e - s;
+                    if (len > 0.0)
+                        return s + std::fmod (status.played->end - status.played->start, len);
+                }
 
             return std::nullopt;
         }
 
-        auto pos = transport.getPosition().inSeconds();
-        auto* node = engine::nodeOf (*clip);
-
-        if (node == nullptr)
-            return std::nullopt;
-
-        const engine::song::Clip c { *node };
+        auto pos = Playback (song.tracktionEdit()).getPosition().inSeconds();
+        const engine::song::Clip c { *target };
 
         if (pos < c.startSeconds() || pos >= c.endSeconds())
             return std::nullopt;
 
-        const auto b = beatsOf (*clip);
-        auto beat = engine::tempoOf (clip->edit)->toBeats (pos) - b.contentStart;
+        const auto b = beatsOf (*target);
+        auto beat = song.tempo()->toBeats (pos) - b.contentStart;
 
         if (b.loopLength > 0.0)
         {
@@ -1222,27 +1281,24 @@ private:
         return { x1, noteToY (pitch) + 0.5f, juce::jmax (3.0f, x2 - x1), keyH - 1.0f };
     }
 
-    juce::Rectangle<float> getNoteBounds (te::MidiNote& n, double shift) const
+    juce::Rectangle<float> getNoteBounds (const Node& n, double shift) const
     {
-        if (auto v = valuesOf (n))
-            return getBounds (v->start + shift, v->length, v->pitch);
-
-        return {};
+        const engine::song::Note v { n };
+        return getBounds (v.startBeat() + shift, v.lengthBeats(), v.pitch());
     }
 
-    /** The editable note under a point: the target's first, as they're drawn on top. */
+    /** The editable note under a point: the target's first, as they're drawn on top, and in
+        each clip the last drawn first. */
     std::optional<Hit> getNoteAt (juce::Point<float> p) const
     {
-        auto clips = getEditedClips();
-
-        for (auto ec : clips)
+        for (auto id : getEditedClips())
         {
-            auto shift = shiftOf (*ec);
-            auto notes = ec->getSequence().getNotes();
+            auto shift = shiftOf (*song.clip (id));
+            auto notes = notesOf (id);
 
-            for (int i = notes.size(); --i >= 0;)
-                if (getNoteBounds (*notes[i], shift).contains (p))
-                    return Hit { ec, notes[i] };
+            for (auto it = notes.rbegin(); it != notes.rend(); ++it)
+                if (getNoteBounds (**it, shift).contains (p))
+                    return Hit { id, *it };
         }
 
         return std::nullopt;
@@ -1259,58 +1315,67 @@ private:
         return std::nullopt;
     }
 
-    te::MidiClip* ownerOf (te::MidiNote* n) const
+    /** The edited clip a note's in (by id), or 0. Compares addresses only, so it's safe for a
+        note that's gone. */
+    uint64_t ownerOf (const Node* n) const
     {
-        for (auto ec : getEditedClips())
-            if (ec->getSequence().getNotes().contains (n))
-                return ec;
+        for (auto id : getEditedClips())
+            if (auto* seq = sequenceOf (id))
+                for (size_t i = 0; i < seq->numChildren(); ++i)
+                    if (&seq->child (i) == n)
+                        return id;
 
-        return nullptr;
+        return 0;
     }
 
-    juce::Array<te::MidiNote*> getAllNotes() const
+    std::vector<const Node*> getAllNotes() const
     {
-        juce::Array<te::MidiNote*> notes;
-        for (auto ec : getEditedClips())
-            notes.addArray (ec->getSequence().getNotes());
+        std::vector<const Node*> notes;
+        for (auto id : getEditedClips())
+            for (auto* n : notesOf (id))
+                notes.push_back (n);
         return notes;
     }
 
+    /** Lets go of the notes that have left the edited clips (before anything reads them). */
     void pruneSelection()
     {
-        auto notes = getAllNotes();
-        selectedNotes.removeIf ([&notes] (te::MidiNote* n) { return ! notes.contains (n); });
+        selectedNotes.erase (std::remove_if (selectedNotes.begin(), selectedNotes.end(), [this] (const Node* n) { return ownerOf (n) == 0; }),
+                             selectedNotes.end());
     }
 
     void captureDragStart()
     {
         dragStarts.clear();
 
-        for (auto n : selectedNotes)
+        for (auto* n : selectedNotes)
         {
-            const auto v = valuesOf (*n).value_or (NoteValues {});
-            dragStarts.push_back ({ v.start, v.length, v.pitch });
+            const engine::song::Note v { *n };
+            dragStarts.push_back ({ v.startBeat(), v.lengthBeats(), v.pitch() });
         }
     }
 
-    /** Plays a note on the track of the clip it belongs to (the target's by default). */
-    void previewNote (int note, te::MidiClip* on = nullptr)
+    /** Plays a note on the track of the clip it belongs to (the target's by default), through
+        Tracktion's track until 15f-9c-5. */
+    void previewNote (int note, uint64_t on = 0)
     {
         stopPreview();
-        previewingClip = on != nullptr ? on : clip.get();
+        previewingClip = on != 0 ? on : clipId;
 
-        if (auto at = dynamic_cast<te::AudioTrack*> (previewingClip->getTrack()))
-        {
-            at->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), {});
-            previewingNote = note;
-        }
+        if (auto* c = song.tracktionClip (previewingClip))
+            if (auto at = dynamic_cast<te::AudioTrack*> (c->getTrack()))
+            {
+                at->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), {});
+                previewingNote = note;
+            }
     }
 
     void stopPreview()
     {
-        if (previewingNote >= 0 && previewingClip != nullptr)
-            if (auto at = dynamic_cast<te::AudioTrack*> (previewingClip->getTrack()))
-                at->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, previewingNote), {});
+        if (previewingNote >= 0)
+            if (auto* c = song.tracktionClip (previewingClip))
+                if (auto at = dynamic_cast<te::AudioTrack*> (c->getTrack()))
+                    at->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, previewingNote), {});
 
         previewingNote = -1;
     }
@@ -1321,10 +1386,12 @@ private:
 
         bool others = false;
         for (auto& c : viewState.collaborators)
-            others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == clip->itemID);
+            others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == itemId());
 
-        if (Playback (clip->edit).isPlaying() || clip->getClipSlot() != nullptr || others || others != drewOthers
-             || CollabPresence::hasLivePings (viewState))
+        auto* target = song.clip (clipId);
+
+        if (Playback (song.tracktionEdit()).isPlaying() || (target != nullptr && ! PianoRollLayers::isOnTimeline (*target))
+             || others || others != drewOthers || CollabPresence::hasLivePings (viewState))
             repaint();
 
         drewOthers = others;
@@ -1340,7 +1407,7 @@ private:
 
     std::optional<juce::Point<float>> positionOf (const EditViewState::Pointer& p) const
     {
-        if (p.where != EditViewState::Pointer::Where::pianoRoll || p.clip != clip->itemID)
+        if (p.where != EditViewState::Pointer::Where::pianoRoll || p.clip != itemId())
             return {};
 
         return juce::Point<float> (beatToX (p.beat - songOrigin()), pitchToY (p.pitch));
@@ -1372,28 +1439,39 @@ private:
 
         if (over)
         {
+            auto* target = song.clip (clipId);
+            auto* track = target != nullptr ? engine::OpenSong::trackOf (*target) : nullptr;
             local.where = EditViewState::Pointer::Where::pianoRoll;
             local.beat = xToBeat (mouse.x) + songOrigin();
             local.pitch = yToPitch (mouse.y);
-            local.clip = clip->itemID;
-            local.track = clip->getTrack() != nullptr ? clip->getTrack()->itemID : te::EditItemID();
+            local.clip = itemId();
+            local.track = track != nullptr ? te::EditItemID::fromRawID (engine::OpenSong::idOf (*track)) : te::EditItemID();
             local.yInTrack = 0.0f;
         }
-        else if (local.where == EditViewState::Pointer::Where::pianoRoll && local.clip == clip->itemID)
+        else if (local.where == EditViewState::Pointer::Where::pianoRoll && local.clip == itemId())
         {
             local = {};
         }
     }
 
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override
+    //==============================================================================
+    void songChanged (const engine::Op& op) override
     {
-        // Notes might have been removed by undo: drop stale selection pointers
-        pruneSelection();
+        // Notes taken out (by a delete, an undo, another clip's take...): let go of them at once,
+        // before their addresses could be reused
+        if (op.kind == engine::Op::Kind::erase && ! selectedNotes.empty())
+            pruneSelection();
+
         repaint();
     }
 
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override       { repaint(); }
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { repaint(); }
+    void songReset() override
+    {
+        selectedNotes.clear();
+        dragStarts.clear();
+        dragMode = DragMode::none;
+        repaint();
+    }
 };
 
 //==============================================================================
@@ -1765,7 +1843,7 @@ private:
 
 //==============================================================================
 /** Bottom panel: shows either the clip editor or the device chain. */
-class DetailView : public juce::Component, private juce::ChangeListener
+class DetailView : public juce::Component, private juce::ChangeListener, private engine::OpenSong::Listener, private juce::AsyncUpdater
 {
 public:
     DetailView (EditViewState& evs) : viewState (evs), devices (evs)
@@ -1800,11 +1878,13 @@ public:
 
         viewState.addChangeListener (this);
         viewState.selectionManager.addChangeListener (this);
+        viewState.song().addListener (this);
         refresh();
     }
 
     ~DetailView() override
     {
+        viewState.song().removeListener (this);
         viewState.selectionManager.removeChangeListener (this);
         viewState.removeChangeListener (this);
     }
@@ -1893,42 +1973,62 @@ private:
                      otherTracksButton { "Other Tracks" };
     std::unique_ptr<juce::Component> commentsPanel, livePanel;
     juce::ComboBox gridBox;
-    te::SafeSelectable<te::Clip> shownClip;
+    uint64_t shownClip = 0;     // the clip open, by id (0 for none)
     std::optional<PianoRoll::View> carriedView;   // where the next piano roll opens, when switching from a ghost note
 
-    /** The MIDI clips selected along with the one being edited, which open in the piano roll with it. */
-    juce::Array<te::MidiClip*> getOtherSelectedMidiClips (te::Clip& target) const
+    /** The clips selected that are still in the song, by id, in the order they were selected. */
+    std::vector<uint64_t> selectedClips() const
     {
-        juce::Array<te::MidiClip*> result;
+        std::vector<uint64_t> ids;
 
-        for (auto c : viewState.selectionManager.getItemsOfType<te::Clip>())
-            if (auto mc = dynamic_cast<te::MidiClip*> (c))
-                if (mc != &target && ! DrumTrack::isSection (*mc))
-                    result.add (mc);
+        for (auto& item : viewState.selectionManager.getSelection().ofKind (engine::Selection::Kind::clip))
+            if (viewState.song().clip (item.id) != nullptr)
+                ids.push_back (item.id);
+
+        return ids;
+    }
+
+    /** The MIDI clips selected along with the one being edited, which open in the piano roll with it. */
+    std::vector<uint64_t> getOtherSelectedMidiClips (uint64_t target) const
+    {
+        std::vector<uint64_t> result;
+
+        for (auto id : selectedClips())
+            if (auto* c = viewState.song().clip (id))
+                if (id != target && PianoRollLayers::isMidi (*c) && ! DrumTrack::isSection (*c))
+                    result.push_back (id);
 
         return result;
     }
 
-    void openClipFromPianoRoll (te::MidiClip& c, bool add)
+    void openClipFromPianoRoll (uint64_t clip, bool add)
     {
         // Asked from inside the piano roll's mouse handling, which this may delete
-        juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this), clipRef = te::MidiClip::Ptr (&c), add]
+        juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this), clip, add]
         {
             if (sp == nullptr) return;
-            auto& sm = sp->viewState.selectionManager;
+            auto& song = sp->viewState.song();
+            auto* node = song.clip (clip);
+
+            if (node == nullptr)
+                return;
+
+            auto& selection = sp->viewState.selectionManager.getSelection();
+            const engine::Selection::Item item { engine::Selection::Kind::clip, clip };
 
             if (add)
             {
-                sm.select (clipRef.get(), true);
+                selection.add (item);
             }
             else
             {
                 if (sp->pianoRoll)
                     sp->carriedView = sp->pianoRoll->getView();
-                sm.selectOnly (clipRef.get());
+                selection.selectOnly (item);
             }
 
-            sp->viewState.focusTrack (clipRef->getTrack());
+            if (auto* track = engine::OpenSong::trackOf (*node))
+                sp->viewState.focusTrack (engine::OpenSong::idOf (*track));
         });
     }
 
@@ -1941,20 +2041,23 @@ private:
             refresh();
         });
 
-        auto tracks = PianoRollLayers::getTracksWithMidi (viewState.edit);
-        auto* editing = pianoRoll != nullptr ? pianoRoll->getClip().getTrack() : nullptr;
+        auto& song = viewState.song();
+        auto tracks = PianoRollLayers::getTracksWithMidi (song);
+        auto* open = pianoRoll != nullptr ? song.clip (pianoRoll->getClipId()) : nullptr;
+        auto* editing = open != nullptr ? engine::OpenSong::trackOf (*open) : nullptr;
 
-        if (! tracks.isEmpty())
+        if (! tracks.empty())
         {
             m.addSeparator();
             m.addSectionHeader ("Tracks");
         }
 
-        for (auto t : tracks)
+        for (auto* t : tracks)
         {
-            auto id = t->itemID;
+            auto id = engine::OpenSong::idOf (*t);
             auto shown = viewState.hiddenNoteTracks.count (id) == 0;
-            m.addItem (t->getName() + (t == editing ? " (editing)" : ""), viewState.showOtherTrackNotes, shown, [this, id, shown]
+            m.addItem (juce::String (std::string (engine::song::Track { *t }.displayName())) + (t == editing ? " (editing)" : ""),
+                       viewState.showOtherTrackNotes, shown, [this, id, shown]
             {
                 if (shown) viewState.hiddenNoteTracks.insert (id);
                 else       viewState.hiddenNoteTracks.erase (id);
@@ -1991,36 +2094,43 @@ private:
         if (livePanel)
             livePanel->setVisible (isLive);
 
-        auto clip = viewState.getSelectedClip();
+        auto& song = viewState.song();
+        const auto selected = selectedClips();
+        auto clip = selected.empty() ? uint64_t (0) : selected.front();
 
-        if (clip == nullptr && shownClip.get() != nullptr)
-            clip = shownClip.get();   // keep showing the last clip when a track gets selected
+        if (clip == 0 && song.clip (shownClip) != nullptr)
+            clip = shownClip;   // keep showing the last clip when a track gets selected
+
+        auto* node = song.clip (clip);
+        const bool isMidi = node != nullptr && PianoRollLayers::isMidi (*node);
 
         // A drum section converted to MIDI (or the reverse) needs the other editor
-        const bool wantsDrumEditor = clip != nullptr && DrumTrack::isSection (*clip);
-        const bool editorKindChanged = clip != nullptr && dynamic_cast<te::MidiClip*> (clip) != nullptr
-                                       && wantsDrumEditor != (drumEditor != nullptr);
+        const bool wantsDrumEditor = node != nullptr && DrumTrack::isSection (*node);
+        const bool editorKindChanged = isMidi && wantsDrumEditor != (drumEditor != nullptr);
 
-        if (clip != shownClip.get() || editorKindChanged || (clip != nullptr && pianoRoll == nullptr && audioPanel == nullptr && drumEditor == nullptr))
+        if (clip != shownClip || editorKindChanged || (node != nullptr && pianoRoll == nullptr && audioPanel == nullptr && drumEditor == nullptr))
         {
             pianoRoll.reset();
             audioPanel.reset();
             drumEditor.reset();
-            shownClip = clip;
+            shownClip = node != nullptr ? clip : 0;
 
-            if (auto sectionClip = dynamic_cast<te::MidiClip*> (clip); sectionClip != nullptr && wantsDrumEditor)
+            // The drum and audio editors are still on Tracktion's clip, found by id, until 15f-9c-4b
+            auto* tclip = node != nullptr ? song.tracktionClip (clip) : nullptr;
+
+            if (auto sectionClip = dynamic_cast<te::MidiClip*> (tclip); sectionClip != nullptr && wantsDrumEditor)
             {
                 drumEditor = std::make_unique<DrumSectionEditor> (*sectionClip);
                 drumEditor->onConverted = [this] { juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this)] { if (sp) sp->refresh(); }); };
                 addChildComponent (*drumEditor);
             }
-            else if (auto mc = dynamic_cast<te::MidiClip*> (clip))
+            else if (isMidi)
             {
-                pianoRoll = std::make_unique<PianoRoll> (viewState, *mc);
+                pianoRoll = std::make_unique<PianoRoll> (viewState, clip);
                 addChildComponent (*pianoRoll);
                 updateGrid();
             }
-            else if (auto ac = dynamic_cast<te::AudioClipBase*> (clip))
+            else if (auto ac = dynamic_cast<te::AudioClipBase*> (tclip))
             {
                 audioPanel = std::make_unique<AudioClipPanel> (*ac, viewState);
                 addChildComponent (*audioPanel);
@@ -2030,7 +2140,7 @@ private:
 
             if (pianoRoll)
             {
-                pianoRoll->onOpenClip = [this] (te::MidiClip& c, bool add) { openClipFromPianoRoll (c, add); };
+                pianoRoll->onOpenClip = [this] (uint64_t c, bool add) { openClipFromPianoRoll (c, add); };
                 auto view = std::exchange (carriedView, std::nullopt);
 
                 juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this), view]
@@ -2048,7 +2158,7 @@ private:
 
         if (pianoRoll)
         {
-            pianoRoll->setOtherEditedClips (getOtherSelectedMidiClips (pianoRoll->getClip()));
+            pianoRoll->setOtherEditedClips (getOtherSelectedMidiClips (pianoRoll->getClipId()));
             pianoRoll->repaint();
         }
 
@@ -2064,6 +2174,20 @@ private:
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
+
+    /** The clip open may have left the song (or come back, or turned into a drum section). */
+    void songChanged (const engine::Op& op) override
+    {
+        if (shownClip != 0 && (op.kind != engine::Op::Kind::set || op.name == "tdSection"))
+            triggerAsyncUpdate();
+    }
+
+    void songReset() override           { triggerAsyncUpdate(); }
+    void handleAsyncUpdate() override   { refresh(); }
+
+public:
+    /** For tests: the piano roll open, if one is. */
+    PianoRoll* getPianoRoll() const     { return pianoRoll.get(); }
 };
 
 } // namespace elsewhere

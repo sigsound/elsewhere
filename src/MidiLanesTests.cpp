@@ -30,7 +30,7 @@ namespace
     juce::String events (te::MidiClip& clip, int type)
     {
         juce::StringArray v;
-        for (auto& e : MidiLanes::getEvents (clip, type))
+        for (auto& e : MidiLanes::getEvents (*engine::nodeOf (clip), type))
             v.add (juce::String (e.beat, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ":"
                    + MidiLanes::valueText (type, e.value));
         return v.joinIntoString (" ");
@@ -92,27 +92,32 @@ namespace
         c->getSequence().addNote (67, te::BeatPosition::fromBeats (0.5), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
 
         using namespace PianoRollLayers;
-        log.check (std::abs (beatShift (*b, *a) - 4.0) < 1e-6 && std::abs (beatShift (*a, *b) + 4.0) < 1e-6,
-                   "a clip starting on beat 4 is 4 beats on from the target (" + juce::String (beatShift (*b, *a)) + ")");
+        engine::EditSelection sm (*edit);
+        EditViewState evs (*edit, sm);
+        auto& song = evs.song();
+        const auto tempo = song.tempo();
+        auto idOf = [] (te::Clip* c) { return c->itemID.getRawID(); };
+        auto& A = *song.clip (idOf (a));
+        auto& B = *song.clip (idOf (b));
+        log.check (std::abs (beatShift (B, A, *tempo) - 4.0) < 1e-6 && std::abs (beatShift (A, B, *tempo) + 4.0) < 1e-6,
+                   "a clip starting on beat 4 is 4 beats on from the target (" + juce::String (beatShift (B, A, *tempo)) + ")");
 
-        auto all = getGhosts (*a, { a }, {}, 0.0, 16.0);
+        auto all = getGhosts (song, A, { idOf (a) }, {}, 0.0, 16.0);
         log.check (ghostText (all) == "5:64 7.5:65 8.5:67 10.5:67 12.5:67",
                    "other tracks' notes land where they play: cut at the clip's end, a loop repeated each pass (" + ghostText (all) + ")");
 
         if (all.size() > 1)
             log.check (std::abs (all[1].length - 0.5) < 1e-6, "a note running past its clip's end is cut there");
 
-        log.check (ghostText (getGhosts (*a, { a }, {}, 9.0, 11.0)) == "8.5:67 10.5:67", "only the notes in view are found");
-        log.check (ghostText (getGhosts (*a, { a }, { tracks[2]->itemID }, 0.0, 16.0)) == "5:64 7.5:65", "a track turned off doesn't show");
-        log.check (ghostText (getGhosts (*a, { a, b }, {}, 0.0, 16.0)) == "8.5:67 10.5:67 12.5:67", "a clip open for editing isn't also a ghost");
+        log.check (ghostText (getGhosts (song, A, { idOf (a) }, {}, 9.0, 11.0)) == "8.5:67 10.5:67", "only the notes in view are found");
+        log.check (ghostText (getGhosts (song, A, { idOf (a) }, { tracks[2]->itemID.getRawID() }, 0.0, 16.0)) == "5:64 7.5:65", "a track turned off doesn't show");
+        log.check (ghostText (getGhosts (song, A, { idOf (a), idOf (b) }, {}, 0.0, 16.0)) == "8.5:67 10.5:67 12.5:67", "a clip open for editing isn't also a ghost");
 
-        auto withMidi = getTracksWithMidi (*edit);
+        auto withMidi = getTracksWithMidi (song);
         log.check (withMidi.size() == 3, "the tracks to choose from are the ones with MIDI clips");
 
         // The piano roll: 100 px a beat from beat 0, and note 60 at y = 60 (12 px a row, so 64 is at y = 12)
-        engine::EditSelection sm (*edit);
-        EditViewState evs (*edit, sm);
-        PianoRoll roll (evs, *a);
+        PianoRoll roll (evs, idOf (a));
         roll.setSize (1000, 500);
         roll.setView ({ 100.0, 0.0, 744.0f });
         auto x = [] (double beat) { return 56.0f + (float) beat * 100.0f; };
@@ -122,22 +127,23 @@ namespace
         evs.showOtherTrackNotes = true;
         log.check (ghostText (roll.getVisibleGhosts()) == "5:64 7.5:65 8.5:67", "turned on, the ones in view show (" + ghostText (roll.getVisibleGhosts()) + ")");
 
-        te::MidiClip* opened = nullptr;
+        uint64_t opened = 0;
         bool openedAlongside = false;
-        roll.onOpenClip = [&] (te::MidiClip& clicked, bool add) { opened = &clicked; openedAlongside = add; };
+        roll.onOpenClip = [&] (uint64_t clicked, bool add) { opened = clicked; openedAlongside = add; };
         auto notesInA = a->getSequence().getNumNotes();
         gesture (roll, { { x (5.5), y (64) } });
-        log.check (opened == b && ! openedAlongside && a->getSequence().getNumNotes() == notesInA,
+        log.check (opened == idOf (b) && ! openedAlongside && a->getSequence().getNumNotes() == notesInA,
                    "clicking another track's note asks to edit its clip, and draws nothing");
         gesture (roll, { { x (5.5), y (64) } }, false, juce::ModifierKeys::shiftModifier);
-        log.check (opened == b && openedAlongside, "Shift-clicking it asks to open its clip alongside");
+        log.check (opened == idOf (b) && openedAlongside, "Shift-clicking it asks to open its clip alongside");
 
         // Open b with a: its notes are edited in place, in song time
-        roll.setOtherEditedClips ({ b });
+        roll.setOtherEditedClips ({ idOf (b) });
         log.check (ghostText (roll.getVisibleGhosts()) == "8.5:67", "once open with the target, its notes aren't ghosts");
 
         auto* b64 = b->getSequence().getNotes()[0];
-        log.check (std::abs (roll.getNoteBounds (*b64).getX() - x (5.0)) < 0.01f, "an opened clip's note is drawn in song time");
+        auto nodeOf = [&] (te::MidiNote* n) { return engine::nodeOf (*edit, n->state); };
+        log.check (std::abs (roll.getNoteBounds (*nodeOf (b64)).getX() - x (5.0)) < 0.01f, "an opened clip's note is drawn in song time");
 
         gesture (roll, { { x (5.5), y (64) }, { x (6.0), y (64) }, { x (6.5), y (62) } });
         log.check (std::abs (b64->getStartBeat().inBeats() - 2.0) < 1e-6 && b64->getNoteNumber() == 62,
@@ -146,7 +152,7 @@ namespace
         gesture (roll, { { x (2.1), y (72) } });
         log.check (a->getSequence().getNumNotes() == notesInA + 1 && b->getSequence().getNumNotes() == 3, "new notes go into the target");
 
-        roll.setSelectedNotes ({ a->getSequence().getNotes()[0], b64 });
+        roll.setSelectedNotes ({ nodeOf (a->getSequence().getNotes()[0]), nodeOf (b64) });
         juce::KeyPress up (juce::KeyPress::upKey);
         roll.keyPressed (up);
         log.check (a->getSequence().getNotes()[0]->getNoteNumber() == 61 && b64->getNoteNumber() == 63, "notes selected in both clips transpose together");
@@ -157,10 +163,10 @@ namespace
         // Quantising lines up on the target's grid, even when the other clip starts off it
         b->setStart (beats (4.1), false, true);
         auto* b65 = b->getSequence().getNotes()[0];
-        roll.setSelectedNotes ({ b65 });
+        roll.setSelectedNotes ({ nodeOf (b65) });
         roll.gridOverride = 1.0;
         roll.quantise();
-        auto songBeat = b65->getStartBeat().inBeats() + beatShift (*b, *a);
+        auto songBeat = b65->getStartBeat().inBeats() + beatShift (*song.clip (idOf (b)), *song.clip (idOf (a)), *song.tempo());
         log.check (std::abs (songBeat - 8.0) < 1e-6, "quantising snaps to the target's beats (song beat " + juce::String (songBeat, 3) + ")");
 
         // A picture of the target, the clip opened with it and a ghost loop, to look at
@@ -171,7 +177,7 @@ namespace
 
         roll.setView ({ 100.0, 6.0, 744.0f });
         auto view = roll.getView();
-        PianoRoll other (evs, *b);
+        PianoRoll other (evs, idOf (b));
         other.setSize (1000, 500);
         other.setView (view);
         log.check (std::abs (other.getView().songBeat - view.songBeat) < 1e-6, "switching clips keeps the view where it was in the song");
@@ -196,50 +202,57 @@ int run (te::Engine& engine, const juce::File& outDir)
         return 1;
 
     auto& seq = clip->getSequence();
+    engine::EditSelection selected (edit);
+    engine::OpenSong song (edit, selected);
+    const auto clipId = clip->itemID.getRawID();
+    auto node = [&] { return song.clip (clipId); };
+    auto noteNode = [&] (te::MidiNote* n) { return engine::nodeOf (edit, n->state); };
+    using Undo = engine::song::Writer::Undo;
+    auto change = [&] (auto&& fn) { song.change ({}, [&] (engine::song::Writer& w) { fn (w); }); };
 
     for (int i = 0; i < 8; ++i)
         seq.addNote (60 + i, te::BeatPosition::fromBeats (i * 0.5), te::BeatDuration::fromBeats (0.5), 100, 0, nullptr);
 
     // Velocity
     um.beginNewTransaction();
-    MidiLanes::paintVelocities (*clip, {}, 0.0, 20, 3.5, 90);
+    change ([&] (auto& w) { MidiLanes::paintVelocities (w, *node(), {}, 0.0, 20, 3.5, 90); });
     log.check (velocities (seq) == "20 30 40 50 60 70 80 90", "painting a line sets each note it passes (" + velocities (seq) + ")");
 
     um.beginNewTransaction();
-    MidiLanes::paintVelocities (*clip, { seq.getNotes()[1], seq.getNotes()[2] }, 0.0, 127, 3.5, 127);
+    change ([&] (auto& w) { MidiLanes::paintVelocities (w, *node(), { noteNode (seq.getNotes()[1]), noteNode (seq.getNotes()[2]) }, 0.0, 127, 3.5, 127); });
     log.check (velocities (seq) == "20 127 127 50 60 70 80 90", "with notes selected, only they change (" + velocities (seq) + ")");
 
     um.undo();
     log.check (velocities (seq) == "20 30 40 50 60 70 80 90", "and that undoes in one step");
 
-    MidiLanes::setVelocity (*clip, *seq.getNotes()[0], 0, false);
-    MidiLanes::setVelocity (*clip, *seq.getNotes()[1], 300, false);
+    change ([&] (auto& w) { MidiLanes::setNoteVelocity (w, *noteNode (seq.getNotes()[0]), 0, Undo::no); });
+    change ([&] (auto& w) { MidiLanes::setNoteVelocity (w, *noteNode (seq.getNotes()[1]), 300, Undo::no); });
     log.check (seq.getNotes()[0]->getVelocity() == 1 && seq.getNotes()[1]->getVelocity() == 127, "velocity stays within 1-127");
 
     // Controllers
     um.beginNewTransaction();
-    MidiLanes::drawControllers (*clip, 1, 0.0, 0, 1.0, 127 << 7, 0.25);
+    change ([&] (auto& w) { MidiLanes::drawControllers (w, *node(), 1, 0.0, 0, 1.0, 127 << 7, 0.25); });
     log.check (events (*clip, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "a drawn mod wheel ramp, a point a step (" + events (*clip, 1) + ")");
 
     um.beginNewTransaction();
-    MidiLanes::drawControllers (*clip, 1, 0.5, 64 << 7, 2.0, 64 << 7, 0.25);
+    change ([&] (auto& w) { MidiLanes::drawControllers (w, *node(), 1, 0.5, 64 << 7, 2.0, 64 << 7, 0.25); });
     log.check (events (*clip, 1) == "0:0 0.25:31 0.5:64", "drawing over it replaces what was there, and a held value is one point (" + events (*clip, 1) + ")");
 
     um.undo();
     log.check (events (*clip, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "undo brings the ramp back");
 
-    MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 0.0, 8192, 0.0, 8192, 0.25, false);
-    MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 1.0, 16383, 1.0, 16383, 0.25, false);
+    change ([&] (auto& w) { MidiLanes::drawControllers (w, *node(), MidiLanes::pitchType, 0.0, 8192, 0.0, 8192, 0.25, Undo::no); });
+    change ([&] (auto& w) { MidiLanes::drawControllers (w, *node(), MidiLanes::pitchType, 1.0, 16383, 1.0, 16383, 0.25, Undo::no); });
     log.check (events (*clip, MidiLanes::pitchType) == "0:+0 1:+8191", "pitch bend keeps its 14 bits, centred on 0 (" + events (*clip, MidiLanes::pitchType) + ")");
     log.check (events (*clip, 1).startsWith ("0:0 0.25:31"), "and leaves the mod wheel alone");
 
     log.check (MidiLanes::quantiseValue (11, (100 << 7) + 90) == (100 << 7), "a CC is stored on its 7-bit steps");
     log.check (MidiLanes::valueText (64, 64 << 7) == "On" && MidiLanes::valueText (64, 10 << 7) == "Off", "sustain reads on or off");
-    log.check (MidiLanes::hasData (*clip, 1) && ! MidiLanes::hasData (*clip, 11), "the lanes with something in them are known");
+    log.check (MidiLanes::hasData (*node(), 1) && ! MidiLanes::hasData (*node(), 11), "the lanes with something in them are known");
     log.check (MidiLanes::laneName (74).startsWith ("CC 74"), "other controllers are named by number (" + MidiLanes::laneName (74) + ")");
 
     // The lane itself, 100 px a beat with the values from y = 10 (top) to 80 (bottom)
-    juce::Array<te::MidiNote*> selection;
+    std::set<const engine::Node*> selection;
     MidiLanes::Host host;
     host.keyboardW = 56;
     host.beatToX = [] (double b) { return 56.0f + (float) b * 100.0f; };
@@ -248,7 +261,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     host.getGrid = [] { return 0.25; };
     host.getSelection = [&selection] { return selection; };
 
-    MidiLanes::Lane lane (*clip, host);
+    MidiLanes::Lane lane (song, clipId, host);
     lane.setSize (900, MidiLanes::Lane::openHeight);
     lane.setType (MidiLanes::velocityType);
     log.check (lane.isOpen(), "the lane starts open");
@@ -258,7 +271,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     log.check (seq.getNotes()[3]->getVelocity() == 127 && seq.getNotes()[2]->getVelocity() == 40, "dragging a stem sets that note");
 
     // With two selected, dragging one moves both by the same amount
-    selection = { seq.getNotes()[4], seq.getNotes()[5] };
+    selection = { noteNode (seq.getNotes()[4]), noteNode (seq.getNotes()[5]) };
     auto before4 = seq.getNotes()[4]->getVelocity(), before5 = seq.getNotes()[5]->getVelocity();
     gesture (lane, { { 256.0f, 50.0f }, { 256.0f, 40.0f } });
     auto d4 = seq.getNotes()[4]->getVelocity() - before4, d5 = seq.getNotes()[5]->getVelocity() - before5;
@@ -274,7 +287,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     // Expression: click to place a point, drag it, double-click it away
     lane.setType (11);
     gesture (lane, { { 156.0f, 45.0f } });
-    auto exp = MidiLanes::getEvents (*clip, 11);
+    auto exp = MidiLanes::getEvents (*node(), 11);
     log.check (exp.size() == 1 && exp[0].beat == 1.0, "a click adds a point on the grid (" + events (*clip, 11) + ")");
 
     if (exp.size() == 1)
@@ -285,7 +298,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     }
 
     gesture (lane, { { 256.0f, 80.0f }, { 356.0f, 10.0f } });
-    log.check (MidiLanes::getEvents (*clip, 11).size() > 3, "dragging across empty space draws (" + juce::String (MidiLanes::getEvents (*clip, 11).size()) + " points)");
+    log.check (MidiLanes::getEvents (*node(), 11).size() > 3, "dragging across empty space draws (" + juce::String (MidiLanes::getEvents (*node(), 11).size()) + " points)");
 
     pianoRollLayers (engine, outDir, log);
 
