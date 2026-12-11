@@ -15,6 +15,7 @@
 #include "io/adapters/DeviceLayer.h"
 #include "engine/adapters/InputSettings.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/SongState.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -857,8 +858,8 @@ private:
         }
 
         o->setProperty ("id", t->itemID.toString());
-        o->setProperty ("mute", t->isMuted (false));
-        o->setProperty ("solo", t->isSolo (false));
+        o->setProperty ("mute", engine::isMuted (*t, false));
+        o->setProperty ("solo", engine::isSoloed (*t, false));
         if (auto* at = dynamic_cast<te::AudioTrack*> (t))
         {
             o->setProperty ("armed", EngineHelpers::isTrackArmed (*at));

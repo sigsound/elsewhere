@@ -10,6 +10,7 @@
 #include "engine/adapters/OwnEngine.h"
 #include "engine/adapters/Recording.h"
 #include "engine/adapters/SongTempo.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -576,7 +577,7 @@ public:
         for (auto* b : { &armButton, &soloButton, &muteButton })
             addAndMakeVisible (*b);
 
-        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
+        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
         soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
         armButton.onClick = [this]
         {
@@ -754,8 +755,8 @@ private:
 
     void refresh()
     {
-        muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
-        soloButton.setToggleState (track->isSolo (false), juce::dontSendNotification);
+        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
+        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
         armButton.setToggleState (EngineHelpers::isTrackArmed (*track), juce::dontSendNotification);
         inputButton.setButtonText (getInputName (*track));
         repaint();
@@ -775,7 +776,7 @@ public:
         for (auto* b : { &soloButton, &muteButton })
             addAndMakeVisible (*b);
 
-        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
+        muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
         soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
 
         if (auto vp = t.getVolumePlugin())
@@ -904,8 +905,8 @@ private:
 
     void refresh()
     {
-        muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
-        soloButton.setToggleState (track->isSolo (false), juce::dontSendNotification);
+        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
+        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
         repaint();
     }
 

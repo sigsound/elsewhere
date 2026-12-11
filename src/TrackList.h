@@ -4,6 +4,7 @@
 #pragma once
 
 #include "TrackHeader.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -370,7 +371,7 @@ private:
                 EditViewState::setTrackHidden (*t, ! keep);
             }
         });
-        m.addItem ("Hide Muted Tracks", [list] { for (auto& t : list) if (t->isMuted (false)) EditViewState::setTrackHidden (*t, true); });
+        m.addItem ("Hide Muted Tracks", [list] { for (auto& t : list) if (engine::isMuted (*t, false)) EditViewState::setTrackHidden (*t, true); });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuButton));
     }
 

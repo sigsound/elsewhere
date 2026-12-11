@@ -13,7 +13,7 @@ namespace elsewhere::engine
     The engine's song edits (SongEdits.h) made to an edit while Tracktion's edit holds the song.
 
     The edit's tree is read as the engine's (the one its history mirrors, or, with the engine
-    off, a mirror of its own made for the while), and each change is made to the edit's tree
+    off, the one kept for the song: see SongState.h), and each change is made to the edit's tree
     through its UndoManager, as the app's own changes always have been: the engine's history
     keeps it (or, with the engine off, the UndoManager does), the engine's tree hears of it,
     and what Tracktion holds for the song follows it as it follows any change. A change that
@@ -56,7 +56,6 @@ public:
 
 private:
     te::Edit& edit;
-    std::unique_ptr<ValueTreeMirror> own;
     const ValueTreeMirror* mirror = nullptr;
 
     JUCE_DECLARE_NON_COPYABLE (EditSongWriter)

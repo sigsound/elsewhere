@@ -12,6 +12,7 @@
 #include "drums/DrumTrack.h"
 #include "engine/adapters/Waveform.h"
 #include "engine/adapters/SongTempo.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -701,7 +702,7 @@ public:
         juce::Array<te::Clip*> clips;
 
         for (auto t : group.getAllSubTracks (true))
-            if (auto ct = dynamic_cast<te::ClipTrack*> (t); ct != nullptr && ! t->isMuted (true))
+            if (auto ct = dynamic_cast<te::ClipTrack*> (t); ct != nullptr && ! engine::isMuted (*t, true))
                 for (auto c : ct->getClips())
                     if (! c->disabled)
                         clips.add (c);

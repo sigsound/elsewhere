@@ -11,6 +11,7 @@
 #include "engine/adapters/InputSettings.h"
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -1953,14 +1954,14 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
             {
                 info.setInfo ("Mute Track", "Mute or unmute the selected track", "Track", 0);
                 info.setActive (mixes);
-                info.setTicked (mixes && t->isMuted (false));
+                info.setTicked (mixes && engine::isMuted (*t, false));
                 info.addDefaultKeypress ('m', juce::ModifierKeys::altModifier);
             }
             else if (id == cmdSoloTrack)
             {
                 info.setInfo ("Solo Track", "Solo the selected track, or stop soloing it", "Track", 0);
                 info.setActive (mixes);
-                info.setTicked (mixes && t->isSolo (false));
+                info.setTicked (mixes && engine::isSoloed (*t, false));
                 info.addDefaultKeypress ('s', juce::ModifierKeys::altModifier);
             }
             else
@@ -2123,13 +2124,13 @@ bool MainComponent::perform (const InvocationInfo& info)
 
             if (info.commandID == cmdMuteTrack)
             {
-                engine::edits::setMuted (*t, ! t->isMuted (false));
-                A11y::announce (name + (t->isMuted (false) ? " muted" : " unmuted"));
+                engine::edits::setMuted (*t, ! engine::isMuted (*t, false));
+                A11y::announce (name + (engine::isMuted (*t, false) ? " muted" : " unmuted"));
             }
             else if (info.commandID == cmdSoloTrack)
             {
                 Mixing::clickSolo (*t);
-                A11y::announce (name + (t->isSolo (false) ? " soloed" : " not soloed"));
+                A11y::announce (name + (engine::isSoloed (*t, false) ? " soloed" : " not soloed"));
             }
             else if (auto* at = dynamic_cast<te::AudioTrack*> (t); at != nullptr && ! Mixing::isReturnTrack (*at))
             {

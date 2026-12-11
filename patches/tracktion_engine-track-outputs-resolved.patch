@@ -1,0 +1,48 @@
+diff --git a/modules/tracktion_engine/model/tracks/tracktion_TrackUtils.cpp b/modules/tracktion_engine/model/tracks/tracktion_TrackUtils.cpp
+--- a/modules/tracktion_engine/model/tracks/tracktion_TrackUtils.cpp
++++ b/modules/tracktion_engine/model/tracks/tracktion_TrackUtils.cpp
+@@ -209,6 +209,19 @@ void TrackList::deleteObject (Track* t)
+     edit.updateTrackStatusesAsync();
+ }
+ 
++// A track's output names another by its number ("track 3"), which is looked up when the
++// output's set; once tracks come, go or move (an undo, say), it's looked up again, so it still
++// leads where the song says
++static void resolveTrackOutputs (Edit& edit)
++{
++    if (edit.isLoading())
++        return;
++
++    for (auto at : getAudioTracks (edit))
++        if (at->state.getChildWithName (IDs::OUTPUTDEVICES).getChildWithName (IDs::DEVICE)[IDs::name].toString().startsWith ("track "))
++            at->getOutput().updateOutput();
++}
++
+ void TrackList::newObjectAdded (Track* t)
+ {
+     jassert (t != nullptr);
+@@ -216,6 +229,8 @@ void TrackList::newObjectAdded (Track* t)
+     if (edit.isLoading())
+         return;
+ 
++    resolveTrackOutputs (edit);
++
+     // Update parameters once track has been fully created
+     {
+         auto cursorPos = edit.transportControl->getPosition();
+@@ -240,10 +255,14 @@ void TrackList::newObjectAdded (Track* t)
+                                });
+ }
+ 
+-void TrackList::objectRemoved (Track*) {}
++void TrackList::objectRemoved (Track*)
++{
++    resolveTrackOutputs (edit);
++}
+ 
+ void TrackList::objectOrderChanged()
+ {
++    resolveTrackOutputs (edit);
+     edit.updateTrackStatusesAsync();
+ }
+ 

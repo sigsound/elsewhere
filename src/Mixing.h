@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -22,7 +23,7 @@ namespace Mixing
 
     inline int getReturnBus (const te::Track& t)
     {
-        return t.state.hasProperty (returnBusProp) ? (int) t.state[returnBusProp] : -1;
+        return engine::returnBusOf (t);
     }
 
     inline bool isReturnTrack (const te::Track& t)      { return getReturnBus (t) >= 0; }
@@ -210,7 +211,7 @@ namespace Mixing
     {
         engine::edits::moveTracks (edit, tracks, target, where, [] (te::Track& t, bool wasGrouped)
         {
-            if (t.isPartOfSubmix())
+            if (engine::isPartOfSubmix (t))
             {
                 if (! wasGrouped)
                     engine::edits::removeSends (t);

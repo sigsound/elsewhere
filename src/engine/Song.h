@@ -56,6 +56,10 @@ namespace song
         static bool kindOf (const Node&, Kind&) noexcept;
     };
 
+    /** The number a track's output names ("track N", N counting the tracks that play clips
+        from 1), or 0 if it doesn't name one. */
+    int outputTrackNumber (const Node& track);
+
     /** Every track in the song, in its order, each folder before what's in it. */
     std::vector<Track> tracksOf (const Node& edit);
 

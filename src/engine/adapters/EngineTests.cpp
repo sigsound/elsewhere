@@ -51,6 +51,7 @@
 #include "EditHistory.h"
 #include "EditSongWriter.h"
 #include "SongTempo.h"
+#include "SongState.h"
 #include "EditItemIds.h"
 #include "MidiLearn.h"
 #include "MackieSurface.h"
@@ -11603,6 +11604,161 @@ namespace
         history.reset();
     }
 
+    void trackStatesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("track states");
+        folder.createDirectory();
+
+        // Once with the engine's history, once with the engine off (a mirror kept for the song)
+        for (const bool withHistory : { true, false })
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (withHistory ? "with-history.tracktionedit" : "engine-off.tracktionedit"));
+            auto& e = *edit;
+            std::unique_ptr<engine::EditHistory> history;
+
+            if (withHistory)
+                history = std::make_unique<engine::EditHistory> (e);
+
+            for (auto t : te::getAudioTracks (e))
+                e.deleteTrack (t);
+
+            const auto mirrorsBefore = engine::getNumSongMirrorsMade();
+            const auto routingsBefore = engine::getNumRoutingsMade();
+
+            // Two folders (a submix and not), tracks in and out of them
+            auto submix = engine::edits::insertNewFolderTrack (e, nullptr, nullptr, true);
+            auto plain = engine::edits::insertNewFolderTrack (e, nullptr, submix.get(), false);
+
+            for (int i = 0; i < 3; ++i)
+            {
+                engine::edits::insertNewAudioTrack (e, submix.get(), nullptr);
+                engine::edits::insertNewAudioTrack (e, plain.get(), nullptr);
+                engine::edits::insertNewAudioTrack (e, nullptr, te::getAllTracks (e).getLast());
+            }
+
+            juce::Random random (withHistory ? 31 : 32);
+            constexpr int steps = 300;
+            int sameSteps = 0, compared = 0, changes = 0, destinationsDiffering = 0;
+            juce::String firstDifferent, firstDestination;
+            const char* kinds[] = { "muted", "soloed", "isolated", "a solo clicked", "sent to another track", "sent to the output",
+                                    "moved", "a track added", "a track deleted", "undone", "redone" };
+
+            for (int step = 0; step < steps; ++step)
+            {
+                auto tracks = te::getAllTracks (e);
+                tracks.removeIf ([] (te::Track* t) { return ! (t->isAudioTrack() || t->isFolderTrack()); });
+                auto audio = te::getAudioTracks (e);
+                const int what = random.nextInt (11);
+                auto* t = tracks[random.nextInt (tracks.size())];
+                auto* a = audio[random.nextInt (audio.size())];
+                e.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+
+                switch (what)
+                {
+                    case 0: engine::edits::setMuted (*t, ! t->isMuted (false)); break;
+                    case 1: engine::edits::setSoloed (*t, ! t->isSolo (false)); break;
+                    case 2: engine::edits::setSoloIsolated (*t, ! t->isSoloIsolate (false)); break;
+                    case 3: engine::edits::clickSolo (*t, random.nextBool()); break;
+                    case 4:
+                    {
+                        // To a track it could go to, as the app offers them: not itself, not from in a
+                        // submix, and not round in a circle
+                        auto* to = audio[random.nextInt (audio.size())];
+
+                        if (a != nullptr && to != nullptr && to != a && ! a->isPartOfSubmix() && ! to->getOutput().feedsInto (a))
+                            engine::edits::setOutputToTrack (*a, to);
+
+                        break;
+                    }
+                    case 5: if (a != nullptr) engine::edits::setOutputToDefaultDevice (*a, false); break;
+                    case 6:
+                    {
+                        auto* into = random.nextBool() ? static_cast<te::Track*> (random.nextBool() ? submix.get() : plain.get()) : nullptr;
+
+                        if (t != into && t != submix.get() && t != plain.get())
+                            engine::edits::moveTrack (*t, into, nullptr);
+
+                        break;
+                    }
+                    case 7: if (audio.size() < 16) engine::edits::insertNewAudioTrack (e, random.nextBool() ? submix.get() : nullptr, nullptr); break;
+                    case 8: if (audio.size() > 4 && a != nullptr) engine::edits::deleteTrack (a); break;
+                    case 9: e.getUndoManager().undo(); break;
+                    default: e.getUndoManager().redo(); break;
+                }
+
+                ++changes;
+
+                // Read over and over, as views do
+                for (int i = 0; i < 20; ++i)
+                    engine::routingOf (e);
+
+                bool same = engine::routingOf (e)->anySoloed() == e.areAnyTracksSolo();
+                juce::String why = same ? juce::String() : "anything soloed";
+
+                for (auto* track : te::getAllTracks (e))
+                {
+                    if (! (track->isAudioTrack() || track->isFolderTrack()))
+                        continue;
+
+                    ++compared;
+
+                    for (const bool b : { false, true })
+                    {
+                        auto agree = [&] (const char* what_, bool ours, bool theirs)
+                        {
+                            if (ours != theirs && why.isEmpty())
+                                why = track->getName() + " " + what_ + (b ? " (indirectly)" : "") + ": " + (ours ? "yes" : "no") + ", Tracktion's " + (theirs ? "yes" : "no");
+
+                            return ours == theirs;
+                        };
+
+                        same = agree ("muted", engine::isMuted (*track, b), track->isMuted (b)) && same;
+                        same = agree ("soloed", engine::isSoloed (*track, b), track->isSolo (b)) && same;
+                        same = agree ("isolated", engine::isSoloIsolated (*track, b), track->isSoloIsolate (b)) && same;
+                    }
+
+                    if (auto* at = dynamic_cast<te::AudioTrack*> (track))
+                    {
+                        same = (engine::isPartOfSubmix (*track) == at->isPartOfSubmix() || (why.isEmpty() && (why = track->getName() + " in a submix").isNotEmpty() && false)) && same;
+
+                        // Where its sound goes
+                        auto* ours = engine::routingOf (e)->destination (*engine::nodeOf (*track));
+                        auto* theirs = at->getOutput().getDestinationTrack();
+                        const auto ourId = ours != nullptr ? engine::song::Track { *ours }.id() : 0;
+                        const auto theirId = theirs != nullptr ? theirs->itemID.getRawID() : 0;
+
+                        if (ourId != theirId)
+                        {
+                            ++destinationsDiffering;
+
+                            if (firstDestination.isEmpty())
+                                firstDestination = "step " + juce::String (step) + " (" + kinds[what] + "): " + track->getName() + " (output \""
+                                                     + at->getOutput().getOutputName() + "\") to " + juce::String ((juce::int64) ourId) + ", Tracktion's "
+                                                     + juce::String ((juce::int64) theirId);
+                        }
+                    }
+                }
+
+                if (same)
+                    ++sameSteps;
+                else if (firstDifferent.isEmpty())
+                    firstDifferent = "step " + juce::String (step) + " (" + kinds[what] + "): " + why;
+            }
+
+            c.check ("track states: where each track's sound goes, the same as Tracktion's", destinationsDiffering == 0, firstDestination);
+            const auto mirrors = engine::getNumSongMirrorsMade() - mirrorsBefore;
+            const auto routings = engine::getNumRoutingsMade() - routingsBefore;
+            const juce::String how (withHistory ? "with the engine's history" : "with the engine off");
+
+            c.check ("track states: muted, soloed and isolated, each its own and as it's heard, in a submix, and anything soloed, read through the engine "
+                       "as Tracktion's tracks have them, " + juce::String (steps) + " steps of switches, outputs, moves, tracks added and deleted, undone and redone ("
+                       + juce::String (compared) + " tracks compared), " + how, sameSteps == steps, firstDifferent);
+            c.check ("track states: the song mirrored " + juce::String (withHistory ? "by its history alone" : "once and kept") + ", how it's heard worked out at most once a change ("
+                       + juce::String (routings) + " for " + juce::String (changes) + "), " + how,
+                     mirrors == (withHistory ? 0 : 1) && routings <= changes + 1, juce::String (mirrors) + " mirrors");
+        }
+    }
+
     void songTempoAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("song tempo");
@@ -16341,8 +16497,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("stretch plans").contains (only))
             stretchPlansAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("track states").contains (only))
+            trackStatesAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
+    trackStatesAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);

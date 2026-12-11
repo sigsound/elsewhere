@@ -147,6 +147,8 @@ namespace
     }
 }
 
+int outputTrackNumber (const Node& track)     { return outputNumber (track); }
+
 Routing::Routing (const Node& edit) : all (tracksOf (edit))
 {
     int n = 0;

@@ -14,6 +14,7 @@
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -78,7 +79,7 @@ inline void showOutputMenu (te::Track& track, juce::Component* target)
 {
     auto audioTrack = dynamic_cast<te::AudioTrack*> (&track);
 
-    if (audioTrack == nullptr || track.isPartOfSubmix())
+    if (audioTrack == nullptr || engine::isPartOfSubmix (track))
         return;
 
     auto ref = te::AudioTrack::Ptr (audioTrack);
@@ -150,7 +151,7 @@ inline juce::String getOutputName (te::Track& track)
         return "Output";
     }
 
-    if (auto parent = dynamic_cast<te::FolderTrack*> (track.getParentTrack()); parent != nullptr && track.isPartOfSubmix())
+    if (auto parent = dynamic_cast<te::FolderTrack*> (track.getParentTrack()); parent != nullptr && engine::isPartOfSubmix (track))
         return juce::String::fromUTF8 ("\xe2\x86\x92 ") + parent->getName();
 
     if (auto at = dynamic_cast<te::AudioTrack*> (&track))
@@ -409,8 +410,8 @@ namespace TrackSpeech
     {
         juce::StringArray parts;
 
-        if (t.isMuted (false))  parts.add ("muted");
-        if (t.isSolo (false))   parts.add ("soloed");
+        if (engine::isMuted (t, false))  parts.add ("muted");
+        if (engine::isSoloed (t, false))   parts.add ("soloed");
 
         if (auto at = dynamic_cast<te::AudioTrack*> (&t))
             if (EngineHelpers::isTrackArmed (*at))
@@ -568,7 +569,7 @@ public:
             addAndMakeVisible (soloButton);
             addAndMakeVisible (muteButton);
 
-            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
+            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
             soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
 
             if (auto vp = Mixing::findVolume (t))
@@ -1088,8 +1089,8 @@ private:
 
     void refresh()
     {
-        muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
-        soloButton.setToggleState (track->isSolo (false), juce::dontSendNotification);
+        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
+        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
 
         if (audioTrack != nullptr)
         {

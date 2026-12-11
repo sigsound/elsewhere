@@ -2515,6 +2515,32 @@ nothing that plays sound depends on Tracktion's objects.
     some over a minute) added, every clip read through the engine with the same id, name, place
     and length as Tracktion's, every track's colour, a folder's tones included, the same read
     from the song as from Tracktion's tracks, and a clip renamed by id and undone (`Main.cpp`).
+    15f-4 is done: the track headers, mixer and Session strips read how tracks are heard through
+    the engine. `adapters/SongState.h` keeps the song as the engine holds it for the views: its
+    tree (the history's, or with the engine off one mirror kept for the song, where every
+    `EditSongWriter` used to make one of its own), a track's node, and `song::Routing`, made
+    again only after the song changes. Mute and solo buttons, the muted and soloed words read
+    out, the Arrangement's muted tracks, submix membership, return buses, the stems export
+    takes, Somewhere's track states, the mixer menus and hiding muted tracks all read it in
+    place of Tracktion's tracks. The devices on a track (faders, meters, sends' levels) stay
+    with Tracktion until the devices move. Two things are fixed:
+    - A track's output names another by its number ("track 3"). Adding, taking out or moving a
+      track through the engine now rewrites those numbers in the same step, so the song keeps
+      saying where each track's sound goes; one whose destination is taken out goes to the
+      song's output, so it's still heard. Before, the engine would have played it into
+      whichever track now had that number, and the saved song said so until Tracktion wrote it
+      again.
+    - Tracktion looked a track's destination up only when its output was set, so after an
+      undo that brought a track back or took one away, a track could play into nothing.
+      `tracktion_engine-track-outputs-resolved.patch` looks them up again whenever tracks
+      come, go or move.
+    Test: core, outputs following their track as one's added in front, the destination moved
+    and taken out (`CoreTests.cpp`); app, 300 random steps of mutes, solos, isolates, solo
+    clicks, outputs set as the app offers them, moves, tracks added and deleted, undone and
+    redone, with the engine's history and with it off: every track's mute, solo and isolate (its
+    own and as heard), submix membership, where its sound goes, and whether anything's soloed
+    the same as Tracktion's tracks; the song mirrored once and kept with the engine off, and how
+    it's heard worked out at most once a change however often it's read (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

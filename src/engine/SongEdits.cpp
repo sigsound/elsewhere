@@ -206,8 +206,78 @@ bool canMoveTracks (const Node& song, const std::vector<const Node*>& tracks, co
     return true;
 }
 
+//==============================================================================
+namespace
+{
+    /**
+        A track's output names another by its number among the tracks that play clips ("track
+        3"), so adding, taking out or moving a track would quietly send it somewhere else. Made
+        before such a change, this notes the track each output leads to, and after it, writes
+        each one's new number (or, where that track's gone, sends it to the song's output), in
+        the same step, so the song keeps saying where its sound goes.
+    */
+    struct KeepOutputs
+    {
+        explicit KeepOutputs (Writer& w_) : w (w_)
+        {
+            const auto numbered = byNumber (w.root());
+
+            for (auto& t : tracksOf (w.root()))
+                if (t.node.hasType ("TRACK"))
+                    if (const auto n = outputTrackNumber (t.node); n > 0)
+                        if (auto i = numbered.find (n); i != numbered.end())
+                            leadsTo.emplace_back (t.id(), i->second);
+        }
+
+        ~KeepOutputs()
+        {
+            if (leadsTo.empty())
+                return;
+
+            std::map<uint64_t, int> numbers;
+            std::map<uint64_t, const Node*> nodes;
+
+            for (auto& [n, id] : byNumber (w.root()))
+                numbers[id] = n;
+
+            for (auto& t : tracksOf (w.root()))
+                nodes[t.id()] = &t.node;
+
+            for (auto& [from, to] : leadsTo)
+            {
+                auto i = nodes.find (from);
+
+                if (i == nodes.end())
+                    continue;
+
+                const auto j = numbers.find (to);
+                const int want = j != numbers.end() ? j->second : 0;
+
+                if (outputTrackNumber (*i->second) != want)
+                    setTrackOutput (w, *i->second, want > 0 ? "track " + std::to_string (want) : std::string());
+            }
+        }
+
+        static std::map<int, uint64_t> byNumber (const Node& edit)
+        {
+            std::map<int, uint64_t> numbered;
+            int n = 0;
+
+            for (auto& t : tracksOf (edit))
+                if (t.node.hasType ("TRACK"))
+                    numbered[++n] = t.id();
+
+            return numbered;
+        }
+
+        Writer& w;
+        std::vector<std::pair<uint64_t, uint64_t>> leadsTo;
+    };
+}
+
 const Node* moveTrack (Writer& w, const Node& track, const Node* folder, const Node* preceding)
 {
+    KeepOutputs keep (w);
     auto* oldParent = track.parent();
     const Node& newParent = folder != nullptr ? *folder : w.root();
 
@@ -243,6 +313,7 @@ const Node* moveTrack (Writer& w, const Node& track, const Node* folder, const N
 
 void moveTracks (Writer& w, const std::vector<const Node*>& tracks, const Node& target, Drop where, const Moved& moved)
 {
+    KeepOutputs keep (w);
     if (! canMoveTracks (w.root(), tracks, target, where))
         return;
 
@@ -496,6 +567,7 @@ void setPreFader (Writer& w, const Node& track, const Node& send, bool pre)
 //==============================================================================
 const Node* insertTrack (Writer& w, std::string_view type, const Node* folder, const Node* preceding)
 {
+    KeepOutputs keep (w);
     const Node& parent = folder != nullptr ? *folder : w.root();
 
     // Just after the one it follows, if that's one of the folder's own; otherwise first
@@ -707,6 +779,7 @@ void giveNewIds (Node& copy, const std::function<uint64_t()>& newId)
 
 const Node* duplicateTrack (Writer& w, const Node& track)
 {
+    KeepOutputs keep (w);
     auto* parent = track.parent();
 
     if (parent == nullptr || ! track.hasType ("TRACK"))
@@ -743,6 +816,8 @@ void deleteTrack (Writer& w, const Node& track)
 
     if (parent == nullptr || ! canDelete (track))
         return;
+
+    KeepOutputs keep (w);
 
     const auto type = track.type();
     const auto id = std::string (track.get ("id"));

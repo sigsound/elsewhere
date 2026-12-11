@@ -7,6 +7,7 @@
 #include "devices/DeviceBase.h"
 #include "devices/EqDevice.h"
 #include "PluginWindows.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -286,7 +287,7 @@ public:
 
         if (! isMaster)
         {
-            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! track->isMuted (false)); refresh(); };
+            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
             soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
             addAndMakeVisible (muteButton);
             addAndMakeVisible (soloButton);
@@ -700,8 +701,8 @@ private:
 
     void refresh()
     {
-        muteButton.setToggleState (track->isMuted (false), juce::dontSendNotification);
-        soloButton.setToggleState (track->isSolo (false), juce::dontSendNotification);
+        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
+        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
 
         if (audioTrack != nullptr && ! isReturn)
         {

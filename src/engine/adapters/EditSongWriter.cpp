@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EditSongWriter.h"
+#include "SongState.h"
 #include "FileInfo.h"
 #include "EditHistory.h"
 #include "../Values.h"
@@ -10,17 +11,8 @@
 
 namespace elsewhere::engine
 {
-EditSongWriter::EditSongWriter (te::Edit& e) : edit (e)
+EditSongWriter::EditSongWriter (te::Edit& e) : edit (e), mirror (&mirrorOf (e))
 {
-    if (auto* history = EditHistory::of (edit))
-    {
-        mirror = &history->getMirror();
-    }
-    else
-    {
-        own = std::make_unique<ValueTreeMirror> (edit.state);
-        mirror = own.get();
-    }
 }
 
 EditSongWriter::~EditSongWriter() = default;

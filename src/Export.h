@@ -12,6 +12,7 @@
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/SongTempo.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -123,12 +124,12 @@ namespace Export
     inline juce::Array<te::AudioTrack*> getStemTracks (te::Edit& edit)
     {
         juce::Array<te::AudioTrack*> tracks;
-        const bool anySolo = edit.areAnyTracksSolo();
+        const bool anySolo = engine::routingOf (edit)->anySoloed();
 
         for (auto t : te::getAudioTracks (edit))
         {
             // Not muted, and soloed when anything is (as the engine decides what's heard)
-            if (t->isMuted (true) || (anySolo && ! t->isSolo (true) && ! t->isSoloIsolate (true)))
+            if (engine::isMuted (*t, true) || (anySolo && ! engine::isSoloed (*t, true) && ! engine::isSoloIsolated (*t, true)))
                 continue;
 
             // A track playing into a bus is in the bus's stem, and one with no output isn't heard

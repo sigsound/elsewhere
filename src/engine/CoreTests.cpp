@@ -3637,6 +3637,28 @@ namespace
                    && song::addMarker (nw, none.root(), 1.0, 2.0, "x", 1, true) == nullptr);
     }
 
+    void trackOutputChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"x(<EDIT>
+              <TRACK id="10" name="Drums"><OUTPUTDEVICES><DEVICE name="track 3"/></OUTPUTDEVICES></TRACK>
+              <TRACK id="11" name="Bass"><OUTPUTDEVICES><DEVICE name="track 3 (Bus)"/></OUTPUTDEVICES></TRACK>
+              <TRACK id="12" name="Bus"><OUTPUTDEVICES><DEVICE name="(default audio output)"/></OUTPUTDEVICES></TRACK>
+              <MASTERTRACK id="2"/>
+            </EDIT>)x"));
+        song::TreeWriter w (tree);
+        auto output = [&] (size_t i) { return std::string (tree.root().child (i).firstChild ("OUTPUTDEVICES")->firstChild ("DEVICE")->get ("name")); };
+
+        song::insertAudioTrack (w, nullptr, nullptr, false);
+        c.check ("track outputs: a track added in front, those going to the bus still go there", output (1) == "track 4" && output (2) == "track 4"
+                   && output (3) == "(default audio output)");
+
+        song::moveTrack (w, tree.root().child (3), nullptr, nullptr);
+        c.check ("track outputs: the bus moved to the top, they follow it", tree.root().child (1).get ("name") == "Bus" && output (2) == "track 2" && output (3) == "track 2");
+
+        song::deleteTrack (w, tree.root().child (1));
+        c.check ("track outputs: the bus taken out, they go to the song's output", output (1).empty() && output (2).empty());
+    }
+
     void audioFileChecks (Checks& c, const std::string& folder)
     {
         using M = std::map<std::string, std::string>;
@@ -6823,6 +6845,7 @@ int run (std::ostream& log)
     loudnessChecks (c);
     stretchPlanChecks (c);
     markerChecks (c);
+    trackOutputChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

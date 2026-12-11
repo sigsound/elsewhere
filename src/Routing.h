@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Mixing.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -38,7 +39,7 @@ namespace Routing
                 if (auto dest = dynamic_cast<te::AudioTrack*> (&t); dest != nullptr && at->getOutput().outputsToDestTrack (*dest))
                     inputs.addIfNotAlreadyThere (other);
 
-            if (other->getParentTrack() == &t && other->isPartOfSubmix())
+            if (other->getParentTrack() == &t && engine::isPartOfSubmix (*other))
                 inputs.addIfNotAlreadyThere (other);
         }
 
@@ -102,7 +103,7 @@ namespace Routing
         group), or the other already reaches it. */
     inline bool canOutputTo (te::AudioTrack& t, te::AudioTrack& dest)
     {
-        return &t != &dest && ! t.isPartOfSubmix() && ! dependsOn (t, dest);
+        return &t != &dest && ! engine::isPartOfSubmix (t) && ! dependsOn (t, dest);
     }
 
     inline void setOutput (te::AudioTrack& t, te::AudioTrack* dest)
