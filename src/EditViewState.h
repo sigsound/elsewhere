@@ -279,6 +279,15 @@ public:
         return false;
     }
 
+    bool isHiddenByCollapsedGroup (const engine::Node& track) const
+    {
+        for (auto* p = engine::song::Track { track }.folder(); p != nullptr; p = engine::song::Track { *p }.folder())
+            if (collapsedGroups.count (te::EditItemID::fromRawID (engine::OpenSong::idOf (*p))))
+                return true;
+
+        return false;
+    }
+
     // Track heights, keyed by track ID
     std::map<te::EditItemID, int> trackHeights;
     static constexpr int defaultTrackHeight = 90;    // room for the name, fader and input rows

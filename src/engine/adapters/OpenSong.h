@@ -30,14 +30,20 @@ public:
 
     const Node& root() const;
 
-    /** A track by its id (one that plays clips, or a folder), or null. */
+    /** A track by its id (one that plays clips, a folder, or the master), or null. */
     const Node* track (uint64_t id) const;
 
     /** The tracks that play clips and the folders, in the song's order (each folder before
         what's in it); not the song's own tracks (markers, tempo, master...). */
     std::vector<const Node*> tracks() const;
 
+    /** The master track (its own devices), or null. */
+    const Node* master() const;
+
     static uint64_t idOf (const Node& track)            { return song::Track { track }.id(); }
+    static bool isFolder (const Node& track)            { return track.hasType ("FOLDERTRACK"); }
+    static bool isMaster (const Node& track)            { return track.hasType ("MASTERTRACK"); }
+    static bool isReturn (const Node& track)            { return song::returnBus (track) >= 0; }
 
     /** How deep in folders a track is (0 for one in none). */
     static int depthOf (const Node& track);

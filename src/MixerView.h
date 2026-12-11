@@ -204,12 +204,15 @@ class MixerStrip : public juce::Component, public juce::TooltipClient, private j
 public:
     static constexpr int width = 104, insertRowH = 20, sendRowH = 28, eqH = 30, panSize = 32;
 
-    MixerStrip (EditViewState& evs, te::Track& t) : viewState (evs), track (&t), eqThumb (t)
+    /** The strip for one of the song's tracks, by id (one that plays clips, a group or the master). */
+    MixerStrip (EditViewState& evs, uint64_t id)
+        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id)), eqThumb (*track)
     {
+        auto& t = *track;   // (its devices, input and menus are still Tracktion's until 15f-9c-5)
         audioTrack = dynamic_cast<te::AudioTrack*> (&t);
         folderTrack = dynamic_cast<te::FolderTrack*> (&t);
         isMaster = t.isMasterTrack();
-        isReturn = Mixing::isReturnTrack (t);
+        isReturn = node() != nullptr && engine::OpenSong::isReturn (*node());
 
         // Screen readers see each strip as a group named after its track, holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
@@ -287,8 +290,20 @@ public:
 
         if (! isMaster)
         {
-            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
-            soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
+            muteButton.onClick = [this]
+            {
+                if (auto* n = node())
+                    song.change ({}, [&] (engine::song::Writer& w) { engine::song::setMuted (w, *n, ! engine::song::Track { *n }.muted()); });
+
+                refresh();
+            };
+            soloButton.onClick = [this]
+            {
+                if (auto* n = node())
+                    song.change ({}, [&] (engine::song::Writer& w) { engine::song::clickSolo (w, *n, juce::ModifierKeys::currentModifiers.isCommandDown()); });
+
+                refresh();
+            };
             addAndMakeVisible (muteButton);
             addAndMakeVisible (soloButton);
         }
@@ -339,17 +354,28 @@ public:
         startTimerHz (5);
     }
 
-    te::Track* getTrack() const     { return track.get(); }
-    int getNumInserts() const       { return plugins.size(); }
+    uint64_t getTrackId() const noexcept    { return trackId; }
+
+    /** Shows its track's state now (rather than at its next tick). */
+    void refreshNow()                       { refresh(); repaint(); }
+
+    /** What it shows, for tests: name, mute, solo, return. */
+    juce::String describe() const
+    {
+        return getDisplayName() + (muteButton.getToggleState() ? " muted" : "") + (soloButton.getToggleState() ? " soloed" : "")
+               + (isReturn ? " return" : "");
+    }
+    int getNumInserts() const               { return plugins.size(); }
 
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
     {
         return std::make_unique<A11y::Handler> (*this, juce::AccessibilityRole::group,
-            A11y::Handler::Info { [this] { return TrackSpeech::name (*track); }, [this] { return TrackSpeech::kind (*track); }, {}, {} },
+            A11y::Handler::Info { [this] { auto* n = node(); return n != nullptr ? TrackSpeech::name (*n) : juce::String(); },
+                                  [this] { auto* n = node(); return n != nullptr ? TrackSpeech::kind (*n) : juce::String(); }, {}, {} },
             juce::AccessibilityActions().addAction (juce::AccessibilityActionType::press, [this]
             {
                 if (! isMaster)
-                    viewState.focusTrack (track.get());
+                    viewState.focusTrack (trackId);
             }));
     }
 
@@ -381,7 +407,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        bool focused = viewState.focusedTrack == track.get();
+        bool focused = viewState.isFocused (trackId);
 
         // Each strip is a soft rounded panel on the background, raised when focused
         g.fillAll (Colours::background);
@@ -523,8 +549,8 @@ public:
 
         if (! isMaster)
         {
-            viewState.focusTrack (track.get());
-            viewState.selectionManager.selectOnly (track.get());
+            viewState.focusTrack (trackId);
+            viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId });
         }
 
         if (e.mods.isPopupMenu() && nameArea.contains (e.getPosition()) && ! isMaster)
@@ -544,7 +570,9 @@ private:
     static constexpr int nameH = 30, disc = 22;
 
     EditViewState& viewState;
-    te::Track::Ptr track;
+    engine::OpenSong& song;
+    const uint64_t trackId;
+    te::Track::Ptr track;       // Tracktion's, for its devices, input and menus (until 15f-9c-5)
     te::AudioTrack* audioTrack = nullptr;
     te::FolderTrack* folderTrack = nullptr;
     bool isMaster = false, isReturn = false, editingName = false;
@@ -611,12 +639,12 @@ private:
         b.setColour (juce::TextButton::textColourOffId, Colours::textDim);
     }
 
+    const engine::Node* node() const        { return song.track (trackId); }
+
     juce::String getDisplayName() const
     {
-        if (isMaster)
-            return "Main";
-
-        return track->getName();
+        auto* n = node();
+        return n != nullptr ? TrackSpeech::name (*n) : juce::String();
     }
 
     void openPlugin (te::Plugin& p)
@@ -631,7 +659,7 @@ private:
     void showDevices()
     {
         if (! isMaster)
-            viewState.focusTrack (track.get());
+            viewState.focusTrack (trackId);
 
         viewState.detailMode = EditViewState::DetailMode::devices;
         viewState.sendChangeMessage();
@@ -682,14 +710,12 @@ private:
         editingName = true;
         repaint (nameArea);
 
-        InlineField::show (*this, nameArea.reduced (0, 2), track->getName(),
-                           [sp = juce::Component::SafePointer<MixerStrip> (this), t = track] (const juce::String& s)
+        InlineField::show (*this, nameArea.reduced (0, 2), getDisplayName(),
+                           [sp = juce::Component::SafePointer<MixerStrip> (this), song = &song, id = trackId, was = getDisplayName()] (const juce::String& s)
         {
-            if (s.trim().isNotEmpty() && s != t->getName())
-            {
-                t->edit.getUndoManager().beginNewTransaction ("Rename Track");
-                engine::edits::setName (*t, s.trim());
-            }
+            // (by id: the strips may have been rebuilt while typing)
+            if (auto* n = song->track (id); n != nullptr && s.trim().isNotEmpty() && s != was)
+                song->change ("Rename Track", [&] (engine::song::Writer& w) { engine::song::setName (w, *n, s.trim().toStdString()); });
 
             if (sp != nullptr)
             {
@@ -701,8 +727,11 @@ private:
 
     void refresh()
     {
-        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
-        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
+        if (auto* n = node())
+        {
+            muteButton.setToggleState (engine::song::Track { *n }.muted(), juce::dontSendNotification);
+            soloButton.setToggleState (engine::song::Track { *n }.soloed(), juce::dontSendNotification);
+        }
 
         if (audioTrack != nullptr && ! isReturn)
         {
@@ -750,7 +779,7 @@ private:
     order, with the master always at the right.
 */
 class MixerView : public juce::Component,
-                  private juce::ValueTree::Listener,
+                  private engine::OpenSong::Listener,
                   private juce::AsyncUpdater,
                   private juce::ChangeListener
 {
@@ -762,16 +791,20 @@ public:
         viewport.setScrollBarsShown (false, true);
         viewport.setScrollBarThickness (10);
 
-        viewState.edit.state.addListener (this);
+        viewState.song().addListener (this);
         viewState.addChangeListener (this);
         rebuild();
     }
 
     ~MixerView() override
     {
-        viewState.edit.state.removeListener (this);
+        viewState.song().removeListener (this);
         viewState.removeChangeListener (this);
     }
+
+    /** For tests: the strips, in order, and the master's. */
+    const juce::OwnedArray<MixerStrip>& getStrips() const noexcept  { return strips; }
+    const MixerStrip* getMasterStrip() const noexcept               { return master.get(); }
 
     /** Called when an insert that shows in the panel below is opened. */
     std::function<void()> onShowDevices;
@@ -837,7 +870,7 @@ private:
     juce::Rectangle<int> legend;
     juce::OwnedArray<MixerStrip> strips;
     std::unique_ptr<MixerStrip> master;
-    te::Track::Ptr lastFocused;
+    std::optional<uint64_t> lastFocused;
     std::set<te::EditItemID> lastCollapsed;
 
     void rebuild()
@@ -846,20 +879,21 @@ private:
         strips.clear();
         master.reset();
 
-        for (auto t : te::getAllTracks (viewState.edit))
+        auto& song = viewState.song();
+
+        for (auto* t : song.tracks())
         {
-            if (t->isMasterTrack() || ! (t->isAudioTrack() || t->isFolderTrack()) || EditViewState::isTrackHidden (*t)
-                 || viewState.isHiddenByCollapsedGroup (*t))
+            if (EditViewState::isTrackHidden (*t) || viewState.isHiddenByCollapsedGroup (*t))
                 continue;
 
-            auto* s = strips.add (new MixerStrip (viewState, *t));
+            auto* s = strips.add (new MixerStrip (viewState, engine::OpenSong::idOf (*t)));
             s->onShowDevices = [this] { if (onShowDevices) onShowDevices(); };
             content.addAndMakeVisible (s);
         }
 
-        if (auto mt = viewState.edit.getMasterTrack())
+        if (auto* mt = song.master())
         {
-            master = std::make_unique<MixerStrip> (viewState, *mt);
+            master = std::make_unique<MixerStrip> (viewState, engine::OpenSong::idOf (*mt));
             master->onShowDevices = [this] { if (onShowDevices) onShowDevices(); };
             addAndMakeVisible (*master);
         }
@@ -870,7 +904,7 @@ private:
             inserts = juce::jmax (inserts, s->getNumInserts());
 
         auto rows = juce::jlimit (4, 8, inserts + 1);
-        auto buses = Mixing::getReturnBuses (viewState.edit).size();
+        auto buses = (int) engine::song::returnBuses (song.root()).size();
         auto sendRows = (buses + 1) / 2;
 
         for (auto* s : strips)
@@ -908,16 +942,19 @@ private:
             triggerAsyncUpdate();
         }
 
-        auto focused = viewState.focusedTrack.get();
+        std::optional<uint64_t> focused;
 
-        if (focused == lastFocused.get())
+        if (auto* t = viewState.focusedTrack.get())
+            focused = t->itemID.getRawID();
+
+        if (focused == lastFocused)
             return repaint();
 
         lastFocused = focused;
 
         for (auto* s : strips)
         {
-            if (s->getTrack() == focused)
+            if (focused == s->getTrackId())
             {
                 auto view = viewport.getViewArea();
 
@@ -931,20 +968,64 @@ private:
 
     void handleAsyncUpdate() override { rebuild(); }
 
-    static bool isStructural (const juce::ValueTree& c)
+    /** Rebuilt when tracks or devices come, go or move, or a track's name, colour or hiding,
+        or a device's name, changes. */
+    void songChanged (const engine::Op& op) override
     {
-        return te::TrackList::isTrack (c) || c.hasType (te::IDs::PLUGIN);
+        using Kind = engine::Op::Kind;
+        auto* changed = viewState.song().root().at (op.path);
+
+        if (changed == nullptr)
+            return;
+
+        auto isStructural = [] (const engine::Node& n) { return engine::song::Track::isTrack (n) || n.hasType ("PLUGIN"); };
+
+        switch (op.kind)
+        {
+            case Kind::insert:
+                if (op.node != nullptr && isStructural (*op.node))
+                    triggerAsyncUpdate();
+                break;
+
+            case Kind::erase:   // (what went isn't there to look at: anything under a track or the song)
+                if (changed->parent() == nullptr || engine::song::Track::isTrack (*changed) || changed->hasType ("MASTERPLUGINS"))
+                    triggerAsyncUpdate();
+                break;
+
+            case Kind::move:
+                if (changed->hasType ("EDIT") || changed->hasType ("FOLDERTRACK"))
+                    triggerAsyncUpdate();
+                break;
+
+            case Kind::set:
+            case Kind::remove:
+                // A track's own state (its mute, its solo) shows on its strip straight away
+                if (engine::song::Track::isTrack (*changed))
+                    refreshStripSoon (engine::OpenSong::idOf (*changed));
+
+                if ((engine::song::Track::isTrack (*changed) && (op.name == "name" || op.name == "colour" || op.name == EditViewState::hiddenProperty.toString().toStdString()))
+                     || (changed->hasType ("PLUGIN") && op.name == "name"))
+                    triggerAsyncUpdate();
+                break;
+        }
     }
 
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& c) override            { if (isStructural (c)) triggerAsyncUpdate(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree& c, int) override     { if (isStructural (c)) triggerAsyncUpdate(); }
-    void valueTreeChildOrderChanged (juce::ValueTree& p, int, int) override             { if (p.hasType (te::IDs::EDIT) || p.hasType (te::IDs::FOLDERTRACK)) triggerAsyncUpdate(); }
+    void songReset() override       { triggerAsyncUpdate(); }
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
+    void refreshStripSoon (uint64_t id)
     {
-        if ((te::TrackList::isTrack (v) && (id == te::IDs::name || id == te::IDs::colour || id == EditViewState::hiddenProperty))
-             || (v.hasType (te::IDs::PLUGIN) && id == te::IDs::name))
-            triggerAsyncUpdate();
+        juce::MessageManager::callAsync ([sp = juce::Component::SafePointer<MixerView> (this), id]
+        {
+            if (sp == nullptr)
+                return;
+
+            for (auto* s : sp->strips)
+                if (s->getTrackId() == id)
+                    s->refreshNow();
+
+            if (sp->master != nullptr && sp->master->getTrackId() == id)
+                sp->master->refreshNow();
+        });
     }
 };
 

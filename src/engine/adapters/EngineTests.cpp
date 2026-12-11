@@ -18,6 +18,7 @@
 #include "../../MidiCapture.h"
 #include "../../Mixing.h"
 #include "../../TrackList.h"
+#include "../../MixerView.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -11998,6 +11999,296 @@ namespace
         c.check ("track list: the song changed by id just as by Tracktion's tracks", songsDiffer == 0, firstSong);
     }
 
+    /** The track headers and the Mixer, on the song by id, against what they showed and did on
+        Tracktion's tracks: their names, mute and solo, groups and returns, and the changes made
+        from them (mute, solo, renaming, colours, dragging tracks), with the Mixer's strips kept to
+        what's shown. */
+    void headersAndMixerAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("headers and mixer");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("headers and mixer.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (6);
+            auto tracks = te::getAudioTracks (*edit);
+            auto group = engine::edits::insertNewFolderTrack (*edit, nullptr, tracks.getLast(), true);
+            engine::edits::insertNewFolderTrack (*edit, nullptr, group.get(), false);
+            engine::edits::setName (*group, "Drums");
+            Mixing::moveTracks (*edit, { tracks[1], tracks[2] }, *group, Mixing::TrackDrop::into);
+            Mixing::createReturnTrack (*edit);
+            engine::edits::setName (*tracks[0], "Bass");
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, mixerSame = 0, mixerDiffering = 0, songsDiffer = 0, moves = 0, steps = 400;
+        juce::String first, firstMixer, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& song = viewB.song();
+            std::map<uint64_t, std::unique_ptr<TrackHeader>> headers;
+            auto mixer = std::make_unique<MixerView> (viewB);
+            mixer->setSize (1600, 700);
+
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); };
+
+            auto listed = [] (te::Edit& e)
+            {
+                juce::Array<te::Track*> found;
+
+                for (auto t : te::getAllTracks (e))
+                    if (t->isMasterTrack() || t->isAudioTrack() || t->isFolderTrack())
+                        found.add (t);
+
+                return found;
+            };
+
+            // A header for every track, kept from step to step as the Arrangement keeps its rows
+            auto keepHeaders = [&]
+            {
+                std::set<uint64_t> now;
+
+                for (auto* t : listed (*editB))
+                {
+                    const auto id = t->itemID.getRawID();
+                    now.insert (id);
+
+                    if (! headers.count (id))
+                    {
+                        headers[id] = std::make_unique<TrackHeader> (viewB, id);
+                        headers[id]->setBounds (0, 0, 300, 80);
+                    }
+                }
+
+                for (auto i = headers.begin(); i != headers.end();)
+                    i = now.count (i->first) ? std::next (i) : headers.erase (i);
+            };
+
+            auto findToggle = [] (juce::Component& parent, const juce::String& title) -> juce::Button*
+            {
+                for (auto* ch : parent.getChildren())
+                    if (auto* b = dynamic_cast<juce::Button*> (ch); b != nullptr && b->getTitle() == title)
+                        return b;
+
+                return nullptr;
+            };
+
+            // What a header showed of a track on Tracktion's tracks
+            auto expectedHeader = [] (te::Track& t)
+            {
+                const bool hasMixer = t.isAudioTrack() || t.isFolderTrack();
+                return (t.isMasterTrack() ? juce::String ("Main") : t.getName())
+                       + (hasMixer && engine::isMuted (t, false) ? " muted" : "") + (hasMixer && engine::isSoloed (t, false) ? " soloed" : "")
+                       + " indent " + juce::String (juce::jmax (0, t.getTrackDepth()) * TrackHeader::indentPerLevel)
+                       + (Mixing::isReturnTrack (t) ? " return" : "") + " " + Theme::ofTrack (t).toDisplayString (true);
+            };
+
+            auto expectedStrip = [] (te::Track& t)
+            {
+                return (t.isMasterTrack() ? juce::String ("Main") : t.getName())
+                       + (! t.isMasterTrack() && engine::isMuted (t, false) ? " muted" : "") + (! t.isMasterTrack() && engine::isSoloed (t, false) ? " soloed" : "")
+                       + (Mixing::isReturnTrack (t) ? " return" : "");
+            };
+
+            const char* kinds[] = { "muted from a header", "soloed from a header", "renamed in a header", "a colour chosen", "tracks dragged onto a header",
+                                    "undone", "redone", "a track hidden or shown", "a group closed or opened", "muted from a strip", "soloed from a strip" };
+            juce::Random random (616);
+            keepHeaders();
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int kind = random.nextInt (11);
+                const int pick = random.nextInt (1000), other = random.nextInt (1000), count = 1 + random.nextInt (2);
+                const auto y = random.nextInt (80);
+                const auto name = random.nextInt (5) == 0 ? juce::String ("Lead") : "Part " + juce::String (other);
+                const int colour = 1 + random.nextInt (12);
+
+                auto tracksA = listed (*editA);
+                juce::Array<te::Track*> mixable;
+
+                for (auto* t : tracksA)
+                    if (! t->isMasterTrack())
+                        mixable.add (t);
+
+                auto* track = mixable[pick % mixable.size()];
+                auto* target = mixable[other % mixable.size()];
+                const auto id = track->itemID.getRawID(), targetId = target->itemID.getRawID();
+                auto& header = *headers[id];
+
+                switch (kind)
+                {
+                    case 0:
+                    case 9:
+                    {
+                        engine::edits::setMuted (*track, ! engine::isMuted (*track, false));
+                        juce::Component* from = &header;
+
+                        if (kind == 9)
+                            for (auto* s : mixer->getStrips())
+                                if (s->getTrackId() == id)
+                                    from = s;
+
+                        // (a hidden track has no strip: it's done from its header)
+                        if (auto* b = findToggle (*from, "Mute"))
+                            b->triggerClick();
+                        break;
+                    }
+
+                    case 1:
+                    case 10:
+                    {
+                        Mixing::clickSolo (*track);
+                        juce::Component* from = &header;
+
+                        if (kind == 10)
+                            for (auto* s : mixer->getStrips())
+                                if (s->getTrackId() == id)
+                                    from = s;
+
+                        if (auto* b = findToggle (*from, "Solo"))
+                            b->triggerClick();
+                        break;
+                    }
+
+                    case 2:
+                        engine::edits::setName (*track, name);
+
+                        for (auto* ch : header.getChildren())
+                            if (auto* l = dynamic_cast<juce::Label*> (ch))
+                                l->setText (name, juce::sendNotificationSync);
+                        break;
+
+                    case 3:
+                        applyColourChoice (*track, colour);
+                        applyColourChoice (song, id, colour);
+                        break;
+
+                    case 4:
+                    {
+                        // Dragging from the track picked onto the target's header, where the drop lands
+                        juce::Array<te::Track*> moving;
+
+                        for (int k = 0; k < count; ++k)
+                            moving.addIfNotAlreadyThere (mixable[(pick + k * 2) % mixable.size()]);
+
+                        moving = Mixing::movableTracks (*editA, moving);
+                        std::vector<uint64_t> ids;
+
+                        for (auto* t : moving)
+                            ids.push_back (t->itemID.getRawID());
+
+                        auto where = target->isFolderTrack() ? (y < 80 / 4 ? Mixing::TrackDrop::before : Mixing::TrackDrop::into)
+                                                             : (y < 80 / 2 ? Mixing::TrackDrop::before : Mixing::TrackDrop::after);
+
+                        if (! moving.isEmpty() && Mixing::canMoveTracks (*editA, moving, *target, where))
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Move tracks");
+                            Mixing::moveTracks (*editA, moving, *target, where);
+                            ++moves;
+                        }
+
+                        juce::DragAndDropTarget::SourceDetails details (TrackDrag::describe (ids), nullptr, { 100, y });
+
+                        if (! ids.empty() && headers[targetId]->isInterestedInDragSource (details))
+                            headers[targetId]->itemDropped (details);
+                        break;
+                    }
+
+                    case 5: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 6: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+
+                    case 7:
+                    {
+                        const bool hide = ! EditViewState::isTrackHidden (*track);
+                        EditViewState::setTrackHidden (*track, hide);
+
+                        if (auto* n = song.track (id))
+                            EditViewState::setTrackHidden (song, *n, hide);
+                        break;
+                    }
+
+                    case 8:
+                        if (track->isFolderTrack())
+                        {
+                            auto& set = viewB.collapsedGroups;
+                            if (set.count (track->itemID)) set.erase (track->itemID); else set.insert (track->itemID);
+                            viewB.sendChangeMessage();
+                        }
+                        break;
+
+                    default: break;
+                }
+
+                settle();
+                keepHeaders();
+                settle();
+
+                // Every header shows what it showed of Tracktion's track
+                juce::StringArray want, got;
+
+                for (auto* t : listed (*editB))
+                {
+                    want.add (expectedHeader (*t));
+                    got.add (headers[t->itemID.getRawID()]->describe());
+                }
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want.joinIntoString ("\n") + "\nthe headers:\n" + got.joinIntoString ("\n");
+
+                // The Mixer has a strip for each track shown, in order, then the master's
+                juce::StringArray wantMixer, gotMixer;
+
+                for (auto* t : listed (*editB))
+                    if (! t->isMasterTrack() && ! EditViewState::isTrackHidden (*t) && ! viewB.isHiddenByCollapsedGroup (*t))
+                        wantMixer.add (expectedStrip (*t));
+
+                wantMixer.add (expectedStrip (*editB->getMasterTrack()));
+
+                for (auto* s : mixer->getStrips())
+                    gotMixer.add (s->describe());
+
+                if (auto* m = mixer->getMasterStrip())
+                    gotMixer.add (m->describe());
+
+                if (wantMixer == gotMixer)
+                    ++mixerSame;
+                else if (mixerDiffering++ == 0)
+                    firstMixer = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + wantMixer.joinIntoString ("\n") + "\nthe Mixer:\n" + gotMixer.joinIntoString ("\n");
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            mixer.reset();
+            headers.clear();
+        }
+
+        c.check ("headers: show what they showed of Tracktion's tracks through " + juce::String (steps) + " steps of muting, soloing, renaming, colouring, dragging, "
+                   "undoing, hiding and closing groups (" + juce::String (same) + " the same, " + juce::String (moves) + " moves)", differing == 0 && moves > 10, first);
+        c.check ("mixer: a strip for each track shown, as on Tracktion's tracks (" + juce::String (mixerSame) + " the same)", mixerDiffering == 0, firstMixer);
+        c.check ("headers and mixer: the song changed by id just as by Tracktion's tracks", songsDiffer == 0, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -17776,6 +18067,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("track list").contains (only))
             trackListAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("headers and mixer").contains (only))
+            headersAndMixerAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -17956,6 +18250,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     songFilesAgainstTracktion (c, engine, outDir);
     selectionAgainstTracktion (c, engine, outDir);
     trackListAgainstTracktion (c, engine, outDir);
+    headersAndMixerAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

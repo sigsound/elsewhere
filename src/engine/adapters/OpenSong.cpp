@@ -41,14 +41,24 @@ const Node* OpenSong::track (uint64_t id) const
     {
         trackIndex.clear();
 
-        for (auto* t : tracks())
-            trackIndex[idOf (*t)] = t;
+        for (auto& t : song::tracksOf (root()))
+            if (auto k = t.kind(); k == song::Track::Kind::audio || k == song::Track::Kind::folder || k == song::Track::Kind::master)
+                trackIndex[idOf (t.node)] = &t.node;
 
         indexValid = true;
     }
 
     auto it = trackIndex.find (id);
     return it != trackIndex.end() ? it->second : nullptr;
+}
+
+const Node* OpenSong::master() const
+{
+    for (auto& t : song::tracksOf (root()))
+        if (t.kind() == song::Track::Kind::master)
+            return &t.node;
+
+    return nullptr;
 }
 
 int OpenSong::depthOf (const Node& track)

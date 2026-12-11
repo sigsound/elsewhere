@@ -2691,6 +2691,26 @@ nothing that plays sound depends on Tracktion's objects.
     one by the engine's list: listed the same at every step (names, groups, depth, hidden),
     the same answer to where tracks can go and what a drag takes, and the songs the same
     (`EngineTests.cpp`); the layout run.
+    15f-9c-2 is done: the track headers and the Mixer are on the song. A header and a Mixer
+    strip hold their track by id. They read its name (an unnamed one numbered as the song
+    numbers it), colour, mute and solo, how deep it is in groups and whether it's a return
+    from the song. Muting, soloing, renaming, choosing a colour (the top group's, for a
+    group's tracks) and dragging tracks onto a header (what a drag carries, by id, and where
+    it can land) are song edits. The Mixer lists the song's tracks that are shown, then the
+    master, and both listen to the engine's tree. A header refreshes when its track changes,
+    the song's inputs change, or tracks come, go or move: an unnamed track's number now
+    changes as soon as tracks move, not a moment later. A strip shows its track's mute and
+    solo as soon as they change, from wherever. A track's fader, pan, meter, sends, input,
+    arming, takes, Session clips and output, and the track menu, are still Tracktion's
+    objects, found by id, until 15f-9c-5. The Arrangement still makes the headers from
+    Tracktion's tracks until 15f-9c-3. Test: app, 400 random steps of muting and soloing (from
+    headers and from strips), renaming in a header's name field, choosing colours, dropping
+    dragged tracks onto headers (23 moves), undoing and redoing, hiding tracks and closing
+    groups, on two copies of a song, one Tracktion's way and one through the headers and
+    the Mixer. At every step every header shows what it showed of Tracktion's track (name,
+    mute, solo, indent, return, colour), the Mixer has a strip for each track shown, in order,
+    showing the same, then the master's, and the songs are the same (`EngineTests.cpp`); the
+    layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

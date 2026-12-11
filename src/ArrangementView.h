@@ -1805,7 +1805,7 @@ private:
     void addRow (te::Track& t)
     {
         Row row;
-        row.header = std::make_unique<TrackHeader> (viewState, t);
+        row.header = std::make_unique<TrackHeader> (viewState, t.itemID.getRawID());
         row.lane = std::make_unique<TrackLane> (viewState, t);
         row.lane->onFileDropped = [this] (const juce::File& f, te::Track& track, te::TimePosition time)
         {

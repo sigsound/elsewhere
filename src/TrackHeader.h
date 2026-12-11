@@ -271,6 +271,52 @@ inline void showColourMenu (te::Track& track, juce::Component* target)
                                       [ref = te::Track::Ptr (&track)] (int result) { applyColourChoice (*ref, result); });
 }
 
+/** The same, for one of the song's tracks by id: the group at the top of its groups owns the colour. */
+inline const engine::Node* colourOwner (const engine::Node& track)
+{
+    auto* owner = &track;
+
+    while (auto* group = engine::song::Track { *owner }.folder())
+        owner = group;
+
+    return owner;
+}
+
+inline juce::PopupMenu colourMenu (const engine::Node& track)
+{
+    juce::PopupMenu colours;
+    const auto current = engine::song::colourOf (*colourOwner (track));
+
+    for (int i = 0; i < 12; ++i)
+    {
+        auto stored = EngineHelpers::trackColourFor (i);
+        colours.addColouredItem (i + 1, Themes::colourNames[i], Theme::forTrack (stored), true, current == stored.getARGB(), nullptr);
+    }
+
+    return colours;
+}
+
+inline void applyColourChoice (engine::OpenSong& song, uint64_t trackId, int result)
+{
+    auto* track = song.track (trackId);
+
+    if (track == nullptr || result < 1 || result > 12)
+        return;
+
+    auto* owner = colourOwner (*track);
+    song.change (engine::OpenSong::isFolder (*owner) ? "Group colour" : "Track colour", [&] (engine::song::Writer& w)
+    {
+        engine::song::setColour (w, *owner, EngineHelpers::trackColourFor (result - 1).getARGB());
+    });
+}
+
+inline void showColourMenu (engine::OpenSong& song, uint64_t trackId, juce::Component* target)
+{
+    if (auto* track = song.track (trackId))
+        colourMenu (*track).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
+                                           [s = &song, trackId] (int result) { applyColourChoice (*s, trackId, result); });
+}
+
 /** Menu of per-track actions, shared by the arrangement headers and session strips. */
 inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<void()> onRename)
 {
@@ -420,6 +466,36 @@ namespace TrackSpeech
         return parts.joinIntoString (", ");
     }
 
+    // The same, from the song
+    inline juce::String name (const engine::Node& t)
+    {
+        return engine::OpenSong::isMaster (t) ? juce::String ("Main") : juce::String::fromUTF8 (engine::song::Track { t }.displayName().c_str());
+    }
+
+    inline juce::String colourName (const engine::Node& t)
+    {
+        const auto c = engine::song::colourOf (t);
+
+        for (int i = 0; i < 12; ++i)
+            if (c == EngineHelpers::trackColourFor (i).getARGB())
+                return Themes::colourNames[i];
+
+        return {};
+    }
+
+    inline juce::String kind (const engine::Node& t)
+    {
+        using S = engine::OpenSong;
+        juce::StringArray parts;
+        parts.add (S::isMaster (t) ? "main output" : S::isFolder (t) ? "group" : S::isReturn (t) ? "return track" : "track");
+
+        if (! S::isMaster (t))
+            parts.add (colourName (t));
+
+        parts.removeEmptyStrings();
+        return parts.joinIntoString (", ");
+    }
+
     /** All of it, for announcing a track when it's selected from the keyboard. */
     inline juce::String describe (te::Track& t)
     {
@@ -475,6 +551,18 @@ namespace TrackDrag
         return prefix + ids.joinIntoString (",");
     }
 
+    inline juce::var describe (const std::vector<uint64_t>& tracks)
+    {
+        juce::StringArray ids;
+        for (auto id : tracks)
+            ids.add (juce::String ((juce::int64) id));
+
+        return prefix + ids.joinIntoString (",");
+    }
+
+    /** The tracks a drag carries, by id (those still in the song). */
+    inline std::vector<uint64_t> idsIn (const engine::OpenSong& song, const juce::var& description);
+
     inline bool isTrackDrag (const juce::var& description)
     {
         return description.isString() && description.toString().startsWith (prefix);
@@ -490,6 +578,18 @@ namespace TrackDrag
                     list.add (t);
 
         return list;
+    }
+
+    inline std::vector<uint64_t> idsIn (const engine::OpenSong& song, const juce::var& description)
+    {
+        std::vector<uint64_t> ids;
+
+        if (isTrackDrag (description))
+            for (auto& id : juce::StringArray::fromTokens (description.toString().fromFirstOccurrenceOf (prefix, false, false), ",", {}))
+                if (auto raw = (uint64_t) id.getLargeIntValue(); song.track (raw) != nullptr)
+                    ids.push_back (raw);
+
+        return ids;
     }
 }
 
@@ -559,19 +659,28 @@ private:
 class TrackHeader : public juce::Component,
                     public juce::DragAndDropTarget,
                     private juce::ChangeListener,
-                    private juce::ValueTree::Listener,
+                    private engine::OpenSong::Listener,
                     private juce::Timer
 {
 public:
     static constexpr int indentPerLevel = 12;
 
-    TrackHeader (EditViewState& evs, te::Track& t) : viewState (evs), track (&t)
+    /** The header for one of the song's tracks, by id (one that plays clips, a group or the master). */
+    TrackHeader (EditViewState& evs, uint64_t id)
+        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id))
     {
+        jassert (track != nullptr);
+        auto& t = *track;   // (its devices, input and menus are still Tracktion's until 15f-9c-5)
+
         name.setFont (juce::FontOptions (13.0f));
         name.setMinimumHorizontalScale (1.0f);     // long names end in "..." rather than squeezing
         name.setInterceptsMouseClicks (false, false);
         name.setEditable (false, true, false);
-        name.onTextChange = [this] { engine::edits::setName (*track, name.getText()); };
+        name.onTextChange = [this]
+        {
+            if (auto* n = node())
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::setName (w, *n, name.getText().toStdString()); });
+        };
         addAndMakeVisible (name);
 
         // Screen readers see each header as a group named after its track, holding its controls
@@ -579,6 +688,7 @@ public:
 
         audioTrack = dynamic_cast<te::AudioTrack*> (&t);
         folderTrack = dynamic_cast<te::FolderTrack*> (&t);
+        isMaster = t.isMasterTrack();
         bool hasMixer = audioTrack != nullptr || folderTrack != nullptr;
 
         if (hasMixer)
@@ -586,8 +696,8 @@ public:
             addAndMakeVisible (soloButton);
             addAndMakeVisible (muteButton);
 
-            muteButton.onClick = [this] { engine::edits::setMuted (*track, ! engine::isMuted (*track, false)); refresh(); };
-            soloButton.onClick = [this] { Mixing::clickSolo (*track); refresh(); };
+            muteButton.onClick = [this] { toggleMute(); refresh(); };
+            soloButton.onClick = [this] { clickSolo(); refresh(); };
 
             if (auto vp = Mixing::findVolume (t))
             {
@@ -599,7 +709,7 @@ public:
                 meter = std::make_unique<LevelMeter> (lm->measurer);
         }
 
-        if (audioTrack != nullptr && ! Mixing::isReturnTrack (t))
+        if (audioTrack != nullptr && ! isReturn())
         {
             addAndMakeVisible (armButton);
             armButton.onClick = [this]
@@ -656,7 +766,7 @@ public:
             collapseButton.onClick = [this]
             {
                 auto& set = viewState.collapsedGroups;
-                if (set.count (track->itemID)) set.erase (track->itemID); else set.insert (track->itemID);
+                if (set.count (itemId())) set.erase (itemId()); else set.insert (itemId());
                 viewState.sendChangeMessage();
             };
             addAndMakeVisible (collapseButton);
@@ -683,13 +793,12 @@ public:
         takesButton.onClick = [this]
         {
             auto& set = viewState.takeLanes;
-            if (set.count (track->itemID)) set.erase (track->itemID); else set.insert (track->itemID);
+            if (set.count (itemId())) set.erase (itemId()); else set.insert (itemId());
             viewState.sendChangeMessage();
         };
         addChildComponent (takesButton);
 
-        track->state.addListener (this);
-        track->edit.state.getChildWithName (te::IDs::INPUTDEVICES).addListener (this);
+        song.addListener (this);
         viewState.selectionManager.addChangeListener (this);
         refresh();
         startTimerHz (4);
@@ -698,11 +807,19 @@ public:
     ~TrackHeader() override
     {
         viewState.selectionManager.removeChangeListener (this);
-
-        if (track != nullptr)
-            track->state.removeListener (this);
+        song.removeListener (this);
     }
 
+    uint64_t getTrackId() const noexcept    { return trackId; }
+
+    /** What it shows, for tests: name, mute, solo, indent, return, colour. */
+    juce::String describe() const
+    {
+        return name.getText() + (muteButton.getToggleState() ? " muted" : "") + (soloButton.getToggleState() ? " soloed" : "")
+               + " indent " + juce::String (getIndent()) + (isReturn() ? " return" : "") + " " + getTrackColour().toDisplayString (true);
+    }
+
+    /** Tracktion's track, for the Arrangement until it holds ids (15f-9c-3). */
     te::Track* getTrack() const     { return track.get(); }
 
     std::function<void()> onToggleAutomation;
@@ -711,25 +828,25 @@ public:
     {
         return std::make_unique<A11y::Handler> (*this, juce::AccessibilityRole::group,
             A11y::Handler::Info {
-                [this] { return TrackSpeech::name (*track); },
-                [this] { return TrackSpeech::kind (*track); },
+                [this] { auto* n = node(); return n != nullptr ? TrackSpeech::name (*n) : juce::String(); },
+                [this] { auto* n = node(); return n != nullptr ? TrackSpeech::kind (*n) : juce::String(); },
                 {},
                 [this] (juce::AccessibleState s)
                 {
                     s = s.withSelectable();
-                    return viewState.selectionManager.isSelected (track.get()) ? s.withSelected() : s;
+                    return isSelected() ? s.withSelected() : s;
                 } },
             juce::AccessibilityActions().addAction (juce::AccessibilityActionType::press, [this]
             {
-                viewState.selectionManager.selectOnly (track.get());
-                viewState.focusTrack (track.get());
+                selection().selectOnly (item());
+                viewState.focusTrack (trackId);
             }));
     }
 
     void paint (juce::Graphics& g) override
     {
-        bool focused = viewState.focusedTrack == track.get();
-        bool selected = viewState.selectionManager.isSelected (track.get());
+        bool focused = viewState.isFocused (trackId);
+        bool selected = isSelected();
 
         // Orbit: no panels or lines; the focused track sits on a soft rounded panel
         g.fillAll (Colours::background);
@@ -741,13 +858,13 @@ public:
         }
 
         // The track's colour as a disc; click it to change it (a group's tracks share the group's)
-        if (! track->isMasterTrack())
+        if (! isMaster)
         {
             g.setColour (getTrackColour());
             g.fillEllipse (colourDisc.toFloat().withSizeKeepingCentre (folderTrack != nullptr ? 13.0f : 11.0f, folderTrack != nullptr ? 13.0f : 11.0f));
         }
 
-        if (Mixing::isReturnTrack (*track))
+        if (isReturn())
         {
             g.setColour (Colours::textDim);
             g.setFont (juce::FontOptions (9.0f));
@@ -762,7 +879,7 @@ public:
 
         for (auto& c : viewState.collaborators)
         {
-            if (c.focusedTrack != track->itemID)
+            if (c.focusedTrack != itemId())
                 continue;
 
             x -= 15.0f;
@@ -817,20 +934,10 @@ public:
         if (! where.has_value())
             return;
 
-        // After this returns: moving tracks rebuilds the rows, this header included
-        juce::Array<te::Track::Ptr> moving;
-        for (auto t : TrackDrag::tracksIn (track->edit, d.description))
-            moving.add (t);
-
-        juce::MessageManager::callAsync ([moving, target = track, w = *where]
+        // After this returns: moving tracks rebuilds the rows, this header included (so by id)
+        juce::MessageManager::callAsync ([moving = TrackDrag::idsIn (song, d.description), s = &song, target = trackId, w = *where]
         {
-            juce::Array<te::Track*> list;
-            for (auto& t : moving)
-                list.add (t.get());
-
-            auto& edit = target->edit;
-            edit.getUndoManager().beginNewTransaction (w == Mixing::TrackDrop::into ? "Move to group" : "Move tracks");
-            Mixing::moveTracks (edit, list, *target, w);
+            Mixing::moveTracks (*s, moving, target, w, w == Mixing::TrackDrop::into ? "Move to group" : "Move tracks");
         });
     }
 
@@ -876,7 +983,7 @@ public:
         // Wide headers have the input and output side by side
         auto wide = getWidth() >= 260;
         auto showRouting = showMixer && getHeight() >= 6 + 20 + 3 + 18 + 3 + 16 + 6;
-        inputButton.setVisible (showRouting && audioTrack != nullptr && ! Mixing::isReturnTrack (*track));
+        inputButton.setVisible (showRouting && audioTrack != nullptr && ! isReturn());
         outputButton.setVisible (showRouting && wide && (audioTrack != nullptr || folderTrack != nullptr));
 
         if (showMixer)
@@ -931,34 +1038,34 @@ public:
         if (resizing)
             return;
 
-        if (colourDisc.contains (e.getPosition()) && ! track->isMasterTrack() && ! e.mods.isPopupMenu())
+        if (colourDisc.contains (e.getPosition()) && ! isMaster && ! e.mods.isPopupMenu())
         {
-            showColourMenu (*track, this);
+            showColourMenu (song, trackId, this);
             return;
         }
 
-        auto& sm = viewState.selectionManager;
-        const bool alreadyInSelection = sm.isSelected (track.get()) && sm.getItemsOfType<te::Track>().size() > 1;
+        auto& sm = selection();
+        const bool alreadyInSelection = isSelected() && sm.ofKind (engine::Selection::Kind::track).size() > 1;
 
         // Cmd/shift-click builds a multi-selection (e.g. to group tracks). A plain click on one of
         // several selected tracks waits for the mouse up, so the whole selection can be dragged.
         if (e.mods.isCommandDown() || e.mods.isShiftDown())
-            sm.select (track.get(), true);
+            sm.add (item());
         else if (alreadyInSelection && ! e.mods.isPopupMenu())
             selectOnlyOnMouseUp = true;
-        else if (! (e.mods.isPopupMenu() && sm.isSelected (track.get())))
-            sm.selectOnly (track.get());
+        else if (! (e.mods.isPopupMenu() && isSelected()))
+            sm.selectOnly (item());
 
-        viewState.focusTrack (track.get());
-        canDragTracks = ! e.mods.isPopupMenu() && ! track->isMasterTrack() && ! Mixing::isReturnTrack (*track);
+        viewState.focusTrack (trackId);
+        canDragTracks = ! e.mods.isPopupMenu() && ! isMaster && ! isReturn();
 
-        if (e.mods.isPopupMenu() && ! track->isMasterTrack())
+        if (e.mods.isPopupMenu() && ! isMaster)
             showTrackMenu (*track, viewState, [this] { name.showEditor(); });
     }
 
     void mouseDoubleClick (const juce::MouseEvent&) override
     {
-        if (! track->isMasterTrack())
+        if (! isMaster)
             name.showEditor();
     }
 
@@ -968,7 +1075,7 @@ public:
     {
         if (resizing)
         {
-            viewState.trackHeights[track->itemID] = juce::jmax (EditViewState::minTrackHeight, dragStartHeight + e.getDistanceFromDragStartY());
+            viewState.trackHeights[itemId()] = juce::jmax (EditViewState::minTrackHeight, dragStartHeight + e.getDistanceFromDragStartY());
             viewState.sendChangeMessage();
             return;
         }
@@ -978,7 +1085,7 @@ public:
             canDragTracks = selectOnlyOnMouseUp = false;
 
             if (auto container = juce::DragAndDropContainer::findParentDragContainerFor (this))
-                container->startDragging (TrackDrag::describe (TrackDrag::tracksFor (viewState, *track)), this,
+                container->startDragging (TrackDrag::describe (TrackDrag::tracksFor (viewState, trackId)), this,
                                           juce::ScaledImage(), false, nullptr, &e.source);
         }
     }
@@ -991,16 +1098,38 @@ public:
     void mouseUp (const juce::MouseEvent&) override
     {
         if (selectOnlyOnMouseUp)
-            viewState.selectionManager.selectOnly (track.get());
+            selection().selectOnly (item());
 
         resizing = canDragTracks = selectOnlyOnMouseUp = false;
     }
 
 private:
     EditViewState& viewState;
-    te::Track::Ptr track;
+    engine::OpenSong& song;
+    const uint64_t trackId;
+    te::Track::Ptr track;       // Tracktion's, for its devices, input and menus (until 15f-9c-5)
     te::AudioTrack* audioTrack = nullptr;
     te::FolderTrack* folderTrack = nullptr;
+    bool isMaster = false;
+
+    const engine::Node* node() const        { return song.track (trackId); }
+    te::EditItemID itemId() const           { return te::EditItemID::fromRawID (trackId); }
+    engine::Selection::Item item() const    { return { engine::Selection::Kind::track, trackId }; }
+    engine::Selection& selection()          { return viewState.selectionManager.getSelection(); }
+    bool isSelected() const                 { return viewState.selectionManager.getSelection().isSelected (item()); }
+    bool isReturn() const                   { auto* n = node(); return n != nullptr && engine::OpenSong::isReturn (*n); }
+
+    void toggleMute()
+    {
+        if (auto* n = node())
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setMuted (w, *n, ! engine::song::Track { *n }.muted()); });
+    }
+
+    void clickSolo()
+    {
+        if (auto* n = node())
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::clickSolo (w, *n, juce::ModifierKeys::currentModifiers.isCommandDown()); });
+    }
 
     juce::Label name;
     juce::Rectangle<int> colourDisc;
@@ -1021,7 +1150,7 @@ private:
         sendsPending = false;
         sends.clear();
 
-        if (Mixing::isReturnTrack (*track) || track->isMasterTrack() || ! (track->isAudioTrack() || track->isFolderTrack()))
+        if (isReturn() || isMaster || ! (audioTrack != nullptr || folderTrack != nullptr))
             return;
 
         // Sends are listed right-to-left from the pan knob, so add them in reverse
@@ -1041,19 +1170,39 @@ private:
         juce::MessageManager::callAsync ([sp = SafePointer<TrackHeader> (this)] { if (sp != nullptr && sp->sendsPending) sp->rebuildSends(); });
     }
 
-    void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child) override
+    /** Its devices come, go or move (its sends), its own state changes, the song's inputs do, or
+        tracks come, go or move. */
+    void songChanged (const engine::Op& op) override
     {
-        if (parent == track->state && child.hasType (te::IDs::PLUGIN)) scheduleSendRebuild();
+        using Kind = engine::Op::Kind;
+        auto* changed = song.root().at (op.path);
+        auto* mine = node();
+
+        if (changed == nullptr || mine == nullptr)
+            return;
+
+        if (changed == mine)
+        {
+            if (op.kind == Kind::set || op.kind == Kind::remove)
+                refreshSoon();
+            else if (op.kind == Kind::move || op.kind == Kind::erase || (op.node != nullptr && op.node->hasType ("PLUGIN")))
+                scheduleSendRebuild();      // (a device removed isn't there to see what it was)
+        }
+        else if (! op.path.empty() && song.root().child (op.path.front()).hasType ("INPUTDEVICES"))
+        {
+            refreshSoon();
+        }
+        else if (op.kind != Kind::set && op.kind != Kind::remove && (changed->parent() == nullptr || engine::OpenSong::isFolder (*changed)))
+        {
+            refreshSoon();      // tracks came, went or moved: an unnamed track's number may have changed
+        }
     }
 
-    void valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int) override
-    {
-        if (parent == track->state && child.hasType (te::IDs::PLUGIN)) scheduleSendRebuild();
-    }
+    void songReset() override       { refreshSoon(); scheduleSendRebuild(); }
 
-    void valueTreeChildOrderChanged (juce::ValueTree& parent, int, int) override
+    void refreshSoon()
     {
-        if (parent == track->state) scheduleSendRebuild();
+        juce::MessageManager::callAsync ([sp = SafePointer<TrackHeader> (this)] { if (sp) sp->refresh(); });
     }
     bool resizing = false, canDragTracks = false, selectOnlyOnMouseUp = false;
     int dragStartHeight = 0;
@@ -1067,7 +1216,7 @@ private:
         auto where = folderTrack != nullptr ? (y < getHeight() / 4 ? Mixing::TrackDrop::before : Mixing::TrackDrop::into)
                                             : (y < getHeight() / 2 ? Mixing::TrackDrop::before : Mixing::TrackDrop::after);
 
-        if (! Mixing::canMoveTracks (track->edit, TrackDrag::tracksIn (track->edit, d.description), *track, where))
+        if (! Mixing::canMoveTracks (song, TrackDrag::idsIn (song, d.description), trackId, where))
             return std::nullopt;
 
         return where;
@@ -1082,7 +1231,7 @@ private:
         }
     }
 
-    int getIndent() const       { return juce::jmax (0, track->getTrackDepth()) * indentPerLevel; }
+    int getIndent() const       { auto* n = node(); return n != nullptr ? engine::OpenSong::depthOf (*n) * indentPerLevel : 0; }
 
     void beginResizeIfAtEdge (const juce::MouseEvent& e)
     {
@@ -1101,13 +1250,19 @@ private:
 
     juce::Colour getTrackColour() const
     {
-        return Theme::ofTrack (*track);
+        auto* n = node();
+        return n != nullptr ? Theme::ofTrack (*n) : Colours::textDim;
     }
 
     void refresh()
     {
-        muteButton.setToggleState (engine::isMuted (*track, false), juce::dontSendNotification);
-        soloButton.setToggleState (engine::isSoloed (*track, false), juce::dontSendNotification);
+        auto* n = node();
+
+        if (n == nullptr)
+            return;     // (gone: the rows are being rebuilt)
+
+        muteButton.setToggleState (engine::song::Track { *n }.muted(), juce::dontSendNotification);
+        soloButton.setToggleState (engine::song::Track { *n }.soloed(), juce::dontSendNotification);
 
         if (audioTrack != nullptr)
         {
@@ -1122,7 +1277,7 @@ private:
         {
             // A chevron: pointing right when the group is closed, down when it's open
             juce::Path chevron;
-            if (viewState.collapsedGroups.count (track->itemID))
+            if (viewState.collapsedGroups.count (itemId()))
                 chevron.startNewSubPath (0.0f, 0.0f), chevron.lineTo (4.0f, 4.0f), chevron.lineTo (0.0f, 8.0f);
             else
                 chevron.startNewSubPath (0.0f, 0.0f), chevron.lineTo (4.0f, 4.0f), chevron.lineTo (8.0f, 0.0f);
@@ -1131,19 +1286,19 @@ private:
             collapseButton.setShape (outline, false, true, false);
             collapseButton.setBorderSize (juce::BorderSize<int> (5));
 
-            const bool open = viewState.collapsedGroups.count (track->itemID) == 0;
+            const bool open = viewState.collapsedGroups.count (itemId()) == 0;
             collapseButton.setTitle ("Show Group's Tracks");
             collapseButton.setToggleState (open, juce::dontSendNotification);
         }
 
-        automationButton.setToggleState (viewState.automationLanes.count (track->itemID) > 0, juce::dontSendNotification);
+        automationButton.setToggleState (viewState.automationLanes.count (itemId()) > 0, juce::dontSendNotification);
 
         if (audioTrack != nullptr)
         {
             auto numTakes = Takes::getNumTakes (*audioTrack);
             takesButton.setButtonText (juce::String (numTakes));
             takesButton.setTooltip (juce::String (numTakes) + (numTakes == 1 ? " take" : " takes") + ": show the take lanes to comp them");
-            takesButton.setToggleState (viewState.takeLanes.count (track->itemID) > 0, juce::dontSendNotification);
+            takesButton.setToggleState (viewState.takeLanes.count (itemId()) > 0, juce::dontSendNotification);
 
             if (takesButton.isVisible() != (numTakes > 0))
             {
@@ -1159,18 +1314,13 @@ private:
         }
 
         if (! name.isBeingEdited())
-            name.setText (track->getName(), juce::dontSendNotification);
+            name.setText (TrackSpeech::name (*n), juce::dontSendNotification);
 
         repaint();
     }
 
     void timerCallback() override                 { refresh(); }
     void changeListenerCallback (juce::ChangeBroadcaster*) override { repaint(); }
-
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override
-    {
-        juce::MessageManager::callAsync ([sp = SafePointer<TrackHeader> (this)] { if (sp) sp->refresh(); });
-    }
 };
 
 } // namespace elsewhere
