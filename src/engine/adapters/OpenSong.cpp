@@ -41,15 +41,39 @@ const Node* OpenSong::track (uint64_t id) const
     {
         trackIndex.clear();
 
+        clipIndex.clear();
+
         for (auto& t : song::tracksOf (root()))
             if (auto k = t.kind(); k == song::Track::Kind::audio || k == song::Track::Kind::folder || k == song::Track::Kind::master)
                 trackIndex[idOf (t.node)] = &t.node;
+
+        root().visit ([this] (const Node& n)
+        {
+            if (song::Clip::isClip (n))
+                clipIndex[song::Clip { n }.id()] = &n;
+        });
 
         indexValid = true;
     }
 
     auto it = trackIndex.find (id);
     return it != trackIndex.end() ? it->second : nullptr;
+}
+
+const Node* OpenSong::clip (uint64_t id) const
+{
+    track (0);  // (brings the index up to date)
+    auto it = clipIndex.find (id);
+    return it != clipIndex.end() ? it->second : nullptr;
+}
+
+const Node* OpenSong::trackOf (const Node& clip)
+{
+    for (auto* p = clip.parent(); p != nullptr; p = p->parent())
+        if (song::Track::isTrack (*p))
+            return p;
+
+    return nullptr;
 }
 
 const Node* OpenSong::master() const
@@ -85,6 +109,11 @@ te::Track* OpenSong::tracktionTrack (uint64_t id) const
     return te::findTrackForID (edit, te::EditItemID::fromRawID (id));
 }
 
+te::Clip* OpenSong::tracktionClip (uint64_t id) const
+{
+    return te::findClipForID (edit, te::EditItemID::fromRawID (id));
+}
+
 //==============================================================================
 void OpenSong::addListener (Listener* l)
 {
@@ -99,11 +128,23 @@ void OpenSong::removeListener (Listener* l)
 
 void OpenSong::changed (const Tree&, const Op& op)
 {
-    // Nodes are made and let go of only as children come and go (or an id changes)
-    if (op.kind != Op::Kind::set && op.kind != Op::Kind::remove)
-        indexValid = false;
-    else if (op.name == "id")
-        indexValid = false;
+    // Tracks and clips are found again only when they may have come, gone or moved (or an id
+    // changed): not for what changes inside a clip (its notes), which is most changes
+    if (op.kind == Op::Kind::set || op.kind == Op::Kind::remove)
+    {
+        if (op.name == "id")
+            indexValid = false;
+    }
+    else if (indexValid)
+    {
+        bool insideAClip = false;
+
+        for (auto* p = root().at (op.path); p != nullptr && ! insideAClip; p = p->parent())
+            insideAClip = song::Clip::isClip (*p);
+
+        if (! insideAClip)
+            indexValid = false;
+    }
 
     for (auto* l : std::vector<Listener*> (listeners))
         if (std::find (listeners.begin(), listeners.end(), l) != listeners.end())

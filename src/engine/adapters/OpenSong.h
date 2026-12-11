@@ -37,6 +37,12 @@ public:
         what's in it); not the song's own tracks (markers, tempo, master...). */
     std::vector<const Node*> tracks() const;
 
+    /** A clip by its id (in the Arrangement, a take or a Session slot), or null. */
+    const Node* clip (uint64_t id) const;
+
+    /** The track a clip is on (for one in the Arrangement), or null. */
+    static const Node* trackOf (const Node& clip);
+
     /** The master track (its own devices), or null. */
     const Node* master() const;
 
@@ -57,6 +63,7 @@ public:
     /** Tracktion's edit, the song's mirror, for what's still its own (until it goes). */
     te::Edit& tracktionEdit() noexcept                          { return edit; }
     te::Track* tracktionTrack (uint64_t id) const;
+    te::Clip* tracktionClip (uint64_t id) const;
 
     //==============================================================================
     /** Told after each change to the song (on the message thread). */
@@ -76,7 +83,7 @@ private:
     Tree* listenedTo = nullptr;
     std::vector<Listener*> listeners;
 
-    mutable std::unordered_map<uint64_t, const Node*> trackIndex;
+    mutable std::unordered_map<uint64_t, const Node*> trackIndex, clipIndex;
     mutable bool indexValid = false;
 
     void changed (const Tree&, const Op&) override;

@@ -293,9 +293,11 @@ public:
     static constexpr int defaultTrackHeight = 90;    // room for the name, fader and input rows
     static constexpr int minTrackHeight = 26;
 
-    int getTrackHeight (te::Track& t) const
+    int getTrackHeight (te::Track& t) const     { return getTrackHeight (t.itemID); }
+
+    int getTrackHeight (te::EditItemID id) const
     {
-        auto it = trackHeights.find (t.itemID);
+        auto it = trackHeights.find (id);
         return it != trackHeights.end() ? it->second : defaultTrackHeight;
     }
 };

@@ -2711,6 +2711,25 @@ nothing that plays sound depends on Tracktion's objects.
     mute, solo, indent, return, colour), the Mixer has a strip for each track shown, in order,
     showing the same, then the master's, and the songs are the same (`EngineTests.cpp`); the
     layout run.
+    15f-9c-3 is done: the Arrangement is on the song. Its rows are the song's tracks that are
+    shown, then the master, each a header and a lane made by id. A lane lists the clips on
+    its track from the song, by id, and places each from the song's times. A clip on the
+    Arrangement holds its clip by id and reads it from the song. It selects by id, and its
+    drags (moving, trimming either end, the loop handle, fades) are song edits; a clip dropped
+    on another lane moves there by id. The Arrangement, its lanes and its clips listen to the
+    engine's tree. A group's lane redraws when a clip comes or goes on one of its tracks.
+    `OpenSong` finds clips by id too, its index kept through edits inside clips (their notes).
+    Still Tracktion's objects, found by id: a clip's waveform (from its file), drum sections,
+    the clip menu's audio actions (warp, reverse, normalize, split, duplicate), shuffle and
+    spot, and a track's recording, Session clips and freezing, until 15f-9c-5; the
+    automation and take lanes, the comments and the collaborators' pointers, until 15f-9c-4.
+    Test: app, 800 random steps on two copies of a song (MIDI and audio clips on tracks and
+    in a group), one changed Tracktion's way and one through the Arrangement. The steps drag
+    clips with the Arrangement's own drags (72: moving, trimming, the loop handle, fades),
+    move clips to other tracks (35), add and remove clips and tracks, loop clips, hide tracks,
+    close the group, undo and redo. At every step the Arrangement shows the rows and clips it
+    showed of Tracktion's tracks, each clip where Tracktion's clip lies, and the songs are the
+    same (`EngineTests.cpp`); the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

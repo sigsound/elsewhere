@@ -811,6 +811,7 @@ public:
     }
 
     uint64_t getTrackId() const noexcept    { return trackId; }
+    bool isMasterTrack() const noexcept     { return isMaster; }
 
     /** What it shows, for tests: name, mute, solo, indent, return, colour. */
     juce::String describe() const

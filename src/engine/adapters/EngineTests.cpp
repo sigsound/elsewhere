@@ -19,6 +19,7 @@
 #include "../../Mixing.h"
 #include "../../TrackList.h"
 #include "../../MixerView.h"
+#include "../../ArrangementView.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -12289,6 +12290,319 @@ namespace
         c.check ("headers and mixer: the song changed by id just as by Tracktion's tracks", songsDiffer == 0, firstSong);
     }
 
+    /** The Arrangement, on the song by id, against what it showed and did on Tracktion's tracks
+        and clips: its rows and the clips on each lane, where each clip sits, and the clips'
+        drags (moving, trimming either end, the loop handle, fades) and moves to other tracks. */
+    void arrangementAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("arrangement");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 8.0);
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("arrangement.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (4);
+            auto tracks = te::getAudioTracks (*edit);
+            auto group = engine::edits::insertNewFolderTrack (*edit, nullptr, tracks.getLast(), false);
+            Mixing::moveTracks (*edit, { tracks[2], tracks[3] }, *group, Mixing::TrackDrop::into);
+
+            for (int i = 0; i < 4; ++i)
+                for (int k = 0; k < 2; ++k)
+                {
+                    const auto t0 = te::TimePosition::fromSeconds (k * 5.0 + i * 0.5);
+                    const auto t1 = t0 + te::TimeDuration::fromSeconds (3.0);
+
+                    if (i % 2 == 0)
+                        engine::edits::insertMIDIClip (*tracks[i], "midi", { t0, t1 });
+                    else
+                        tracks[i]->insertWaveClip ("audio", sine, { { t0, t1 }, te::TimeDuration() }, false);
+                }
+
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, drags = 0, moves = 0, steps = 800;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& song = viewB.song();
+            auto view = std::make_unique<ArrangementView> (viewB);
+            view->setSize (1400, 2000);
+
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); };
+
+            auto clipsOf = [] (te::Edit& e)
+            {
+                juce::Array<te::Clip*> clips;
+
+                for (auto* t : te::getAudioTracks (e))
+                    clips.addArray (t->getClips());
+
+                return clips;
+            };
+
+            // What the Arrangement showed, from Tracktion's tracks and clips: each row's track, its
+            // clips, and where each sits
+            auto expected = [&]
+            {
+                juce::StringArray rows;
+                auto add = [&] (te::Track& t)
+                {
+                    juce::String row ((juce::int64) t.itemID.getRawID());
+
+                    if (auto* ct = dynamic_cast<te::ClipTrack*> (&t))
+                        for (auto* clip : ct->getClips())
+                        {
+                            const auto x1 = juce::roundToInt (viewB.timeToX (clip->getPosition().getStart()));
+                            const auto x2 = juce::roundToInt (viewB.timeToX (clip->getPosition().getEnd()));
+                            row << " " << juce::String ((juce::int64) clip->itemID.getRawID()) << "@" << x1 << "+" << juce::jmax (4, x2 - x1);
+                        }
+
+                    rows.add (row);
+                };
+
+                for (auto* t : te::getAllTracks (*editB))
+                    if ((t->isAudioTrack() || t->isFolderTrack()) && ! viewB.isHiddenByCollapsedGroup (*t) && ! EditViewState::isTrackHidden (*t))
+                        add (*t);
+
+                add (*editB->getMasterTrack());
+                return rows.joinIntoString ("\n");
+            };
+
+            auto shown = [&]
+            {
+                juce::StringArray rows;
+
+                for (auto& [trackId, clipIds] : view->getShownRows())
+                {
+                    juce::String row ((juce::int64) trackId);
+
+                    for (auto id : clipIds)
+                        if (auto* comp = view->getLane (trackId)->getClipComponent (id))
+                            row << " " << juce::String ((juce::int64) id) << "@" << comp->getX() << "+" << comp->getWidth();
+
+                    rows.add (row);
+                }
+
+                return rows.joinIntoString ("\n");
+            };
+
+            using Zone = ArrangementClip::DragZone;
+            const Zone zones[] = { Zone::body, Zone::leftEdge, Zone::rightEdge, Zone::loopEnd, Zone::fadeIn, Zone::fadeOut };
+            const char* kinds[] = { "a clip dragged", "a clip moved to another track", "a clip added", "a clip removed", "undone", "redone",
+                                    "a track hidden or shown", "the group closed or opened", "a clip looped", "a track added", "a track deleted" };
+            juce::Random random (717);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int kind = juce::jmin (random.nextInt (17), 11) % 11;    // (drags most often)
+                const int pick = random.nextInt (1000), other = random.nextInt (1000);
+                const auto zone = zones[random.nextInt (6)];
+                const auto delta = (random.nextFloat() - 0.5f) * 8.0f;
+                const auto fraction = random.nextFloat();
+
+                auto clipsA = clipsOf (*editA);
+                auto tracksA = te::getAudioTracks (*editA);
+                auto* clipA = clipsA.isEmpty() ? nullptr : clipsA[pick % clipsA.size()];
+                auto* trackA = tracksA.isEmpty() ? nullptr : tracksA[other % tracksA.size()];
+                const auto clipId = clipA != nullptr ? clipA->itemID.getRawID() : 0;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        // Only a clip that's shown can be dragged
+                        auto* trackB = clipA != nullptr ? song.track (engine::OpenSong::idOf (*engine::OpenSong::trackOf (*song.clip (clipId)))) : nullptr;
+                        auto* lane = trackB != nullptr ? view->getLane (engine::OpenSong::idOf (*trackB)) : nullptr;
+                        auto* comp = lane != nullptr ? lane->getClipComponent (clipId) : nullptr;
+
+                        if (comp == nullptr || (zone == Zone::loopEnd && ! clipA->isLooping())
+                             || ((zone == Zone::fadeIn || zone == Zone::fadeOut) && dynamic_cast<te::AudioClipBase*> (clipA) == nullptr))
+                            break;
+
+                        // Tracktion's way, as the clip did it on Tracktion's clip
+                        auto* nodeA = engine::nodeOf (*clipA);
+                        const auto beats = engine::song::beatsOf (*nodeA, *engine::tempoOf (*editA));
+                        const auto loop = clipA->getLoopRangeBeats();
+                        auto toTime = [&] (double beat) { return engine::toTime (*editA, beat); };
+                        editA->getUndoManager().beginNewTransaction ("Edit clip");
+
+                        switch (zone)
+                        {
+                            case Zone::body:
+                                engine::edits::setClipStart (*clipA, toTime (viewB.snapBeat (beats.start + delta, false)), false, true);
+                                break;
+                            case Zone::leftEdge:
+                                engine::edits::setClipStart (*clipA, toTime (juce::jmin (viewB.snapBeat (beats.start + delta, false), beats.end - 1.0 / 16.0)), true, false);
+                                break;
+                            case Zone::rightEdge:
+                            {
+                                const auto end = juce::jmax (viewB.snapBeat (beats.end + delta, false), beats.start + 1.0 / 16.0);
+                                engine::edits::setClipLength (*clipA, toTime (end) - clipA->getPosition().getStart(), true);
+                                break;
+                            }
+                            case Zone::loopEnd:
+                            {
+                                const auto handle = beats.start + loop.getLength().inBeats() - beats.offset;
+                                const auto length = juce::jmax (1.0 / 16.0, viewB.snapBeat (handle + delta, false) - beats.start + beats.offset);
+                                engine::edits::setLoopRangeBeats (*clipA, { loop.getStart(), loop.getStart() + te::BeatDuration::fromBeats (length) });
+                                break;
+                            }
+                            case Zone::fadeIn:
+                            case Zone::fadeOut:
+                            {
+                                auto* ac = dynamic_cast<te::AudioClipBase*> (clipA);
+                                const auto len = clipA->getPosition().getLength().inSeconds();
+                                const auto x = fraction * (float) comp->getWidth();
+                                const auto secs = juce::jlimit (0.0, len, (double) x / comp->getWidth() * len);
+
+                                if (zone == Zone::fadeIn)
+                                    engine::edits::setFadeIn (*ac, te::TimeDuration::fromSeconds (secs));
+                                else
+                                    engine::edits::setFadeOut (*ac, te::TimeDuration::fromSeconds (len - secs));
+                                break;
+                            }
+                        }
+
+                        // The engine's, through the clip on the Arrangement
+                        editB->getUndoManager().beginNewTransaction ("Edit clip");
+                        comp->startDrag (zone);
+                        comp->dragBy (delta, false, fraction * (float) comp->getWidth());
+                        ++drags;
+                        break;
+                    }
+
+                    case 1:
+                        if (clipA != nullptr && trackA != nullptr && clipA->getTrack() != trackA)
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Move clip");
+                            engine::edits::moveClip (*clipA, *trackA);
+                            editB->getUndoManager().beginNewTransaction ("Move clip");
+                            view->moveClipToTrack (clipId, trackA->itemID.getRawID());
+                            ++moves;
+                        }
+                        break;
+
+                    case 2:
+                        if (trackA != nullptr)
+                            for (auto* e : { editA.get(), editB.get() })
+                                if (auto* t = te::findAudioTrackForID (*e, trackA->itemID))
+                                {
+                                    e->getUndoManager().beginNewTransaction ("Add clip");
+                                    const auto t0 = te::TimePosition::fromSeconds (20.0 + other * 0.01);
+                                    engine::edits::insertMIDIClip (*t, "new", { t0, t0 + te::TimeDuration::fromSeconds (1.5) });
+                                }
+                        break;
+
+                    case 3:
+                        if (clipA != nullptr)
+                            for (auto* e : { editA.get(), editB.get() })
+                                if (auto* cl = te::findClipForID (*e, clipA->itemID))
+                                {
+                                    e->getUndoManager().beginNewTransaction ("Remove clip");
+                                    engine::edits::removeClip (*cl);
+                                }
+                        break;
+
+                    case 4: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 5: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+
+                    case 6:
+                        if (trackA != nullptr)
+                        {
+                            const bool hide = ! EditViewState::isTrackHidden (*trackA);
+                            EditViewState::setTrackHidden (*trackA, hide);
+
+                            if (auto* n = song.track (trackA->itemID.getRawID()))
+                                EditViewState::setTrackHidden (song, *n, hide);
+                        }
+                        break;
+
+                    case 7:
+                        for (auto* t : te::getAllTracks (*editB))
+                            if (t->isFolderTrack())
+                            {
+                                auto& set = viewB.collapsedGroups;
+                                if (set.count (t->itemID)) set.erase (t->itemID); else set.insert (t->itemID);
+                                viewB.sendChangeMessage();
+                                break;
+                            }
+                        break;
+
+                    case 8:
+                        if (clipA != nullptr && clipA->canLoop() && ! clipA->isLooping())
+                            for (auto* e : { editA.get(), editB.get() })
+                                if (auto* cl = te::findClipForID (*e, clipA->itemID))
+                                {
+                                    e->getUndoManager().beginNewTransaction ("Loop");
+                                    engine::edits::setLoopRangeBeats (*cl, { te::BeatPosition() + cl->getOffsetInBeats(), cl->getLengthInBeats() });
+                                }
+                        break;
+
+                    case 9:
+                        if (tracksA.size() < 8)
+                            for (auto* e : { editA.get(), editB.get() })
+                            {
+                                e->getUndoManager().beginNewTransaction ("Add track");
+                                e->ensureNumberOfAudioTracks (te::getAudioTracks (*e).size() + 1);
+                            }
+                        break;
+
+                    case 10:
+                        if (trackA != nullptr && tracksA.size() > 2)
+                            for (auto* e : { editA.get(), editB.get() })
+                                if (auto* t = te::findTrackForID (*e, trackA->itemID))
+                                {
+                                    e->getUndoManager().beginNewTransaction ("Delete track");
+                                    engine::edits::deleteTrack (t);
+                                }
+                        break;
+
+                    default: break;
+                }
+
+                settle();
+                settle();
+
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe Arrangement:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            view.reset();
+        }
+
+        c.check ("arrangement: shows the rows and clips it showed of Tracktion's tracks and clips through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("arrangement: clips dragged and moved by id just as by Tracktion's clips (" + juce::String (drags) + " drags, "
+                   + juce::String (moves) + " moves to other tracks)", songsDiffer == 0 && drags > 60 && moves > 10, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -18070,6 +18384,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("headers and mixer").contains (only))
             headersAndMixerAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("arrangement").contains (only))
+            arrangementAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -18251,6 +18568,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     selectionAgainstTracktion (c, engine, outDir);
     trackListAgainstTracktion (c, engine, outDir);
     headersAndMixerAgainstTracktion (c, engine, outDir);
+    arrangementAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

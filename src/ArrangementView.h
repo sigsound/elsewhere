@@ -122,12 +122,14 @@ inline void drawMidiNotes (juce::Graphics& g, const engine::Node& clip, const en
 class ArrangementClip : public juce::Component, public juce::SettableTooltipClient, private juce::ChangeListener
 {
 public:
-    ArrangementClip (EditViewState& evs, te::Clip& c) : viewState (evs), clip (&c)
+    /** The clip on the timeline for one of the song's clips, by id. */
+    ArrangementClip (EditViewState& evs, uint64_t id)
+        : viewState (evs), song (evs.song()), clipId (id), clip (song.tracktionClip (id))
     {
-        if (auto wc = dynamic_cast<te::WaveAudioClip*> (&c))
-        {
-            thumbnail = std::make_unique<engine::Waveform> (c.edit.engine, wc->getPlaybackFile(), *this, &c.edit);
-        }
+        jassert (clip != nullptr);
+
+        if (auto wc = dynamic_cast<te::WaveAudioClip*> (clip.get()))
+            thumbnail = std::make_unique<engine::Waveform> (clip->edit.engine, wc->getPlaybackFile(), *this, &clip->edit);
 
         viewState.selectionManager.addChangeListener (this);
     }
@@ -137,7 +139,120 @@ public:
         viewState.selectionManager.removeChangeListener (this);
     }
 
+    uint64_t getClipId() const noexcept     { return clipId; }
+
+    /** Tracktion's clip, for what's still its own (its file, drum sections, the menu's audio actions). */
     te::Clip& getClip()     { return *clip; }
+
+    /** Where it is on the timeline, in seconds, as the song has it. */
+    std::pair<double, double> getTimes() const
+    {
+        if (auto* n = node())
+            return { engine::song::Clip { *n }.startSeconds(), engine::song::Clip { *n }.endSeconds() };
+
+        return {};
+    }
+
+    //==============================================================================
+    /** What a drag changes. */
+    enum class DragZone { body, leftEdge, rightEdge, fadeIn, fadeOut, loopEnd };
+
+    /** A drag starting (on a mouse down): notes where the clip is. */
+    void startDrag (DragZone zone)
+    {
+        dragZone = zone;
+        dragStartPos = clip->getPosition();
+
+        if (auto* n = node())
+        {
+            const auto beats = beatsOf (*n);
+            dragStartBeat = beats.start;
+            dragStartEndBeat = beats.end;
+            dragStartOffset = beats.offset;
+            dragStartLoopStart = engine::song::Clip { *n }.loopStartBeats();
+            dragStartLoopLength = engine::song::Clip { *n }.loopLengthBeats();
+        }
+
+        dragStartTrack = dynamic_cast<te::ClipTrack*> (clip->getTrack());
+        dragged = false;
+    }
+
+    /** The drag so far: so many beats along (and, for a fade, at x in the clip). */
+    void dragBy (double deltaBeats, bool bypassSnap, float x)
+    {
+        dragged = true;
+        auto* n = node();
+
+        if (n == nullptr)
+            return;
+
+        const engine::song::Clip c { *n };
+        auto toSeconds = [this] (double beat) { return engine::toTime (clip->edit, beat).inSeconds(); };
+        auto change = [&] (auto&& fn) { song.change ({}, [&] (engine::song::Writer& w) { fn (w, *n); }); };
+
+        switch (dragZone)
+        {
+            case DragZone::body:
+            {
+                auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
+                change ([&] (auto& w, auto& node) { engine::song::setClipStart (w, node, toSeconds (newStartBeat), false, true); });
+                break;
+            }
+            case DragZone::leftEdge:
+            {
+                auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
+                newStartBeat = juce::jmin (newStartBeat, dragStartEndBeat - 1.0 / 16.0);
+                change ([&] (auto& w, auto& node) { engine::song::setClipStart (w, node, toSeconds (newStartBeat), true, false); });
+                break;
+            }
+            case DragZone::rightEdge:
+            {
+                auto newEndBeat = viewState.snapBeat (dragStartEndBeat + deltaBeats, bypassSnap);
+                newEndBeat = juce::jmax (newEndBeat, dragStartBeat + 1.0 / 16.0);
+                const auto length = toSeconds (newEndBeat) - c.startSeconds();
+                change ([&] (auto& w, auto& node) { engine::song::setClipLength (w, node, length, true); });
+                break;
+            }
+            case DragZone::loopEnd:
+            {
+                // The loop keeps its start; the handle sets its length, on the grid unless Cmd is
+                // held. Past the clip's end it lengthens the loop and the clip shows one pass
+                const auto loopStart = dragStartLoopStart;
+                const auto handleStart = dragStartBeat + dragStartLoopLength - dragStartOffset;
+                auto beat = viewState.snapBeat (handleStart + deltaBeats, bypassSnap);
+                auto length = juce::jmax (1.0 / 16.0, beat - dragStartBeat + dragStartOffset);
+
+                if (n->hasType ("MIDICLIP"))
+                {
+                    const auto clipBeats = beatsOf (*n).end - beatsOf (*n).start;
+                    change ([&] (auto& w, auto& node) { engine::song::setMidiLoop (w, node, loopStart, length, clipBeats); });
+                }
+                else if (auto* acb = dynamic_cast<te::AudioClipBase*> (clip.get()))
+                {
+                    const auto loopBeats = acb->getLoopInfo().getNumBeats();     // (what the file says of itself)
+                    change ([&] (auto& w, auto& node) { engine::song::setAudioLoop (w, node, loopStart, length, loopBeats); });
+                }
+
+                repaint();
+                break;
+            }
+            case DragZone::fadeIn:
+            case DragZone::fadeOut:
+            {
+                if (! isAudio())
+                    break;
+
+                auto len = c.lengthSeconds();
+                auto secs = juce::jlimit (0.0, len, (double) x / getWidth() * len);
+
+                if (dragZone == DragZone::fadeIn)
+                    change ([&] (auto& w, auto& node) { engine::song::setFadeIn (w, node, secs); });
+                else
+                    change ([&] (auto& w, auto& node) { engine::song::setFadeOut (w, node, len - secs); });
+                break;
+            }
+        }
+    }
 
     /** Called by the lane when the clip's audio source may have changed. */
     void updateThumbnail()
@@ -152,14 +267,14 @@ public:
         if (DrumTrack::isSection (*clip))
             return paintDrumSection (g);
 
-        auto* node = engine::nodeOf (*clip);
+        auto* node = this->node();
 
         if (node == nullptr)
             return;
 
         const auto beats = beatsOf (*node);
-        auto colour = getClipColour (*clip);
-        bool selected = viewState.selectionManager.isSelected (clip.get());
+        auto colour = getColour (*node);
+        bool selected = isSelected();
         bool muted = engine::song::Clip { *node }.disabled();
 
         if (muted)
@@ -224,7 +339,7 @@ public:
         // Comment badge
         if (viewState.getCommentCount)
         {
-            if (auto n = viewState.getCommentCount (clip->itemID); n > 0)
+            if (auto n = viewState.getCommentCount (te::EditItemID::fromRawID (clipId)); n > 0)
             {
                 auto badge = juce::Rectangle<float> ((float) getWidth() - 22.0f, 1.0f, 20.0f, 13.0f);
                 g.setColour (Colours::text);
@@ -238,19 +353,20 @@ public:
 
     juce::String getTooltip() override
     {
-        return viewState.getCommentText ? viewState.getCommentText (clip->itemID) : juce::String();
+        return viewState.getCommentText ? viewState.getCommentText (te::EditItemID::fromRawID (clipId)) : juce::String();
     }
 
     /** Drum sections: named and coloured like song sections, with their hits in three rows. */
     void paintDrumSection (juce::Graphics& g)
     {
         const auto label = DrumTrack::getLabel (clip->state);
-        auto colour = getClipColour (*clip);
-        const bool selected = viewState.selectionManager.isSelected (clip.get());
-        auto* node = engine::nodeOf (*clip);
+        auto* node = this->node();
 
         if (node == nullptr)
             return;
+
+        auto colour = getColour (*node);
+        const bool selected = isSelected();
 
         if (engine::song::Clip { *node }.disabled())
             colour = colour.withSaturation (0.0f).withMultipliedBrightness (0.6f);
@@ -330,14 +446,16 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        auto& sm = viewState.selectionManager;
+        auto& sm = viewState.selectionManager.getSelection();
 
         if (e.mods.isShiftDown() || e.mods.isCommandDown())
-            sm.select (clip.get(), true);
-        else if (! sm.isSelected (clip.get()))
-            sm.selectOnly (clip.get());
+            sm.add (item());
+        else if (! isSelected())
+            sm.selectOnly (item());
 
-        viewState.focusTrack (clip->getTrack());
+        if (auto* n = node())
+            if (auto* t = engine::OpenSong::trackOf (*n))
+                viewState.focusTrack (engine::OpenSong::idOf (*t));
 
         if (e.mods.isPopupMenu())
         {
@@ -346,20 +464,7 @@ public:
         }
 
         clip->edit.getUndoManager().beginNewTransaction ("Edit clip");
-
-        dragZone = getDragZone (e.x);
-        dragStartPos = clip->getPosition();
-        if (auto* node = engine::nodeOf (*clip))
-        {
-            const auto beats = beatsOf (*node);
-            dragStartBeat = beats.start;
-            dragStartEndBeat = beats.end;
-            dragStartOffset = beats.offset;
-        }
-
-        dragStartTrack = dynamic_cast<te::ClipTrack*> (clip->getTrack());
-        dragStartLoop = clip->getLoopRangeBeats();
-        dragged = false;
+        startDrag (getDragZone (e.x));
 
         // Alt-drag duplicates, leaving the original in place
         if (e.mods.isAltDown() && dragZone == DragZone::body)
@@ -372,71 +477,14 @@ public:
         if (e.mods.isPopupMenu())
             return;
 
-        auto deltaBeats = e.getDistanceFromDragStartX() / viewState.pixelsPerBeat;
-
         if (! dragged && std::abs (e.getDistanceFromDragStartX()) < 3 && std::abs (e.getDistanceFromDragStartY()) < 3)
             return;
 
-        dragged = true;
-        auto bypassSnap = e.mods.isCommandDown();
-        auto toTime = [this] (double beat) { return engine::toTime (clip->edit, beat); };
+        dragBy (e.getDistanceFromDragStartX() / viewState.pixelsPerBeat, e.mods.isCommandDown(), (float) e.getPosition().x);
 
-        switch (dragZone)
-        {
-            case DragZone::body:
-            {
-                auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
-                engine::edits::setClipStart (*clip, toTime (newStartBeat), false, true);
-
-                // Show vertical drag to another track by nudging the component; applied on mouse up
-                setTopLeftPosition (getX(), e.getDistanceFromDragStartY());
-                break;
-            }
-            case DragZone::leftEdge:
-            {
-                auto newStartBeat = viewState.snapBeat (dragStartBeat + deltaBeats, bypassSnap);
-                newStartBeat = juce::jmin (newStartBeat, dragStartEndBeat - 1.0 / 16.0);
-                engine::edits::setClipStart (*clip, toTime (newStartBeat), true, false);
-                break;
-            }
-            case DragZone::rightEdge:
-            {
-                auto newEndBeat = viewState.snapBeat (dragStartEndBeat + deltaBeats, bypassSnap);
-                newEndBeat = juce::jmax (newEndBeat, dragStartBeat + 1.0 / 16.0);
-                auto newEnd = toTime (newEndBeat);
-                engine::edits::setClipLength (*clip, newEnd - clip->getPosition().getStart(), true);
-                break;
-            }
-            case DragZone::loopEnd:
-            {
-                // The loop keeps its start; the handle sets its length, on the grid unless Cmd is
-                // held. Past the clip's end it lengthens the loop and the clip shows one pass
-                const auto start = dragStartLoop.getStart();
-                const auto offset = dragStartOffset;
-                const auto handleStart = dragStartBeat + dragStartLoop.getLength().inBeats() - offset;
-                auto beat = viewState.snapBeat (handleStart + deltaBeats, bypassSnap);
-                auto length = juce::jmax (1.0 / 16.0, beat - dragStartBeat + offset);
-                engine::edits::setLoopRangeBeats (*clip, { start, start + te::BeatDuration::fromBeats (length) });
-                repaint();
-                break;
-            }
-            case DragZone::fadeIn:
-            case DragZone::fadeOut:
-            {
-                if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
-                {
-                    auto len = clip->getPosition().getLength().inSeconds();
-                    auto x = (float) e.getPosition().x;
-                    auto secs = juce::jlimit (0.0, len, (double) x / getWidth() * len);
-
-                    if (dragZone == DragZone::fadeIn)
-                        engine::edits::setFadeIn (*ac, te::TimeDuration::fromSeconds (secs));
-                    else
-                        engine::edits::setFadeOut (*ac, te::TimeDuration::fromSeconds (len - secs));
-                }
-                break;
-            }
-        }
+        // Show vertical drag to another track by nudging the component; applied on mouse up
+        if (dragZone == DragZone::body)
+            setTopLeftPosition (getX(), e.getDistanceFromDragStartY());
     }
 
     void mouseUp (const juce::MouseEvent& e) override
@@ -471,11 +519,23 @@ public:
     std::function<void (ArrangementClip&, int)> onDropOnTrackAt;
 
 private:
-    enum class DragZone { body, leftEdge, rightEdge, fadeIn, fadeOut, loopEnd };
-
     EditViewState& viewState;
-    te::Clip::Ptr clip;
+    engine::OpenSong& song;
+    const uint64_t clipId;
+    te::Clip::Ptr clip;     // Tracktion's, for its file, drum sections and the menu's audio actions (until 15f-9c-5)
     std::unique_ptr<engine::Waveform> thumbnail;
+
+    const engine::Node* node() const        { return song.clip (clipId); }
+    engine::Selection::Item item() const    { return { engine::Selection::Kind::clip, clipId }; }
+    bool isSelected() const                 { return viewState.selectionManager.getSelection().isSelected (item()); }
+    bool isAudio() const                    { auto* n = node(); return n != nullptr && (n->hasType ("AUDIOCLIP") || n->hasType ("WAVECLIP")); }
+
+    /** Clips show their track's colour: tracks (and groups) are the only things you colour. */
+    static juce::Colour getColour (const engine::Node& clip)
+    {
+        auto* t = engine::OpenSong::trackOf (clip);
+        return t != nullptr ? Theme::ofTrack (*t) : Colours::accent;
+    }
 
     /** The clip in beats, as the song has it now. */
     engine::song::ClipBeats beatsOf (const engine::Node& node) const    { return engine::song::beatsOf (node, *engine::tempoOf (clip->edit)); }
@@ -483,8 +543,7 @@ private:
     DragZone dragZone = DragZone::body;
     te::ClipPosition dragStartPos;
     te::ClipTrack* dragStartTrack = nullptr;
-    double dragStartBeat = 0.0, dragStartEndBeat = 0.0, dragStartOffset = 0.0;
-    te::BeatRange dragStartLoop;
+    double dragStartBeat = 0.0, dragStartEndBeat = 0.0, dragStartOffset = 0.0, dragStartLoopStart = 0.0, dragStartLoopLength = 0.0;
     bool dragged = false, hoverLoopHandle = false;
 
     /** Where the first repeat of a looped clip starts, if it starts inside the clip. */
@@ -546,7 +605,7 @@ private:
     {
         const int edge = juce::jmin (6, getWidth() / 4);
 
-        if (dynamic_cast<te::AudioClipBase*> (clip.get()) != nullptr && getHeight() > 30)
+        if (isAudio() && getHeight() > 30)
         {
             // Small squares at the top corners set the fades
             if (x < 8 && juce::Desktop::getMousePosition().y - getScreenY() < 14) return DragZone::fadeIn;
@@ -556,7 +615,7 @@ private:
         if (x < edge)                return DragZone::leftEdge;
         if (x > getWidth() - edge)   return DragZone::rightEdge;
 
-        auto* node = engine::nodeOf (*clip);
+        auto* node = this->node();
 
         if (auto loopX = node != nullptr ? getLoopHandleX (beatsOf (*node)) : std::nullopt; loopX && std::abs ((float) x - *loopX) <= 4.0f)
             return DragZone::loopEnd;
@@ -904,36 +963,63 @@ private:
 class TrackLane : public juce::Component,
                   public juce::FileDragAndDropTarget,
                   public juce::DragAndDropTarget,
-                  private juce::ValueTree::Listener,
+                  private engine::OpenSong::Listener,
                   private juce::AsyncUpdater
 {
 public:
-    TrackLane (EditViewState& evs, te::Track& t) : viewState (evs), track (&t)
+    /** The lane for one of the song's tracks, by id. */
+    TrackLane (EditViewState& evs, uint64_t id)
+        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id))
     {
-        track->state.addListener (this);
+        jassert (track != nullptr);
+        song.addListener (this);
         rebuildClips();
     }
 
     ~TrackLane() override
     {
-        track->state.removeListener (this);
+        song.removeListener (this);
     }
 
+    uint64_t getTrackId() const noexcept    { return trackId; }
+
+    /** Tracktion's track, for what's still its own (recording, Session clips, freezing, drum
+        sections, files dropped on it) until 15f-9c-5. */
     te::Track* getTrack() const    { return track.get(); }
 
+    /** For tests: the clips it shows, by id, in the song's order. */
+    std::vector<uint64_t> getShownClips() const
+    {
+        std::vector<uint64_t> ids;
+
+        for (auto* c : clips)
+            ids.push_back (c->getClipId());
+
+        return ids;
+    }
+
+    ArrangementClip* getClipComponent (uint64_t clipId) const
+    {
+        for (auto* c : clips)
+            if (c->getClipId() == clipId)
+                return c;
+
+        return nullptr;
+    }
+
     /** Set by the parent: moves a clip onto whichever track is at a y position relative to this lane. */
-    std::function<void (te::Clip&, int yInLane)> onMoveClipToY;
+    std::function<void (uint64_t clipId, int yInLane)> onMoveClipToY;
     std::function<void (const juce::File&, te::Track&, te::TimePosition)> onFileDropped;
     std::function<void (const juce::StringArray&, te::TimePosition)> onFilesDroppedAsNewTracks;
 
     void paint (juce::Graphics& g) override
     {
-        auto isSelected = viewState.focusedTrack == track.get();
+        auto isSelected = viewState.isFocused (trackId);
         g.fillAll (isSelected ? Theme::lift (Colours::background, 0.04f) : Colours::background);
         paintGrid (g);
 
         if (auto group = dynamic_cast<te::FolderTrack*> (track.get()))
-            overview.paint (g, *group, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (track->itemID) > 0);
+            overview.paint (g, *group, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (te::EditItemID::fromRawID (trackId)) > 0);
 
         if (isDragOver)
         {
@@ -1014,19 +1100,19 @@ public:
     {
         for (auto* c : clips)
         {
-            auto& clip = c->getClip();
-            auto x1 = viewState.timeToX (clip.getPosition().getStart());
-            auto x2 = viewState.timeToX (clip.getPosition().getEnd());
+            const auto [start, end] = c->getTimes();
+            auto x1 = viewState.timeToX (te::TimePosition::fromSeconds (start));
+            auto x2 = viewState.timeToX (te::TimePosition::fromSeconds (end));
             c->setBounds (juce::roundToInt (x1), 1, juce::jmax (4, juce::roundToInt (x2 - x1)), getHeight() - 2);
         }
     }
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        viewState.focusTrack (track.get());
+        viewState.focusTrack (trackId);
 
         if (! e.mods.isShiftDown())
-            viewState.selectionManager.selectOnly (track.get());
+            viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId });
 
         auto t = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x)));
         Playback (track->edit).setPosition (t);
@@ -1185,6 +1271,8 @@ public:
 
 private:
     EditViewState& viewState;
+    engine::OpenSong& song;
+    const uint64_t trackId;
     te::Track::Ptr track;
     juce::OwnedArray<ArrangementClip> clips;
     GroupOverview overview { *this };
@@ -1195,15 +1283,20 @@ private:
     {
         clips.clear();
 
-        if (auto ct = dynamic_cast<te::ClipTrack*> (track.get()))
+        if (auto* n = song.track (trackId))
         {
-            for (auto c : ct->getClips())
+            for (auto* c : engine::song::Track { *n }.clips())
             {
-                auto* cc = clips.add (new ArrangementClip (viewState, *c));
+                const auto clipId = engine::song::Clip { *c }.id();
+
+                if (song.tracktionClip (clipId) == nullptr)
+                    continue;   // (one Tracktion doesn't show, as it never did)
+
+                auto* cc = clips.add (new ArrangementClip (viewState, clipId));
                 cc->onDropOnTrackAt = [this] (ArrangementClip& comp, int y)
                 {
                     if (onMoveClipToY && (y < 0 || y >= getHeight()))
-                        onMoveClipToY (comp.getClip(), y);
+                        onMoveClipToY (comp.getClipId(), y);
                 };
                 addAndMakeVisible (cc);
             }
@@ -1218,24 +1311,61 @@ private:
         repaint();
     }
 
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& c) override
+    /** Clips come, go or move on it; it or a clip on it changes. */
+    void songChanged (const engine::Op& op) override
     {
-        if (te::Clip::isClipState (c)) triggerAsyncUpdate();
-    }
+        using Kind = engine::Op::Kind;
+        auto* mine = song.track (trackId);
+        auto* changed = song.root().at (op.path);
 
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree& c, int) override
-    {
-        if (te::Clip::isClipState (c)) triggerAsyncUpdate();
-    }
+        if (mine == nullptr || changed == nullptr)
+            return;
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
-    {
-        if (v == track->state)
-            juce::MessageManager::callAsync ([sp = SafePointer<TrackLane> (this)] { if (sp) sp->repaint(); });
-
-        if (te::Clip::isClipState (v))
+        if (changed == mine)
         {
-            if (id == te::IDs::start || id == te::IDs::length || id == te::IDs::offset)
+            if (op.kind == Kind::set || op.kind == Kind::remove)
+                juce::MessageManager::callAsync ([sp = SafePointer<TrackLane> (this)] { if (sp) sp->repaint(); });
+            else if (op.kind != Kind::insert || (op.node != nullptr && engine::song::Clip::isClip (*op.node)))
+                triggerAsyncUpdate();   // (a clip removed isn't there to look at)
+
+            return;
+        }
+
+        // Something in one of its clips (or, for a group, its tracks' clips)
+        const engine::Node* clipChanged = nullptr;
+
+        for (auto* p = changed; p != nullptr && clipChanged == nullptr; p = p->parent())
+            if (engine::song::Clip::isClip (*p))
+                clipChanged = p;
+
+        if (clipChanged == nullptr)
+        {
+            // A group's lane shows what its tracks play: a clip coming or going on one of them
+            bool under = false;
+
+            for (auto* p = changed->parent(); p != nullptr && ! under; p = p->parent())
+                under = p == mine;
+
+            if (under && op.kind != Kind::set && op.kind != Kind::remove)
+                juce::MessageManager::callAsync ([sp = SafePointer<TrackLane> (this)] { if (sp) sp->repaint(); });
+
+            return;
+        }
+
+        auto* owner = engine::OpenSong::trackOf (*clipChanged);
+        bool inMine = false;
+
+        for (auto* p = owner; p != nullptr && ! inMine; p = p->parent())
+            inMine = p == mine;
+
+        if (! inMine)
+            return;
+
+        {
+            const auto id = op.name;
+
+            if (changed == clipChanged && (op.kind == Kind::set || op.kind == Kind::remove)
+                 && (id == "start" || id == "length" || id == "offset"))
                 juce::MessageManager::callAsync ([sp = SafePointer<TrackLane> (this)] { if (sp) sp->resized(); });
 
             juce::MessageManager::callAsync ([sp = SafePointer<TrackLane> (this)]
@@ -1254,6 +1384,8 @@ private:
             });
         }
     }
+
+    void songReset() override       { triggerAsyncUpdate(); }
 };
 
 //==============================================================================
@@ -1521,7 +1653,7 @@ private:
 //==============================================================================
 class ArrangementView : public juce::Component,
                         private juce::ChangeListener,
-                        private juce::ValueTree::Listener,
+                        private engine::OpenSong::Listener,
                         private juce::AsyncUpdater
 {
 public:
@@ -1581,14 +1713,14 @@ public:
         };
 
         viewState.addChangeListener (this);
-        viewState.edit.state.addListener (this);
+        viewState.song().addListener (this);
         rebuildTracks();
     }
 
     ~ArrangementView() override
     {
         viewState.revealTime = nullptr;
-        viewState.edit.state.removeListener (this);
+        viewState.song().removeListener (this);
         viewState.removeChangeListener (this);
     }
 
@@ -1781,20 +1913,20 @@ private:
                 onFilesDroppedAsNewTracks (files, viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) juce::jmax (0, x)))));
         };
 
-        auto tracks = te::getAllTracks (viewState.edit);
+        auto& song = viewState.song();
 
-        for (auto t : tracks)
+        for (auto* t : song.tracks())
         {
-            if (! (t->isAudioTrack() || t->isFolderTrack()) || viewState.isHiddenByCollapsedGroup (*t) || EditViewState::isTrackHidden (*t))
+            if (viewState.isHiddenByCollapsedGroup (*t) || EditViewState::isTrackHidden (*t))
                 continue;
 
-            addRow (*t);
+            addRow (engine::OpenSong::idOf (*t));
         }
 
         lastStructure = getStructureSignature();
 
-        if (auto master = viewState.edit.getMasterTrack())
-            addRow (*master);
+        if (auto* master = song.master())
+            addRow (engine::OpenSong::idOf (*master));
 
         commentMarks.toFront (false);
         playhead.toFront (false);
@@ -1802,11 +1934,17 @@ private:
         layoutContent();
     }
 
-    void addRow (te::Track& t)
+    void addRow (uint64_t id)
     {
+        auto* tracktionTrack = viewState.song().tracktionTrack (id);
+
+        if (tracktionTrack == nullptr)
+            return;
+
+        auto& t = *tracktionTrack;  // (for the automation and take lanes until 15f-9c-4)
         Row row;
-        row.header = std::make_unique<TrackHeader> (viewState, t.itemID.getRawID());
-        row.lane = std::make_unique<TrackLane> (viewState, t);
+        row.header = std::make_unique<TrackHeader> (viewState, id);
+        row.lane = std::make_unique<TrackLane> (viewState, id);
         row.lane->onFileDropped = [this] (const juce::File& f, te::Track& track, te::TimePosition time)
         {
             if (onFileDropped)
@@ -1819,7 +1957,7 @@ private:
         };
 
         auto* lanePtr = row.lane.get();
-        row.lane->onMoveClipToY = [this, lanePtr] (te::Clip& clip, int yInLane)
+        row.lane->onMoveClipToY = [this, lanePtr] (uint64_t clipId, int yInLane)
         {
             auto yInContent = lanePtr->getY() + yInLane;
 
@@ -1827,11 +1965,7 @@ private:
             {
                 if (r.lane->getY() <= yInContent && yInContent < r.lane->getBottom())
                 {
-                    if (auto ct = dynamic_cast<te::ClipTrack*> (r.lane->getTrack()); ct != nullptr && ! ct->isMasterTrack())
-                    {
-                        auto clipRef = te::Clip::Ptr (&clip);
-                        juce::MessageManager::callAsync ([clipRef, ct] { engine::edits::moveClip (*clipRef, *ct); });
-                    }
+                    moveClipToTrack (clipId, r.lane->getTrackId());
                     return;
                 }
             }
@@ -1881,9 +2015,9 @@ private:
 
         for (auto& r : rows)
         {
-            auto h = viewState.getTrackHeight (*r.header->getTrack());
+            auto h = viewState.getTrackHeight (te::EditItemID::fromRawID (r.header->getTrackId()));
 
-            if (r.header->getTrack()->isMasterTrack())
+            if (r.header->isMasterTrack())
                 y += 6; // small gap above master
 
             r.header->setBounds (0, y, headerWidth, h);
@@ -1946,25 +2080,87 @@ private:
 
     void handleAsyncUpdate() override { rebuildTracks(); }
 
-    // New takes can need another lane
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& c) override
+public:
+    /** Moves a clip onto another track (not the master), after the drag that does it has finished. */
+    void moveClipToTrack (uint64_t clipId, uint64_t trackId)
     {
-        if (te::TrackList::isTrack (c) || c.hasType (Takes::takeType)) triggerAsyncUpdate();
+        juce::MessageManager::callAsync ([s = &viewState.song(), clipId, trackId]
+        {
+            auto* clip = s->clip (clipId);
+            auto* track = s->track (trackId);
+
+            if (clip == nullptr || track == nullptr || engine::OpenSong::isMaster (*track) || engine::OpenSong::isFolder (*track)
+                 || engine::OpenSong::trackOf (*clip) == track)
+                return;
+
+            // (as one step with the drag: no name of its own)
+            if (auto* c = s->tracktionClip (clipId))
+                if (auto* ct = dynamic_cast<te::ClipTrack*> (s->tracktionTrack (trackId)))
+                    engine::edits::moveClip (*c, *ct);
+        });
     }
 
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree& c, int) override
+    /** Rebuilt when tracks or takes come, go or move, or a track's hidden; repainted when a
+        track's colour changes (a group's shows on all its tracks and their clips). */
+    void songChanged (const engine::Op& op) override
     {
-        if (te::TrackList::isTrack (c) || c.hasType (Takes::takeType)) triggerAsyncUpdate();
+        using Kind = engine::Op::Kind;
+        auto* changed = viewState.song().root().at (op.path);
+
+        if (changed == nullptr)
+            return;
+
+        switch (op.kind)
+        {
+            case Kind::insert:
+                if (op.node != nullptr && (engine::song::Track::isTrack (*op.node) || op.node->hasType (Takes::takeType.toString().toStdString())))
+                    triggerAsyncUpdate();
+                break;
+
+            case Kind::erase:   // (what went isn't there to look at)
+                if (changed->parent() == nullptr || engine::song::Track::isTrack (*changed) || changed->hasType (Takes::takesType.toString().toStdString()))
+                    triggerAsyncUpdate();
+                break;
+
+            case Kind::move:
+                triggerAsyncUpdate();
+                break;
+
+            case Kind::set:
+            case Kind::remove:
+                if (engine::song::Track::isTrack (*changed))
+                {
+                    if (op.name == EditViewState::hiddenProperty.toString().toStdString())
+                        triggerAsyncUpdate();
+                    else if (op.name == "colour")
+                        repaint();
+                }
+                break;
+        }
     }
 
-    void valueTreeChildOrderChanged (juce::ValueTree&, int, int) override { triggerAsyncUpdate(); }
+private:
+    void songReset() override       { triggerAsyncUpdate(); }
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
+public:
+    /** For tests: each row's track and the clips its lane shows, by id. */
+    std::vector<std::pair<uint64_t, std::vector<uint64_t>>> getShownRows() const
     {
-        if (id == EditViewState::hiddenProperty && te::TrackList::isTrack (v)) triggerAsyncUpdate();
+        std::vector<std::pair<uint64_t, std::vector<uint64_t>>> shown;
 
-        // A group's colour shows on all of its tracks and their clips
-        if (id == te::IDs::colour && te::TrackList::isTrack (v)) repaint();
+        for (auto& r : rows)
+            shown.push_back ({ r.lane->getTrackId(), r.lane->getShownClips() });
+
+        return shown;
+    }
+
+    TrackLane* getLane (uint64_t trackId) const
+    {
+        for (auto& r : rows)
+            if (r.lane->getTrackId() == trackId)
+                return r.lane.get();
+
+        return nullptr;
     }
 };
 
