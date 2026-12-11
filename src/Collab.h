@@ -8,6 +8,7 @@
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongFile.h"
 #include "engine/adapters/SongState.h"
 
 #include <limits>
@@ -291,8 +292,7 @@ namespace Collab
             auto folder = getFolder().getChildFile ("snapshots");
             folder.createDirectory();
 
-            if (auto xml = edit.state.createXml())
-                xml->writeTo (folder.getChildFile (identity.userId + project.getEditFile().getFileExtension()));
+            engine::SongFile::write (edit, folder.getChildFile (identity.userId + project.getEditFile().getFileExtension()));
         }
 
         //==============================================================================

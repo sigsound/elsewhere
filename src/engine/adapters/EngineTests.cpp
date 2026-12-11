@@ -9,6 +9,7 @@
 #include "../TempoMap.h"
 #include "../Transport.h"
 #include "../TreeXml.h"
+#include "SongFile.h"
 #include "../Values.h"
 
 #include "../../HostedFormat.h"
@@ -11766,6 +11767,181 @@ namespace
         }
     }
 
+    //==============================================================================
+    /** Songs written and read by the engine (SongFile), against Tracktion's own file. */
+    void songFilesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("song files");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 4.0);
+
+        juce::Random random (1215);
+        constexpr int songs = 60;
+        const char* names[] = { "Bass", "Vox & Harmony", "<lead>", "\"Quoted\" 'name'", "Caf\xc3\xa9 \xf0\x9f\x8e\xb5", "tab\there",
+                                "line\nbreak", "  spaced  ", "", "amp;&amp;", "Track 3" };
+        const char* devices[] = { "elsewherePoly", "elsewhereHaze", te::VolumeAndPanPlugin::xmlTypeName, "elsewhereDelay" };
+        int bytesDiffering = 0, readDiffering = 0, ownReadDiffering = 0, binaryDiffering = 0, projectIdChanged = 0, notSaved = 0, inhibitedWritten = 0;
+        juce::String firstBytes, firstRead;
+        int64_t totalBytes = 0;
+
+        auto firstDifference = [] (const juce::String& a, const juce::String& b)
+        {
+            int i = 0;
+
+            while (i < a.length() && i < b.length() && a[i] == b[i])
+                ++i;
+
+            return "at " + juce::String (i) + ": \"" + a.substring (std::max (0, i - 40), i + 40).replace ("\n", "\\n")
+                    + "\" / \"" + b.substring (std::max (0, i - 40), i + 40).replace ("\n", "\\n") + "\"";
+        };
+
+        for (int n = 0; n < songs; ++n)
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("song " + juce::String (n) + ".elsewhere"));
+            std::unique_ptr<engine::EditHistory> history;
+
+            if (n % 2 == 0)
+                history = std::make_unique<engine::EditHistory> (*edit);
+
+            // A song made at random
+            edit->ensureNumberOfAudioTracks (1 + random.nextInt (5));
+
+            if (random.nextBool())
+            {
+                auto f = edit->insertNewFolderTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (*edit).getLast()), nullptr, false);
+                edit->insertNewAudioTrack (te::TrackInsertPoint (f.get(), nullptr), nullptr, false);
+                f->setName (names[random.nextInt (std::size (names))]);
+            }
+
+            for (int t = 1; t < random.nextInt (4); ++t)
+                edit->tempoSequence.insertTempo (te::BeatPosition::fromBeats (4.0 * t + random.nextInt (8)), 60.0 + random.nextInt (120), random.nextFloat() - 0.5f);
+
+            if (random.nextBool())
+                edit->tempoSequence.insertTimeSig (te::BeatPosition::fromBeats (8.0 + random.nextInt (16)));
+
+            for (int m = 0; m < random.nextInt (4); ++m)
+                edit->getMarkerManager().createMarker (-1, te::TimePosition::fromSeconds (random.nextDouble() * 30.0), te::TimeDuration::fromSeconds (2.0), nullptr);
+
+            for (auto* t : te::getAudioTracks (*edit))
+            {
+                t->setName (names[random.nextInt (std::size (names))]);
+                t->setColour (juce::Colour (random.nextInt()));
+                t->setMute (random.nextInt (4) == 0);
+
+                for (int k = 0; k < random.nextInt (4); ++k)
+                {
+                    auto start = random.nextDouble() * 20.0;
+                    te::TimeRange range { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + 0.25 + random.nextDouble() * 6.0) };
+
+                    if (random.nextBool())
+                    {
+                        if (auto mc = t->insertMIDIClip (names[random.nextInt (std::size (names))], range, nullptr))
+                            for (int x = 0; x < random.nextInt (30); ++x)
+                                mc->getSequence().addNote (random.nextInt (128), te::BeatPosition::fromBeats (random.nextDouble() * 8.0),
+                                                           te::BeatDuration::fromBeats (random.nextDouble() * 2.0 + 1.0 / 960.0), random.nextInt (128), 0, nullptr);
+                    }
+                    else if (auto wc = t->insertWaveClip (names[random.nextInt (std::size (names))], sine, { range, te::TimeDuration::fromSeconds (random.nextDouble()) }, false))
+                    {
+                        wc->setGainDB (random.nextFloat() * 12.0f - 6.0f);
+                        wc->setFadeIn (te::TimeDuration::fromSeconds (random.nextDouble() * 0.5));
+                    }
+                }
+
+                for (int d = 0; d < random.nextInt (3); ++d)
+                    if (auto p = edit->getPluginCache().createNewPlugin (devices[random.nextInt (std::size (devices))], {}))
+                        t->pluginList.insertPlugin (p, -1, nullptr);
+
+                if (random.nextBool() && t->getVolumePlugin() != nullptr)
+                {
+                    auto& curve = t->getVolumePlugin()->volParam->getCurve();
+
+                    for (int x = 0; x < random.nextInt (8); ++x)
+                        curve.addPoint (te::TimePosition::fromSeconds (random.nextDouble() * 20.0), random.nextFloat(), random.nextFloat() * 2.0f - 1.0f, nullptr);
+                }
+            }
+
+            // Written by the engine, and as Tracktion writes it
+            auto ours = folder.getChildFile ("song " + juce::String (n) + " engine.elsewhere");
+            auto theirs = folder.getChildFile ("song " + juce::String (n) + " tracktion.elsewhere");
+            bool saved = engine::SongFile::save (*edit, ours, false);
+            notSaved += (saved && ! edit->hasChangedSinceSaved()) ? 0 : 1;
+            if (auto xml = edit->state.createXml())
+                xml->writeTo (theirs);
+
+            auto ourText = ours.loadFileAsString(), theirText = theirs.loadFileAsString();
+            totalBytes += ours.getSize();
+
+            if (ourText != theirText && bytesDiffering++ == 0)
+                firstBytes = "song " + juce::String (n) + " " + firstDifference (ourText, theirText);
+
+            // Read back by Tracktion, and by the engine, the same
+            auto tracktionOurs = te::loadEditFromFile (engine, ours, te::ProjectItemID{}), tracktionTheirs = te::loadEditFromFile (engine, theirs, te::ProjectItemID{});
+
+            if (! tracktionOurs.isEquivalentTo (tracktionTheirs) && readDiffering++ == 0)
+                firstRead = "song " + juce::String (n);
+
+            // (Tracktion's reading stamps the song with a blank project id, which nothing reads;
+            // the engine's leaves the song as the file holds it)
+            auto withoutProjectId = [] (juce::ValueTree v)
+            {
+                v = v.createCopy();
+                v.removeProperty (te::IDs::projectID, nullptr);
+                return v;
+            };
+
+            auto ownRead = engine::SongFile::read (theirs);
+
+            if (! withoutProjectId (ownRead).isEquivalentTo (withoutProjectId (tracktionTheirs)))
+                ++ownReadDiffering;
+
+            if (ownRead[te::IDs::projectID] != edit->state[te::IDs::projectID])
+                ++projectIdChanged;
+
+            // Tracktion's binary form
+            auto binary = folder.getChildFile ("song " + juce::String (n) + " binary.elsewhere");
+
+            if (juce::FileOutputStream out (binary); out.openedOk())
+            {
+                out.setPosition (0);
+                out.truncate();
+                edit->state.writeToStream (out);
+            }
+
+            if (! withoutProjectId (engine::SongFile::read (binary)).isEquivalentTo (withoutProjectId (te::loadEditFromFile (engine, binary, te::ProjectItemID{}))))
+                ++binaryDiffering;
+
+            // Nothing's written while the song is changed for a moment
+            {
+                auto inhibited = folder.getChildFile ("inhibited.elsewhere");
+                inhibited.deleteFile();
+                te::Edit::SaveInhibitor inhibitor (*edit);
+                inhibitedWritten += engine::SongFile::write (*edit, inhibited) || inhibited.existsAsFile() ? 1 : 0;
+            }
+
+            history.reset();
+        }
+
+        c.check ("song files: written by the engine byte for byte as Tracktion wrote them (" + juce::String (songs) + " songs, "
+                   + juce::String (totalBytes / 1024) + " KB)", bytesDiffering == 0, firstBytes);
+        c.check ("song files: read back by Tracktion the same", readDiffering == 0, firstRead);
+        c.check ("song files: read by the engine as Tracktion reads them", ownReadDiffering == 0, juce::String (ownReadDiffering) + " differ");
+        c.check ("song files: the engine reads a song as the file holds it (its project id kept)", projectIdChanged == 0, juce::String (projectIdChanged) + " changed");
+        c.check ("song files: Tracktion's binary form read by the engine", binaryDiffering == 0, juce::String (binaryDiffering) + " differ");
+        c.check ("song files: saving marks the song saved", notSaved == 0, juce::String (notSaved) + " not");
+        c.check ("song files: nothing written while the song's changed for a moment", inhibitedWritten == 0);
+
+        // A damaged file, an empty one and one that isn't a song aren't read
+        auto damaged = folder.getChildFile ("damaged.elsewhere"), empty = folder.getChildFile ("empty.elsewhere"), other = folder.getChildFile ("other.elsewhere");
+        damaged.replaceWithText ("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<EDIT appVersion=\"1\"><TRACK name=\"half");
+        empty.replaceWithText ({});
+        other.replaceWithText ("<?xml version=\"1.0\"?>\n<PLUGIN type=\"x\"/>\n");
+        c.check ("song files: a damaged, an empty and another kind of file aren't read as songs",
+                 ! engine::SongFile::read (damaged).isValid() && ! engine::SongFile::read (empty).isValid() && ! engine::SongFile::read (other).isValid()
+                  && ! engine::SongFile::isSong (damaged) && ! engine::SongFile::isSong (empty) && ! engine::SongFile::isSong (other)
+                  && engine::SongFile::isSong (folder.getChildFile ("song 0 engine.elsewhere")));
+    }
+
     void lanesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("lanes");
@@ -17154,21 +17330,18 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("lanes").contains (only))
             lanesAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("song files").contains (only))
+            songFilesAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
-    trackStatesAgainstTracktion (c, engine, outDir);
-    arrangementClipsAgainstTracktion (c, engine, outDir);
-    detailViewsAgainstTracktion (c, engine, outDir);
-    lanesAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);
-    songTempoAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("clip edits").contains (only))
         {
             clipsMadeAgainstTracktion (c, engine, outDir);
-    markersAgainstTracktion (c, engine, outDir);
             clipsSplitAgainstTracktion (c, engine, outDir);
             clipLevelsAgainstTracktion (c, engine, outDir);
         }
@@ -17221,7 +17394,6 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("device settings").contains (only))
             deviceSettingsAgainstTheOldWay (c, engine, outDir);
-    hostedTypeAgainstTracktion (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);
         std::cout << log.str();
@@ -17331,6 +17503,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
     renderPlansAgainstTracktion (c, engine, outDir);
     rendersAgainstTracktion (c, engine, outDir);
+    hostedTypeAgainstTracktion (c, engine, outDir);
+    markersAgainstTracktion (c, engine, outDir);
+    songTempoAgainstTracktion (c, engine, outDir);
+    trackStatesAgainstTracktion (c, engine, outDir);
+    arrangementClipsAgainstTracktion (c, engine, outDir);
+    detailViewsAgainstTracktion (c, engine, outDir);
+    lanesAgainstTracktion (c, engine, outDir);
+    songFilesAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

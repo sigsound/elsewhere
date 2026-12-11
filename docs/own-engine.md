@@ -2619,6 +2619,30 @@ nothing that plays sound depends on Tracktion's objects.
     (`CoreTests.cpp`); app, the DAWproject suite (`--dawproject-test`), with every file it
     exports compared against the exports made before this step: the same, apart from bar
     lines written as whole beats.
+    15f-9a is done: projects are opened and saved by the engine (`adapters/SongFile.h`). Saving
+    has the edit put what its devices and controls hold into the song, then writes the song as
+    the engine holds it with `TreeXml`, through a file beside it that replaces the old one only
+    once it's whole; the recovery copy, a new project's first save and a shared project's own
+    copy are written the same way, and none is written while something has changed the song
+    for a moment. Opening reads the file with `TreeXml` (or Tracktion's binary form), and the
+    project history's versions and the files a shared project chooses between are checked the
+    same way. A song from a format older than Elsewhere is still brought up to date by
+    Tracktion's conversion, kept at this edge until Tracktion goes (it leaves a current song
+    as it is). When a save fails, the message says so in Elsewhere's words, with no offer to
+    carry on as if it hadn't.
+    Changed: reading a song leaves it as the file holds it; Tracktion's reading stamped every
+    song with a blank project id, which nothing reads.
+    Fixed in the tests: the dual tests from 15c-3b-2 (the own-type hosted saved form) and 15f-1
+    to 15f-7 (markers, song tempo, track states, Arrangement clips, detail views, lanes) were
+    only run when picked by name; the whole engine run now runs them.
+    Test: app, 60 songs made at random (tracks and folders, MIDI and audio clips, devices,
+    automation, markers, tempo and time signature changes, names with characters XML must
+    escape), half with the engine's history: written by the engine byte for byte as
+    Tracktion wrote them, read back by Tracktion the same, read by the engine as Tracktion
+    reads them (and with their project id kept), Tracktion's binary form read, saving marking
+    the song saved, nothing written while the song's changed for a moment, and damaged, empty
+    and other files not read as songs (`EngineTests.cpp`); every suite that saves and opens
+    projects.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

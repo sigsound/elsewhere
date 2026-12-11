@@ -11,6 +11,7 @@
 #include "HiddenFiles.h"
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
+#include "engine/adapters/SongFile.h"
 #include "engine/adapters/MackieSurface.h"
 #include "engine/adapters/OwnEngine.h"
 #include "io/adapters/DeviceLayer.h"
@@ -140,7 +141,7 @@ public:
         // Write new projects to disk straight away so audio paths are always stored
         // the same way ("Samples/...", relative to the project folder)
         if (! editFile.existsAsFile())
-            te::EditFileOperations (*edit).save (true, true, false);
+            engine::SongFile::save (*edit, editFile, true);
     }
 
     ~Project()
@@ -168,11 +169,7 @@ public:
     /** True if the file holds a project (and isn't cut short or half synced). */
     static bool isReadable (const juce::File& f)
     {
-        if (! f.existsAsFile())
-            return false;
-
-        auto xml = juce::XmlDocument::parse (f);
-        return xml != nullptr && xml->hasTagName ("EDIT");
+        return engine::SongFile::isSong (f);
     }
 
     /** True if the project file is there but nothing in it (or its shared snapshots) can be read. */
@@ -225,13 +222,8 @@ public:
              || ! edit->hasChangedSinceSaved() || edit->isSaveInhibited())
             return false;
 
-        edit->flushState();   // devices and plug-ins put their settings into the project
-        auto xml = edit->state.createXml();
-        auto file = getRecoveryFile (engine, editFile);
-        file.getParentDirectory().createDirectory();
-        juce::TemporaryFile temp (file);
-
-        if (xml == nullptr || ! xml->writeTo (temp.getFile()) || ! temp.overwriteTargetFileWithTemporary())
+        // (devices and plug-ins put their settings into the project first)
+        if (! engine::SongFile::write (*edit, getRecoveryFile (engine, editFile)))
             return false;
 
         changes->changed = false;
@@ -253,9 +245,8 @@ public:
                 continue;
 
             auto content = History::load (c);
-            auto xml = content.isEmpty() ? nullptr : juce::parseXML (content.toString());
 
-            if (xml == nullptr || ! xml->hasTagName ("EDIT"))
+            if (! engine::SongFile::read (content).isValid())
                 continue;
 
             if (editFile.existsAsFile() && ! History::addFile (editFile, editFile, History::Kind::damaged))
@@ -431,7 +422,7 @@ public:
     static std::unique_ptr<te::Edit> loadEdit (te::Engine& engine, const juce::File& file, juce::StringArray* quietTracks = nullptr,
                                                juce::StringArray* importedNotes = nullptr)
     {
-        auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
+        auto state = engine::SongFile::read (file);
 
         if (! state.isValid())
             return {};
@@ -502,11 +493,7 @@ public:
         if (editFile.getLastModificationTime() != backedUpModTime && ! isInHistory())
             addToHistory();
 
-        // The answer comes back before save() returns, unless the engine is showing its own
-        // failure message (which answers later, and then only "not saved" matters)
-        auto written = std::make_shared<bool> (false);
-        te::EditFileOperations (*edit).save (warnOfFailure, true, false, [written] (bool r) { *written = r; });
-        auto ok = *written;
+        auto ok = engine::SongFile::save (*edit, editFile, warnOfFailure);
 
         if (afterSave)
             afterSave();
