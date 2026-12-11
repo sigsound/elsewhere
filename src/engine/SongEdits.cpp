@@ -1205,6 +1205,84 @@ void removeNote (Writer& w, const Node& note)
         w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (note)));
 }
 
+void setVelocity (Writer& w, const Node& note, int velocity, Writer::Undo undo)
+{
+    velocity = std::clamp (velocity, 0, 127);
+
+    if (Note { note }.velocity() != velocity)
+        setProperty (w, note, "v", std::to_string (velocity), undo);
+}
+
+std::vector<Controller> controllersOf (const Node& sequence, int type)
+{
+    std::vector<Controller> out;
+
+    for (size_t i = 0; i < sequence.numChildren(); ++i)
+        if (auto& c = sequence.child (i); c.hasType ("CONTROL") && Values::getInt (c, "type", 0) == type)
+            out.push_back ({ &c, Values::getDouble (c, "b", 0.0), type, Values::getInt (c, "val", 0) });
+
+    std::stable_sort (out.begin(), out.end(), [] (auto& a, auto& b) { return a.beat < b.beat; });
+    return out;
+}
+
+void addController (Writer& w, const Node& sequence, double beat, int type, int value, Writer::Undo undo)
+{
+    auto n = std::make_shared<Node> ("CONTROL");
+    n->set ("b", Values::fromDouble (beat));
+    n->set ("type", std::to_string (type));
+    n->set ("val", std::to_string (value));
+    w.apply (Op::insert (sequence.path(), sequence.numChildren(), std::move (n)), undo);
+}
+
+void setController (Writer& w, const Node& change, double beat, int value, Writer::Undo undo)
+{
+    const auto path = change.path();
+    beat = std::max (0.0, beat);
+
+    if (Values::getDouble (change, "b", 0.0) != beat)
+        setProperty (w, change, "b", Values::fromDouble (beat), undo);
+
+    if (auto* c = now (w, path); c != nullptr && Values::getInt (*c, "val", 0) != value)
+        setProperty (w, *c, "val", std::to_string (value), undo);
+}
+
+void removeController (Writer& w, const Node& change, Writer::Undo undo)
+{
+    if (auto* parent = change.parent())
+        w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (change)), undo);
+}
+
+void removeControllersBetween (Writer& w, const Node& sequence, int type, double from, double to, Writer::Undo undo)
+{
+    const auto path = sequence.path();
+
+    for (auto i = sequence.numChildren(); i-- > 0;)
+        if (auto* s = now (w, path))
+            if (auto& c = s->child (i); c.hasType ("CONTROL") && Values::getInt (c, "type", 0) == type)
+                if (const auto b = Values::getDouble (c, "b", 0.0); b >= from && b < to)
+                    w.apply (Op::erase (path, i), undo);
+}
+
+Automation automationOf (const Node& curve, bool inBeats)
+{
+    Automation a;
+    a.inBeats = inBeats;
+
+    for (size_t i = 0; i < curve.numChildren(); ++i)
+        if (auto& p = curve.child (i); p.hasType ("POINT"))
+            a.points.push_back ({ Values::getDouble (p, "t", 0.0), (float) Values::getDouble (p, "v", 0.0), (float) Values::getDouble (p, "c", 0.0) });
+
+    return a;
+}
+
+void clearPoints (Writer& w, const Node& curve)
+{
+    const auto path = curve.path();
+
+    for (auto i = curve.numChildren(); i-- > 0;)
+        w.apply (Op::erase (path, i));
+}
+
 void setClipMuted (Writer& w, const Node& clip, bool muted)
 {
     if (Clip { clip }.disabled() != muted)

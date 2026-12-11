@@ -3637,6 +3637,48 @@ namespace
                    && song::addMarker (nw, none.root(), 1.0, 2.0, "x", 1, true) == nullptr);
     }
 
+    void laneChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"x(<EDIT><TRACK id="1">
+              <MIDICLIP id="2" name="n" start="0" length="4">
+                <SEQUENCE><NOTE p="60" b="0.0" l="1.0" v="100" c="0"/>
+                  <CONTROL b="2.0" type="1" val="512"/><CONTROL b="1.0" type="1" val="256"/><CONTROL b="1.0" type="11" val="9"/><CONTROL b="1.0" type="1" val="128"/></SEQUENCE>
+              </MIDICLIP>
+              <AUTOMATIONCURVE paramID="volume"><POINT t="1.0" v="0.25" c="0.0"/><POINT t="3.0" v="0.75" c="0.0"/></AUTOMATIONCURVE>
+            </TRACK></EDIT>)x"));
+        song::TreeWriter w (tree);
+        auto seq = [&] () -> const Node& { return tree.root().child (0).child (0).child (0); };
+
+        auto mod = song::controllersOf (seq(), 1);
+        c.check ("lanes: a controller's changes in order of beat, those on one beat as the song holds them", mod.size() == 3 && mod[0].value == 256
+                   && mod[1].value == 128 && mod[2].beat == 2.0);
+
+        song::setVelocity (w, seq().child (0), 300);
+        c.check ("lanes: a velocity no higher than 127", seq().child (0).get ("v") == "127");
+
+        song::addController (w, seq(), 3.5, 1, 1024);
+        c.check ("lanes: a controller change added at the end", seq().numChildren() == 6 && seq().child (5).get ("b") == "3.5" && seq().child (5).get ("type") == "1"
+                   && seq().child (5).get ("val") == "1024");
+
+        song::setController (w, seq().child (5), -1.0, 2048);
+        c.check ("lanes: a change moved no earlier than the start, and its value", seq().child (5).get ("b") == "0.0" && seq().child (5).get ("val") == "2048");
+
+        song::removeControllersBetween (w, seq(), 1, 1.0, 2.0);
+        c.check ("lanes: a controller's changes from one beat up to another taken out, others kept", song::controllersOf (seq(), 1).size() == 2
+                   && song::controllersOf (seq(), 11).size() == 1);
+
+        song::removeController (w, seq().child (1));
+        c.check ("lanes: a change taken out", song::controllersOf (seq(), 1).size() == 1);
+
+        auto& curve = tree.root().child (0).child (1);
+        const auto a = song::automationOf (curve);
+        AutomationReader reader;
+        c.check ("lanes: a curve's points as the engine plays them", a.points.size() == 2 && a.points[1].time == 3.0 && std::abs (reader.valueAt (a, 2.0) - 0.5f) < 1e-6f);
+
+        song::clearPoints (w, curve);
+        c.check ("lanes: a curve cleared", curve.numChildren() == 0);
+    }
+
     void noteEditChecks (Checks& c)
     {
         Tree tree (Xml::read (R"x(<EDIT><TRACK id="1">
@@ -6930,6 +6972,7 @@ int run (std::ostream& log)
     trackOutputChecks (c);
     clipBeatsChecks (c);
     noteEditChecks (c);
+    laneChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

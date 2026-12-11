@@ -6,6 +6,8 @@
 #include "EditViewState.h"
 #include "Mixing.h"
 #include "Theme.h"
+#include "engine/SongEdits.h"
+#include "engine/adapters/SongState.h"
 
 namespace elsewhere
 {
@@ -88,7 +90,7 @@ public:
             if (auto p = getParam())
             {
                 track->edit.getUndoManager().beginNewTransaction ("Clear automation");
-                p->getCurve().clear (&track->edit.getUndoManager());
+                engine::edits::clearPoints (p->getCurve());
             }
         };
         addAndMakeVisible (clearButton);
@@ -164,8 +166,8 @@ public:
             return;
 
         auto colour = Theme::ofTrack (*track);
-        auto& curve = param->getCurve();
-        auto num = curve.getNumPoints();
+        const auto automation = automationNow();
+        auto num = (int) automation.points.size();
 
         // Grid lines at 25% steps
         g.setColour (Colours::gridLine);
@@ -189,7 +191,7 @@ public:
             for (int x = 0; x <= getWidth(); x += 2)
             {
                 auto t = viewState.xToTime ((float) x);
-                auto y = valueToY (curve.getValueAt (t, param->getCurrentValue()));
+                auto y = valueToY (reader.valueAt (automation, t.inSeconds()));
                 if (x == 0) p.startNewSubPath ((float) x, y); else p.lineTo ((float) x, y);
             }
 
@@ -205,7 +207,7 @@ public:
 
             for (int i = 0; i < num; ++i)
             {
-                auto pt = getPointPosition (i);
+                auto pt = getPointPosition (automation, i);
                 g.setColour (i == draggingIndex ? Colours::text : colour.brighter (0.3f));
                 g.fillEllipse (juce::Rectangle<float> (7.0f, 7.0f).withCentre (pt));
                 g.setColour (Colours::panelDark);
@@ -216,10 +218,10 @@ public:
         // Value readout while dragging
         if (draggingIndex >= 0 && draggingIndex < num)
         {
-            auto pt = getPointPosition (draggingIndex);
+            auto pt = getPointPosition (automation, draggingIndex);
             g.setColour (Colours::text);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText (param->valueToString (curve.getPointValue (draggingIndex)),
+            g.drawText (param->valueToString (draggingIndex < num ? automation.points[(size_t) draggingIndex].value : 0.0f),
                         juce::Rectangle<float> (pt.x + 6.0f, juce::jlimit (0.0f, (float) getHeight() - 14.0f, pt.y - 16.0f), 90.0f, 14.0f).toNearestInt(),
                         juce::Justification::centredLeft);
         }
@@ -305,11 +307,29 @@ private:
         return range.getStart() + norm * range.getLength();
     }
 
-    juce::Point<float> getPointPosition (int index) const
+    juce::Point<float> getPointPosition (int index) const    { return getPointPosition (automationNow(), index); }
+
+    juce::Point<float> getPointPosition (const engine::Automation& automation, int index) const
     {
-        auto& curve = getParam()->getCurve();
-        return { viewState.timeToX (curve.getPointTime (index)), valueToY (curve.getPointValue (index)) };
+        if (index < 0 || index >= (int) automation.points.size())
+            return {};
+
+        auto& p = automation.points[(size_t) index];
+        return { viewState.timeToX (te::TimePosition::fromSeconds (p.time)), valueToY (p.value) };
     }
+
+    /** The lane's automation as the song has it (in seconds: a track's controls keep theirs in
+        time). */
+    engine::Automation automationNow() const
+    {
+        if (auto param = getParam())
+            if (auto* node = engine::nodeOf (track->edit, param->getCurve().state))
+                return engine::song::automationOf (*node);
+
+        return {};
+    }
+
+    mutable engine::AutomationReader reader;
 
     int findPointNear (juce::Point<float> pos) const
     {
@@ -317,8 +337,10 @@ private:
         if (param == nullptr)
             return -1;
 
-        for (int i = param->getCurve().getNumPoints(); --i >= 0;)
-            if (getPointPosition (i).getDistanceFrom (pos) < 6.0f)
+        const auto automation = automationNow();
+
+        for (int i = (int) automation.points.size(); --i >= 0;)
+            if (getPointPosition (automation, i).getDistanceFrom (pos) < 6.0f)
                 return i;
 
         return -1;

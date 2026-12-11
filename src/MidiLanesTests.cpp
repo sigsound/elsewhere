@@ -27,12 +27,12 @@ namespace
     }
 
     /** "beat:value" for each event of a type, values as the lane shows them. */
-    juce::String events (te::MidiList& seq, int type)
+    juce::String events (te::MidiClip& clip, int type)
     {
         juce::StringArray v;
-        for (auto e : MidiLanes::getEvents (seq, type))
-            v.add (juce::String (e->getBeatPosition().inBeats(), 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ":"
-                   + MidiLanes::valueText (type, e->getControllerValue()));
+        for (auto& e : MidiLanes::getEvents (clip, type))
+            v.add (juce::String (e.beat, 3).trimCharactersAtEnd ("0").trimCharactersAtEnd (".") + ":"
+                   + MidiLanes::valueText (type, e.value));
         return v.joinIntoString (" ");
     }
 
@@ -202,40 +202,40 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     // Velocity
     um.beginNewTransaction();
-    MidiLanes::paintVelocities (seq, {}, 0.0, 20, 3.5, 90, &um);
+    MidiLanes::paintVelocities (*clip, {}, 0.0, 20, 3.5, 90);
     log.check (velocities (seq) == "20 30 40 50 60 70 80 90", "painting a line sets each note it passes (" + velocities (seq) + ")");
 
     um.beginNewTransaction();
-    MidiLanes::paintVelocities (seq, { seq.getNotes()[1], seq.getNotes()[2] }, 0.0, 127, 3.5, 127, &um);
+    MidiLanes::paintVelocities (*clip, { seq.getNotes()[1], seq.getNotes()[2] }, 0.0, 127, 3.5, 127);
     log.check (velocities (seq) == "20 127 127 50 60 70 80 90", "with notes selected, only they change (" + velocities (seq) + ")");
 
     um.undo();
     log.check (velocities (seq) == "20 30 40 50 60 70 80 90", "and that undoes in one step");
 
-    MidiLanes::setVelocity (*seq.getNotes()[0], 0, nullptr);
-    MidiLanes::setVelocity (*seq.getNotes()[1], 300, nullptr);
+    MidiLanes::setVelocity (*clip, *seq.getNotes()[0], 0, false);
+    MidiLanes::setVelocity (*clip, *seq.getNotes()[1], 300, false);
     log.check (seq.getNotes()[0]->getVelocity() == 1 && seq.getNotes()[1]->getVelocity() == 127, "velocity stays within 1-127");
 
     // Controllers
     um.beginNewTransaction();
-    MidiLanes::drawControllers (seq, 1, 0.0, 0, 1.0, 127 << 7, 0.25, &um);
-    log.check (events (seq, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "a drawn mod wheel ramp, a point a step (" + events (seq, 1) + ")");
+    MidiLanes::drawControllers (*clip, 1, 0.0, 0, 1.0, 127 << 7, 0.25);
+    log.check (events (*clip, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "a drawn mod wheel ramp, a point a step (" + events (*clip, 1) + ")");
 
     um.beginNewTransaction();
-    MidiLanes::drawControllers (seq, 1, 0.5, 64 << 7, 2.0, 64 << 7, 0.25, &um);
-    log.check (events (seq, 1) == "0:0 0.25:31 0.5:64", "drawing over it replaces what was there, and a held value is one point (" + events (seq, 1) + ")");
+    MidiLanes::drawControllers (*clip, 1, 0.5, 64 << 7, 2.0, 64 << 7, 0.25);
+    log.check (events (*clip, 1) == "0:0 0.25:31 0.5:64", "drawing over it replaces what was there, and a held value is one point (" + events (*clip, 1) + ")");
 
     um.undo();
-    log.check (events (seq, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "undo brings the ramp back");
+    log.check (events (*clip, 1) == "0:0 0.25:31 0.5:63 0.75:95 1:127", "undo brings the ramp back");
 
-    MidiLanes::drawControllers (seq, MidiLanes::pitchType, 0.0, 8192, 0.0, 8192, 0.25, nullptr);
-    MidiLanes::drawControllers (seq, MidiLanes::pitchType, 1.0, 16383, 1.0, 16383, 0.25, nullptr);
-    log.check (events (seq, MidiLanes::pitchType) == "0:+0 1:+8191", "pitch bend keeps its 14 bits, centred on 0 (" + events (seq, MidiLanes::pitchType) + ")");
-    log.check (events (seq, 1).startsWith ("0:0 0.25:31"), "and leaves the mod wheel alone");
+    MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 0.0, 8192, 0.0, 8192, 0.25, false);
+    MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 1.0, 16383, 1.0, 16383, 0.25, false);
+    log.check (events (*clip, MidiLanes::pitchType) == "0:+0 1:+8191", "pitch bend keeps its 14 bits, centred on 0 (" + events (*clip, MidiLanes::pitchType) + ")");
+    log.check (events (*clip, 1).startsWith ("0:0 0.25:31"), "and leaves the mod wheel alone");
 
     log.check (MidiLanes::quantiseValue (11, (100 << 7) + 90) == (100 << 7), "a CC is stored on its 7-bit steps");
     log.check (MidiLanes::valueText (64, 64 << 7) == "On" && MidiLanes::valueText (64, 10 << 7) == "Off", "sustain reads on or off");
-    log.check (MidiLanes::hasData (seq, 1) && ! MidiLanes::hasData (seq, 11), "the lanes with something in them are known");
+    log.check (MidiLanes::hasData (*clip, 1) && ! MidiLanes::hasData (*clip, 11), "the lanes with something in them are known");
     log.check (MidiLanes::laneName (74).startsWith ("CC 74"), "other controllers are named by number (" + MidiLanes::laneName (74) + ")");
 
     // The lane itself, 100 px a beat with the values from y = 10 (top) to 80 (bottom)
@@ -274,18 +274,18 @@ int run (te::Engine& engine, const juce::File& outDir)
     // Expression: click to place a point, drag it, double-click it away
     lane.setType (11);
     gesture (lane, { { 156.0f, 45.0f } });
-    auto exp = MidiLanes::getEvents (seq, 11);
-    log.check (exp.size() == 1 && exp[0]->getBeatPosition().inBeats() == 1.0, "a click adds a point on the grid (" + events (seq, 11) + ")");
+    auto exp = MidiLanes::getEvents (*clip, 11);
+    log.check (exp.size() == 1 && exp[0].beat == 1.0, "a click adds a point on the grid (" + events (*clip, 11) + ")");
 
     if (exp.size() == 1)
     {
-        auto y = 80.0f - 70.0f * (float) exp[0]->getControllerValue() / 16383.0f;
+        auto y = 80.0f - 70.0f * (float) exp[0].value / 16383.0f;
         gesture (lane, { { 156.0f, y }, { 182.0f, 10.0f } });
-        log.check (events (seq, 11) == "1.25:127", "dragging a point moves it, snapped (" + events (seq, 11) + ")");
+        log.check (events (*clip, 11) == "1.25:127", "dragging a point moves it, snapped (" + events (*clip, 11) + ")");
     }
 
     gesture (lane, { { 256.0f, 80.0f }, { 356.0f, 10.0f } });
-    log.check (MidiLanes::getEvents (seq, 11).size() > 3, "dragging across empty space draws (" + juce::String (MidiLanes::getEvents (seq, 11).size()) + " points)");
+    log.check (MidiLanes::getEvents (*clip, 11).size() > 3, "dragging across empty space draws (" + juce::String (MidiLanes::getEvents (*clip, 11).size()) + " points)");
 
     pianoRollLayers (engine, outDir, log);
 

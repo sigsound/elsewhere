@@ -2578,6 +2578,28 @@ nothing that plays sound depends on Tracktion's objects.
     same, every note read from the song as Tracktion's has it, and the notes of each clip shown
     behind each other where the piano roll worked them out from Tracktion's clips
     (`EngineTests.cpp`); the piano roll's own checks in the MIDI lanes suite.
+    15f-7 is done: the automation lanes and the piano roll's velocity and controller lanes
+    read the song and change it through the engine. A track's automation is drawn from the
+    song's points with the reader the engine plays it with (`song::automationOf`), and
+    clearing it is an engine step (`song::clearPoints`); adding, moving and removing points
+    already were. Velocities, and controller changes added, drawn, moved, removed and cleared,
+    are engine steps (`song::setVelocity`, `addController`, `setController`,
+    `removeController`, `removeControllersBetween`), and the lanes read them from the song
+    (`song::controllersOf`, in order of beat, those on one beat as the song holds them). The
+    lanes name a note or change by where it is in the take, which a drag doesn't change, in
+    place of Tracktion's objects. Which automatable controls a track offers stays with the
+    devices.
+    Fixed: Tracktion drew a curve bent more than halfway (held at one end for part of the way)
+    with twice its bend, so its lane showed a different curve from the one played; the lane
+    now draws what's heard.
+    Test: core, a controller's changes in order, a velocity held to 127, changes added, moved
+    (no earlier than the start), taken out singly and between two beats, a curve's points as
+    played and cleared (`CoreTests.cpp`); app, 400 random steps of velocities, controller
+    changes added, moved and removed, changes between two beats removed, points added and the
+    curve cleared, undone and redone, made through the engine in one song and through
+    Tracktion in another: written the same, each controller's changes read from the song as
+    Tracktion's lane had them, and the curve drawn from the song where Tracktion plays it, at
+    12,560 places (`EngineTests.cpp`); the MIDI lanes suite.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

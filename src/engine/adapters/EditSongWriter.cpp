@@ -1114,6 +1114,59 @@ namespace edits
             song::removeNote (w, *n);
     }
 
+    namespace
+    {
+        song::Writer::Undo undoOf (bool undoable)    { return undoable ? song::Writer::Undo::yes : song::Writer::Undo::no; }
+    }
+
+    void setVelocity (te::MidiClip& clip, size_t note, int velocity, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && note < seq->numChildren())
+            song::setVelocity (w, seq->child (note), velocity, undoOf (undoable));
+    }
+
+    void addController (te::MidiClip& clip, double beat, int type, int value, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* seq = w.nodeFor (clip.getSequence().state))
+            song::addController (w, *seq, beat, type, value, undoOf (undoable));
+    }
+
+    void setController (te::MidiClip& clip, size_t change, double beat, int value, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && change < seq->numChildren())
+            song::setController (w, seq->child (change), beat, value, undoOf (undoable));
+    }
+
+    void removeController (te::MidiClip& clip, size_t change, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && change < seq->numChildren())
+            song::removeController (w, seq->child (change), undoOf (undoable));
+    }
+
+    void removeControllersBetween (te::MidiClip& clip, int type, double from, double to, bool undoable)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* seq = w.nodeFor (clip.getSequence().state))
+            song::removeControllersBetween (w, *seq, type, from, to, undoOf (undoable));
+    }
+
+    void clearPoints (te::AutomationCurve& curve)
+    {
+        EditSongWriter w (curve.edit);
+
+        if (auto* n = w.nodeFor (curve.state))
+            song::clearPoints (w, *n);
+    }
+
     void replaceNotes (te::MidiClip& clip, const std::vector<song::NewNote>& notes, bool undoable)
     {
         EditSongWriter w (clip.edit);

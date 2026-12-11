@@ -2529,10 +2529,10 @@ private:
                         for (int i = 0; i < notes.size(); ++i)
                             notes[i]->setVelocity (40 + (i * 37) % 88, nullptr);
 
-                        MidiLanes::drawControllers (seq, 1, 0.0, 0, 6.0, 110 << 7, 0.125, nullptr);
-                        MidiLanes::drawControllers (seq, 1, 6.0, 110 << 7, 12.0, 20 << 7, 0.125, nullptr);
-                        MidiLanes::drawControllers (seq, MidiLanes::pitchType, 4.0, 8192, 5.0, 12000, 0.0625, nullptr);
-                        MidiLanes::drawControllers (seq, MidiLanes::pitchType, 5.0, 12000, 6.0, 8192, 0.0625, nullptr);
+                        MidiLanes::drawControllers (*clip, 1, 0.0, 0, 6.0, 110 << 7, 0.125, false);
+                        MidiLanes::drawControllers (*clip, 1, 6.0, 110 << 7, 12.0, 20 << 7, 0.125, false);
+                        MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 4.0, 8192, 5.0, 12000, 0.0625, false);
+                        MidiLanes::drawControllers (*clip, MidiLanes::pitchType, 5.0, 12000, 6.0, 8192, 0.0625, false);
                         MidiLanes::Lane::lastType() = lane == "velocity" ? MidiLanes::velocityType
                                                     : lane == "pitch" ? MidiLanes::pitchType : lane.getIntValue();
                     }

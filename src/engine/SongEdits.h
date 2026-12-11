@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "Automation.h"
 #include "Tree.h"
 
 #include <cstdint>
@@ -336,6 +337,43 @@ namespace song
 
     /** A note taken out, a step that undoes. */
     void removeNote (Writer&, const Node& note);
+
+    /** A note's velocity, 0 to 127, a step that undoes if it changes. */
+    void setVelocity (Writer&, const Node& note, int velocity, Writer::Undo = Writer::Undo::yes);
+
+    /** A controller change in a MIDI clip's SEQUENCE: where (in beats from the start of what
+        the clip plays), which controller ("type": 0 to 127, or pitch bend and channel
+        pressure as the song numbers them) and its value in 14 bits. */
+    struct Controller
+    {
+        const Node* node = nullptr;
+        double beat = 0;
+        int type = 0, value = 0;
+    };
+
+    /** A sequence's changes of one controller, in order of their beats (those on the same
+        beat in the order the song holds them). */
+    std::vector<Controller> controllersOf (const Node& sequence, int type);
+
+    /** Adds a controller change to the end of a sequence. */
+    void addController (Writer&, const Node& sequence, double beat, int type, int value, Writer::Undo = Writer::Undo::yes);
+
+    /** A controller change moved (no earlier than the start) or given another value; only
+        what changes is written. */
+    void setController (Writer&, const Node& change, double beat, int value, Writer::Undo = Writer::Undo::yes);
+
+    /** A controller change taken out. */
+    void removeController (Writer&, const Node& change, Writer::Undo = Writer::Undo::yes);
+
+    /** Takes out a controller's changes from beat `from` up to (not at) `to`. */
+    void removeControllersBetween (Writer&, const Node& sequence, int type, double from, double to, Writer::Undo = Writer::Undo::yes);
+
+    /** An AUTOMATIONCURVE's points as the engine plays them, in seconds (or beats, for a
+        curve kept in beats). */
+    Automation automationOf (const Node& curve, bool inBeats = false);
+
+    /** Takes all of a curve's points out, last first. */
+    void clearPoints (Writer&, const Node& curve);
 
     ClipBeats beatsOf (const Node& clip, const TempoMap&);
 

@@ -200,6 +200,18 @@ namespace edits
     /** A note taken out of a MIDI clip (see song::removeNote). */
     void removeNote (te::MidiClip&, te::MidiNote&);
 
+    /** What the velocity and controller lanes change, in a MIDI clip's current take, each
+        child named by where it is in the take (see song::setVelocity, addController,
+        setController, removeController, removeControllersBetween). Undoable unless asked. */
+    void setVelocity (te::MidiClip&, size_t note, int velocity, bool undoable = true);
+    void addController (te::MidiClip&, double beat, int type, int value, bool undoable = true);
+    void setController (te::MidiClip&, size_t change, double beat, int value, bool undoable = true);
+    void removeController (te::MidiClip&, size_t change, bool undoable = true);
+    void removeControllersBetween (te::MidiClip&, int type, double from, double to, bool undoable = true);
+
+    /** A curve's points all taken out (see song::clearPoints). */
+    void clearPoints (te::AutomationCurve&);
+
     /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
     void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
     /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if

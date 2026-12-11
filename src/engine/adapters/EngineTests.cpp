@@ -11766,6 +11766,217 @@ namespace
         }
     }
 
+    void lanesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("lanes");
+        folder.createDirectory();
+
+        // Two songs the same: one edited through the engine, the other through Tracktion
+        auto make = [&] (const juce::String& name)
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (name + ".tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (*edit)[0];
+
+            if (auto mc = t->insertMIDIClip ("lanes", { te::TimePosition(), te::TimePosition::fromSeconds (8.0) }, nullptr))
+                for (int n = 0; n < 12; ++n)
+                    mc->getSequence().addNote (50 + n, te::BeatPosition::fromBeats (n * 0.5), te::BeatDuration::fromBeats (0.5), 30 + n * 8, 0, nullptr);
+
+            return edit;
+        };
+
+        auto ownEdit = make ("engine"), refEdit = make ("tracktion");
+        auto& e = *ownEdit;
+        auto& r = *refEdit;
+        engine::EditHistory history (e);
+
+        auto clipOf = [] (te::Edit& ed) { return dynamic_cast<te::MidiClip*> (te::getAudioTracks (ed)[0]->getClips()[0]); };
+        auto curveOf = [] (te::Edit& ed) -> te::AutomationCurve& { return te::getAudioTracks (ed)[0]->getVolumePlugin()->volParam->getCurve(); };
+        auto childAt = [] (te::MidiClip& mc, const juce::Identifier& type, int index)
+        {
+            int k = 0;
+
+            for (int i = 0; i < mc.getSequence().state.getNumChildren(); ++i)
+                if (mc.getSequence().state.getChild (i).hasType (type) && k++ == index)
+                    return i;
+
+            return -1;
+        };
+
+        juce::Random random (71);
+        constexpr int steps = 400;
+        const int types[] = { 1, 11, 64, te::MidiControllerEvent::pitchWheelType, te::MidiControllerEvent::channelPressureType };
+        int differing = 0, eventsDiffering = 0, curvesDiffering = 0, valuesDiffering = 0, valuesCompared = 0, tracktionDrewWrong = 0;
+        juce::String first, firstEvents, firstValue;
+        const char* kinds[] = { "a velocity", "a controller added", "a controller moved", "a controller removed", "controllers removed between",
+                                "a point added", "the curve cleared", "undone", "redone" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            auto* oc = clipOf (e);
+            auto* rc = clipOf (r);
+            auto* rum = &r.getUndoManager();
+            const int what = random.nextInt (9);
+            const int type = types[random.nextInt (5)];
+            const auto beat = random.nextInt (40) * 0.25 - 0.5;
+            const int value = random.nextInt (16384);
+            e.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+            r.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+
+            switch (what)
+            {
+                case 0:
+                {
+                    const int i = childAt (*oc, te::IDs::NOTE, random.nextInt (oc->getSequence().getNumNotes()));
+                    const int v = random.nextInt (160) - 10;
+
+                    if (i >= 0)
+                    {
+                        engine::edits::setVelocity (*oc, (size_t) i, v);
+
+                        for (auto n : rc->getSequence().getNotes())
+                            if (n->state == rc->getSequence().state.getChild (i))
+                                n->setVelocity (v, rum);
+                    }
+                    break;
+                }
+                case 1:
+                    engine::edits::addController (*oc, juce::jmax (0.0, beat), type, value);
+                    rc->getSequence().addControllerEvent (te::BeatPosition::fromBeats (juce::jmax (0.0, beat)), type, value, rum);
+                    break;
+                case 2: case 3:
+                {
+                    const int count = oc->getSequence().getControllerEvents().size();
+                    const int i = count > 0 ? childAt (*oc, te::IDs::CONTROL, random.nextInt (count)) : -1;
+
+                    if (i >= 0)
+                        for (auto ev : rc->getSequence().getControllerEvents())
+                            if (ev->state == rc->getSequence().state.getChild (i))
+                            {
+                                if (what == 2)
+                                {
+                                    engine::edits::setController (*oc, (size_t) i, beat, value);
+                                    ev->setBeatPosition (te::BeatPosition::fromBeats (beat), rum);
+                                    ev->setControllerValue (value, rum);
+                                }
+                                else
+                                {
+                                    engine::edits::removeController (*oc, (size_t) i);
+                                    rc->getSequence().removeControllerEvent (*ev, rum);
+                                }
+
+                                break;
+                            }
+                    break;
+                }
+                case 4:
+                {
+                    const auto to = beat + random.nextInt (16) * 0.25;
+                    engine::edits::removeControllersBetween (*oc, type, beat, to);
+                    rc->getSequence().removeControllersBetween (type, te::BeatPosition::fromBeats (beat), te::BeatPosition::fromBeats (to), rum);
+                    break;
+                }
+                case 5:
+                {
+                    const auto t = te::TimePosition::fromSeconds (random.nextDouble() * 8.0);
+                    const auto v = random.nextFloat(), cv = random.nextFloat() * 2.0f - 1.0f;
+                    engine::edits::addPoint (curveOf (e), t, v, cv);
+                    curveOf (r).addPoint (t, v, cv, rum);
+                    break;
+                }
+                case 6:
+                    if (random.nextInt (4) == 0)
+                    {
+                        engine::edits::clearPoints (curveOf (e));
+                        curveOf (r).clear (rum);
+                    }
+                    break;
+                case 7: e.getUndoManager().undo(); r.getUndoManager().undo(); break;
+                case 8: e.getUndoManager().redo(); r.getUndoManager().redo(); break;
+            }
+
+            oc = clipOf (e);
+            rc = clipOf (r);
+
+            // Written as Tracktion writes them
+            const auto a = oc->getSequence().state.toXmlString(), b = rc->getSequence().state.toXmlString();
+
+            if (a != b && differing++ == 0)
+                first = "step " + juce::String (step) + " (" + kinds[what] + ")";
+
+            if (curveOf (e).state.toXmlString() != curveOf (r).state.toXmlString() && curvesDiffering++ == 0 && first.isEmpty())
+                first = "step " + juce::String (step) + " (" + kinds[what] + "): the curve differs";
+
+            // Each lane's changes as the song has them, as Tracktion's has them (those on one
+            // beat in any order: Tracktion's sort doesn't keep theirs)
+            if (auto* node = engine::nodeOf (*oc))
+                if (auto* seq = engine::song::MidiClip { *node }.sequence())
+                    for (auto t : types)
+                    {
+                        std::multiset<std::tuple<double, int>> own, theirs;
+                        std::vector<double> ownBeats, theirBeats;
+
+                        for (auto& ev : engine::song::controllersOf (*seq, t))
+                            own.insert ({ ev.beat, ev.value }), ownBeats.push_back (ev.beat);
+
+                        juce::Array<te::MidiControllerEvent*> events;
+
+                        for (auto ev : oc->getSequence().getControllerEvents())
+                            if (ev->getType() == t)
+                                events.add (ev);
+
+                        std::sort (events.begin(), events.end(), [] (auto x, auto y) { return x->getBeatPosition() < y->getBeatPosition(); });
+
+                        for (auto ev : events)
+                            theirs.insert ({ ev->getBeatPosition().inBeats(), ev->getControllerValue() }), theirBeats.push_back (ev->getBeatPosition().inBeats());
+
+                        if ((own != theirs || ownBeats != theirBeats) && eventsDiffering++ == 0)
+                            firstEvents = "step " + juce::String (step) + " (" + kinds[what] + "): controller " + juce::String (t) + ", "
+                                            + juce::String ((int) own.size()) + " changes, Tracktion's " + juce::String ((int) theirs.size());
+                    }
+
+            // The curve drawn from the song as Tracktion works it out
+            if (auto* cn = engine::nodeOf (e, curveOf (e).state); cn != nullptr && curveOf (e).getNumPoints() > 0)
+            {
+                const auto automation = engine::song::automationOf (*cn);
+                engine::AutomationReader reader;
+
+                // What Tracktion plays: its curve's own drawing doubles the bend of a curve held
+                // at one end (beyond ±0.5), so it drew a different curve from the one heard
+                te::AutomationIterator played (e, curveOf (e));
+
+                for (int k = 0; k < 40; ++k)
+                {
+                    const auto t = random.nextDouble() * 9.0 - 0.5;
+                    const auto own = reader.valueAt (automation, t);
+                    played.setPosition (te::TimePosition::fromSeconds (t));
+                    const auto theirs = played.getCurrentValue();
+                    const auto drawn = curveOf (e).getValueAt (te::TimePosition::fromSeconds (t), 0.0f);
+
+                    if (std::abs (drawn - theirs) > 1.0e-5f)
+                        ++tracktionDrewWrong;
+
+                    ++valuesCompared;
+
+                    if (std::abs (own - theirs) > 1.0e-5f && valuesDiffering++ == 0)
+                    {
+                        firstValue = "step " + juce::String (step) + ": at " + juce::String (t, 6) + " s, " + juce::String (own) + ", Tracktion's " + juce::String (theirs) + "; points";
+
+                        for (auto& pt : automation.points)
+                            firstValue << " (" << juce::String (pt.time, 6) << ", " << pt.value << ", " << pt.curve << ")";
+                    }
+                }
+            }
+        }
+
+        c.check ("lanes: velocities, controller changes added, moved and removed, and automation cleared, written as Tracktion writes them, "
+                 "400 steps undone and redone", differing == 0 && curvesDiffering == 0, first);
+        c.check ("lanes: each controller's changes read from the song in order, as Tracktion's lane had them", eventsDiffering == 0, firstEvents);
+        c.check ("lanes: automation drawn from the song's points as Tracktion plays it (" + juce::String (valuesCompared) + " places; "
+                   + juce::String (tracktionDrewWrong) + " where Tracktion's own lane drew it elsewhere)",
+                 valuesDiffering == 0, firstValue);
+    }
+
     void detailViewsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("detail views");
@@ -16940,11 +17151,15 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("detail views").contains (only))
             detailViewsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("lanes").contains (only))
+            lanesAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
     trackStatesAgainstTracktion (c, engine, outDir);
     arrangementClipsAgainstTracktion (c, engine, outDir);
     detailViewsAgainstTracktion (c, engine, outDir);
+    lanesAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);
