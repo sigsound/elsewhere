@@ -2667,6 +2667,30 @@ nothing that plays sound depends on Tracktion's objects.
     removed leaves the selection and its removal undone doesn't bring it back; a clip moved
     and moved back by an undo stays selected (`EngineTests.cpp`); every suite that selects
     (the surfaces, the MIDI lanes, the devices and the layout run).
+    15f-9c, the edit no longer held by the app, is done in parts, the views moving from
+    Tracktion's edit, tracks and clips to the song and its ids: 15f-9c-1 the track list,
+    with what every view will hold; 15f-9c-2 the track headers and the Mixer; 15f-9c-3 the
+    Arrangement; 15f-9c-4 the detail views and lanes; 15f-9c-5 the rest of the app (the
+    window, the project, transport and devices), with Tracktion's edit held only by the
+    engine's adapters, as the song's mirror, until 15h.
+    15f-9c-1 is done: the track list is on the song. `adapters/OpenSong` is the song as a
+    view holds it: its tree, its tracks found by id (indexed, and found again after tracks
+    come and go), changes made through `song::Writer` as one step that can be undone, the
+    selection, and word of each change as the engine's tree makes it; Tracktion's edit and a
+    track by id are there for what hasn't moved yet. The view state holds one for the window.
+    The track list holds the tracks by id, reads their names, colours, groups, depth and
+    whether they're hidden from the song, hides and shows them, renames them and moves them
+    (and works out what a drag takes and where it can land) by id, and rebuilds when the
+    engine's tree says tracks came, went, moved, or were renamed, recoloured, hidden or
+    shown. A group without a name shows as "Folder N" or "Submix N" from the song, as it did
+    from Tracktion (and is written so in a DAWproject export, as it was before 15f-8).
+    Test: core, unnamed tracks, groups and submixes numbered (`CoreTests.cpp`); app, 500
+    random steps hiding and showing tracks, moving them (into and out of groups, before and
+    after others), renaming them (to nothing, too), undoing and redoing, and picking tracks
+    and working out what dragging one takes, on two copies of a song, one Tracktion's way and
+    one by the engine's list: listed the same at every step (names, groups, depth, hidden),
+    the same answer to where tracks can go and what a drag takes, and the songs the same
+    (`EngineTests.cpp`); the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

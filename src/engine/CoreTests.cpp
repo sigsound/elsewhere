@@ -3847,7 +3847,7 @@ namespace
             c.check ("selection: by kind, taken out, kept to what's in the song, cleared", kinds && removed && kept && cleared);
         }
 
-        // A track without a name shows its number among those that play clips
+        // A track without a name shows its number among those of its kind
         {
             Node song ("EDIT");
             auto& bass = song.insert (std::make_unique<Node> ("TRACK"));
@@ -3855,9 +3855,14 @@ namespace
             auto& folder = song.insert (std::make_unique<Node> ("FOLDERTRACK"));
             auto& inFolder = folder.insert (std::make_unique<Node> ("TRACK"));
             auto& last = song.insert (std::make_unique<Node> ("TRACK"));
-            c.check ("song: a track without a name is \"Track N\"", song::Track { bass }.displayName() == "Bass"
-                       && song::Track { inFolder }.displayName() == "Track 2" && song::Track { last }.displayName() == "Track 3"
-                       && song::Track { folder }.displayName().empty());
+            auto& submix = song.insert (std::make_unique<Node> ("FOLDERTRACK"));
+            submix.insert (std::make_unique<Node> ("PLUGIN")).set ("type", "volume");
+            auto& vcaOnly = song.insert (std::make_unique<Node> ("FOLDERTRACK"));
+            vcaOnly.insert (std::make_unique<Node> ("PLUGIN")).set ("type", "vca");
+            c.check ("song: a track without a name is \"Track N\", a folder \"Folder N\" or \"Submix N\"",
+                     song::Track { bass }.displayName() == "Bass" && song::Track { inFolder }.displayName() == "Track 2"
+                       && song::Track { last }.displayName() == "Track 3" && song::Track { folder }.displayName() == "Folder 1"
+                       && song::Track { submix }.displayName() == "Submix 2" && song::Track { vcaOnly }.displayName() == "Folder 3");
         }
 
         // A file name with a long run of digits (a date, a take number) has no tempo in it, and

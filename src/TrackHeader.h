@@ -449,6 +449,23 @@ namespace TrackDrag
         return Mixing::movableTracks (t.edit, list);
     }
 
+    /** The same, for one of the song's tracks by id. */
+    inline std::vector<uint64_t> tracksFor (EditViewState& evs, uint64_t track)
+    {
+        using K = engine::Selection::Kind;
+        const auto& selection = evs.selectionManager.getSelection();
+        std::vector<uint64_t> ids;
+
+        if (selection.isSelected ({ K::track, track }))
+            for (auto& i : selection.ofKind (K::track))
+                ids.push_back (i.id);
+
+        if (ids.empty())
+            ids.push_back (track);
+
+        return Mixing::movableTracks (evs.song(), ids);
+    }
+
     inline juce::var describe (const juce::Array<te::Track*>& tracks)
     {
         juce::StringArray ids;

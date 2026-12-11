@@ -6,6 +6,8 @@
 #include "Common.h"
 #include "engine/adapters/SongTempo.h"
 #include "engine/adapters/EditSelection.h"
+#include "engine/adapters/OpenSong.h"
+#include "engine/Values.h"
 
 namespace elsewhere
 {
@@ -14,10 +16,15 @@ namespace elsewhere
 class EditViewState : public juce::ChangeBroadcaster
 {
 public:
-    EditViewState (te::Edit& e, engine::EditSelection& sm) : edit (e), selectionManager (sm) {}
+    EditViewState (te::Edit& e, engine::EditSelection& sm) : edit (e), selectionManager (sm), openSong (e, sm) {}
 
     te::Edit& edit;
     engine::EditSelection& selectionManager;
+
+private:
+    engine::OpenSong openSong;      // (after the selection it holds)
+
+public:
 
     //==============================================================================
     // Horizontal zoom/scroll, in beats (the grid follows the tempo map)
@@ -56,6 +63,21 @@ public:
     static inline const juce::Identifier hiddenProperty { "elsewhereHidden" };
 
     static bool isTrackHidden (const te::Track& t)            { return t.state.getProperty (hiddenProperty, false); }
+    static bool isTrackHidden (const engine::Node& track)     { return engine::Values::getBool (track, hiddenProperty.toString().toRawUTF8(), false); }
+
+    /** Hides or shows one of the song's tracks (not a step that can be undone). */
+    static void setTrackHidden (engine::OpenSong& song, const engine::Node& track, bool hidden)
+    {
+        const std::string name (hiddenProperty.toString().toRawUTF8());
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            if (hidden)
+                engine::song::setProperty (w, track, name, "1", engine::song::Writer::Undo::no);
+            else
+                engine::song::removeProperty (w, track, name, engine::song::Writer::Undo::no);
+        });
+    }
 
     static void setTrackHidden (te::Track& t, bool hidden)
     {
@@ -216,6 +238,12 @@ public:
     /** The track the device view shows: kept separately so selecting a clip or plugin
         doesn't lose track focus. */
     te::SafeSelectable<te::Track> focusedTrack;
+
+    /** The song as the views hold it (see engine::OpenSong). */
+    engine::OpenSong& song() noexcept                       { return openSong; }
+
+    bool isFocused (uint64_t trackId) const                 { return focusedTrack != nullptr && focusedTrack->itemID.getRawID() == trackId; }
+    void focusTrack (uint64_t trackId)                      { focusTrack (openSong.tracktionTrack (trackId)); }
 
     void focusTrack (te::Track* t)
     {

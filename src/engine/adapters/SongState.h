@@ -20,6 +20,9 @@ namespace elsewhere::engine
 */
 const ValueTreeMirror& mirrorOf (te::Edit&);
 const Node& songOf (te::Edit&);
+
+/** The tree the song's held in, for listening to it (OpenSong). */
+Tree& songTreeOf (te::Edit&);
 const Node* nodeOf (const te::Track&);
 const Node* nodeOf (const te::Clip&);
 const Node* nodeOf (te::Edit&, const juce::ValueTree&);

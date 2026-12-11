@@ -17,6 +17,7 @@
 #include "../../Markers.h"
 #include "../../MidiCapture.h"
 #include "../../Mixing.h"
+#include "../../TrackList.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -11771,6 +11772,232 @@ namespace
     //==============================================================================
     /** What's selected, held by the engine (EditSelection) and by Tracktion's SelectionManager,
         through the same edits to two copies of a song. */
+    /** The track list, on the song by id, against what it did on Tracktion's tracks: what it
+        lists, and hiding, moving, renaming and dragging tracks. */
+    void trackListAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("track list");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("track list.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (6);
+            auto tracks = te::getAudioTracks (*edit);
+            auto groupA = engine::edits::insertNewFolderTrack (*edit, nullptr, tracks.getLast(), true);
+            auto groupB = engine::edits::insertNewFolderTrack (*edit, nullptr, groupA.get(), false);
+            engine::edits::setName (*groupA, "Drums");
+            Mixing::moveTracks (*edit, { tracks[1], tracks[2] }, *groupA, Mixing::TrackDrop::into);
+            Mixing::moveTracks (*edit, { tracks[4] }, *groupB, Mixing::TrackDrop::into);
+            engine::edits::setName (*tracks[0], "Bass");
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, canDiffer = 0, dragDiffer = 0, songsDiffer = 0, moves = 0, steps = 500;
+        juce::String first, firstCan, firstDrag, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selA (*editA), selB (*editB);
+            EditViewState viewA (*editA, selA), viewB (*editB, selB);
+            auto list = std::make_unique<TrackList> (viewB);
+            auto& song = viewB.song();
+
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (5); };
+
+            auto listed = [] (te::Edit& e)
+            {
+                juce::Array<te::Track*> found;
+
+                for (auto t : te::getAllTracks (e))
+                    if (! t->isMasterTrack() && (t->isAudioTrack() || t->isFolderTrack()))
+                        found.add (t);
+
+                return found;
+            };
+
+            auto idsOf = [] (const juce::Array<te::Track*>& tracks)
+            {
+                std::vector<uint64_t> ids;
+
+                for (auto* t : tracks)
+                    ids.push_back (t->itemID.getRawID());
+
+                return ids;
+            };
+
+            // What the list showed, Tracktion's way and the engine's
+            auto rowsA = [&]
+            {
+                juce::StringArray rows;
+
+                for (auto* t : listed (*editA))
+                    rows.add (juce::String ((juce::int64) t->itemID.getRawID()) + " " + t->getName() + " depth " + juce::String (juce::jmax (0, t->getTrackDepth()))
+                              + (t->isFolderTrack() ? " group" : "") + (EditViewState::isTrackHidden (*t) ? " hidden" : ""));
+
+                return rows.joinIntoString ("\n");
+            };
+
+            auto rowsB = [&]
+            {
+                juce::StringArray rows;
+
+                for (auto id : list->getListedTracks())
+                {
+                    auto* t = song.track (id);
+
+                    if (t == nullptr)
+                    {
+                        rows.add (juce::String ((juce::int64) id) + " (gone)");
+                        continue;
+                    }
+
+                    rows.add (juce::String ((juce::int64) id) + " " + juce::String::fromUTF8 (engine::song::Track { *t }.displayName().c_str())
+                              + " depth " + juce::String (engine::OpenSong::depthOf (*t))
+                              + (t->hasType ("FOLDERTRACK") ? " group" : "") + (EditViewState::isTrackHidden (*t) ? " hidden" : ""));
+                }
+
+                return rows.joinIntoString ("\n");
+            };
+
+            const Mixing::TrackDrop drops[] = { Mixing::TrackDrop::before, Mixing::TrackDrop::after, Mixing::TrackDrop::into };
+            const char* kinds[] = { "a track hidden or shown", "tracks moved", "a track renamed", "undone", "redone", "tracks picked and dragged",
+                                    "every track shown" };
+            juce::Random random (515);
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int kind = random.nextInt (7);
+                const int pick = random.nextInt (1000), other = random.nextInt (1000), count = 1 + random.nextInt (3);
+                const auto where = drops[random.nextInt (3)];
+                const bool hide = random.nextBool();
+                const auto name = random.nextInt (5) == 0 ? juce::String() : "Part " + juce::String (other);
+
+                auto tracksA = listed (*editA);
+
+                if (tracksA.isEmpty())
+                    break;
+
+                auto* track = tracksA[pick % tracksA.size()];
+                auto* target = tracksA[other % tracksA.size()];
+                const auto id = track->itemID.getRawID(), targetId = target->itemID.getRawID();
+                juce::Array<te::Track*> moving;
+
+                for (int k = 0; k < count; ++k)
+                    moving.addIfNotAlreadyThere (tracksA[(pick + k * 3) % tracksA.size()]);
+
+                switch (kind)
+                {
+                    case 0:
+                        EditViewState::setTrackHidden (*track, hide);
+
+                        if (auto* n = song.track (id))
+                            EditViewState::setTrackHidden (song, *n, hide);
+                        break;
+
+                    case 1:
+                    {
+                        const auto ids = idsOf (moving);
+                        const bool canA = Mixing::canMoveTracks (*editA, moving, *target, where);
+                        const bool canB = Mixing::canMoveTracks (song, ids, targetId, where);
+
+                        if (canA != canB && canDiffer++ == 0)
+                            firstCan = "step " + juce::String (step) + ": Tracktion's way " + (canA ? "could" : "couldn't") + ", the engine's " + (canB ? "could" : "couldn't");
+
+                        if (canA)
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Move tracks");
+                            Mixing::moveTracks (*editA, moving, *target, where);
+                        }
+
+                        if (canB)
+                        {
+                            Mixing::moveTracks (song, ids, targetId, where, "Move tracks");
+                            ++moves;
+                        }
+                        break;
+                    }
+
+                    case 2:
+                        editA->getUndoManager().beginNewTransaction ("Rename track");
+                        engine::edits::setName (*track, name);
+
+                        if (auto* n = song.track (id))
+                            song.change ("Rename track", [&] (engine::song::Writer& w) { engine::song::setName (w, *n, name.toStdString()); });
+                        break;
+
+                    case 3: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 4: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+
+                    case 5:
+                    {
+                        // Picked on both, then what dragging one of them moves
+                        selA.deselectAll();
+                        selB.getSelection().clear();
+
+                        for (auto* t : moving)
+                        {
+                            selA.addToSelection (t);
+                            selB.getSelection().add ({ engine::Selection::Kind::track, t->itemID.getRawID() });
+                        }
+
+                        const auto a = idsOf (TrackDrag::tracksFor (viewA, *track));
+                        const auto b = TrackDrag::tracksFor (viewB, id);
+
+                        if (a != b && dragDiffer++ == 0)
+                            firstDrag = "step " + juce::String (step) + ": Tracktion's way drags " + juce::String ((int) a.size()) + ", the engine's " + juce::String ((int) b.size());
+                        break;
+                    }
+
+                    case 6:
+                        for (auto* t : tracksA)
+                            EditViewState::setTrackHidden (*t, false);
+
+                        for (auto i : list->getListedTracks())
+                            if (auto* n = song.track (i))
+                                EditViewState::setTrackHidden (song, *n, false);
+                        break;
+
+                    default: break;
+                }
+
+                settle();
+
+                const auto a = rowsA(), b = rowsB();
+
+                if (a == b)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's way:\n" + a + "\nthe engine's:\n" + b;
+
+                // (but for when each was last changed)
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            list.reset();
+        }
+
+        c.check ("track list: lists the song's tracks as it did Tracktion's through " + juce::String (steps) + " steps of hiding, moving, renaming, undoing and dragging ("
+                   + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("track list: where tracks can be dragged, by id, as by Tracktion's tracks (" + juce::String (moves) + " moves made)", canDiffer == 0 && moves > 20, firstCan);
+        c.check ("track list: what a drag takes, by id, as by Tracktion's tracks", dragDiffer == 0, firstDrag);
+        c.check ("track list: the song changed by id just as by Tracktion's tracks", songsDiffer == 0, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -17546,6 +17773,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("selection").contains (only))
             selectionAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("track list").contains (only))
+            trackListAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -17725,6 +17955,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     lanesAgainstTracktion (c, engine, outDir);
     songFilesAgainstTracktion (c, engine, outDir);
     selectionAgainstTracktion (c, engine, outDir);
+    trackListAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

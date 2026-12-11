@@ -6,6 +6,7 @@
 #include "Common.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -221,6 +222,53 @@ namespace Mixing
                 ensureSends (t);
             }
         });
+    }
+
+    //==============================================================================
+    // The same, for the song's tracks by id (see engine::OpenSong)
+
+    inline std::vector<const engine::Node*> nodesOf (const engine::OpenSong& song, const std::vector<uint64_t>& ids)
+    {
+        std::vector<const engine::Node*> nodes;
+
+        for (auto id : ids)
+            if (auto* n = song.track (id))
+                nodes.push_back (n);
+
+        return nodes;
+    }
+
+    inline std::vector<uint64_t> movableTracks (const engine::OpenSong& song, const std::vector<uint64_t>& ids)
+    {
+        std::vector<uint64_t> movable;
+
+        for (auto* n : engine::song::movableTracks (song.root(), nodesOf (song, ids)))
+            movable.push_back (engine::OpenSong::idOf (*n));
+
+        return movable;
+    }
+
+    inline bool canMoveTracks (const engine::OpenSong& song, const std::vector<uint64_t>& ids, uint64_t target, TrackDrop where)
+    {
+        auto* t = song.track (target);
+        return t != nullptr && engine::song::canMoveTracks (song.root(), nodesOf (song, ids), *t, where);
+    }
+
+    /** Moves tracks as one step that can be undone, named for the Undo menu. */
+    inline void moveTracks (engine::OpenSong& song, const std::vector<uint64_t>& ids, uint64_t target, TrackDrop where, const juce::String& undoName)
+    {
+        // (the sends kept right are still Tracktion's devices)
+        juce::Array<te::Track*> tracks;
+
+        for (auto id : ids)
+            if (auto* t = song.tracktionTrack (id))
+                tracks.add (t);
+
+        if (auto* t = song.tracktionTrack (target); t != nullptr && ! tracks.isEmpty())
+        {
+            song.tracktionEdit().getUndoManager().beginNewTransaction (undoName);
+            moveTracks (song.tracktionEdit(), tracks, *t, where);
+        }
     }
 
     /** A click on a track's solo button. Solos add up, so soloing a

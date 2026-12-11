@@ -64,6 +64,7 @@ const ValueTreeMirror& mirrorOf (te::Edit& edit)
 }
 
 const Node& songOf (te::Edit& edit)                 { return mirrorOf (edit).tree().root(); }
+Tree& songTreeOf (te::Edit& edit)                   { return const_cast<Tree&> (mirrorOf (edit).tree()); }  // (the mirror's tree is changed only by its source)
 const Node* nodeOf (const te::Track& t)             { return mirrorOf (t.edit).nodeFor (t.state); }
 const Node* nodeOf (const te::Clip& c)              { return mirrorOf (c.edit).nodeFor (c.state); }
 const Node* nodeOf (te::Edit& e, const juce::ValueTree& v) { return mirrorOf (e).nodeFor (v); }

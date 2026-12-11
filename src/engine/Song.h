@@ -48,8 +48,9 @@ namespace song
         /** The folder it's directly in, or null. */
         const Node* folder() const noexcept;
 
-        /** The name it shows: its own, or, for one that plays clips and has none, "Track N"
-            (N counting the tracks that play clips from 1, in the song's order). */
+        /** The name it shows: its own, or, for one with none, "Track N" for one that plays clips
+            and "Folder N" or "Submix N" for a folder (N counting tracks of its kind from 1, in
+            the song's order). */
         std::string displayName() const;
 
         /** Its clips in the Arrangement, in the order the song keeps them. */

@@ -79,10 +79,13 @@ bool Track::processing() const noexcept             { return Values::getBool (no
 
 std::string Track::displayName() const
 {
-    if (auto n = name(); ! n.empty() || ! node.hasType ("TRACK"))
+    const bool isFolder = node.hasType ("FOLDERTRACK");
+
+    if (auto n = name(); ! n.empty() || ! (isFolder || node.hasType ("TRACK")))
         return std::string (n);
 
-    // (the song's root: a track is in folders, which are in it)
+    // Numbered among the tracks of its kind, in the song's order (a track is in folders, which
+    // are in the song's root)
     auto* root = &node;
 
     while (root->parent() != nullptr)
@@ -95,11 +98,21 @@ std::string Track::displayName() const
         if (&t.node == &node)
             break;
 
-        if (t.node.hasType ("TRACK"))
+        if (t.node.hasType (node.type()))
             ++number;
     }
 
-    return "Track " + std::to_string (number);
+    if (! isFolder)
+        return "Track " + std::to_string (number);
+
+    // A folder with a device of its own (other than a VCA or a note) is a submix
+    bool submix = false;
+
+    for (size_t i = 0; i < node.numChildren() && ! submix; ++i)
+        if (auto& c = node.child (i); c.hasType ("PLUGIN") && c.get ("type") != "vca" && c.get ("type") != "text")
+            submix = true;
+
+    return (submix ? "Submix " : "Folder ") + std::to_string (number);
 }
 
 const Node* Track::folder() const noexcept
