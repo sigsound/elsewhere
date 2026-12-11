@@ -1475,26 +1475,33 @@ private:
 };
 
 //==============================================================================
-/** Waveform of an audio clip's source in warped time, with editable warp markers. */
+/** Waveform of an audio clip's source in warped time, with editable warp markers. Holds the
+    clip by id: where it plays from and how long, from the song; its file, its warp markers
+    and their editing are Tracktion's clip's, found by id, until 15f-9c-5. */
 class SampleEditor : public juce::Component, private juce::Timer
 {
 public:
-    SampleEditor (te::AudioClipBase& c) : clip (&c)
+    SampleEditor (EditViewState& evs, uint64_t clip) : song (evs.song()), clipId (clip)
     {
-        // Always show the original recording, not the engine's warped/rendered copy
-        thumbnail = std::make_unique<engine::Waveform> (c.edit.engine, te::AudioFile (c.edit.engine, c.getOriginalFile()), *this, &c.edit);
         startTimerHz (15);
     }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::background);
+        auto* node = song.clip (clipId);
+        auto* clip = tracktionClip();
+
+        if (node == nullptr || clip == nullptr || ! ensureThumbnail())
+            return;
+
         auto r = getLocalBounds().toFloat();
         auto markersArea = r.removeFromTop (16.0f);
         g.setColour (Colours::panel);
         g.fillRect (markersArea);
 
-        auto colour = getClipColour (*clip).brighter (0.3f);
+        auto* track = engine::OpenSong::trackOf (*node);
+        auto colour = (track != nullptr ? Theme::ofTrack (*track) : Colours::accent).brighter (0.3f);
         auto& wtm = clip->getWarpTimeManager();
         bool warping = clip->getWarpTime();
 
@@ -1506,8 +1513,9 @@ public:
         }
 
         // Clip region (what actually plays) shaded behind the waveform
-        auto offset = clip->getPosition().getOffset().inSeconds();
-        auto len = clip->getPosition().getLength().inSeconds();
+        const engine::song::Clip place { *node };
+        auto offset = place.offsetSeconds();
+        auto len = place.lengthSeconds();
         g.setColour (Colours::accent.withAlpha (0.07f));
         g.fillRect (juce::Rectangle<float> (timeToX (offset), r.getY(), timeToX (offset + len) - timeToX (offset), r.getHeight()));
 
@@ -1581,7 +1589,9 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        if (! clip->getWarpTime())
+        auto* clip = tracktionClip();
+
+        if (clip == nullptr || ! clip->getWarpTime())
             return;
 
         auto& wtm = clip->getWarpTimeManager();
@@ -1602,7 +1612,9 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (dragIndex < 0)
+        auto* clip = tracktionClip();
+
+        if (dragIndex < 0 || clip == nullptr)
             return;
 
         auto t = te::TimePosition::fromSeconds (juce::jmax (0.0, xToTime ((float) e.x)));
@@ -1618,7 +1630,9 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        if (! clip->getWarpTime() || findMarkerNear ((float) e.x) >= 0)
+        auto* clip = tracktionClip();
+
+        if (clip == nullptr || ! clip->getWarpTime() || findMarkerNear ((float) e.x) >= 0)
             return;
 
         auto& wtm = clip->getWarpTimeManager();
@@ -1629,15 +1643,29 @@ public:
     }
 
 private:
-    te::AudioClipBase::Ptr clip;
+    engine::OpenSong& song;
+    const uint64_t clipId;
     std::unique_ptr<engine::Waveform> thumbnail;
     int dragIndex = -1;
 
+    te::AudioClipBase* tracktionClip() const   { return dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clipId)); }
+
+    /** Always shows the original recording, not the engine's warped or rendered copy. */
+    bool ensureThumbnail()
+    {
+        if (thumbnail == nullptr)
+            if (auto* c = tracktionClip())
+                thumbnail = std::make_unique<engine::Waveform> (c->edit.engine, te::AudioFile (c->edit.engine, c->getOriginalFile()), *this, &c->edit);
+
+        return thumbnail != nullptr;
+    }
+
     double getDisplayLength() const
     {
-        auto len = thumbnail->getTotalLength();
+        auto* clip = tracktionClip();
+        auto len = thumbnail != nullptr ? thumbnail->getTotalLength() : 0.0;
 
-        if (clip->getWarpTime())
+        if (clip != nullptr && clip->getWarpTime())
             len = juce::jmax (len, clip->getWarpTimeManager().getWarpEndMarkerTime().inSeconds());
 
         return juce::jmax (0.001, len);
@@ -1649,6 +1677,7 @@ private:
     std::vector<te::WarpMarker> getSortedMarkers() const
     {
         std::vector<te::WarpMarker> result;
+        auto* clip = tracktionClip();
 
         for (auto m : clip->getWarpTimeManager().getMarkers())
             result.push_back (*m);
@@ -1659,7 +1688,7 @@ private:
 
     int findMarkerNear (float x) const
     {
-        auto markers = clip->getWarpTimeManager().getMarkers();
+        auto markers = tracktionClip()->getWarpTimeManager().getMarkers();
 
         for (int i = 0; i < markers.size(); ++i)
             if (std::abs (timeToX (markers[i]->warpTime.inSeconds()) - x) < 6.0f)
@@ -1670,7 +1699,7 @@ private:
 
     int findMarkerIndexAfterMove (te::TimePosition newTime) const
     {
-        auto markers = clip->getWarpTimeManager().getMarkers();
+        auto markers = tracktionClip()->getWarpTimeManager().getMarkers();
 
         for (int i = 0; i < markers.size(); ++i)
             if (markers[i]->warpTime == newTime)
@@ -1681,35 +1710,43 @@ private:
 
     std::optional<double> getPlayheadSourceTime() const
     {
-        auto pos = Playback (clip->edit).getPosition();
+        auto* node = song.clip (clipId);
 
-        if (clip->getClipSlot() != nullptr || ! clip->getEditTimeRange().contains (pos))
+        if (node == nullptr || ! PianoRollLayers::isOnTimeline (*node))
             return std::nullopt;
 
-        return (pos - clip->getPosition().getStart()).inSeconds() + clip->getPosition().getOffset().inSeconds();
+        const engine::song::Clip c { *node };
+        auto pos = Playback (song.tracktionEdit()).getPosition().inSeconds();
+
+        if (pos < c.startSeconds() || pos >= c.endSeconds())
+            return std::nullopt;
+
+        return pos - c.startSeconds() + c.offsetSeconds();
     }
 
     void timerCallback() override
     {
-        if (Playback (clip->edit).isPlaying() || thumbnail->isGeneratingProxy() || ! thumbnail->isFullyLoaded())
+        if (isShowing() && (Playback (song.tracktionEdit()).isPlaying() || thumbnail == nullptr || thumbnail->isGeneratingProxy() || ! thumbnail->isFullyLoaded()))
             repaint();
     }
 };
 
 //==============================================================================
 /** Audio clip view: gain, transpose, warp settings, and the waveform: a selection editor
-    normally, the warp marker editor with Warp Markers on (and for Session clips). */
-class AudioClipPanel : public juce::Component, private juce::Timer
+    normally, the warp marker editor with Warp Markers on (and for Session clips). Holds the
+    clip by id and shows it as the song has it, following every change to it (an undo, a
+    collaborator's). */
+class AudioClipPanel : public juce::Component, private engine::OpenSong::Listener, private juce::AsyncUpdater
 {
 public:
-    AudioClipPanel (te::AudioClipBase& c, EditViewState& evs) : clip (&c), editor (c), selectionEditor (evs, c)
+    AudioClipPanel (EditViewState& evs, uint64_t clip)
+        : song (evs.song()), clipId (clip), editor (evs, clip), selectionEditor (evs, clip)
     {
-        auto setup = [this] (juce::Slider& s, juce::Label& l, const juce::String& name, double min, double max, double step, double value)
+        auto setup = [this] (juce::Slider& s, juce::Label& l, const juce::String& name, double min, double max, double step)
         {
             s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
             s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, 60, 16);
             s.setRange (min, max, step);
-            s.setValue (value, juce::dontSendNotification);
             l.setText (name, juce::dontSendNotification);
             l.setJustificationType (juce::Justification::centred);
             l.setColour (juce::Label::textColourId, Colours::textDim);
@@ -1718,62 +1755,116 @@ public:
             addAndMakeVisible (l);
         };
 
-        // As the song has it
-        const auto* node = engine::nodeOf (*clip);
-        static const engine::Node none ("AUDIOCLIP");
-        const engine::song::AudioClip song { node != nullptr ? *node : none };
-        const auto beats = node != nullptr ? engine::song::beatsOf (*node, *engine::tempoOf (clip->edit)) : engine::song::ClipBeats {};
+        // A turn of a knob is one step that undoes (a typed value, too)
+        setup (gain, gainLabel, "Gain (dB)", -48.0, 24.0, 0.1);
+        gain.onDragStart = [this] { song.newStep ("Clip gain"); };
+        gain.onValueChange = [this] { setGain (gain.getValue(), ! gain.isMouseButtonDown()); };
 
-        setup (gain, gainLabel, "Gain (dB)", -48.0, 24.0, 0.1, song.gainDb());
-        gain.onValueChange = [this] { engine::edits::setClipGain (*clip, (float) gain.getValue()); };
+        setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0);
+        pitch.onDragStart = [this] { song.newStep ("Transpose clip"); };
+        pitch.onValueChange = [this] { setPitch (pitch.getValue(), ! pitch.isMouseButtonDown()); };
 
-        setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0, song.pitchChange());
-        pitch.onValueChange = [this] { engine::edits::setPitchChange (*clip, (float) pitch.getValue()); };
-
-        auto toggle = [this] (juce::ToggleButton& b, const juce::String& text, bool state, std::function<void()> fn)
+        auto toggle = [this] (juce::ToggleButton& b, const juce::String& text, std::function<void()> fn)
         {
             b.setButtonText (text);
-            b.setToggleState (state, juce::dontSendNotification);
             b.onClick = std::move (fn);
             addAndMakeVisible (b);
         };
 
-        toggle (warp, "Follow tempo", song.autoTempo(), [this] { engine::edits::setAutoTempo (*clip, warp.getToggleState()); editor.repaint(); });
-        toggle (warpMarkers, "Warp markers", clip->getWarpTime(), [this]
-        {
-            clip->setWarpTime (warpMarkers.getToggleState());
-            showEditor();
-        });
-        toggle (reverse, "Reverse", song.reversed(), [this] { engine::edits::setReversed (*clip, reverse.getToggleState()); });
-        toggle (loop, "Loop", beats.loopLength > 0.0, [this]
-        {
-            if (loop.getToggleState())
-            {
-                // The loop's the part it plays now
-                if (auto* n = engine::nodeOf (*clip))
-                {
-                    const auto b = engine::song::beatsOf (*n, *engine::tempoOf (clip->edit));
-                    engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition::fromBeats (b.offset), te::BeatDuration::fromBeats (b.end - b.start) });
-                }
-            }
-            else
-                engine::edits::disableLooping (*clip);
-        });
+        toggle (warp, "Follow tempo", [this] { setFollowsTempo (warp.getToggleState()); });
+        toggle (warpMarkers, "Warp markers", [this] { setWarpMarkers (warpMarkers.getToggleState()); });
+        toggle (reverse, "Reverse", [this] { setReversed (reverse.getToggleState()); });
+        toggle (loop, "Loop", [this] { setLooping (loop.getToggleState()); });
 
         // The selection (or the whole clip, from the warp editor)
         normalize.onClick = [this]
         {
             if (selectionEditor.isVisible() && selectionEditor.hasSelection())
                 selectionEditor.normalizeSelection();
-            else
-                Normalise::showForClips ({ clip.get() });
+            else if (auto* c = tracktionClip())
+                Normalise::showForClips ({ c });
         };
         addAndMakeVisible (normalize);
 
         addChildComponent (editor);
         addChildComponent (selectionEditor);
-        showEditor();
-        startTimerHz (10);
+        refresh();
+        song.addListener (this);
+    }
+
+    ~AudioClipPanel() override  { song.removeListener (this); }
+
+    //==============================================================================
+    // What the controls do, as song edits (public for the tests)
+    void setGain (double db, bool ownStep = true)
+    {
+        if (auto* n = node())
+            song.change (ownStep ? "Clip gain" : juce::String(), [&] (engine::song::Writer& w) { engine::song::setClipGain (w, *n, (float) db); });
+    }
+
+    void setPitch (double semitones, bool ownStep = true)
+    {
+        if (auto* n = node())
+            song.change (ownStep ? "Transpose clip" : juce::String(), [&] (engine::song::Writer& w)
+            {
+                engine::song::setProperty (w, *n, "pitchChange", engine::Values::fromDouble ((double) juce::jlimit (-48.0f, 48.0f, (float) semitones)));
+            });
+    }
+
+    void setFollowsTempo (bool on)
+    {
+        if (auto* n = node())
+            song.change ("Follow tempo", [&] (engine::song::Writer& w) { engine::song::setProperty (w, *n, "autoTempo", on ? "1" : "0"); });
+    }
+
+    void setReversed (bool on)
+    {
+        if (auto* n = node())
+            song.change ("Reverse clip", [&] (engine::song::Writer& w) { engine::song::setProperty (w, *n, "isReversed", on ? "1" : "0"); });
+    }
+
+    /** Looping on loops the part it plays now (in beats, against what its file says of itself);
+        off goes back to playing it once, through Tracktion's clip until 15f-9c-5. */
+    void setLooping (bool on)
+    {
+        auto* n = node();
+        auto* c = tracktionClip();
+
+        if (n == nullptr || c == nullptr)
+            return;
+
+        if (on)
+        {
+            const auto b = engine::song::beatsOf (*n, *song.tempo());
+            const auto loopBeats = c->getLoopInfo().getNumBeats();
+            song.change ("Loop clip", [&] (engine::song::Writer& w) { engine::song::setAudioLoop (w, *n, b.offset, b.end - b.start, loopBeats); });
+        }
+        else
+        {
+            song.newStep ("Loop clip");
+            engine::edits::disableLooping (*c);
+        }
+    }
+
+    /** Warp markers are still Tracktion's (its clip's warp time), until 15f-9c-5. */
+    void setWarpMarkers (bool on)
+    {
+        if (auto* c = tracktionClip())
+        {
+            song.newStep ("Warp markers");
+            c->setWarpTime (on);
+        }
+    }
+
+    AudioSelectionEditor& getSelectionEditor()      { return selectionEditor; }
+
+    /** For tests: what the controls show. */
+    juce::String describeControls() const
+    {
+        return juce::String (gain.getValue() + 0.0, 1) + " dB, " + juce::String (pitch.getValue() + 0.0, 0) + " st"
+             + (warp.getToggleState() ? ", follows tempo" : "") + (warpMarkers.getToggleState() ? ", warp markers" : "")
+             + (reverse.getToggleState() ? ", reversed" : "") + (loop.getToggleState() ? ", loops" : "")
+             + (editor.isVisible() ? ", warp editor" : ", selection editor");
     }
 
     void paint (juce::Graphics& g) override
@@ -1782,15 +1873,19 @@ public:
         auto left = getLocalBounds().removeFromLeft (controlsW);
         g.setColour (Colours::text);
         g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        const auto* node = engine::nodeOf (*clip);
-        const auto name = node != nullptr ? node->get ("name") : std::string_view();
+        const auto* n = node();
+        const auto name = n != nullptr ? n->get ("name") : std::string_view();
         g.drawText (juce::String::fromUTF8 (name.data(), (int) name.size()), left.removeFromTop (24).reduced (10, 0), juce::Justification::centredLeft, true);
 
-        g.setColour (Colours::textDim);
-        g.setFont (juce::FontOptions (10.5f));
-        const auto file = clip->getOriginalFile();
-        g.drawText (file.getFileName() + "  " + juce::String (engine::FileInfo::of (clip->edit.engine, file)->sampleRate / 1000.0, 1) + " kHz",
-                    left.removeFromTop (14).reduced (10, 0), juce::Justification::centredLeft, true);
+        // Its file, through Tracktion's clip (the project's files are Tracktion's until 15f-9c-5)
+        if (auto* c = tracktionClip())
+        {
+            g.setColour (Colours::textDim);
+            g.setFont (juce::FontOptions (10.5f));
+            const auto file = c->getOriginalFile();
+            g.drawText (file.getFileName() + "  " + juce::String (engine::FileInfo::of (c->edit.engine, file)->sampleRate / 1000.0, 1) + " kHz",
+                        left.removeFromTop (14).reduced (10, 0), juce::Justification::centredLeft, true);
+        }
     }
 
     void resized() override
@@ -1818,7 +1913,8 @@ public:
 
 private:
     static constexpr int controlsW = 200;
-    te::AudioClipBase::Ptr clip;
+    engine::OpenSong& song;
+    const uint64_t clipId;
     SampleEditor editor;
     AudioSelectionEditor selectionEditor;
     juce::Slider gain, pitch;
@@ -1826,19 +1922,62 @@ private:
     juce::ToggleButton warp, warpMarkers, reverse, loop;
     juce::TextButton normalize { "Normalize..." };
 
+    const engine::Node* node() const                { return song.clip (clipId); }
+    te::AudioClipBase* tracktionClip() const        { return dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clipId)); }
+
+    /** The controls as the song has the clip now (a knob being turned is left alone). */
+    void refresh()
+    {
+        auto* n = node();
+
+        if (n == nullptr)
+            return;
+
+        const engine::song::AudioClip c { *n };
+
+        if (! gain.isMouseButtonDown())
+            gain.setValue (c.gainDb(), juce::dontSendNotification);
+
+        if (! pitch.isMouseButtonDown())
+            pitch.setValue (c.pitchChange(), juce::dontSendNotification);
+
+        warp.setToggleState (c.autoTempo(), juce::dontSendNotification);
+        warpMarkers.setToggleState (engine::Values::getBool (*n, "warpTime", false), juce::dontSendNotification);
+        reverse.setToggleState (c.reversed(), juce::dontSendNotification);
+        loop.setToggleState (c.looping(), juce::dontSendNotification);
+        showEditor();
+        repaint();
+    }
+
     void showEditor()
     {
-        auto warpEditor = clip->getWarpTime() || clip->getClipSlot() != nullptr;
-        editor.setVisible (warpEditor);
-        selectionEditor.setVisible (! warpEditor);
+        auto* n = node();
+        const bool warpEditor = n != nullptr && (engine::Values::getBool (*n, "warpTime", false) || ! PianoRollLayers::isOnTimeline (*n));
+
+        if (editor.isVisible() != warpEditor || selectionEditor.isVisible() == warpEditor)
+        {
+            editor.setVisible (warpEditor);
+            selectionEditor.setVisible (! warpEditor);
+        }
+
         (warpEditor ? (juce::Component&) editor : selectionEditor).repaint();
     }
 
-    void timerCallback() override
+    void songChanged (const engine::Op& op) override
     {
-        if (! gain.isMouseButtonDown() && std::abs (gain.getValue() - clip->getGainDB()) > 0.01)
-            gain.setValue (clip->getGainDB(), juce::dontSendNotification);
+        // A change to the clip or anything in it (its loop, its warp markers)
+        if (auto* n = node())
+            if (auto* changed = song.root().at (op.path))
+                for (auto* p = changed; p != nullptr; p = p->parent())
+                    if (p == n)
+                    {
+                        triggerAsyncUpdate();
+                        return;
+                    }
     }
+
+    void songReset() override           { triggerAsyncUpdate(); }
+    void handleAsyncUpdate() override   { refresh(); }
 };
 
 //==============================================================================
@@ -2115,7 +2254,7 @@ private:
             drumEditor.reset();
             shownClip = node != nullptr ? clip : 0;
 
-            // The drum and audio editors are still on Tracktion's clip, found by id, until 15f-9c-4b
+            // The drum section editor is still on Tracktion's clip, found by id, until 15f-9c-5
             auto* tclip = node != nullptr ? song.tracktionClip (clip) : nullptr;
 
             if (auto sectionClip = dynamic_cast<te::MidiClip*> (tclip); sectionClip != nullptr && wantsDrumEditor)
@@ -2130,9 +2269,9 @@ private:
                 addChildComponent (*pianoRoll);
                 updateGrid();
             }
-            else if (auto ac = dynamic_cast<te::AudioClipBase*> (tclip))
+            else if (dynamic_cast<te::AudioClipBase*> (tclip) != nullptr)
             {
-                audioPanel = std::make_unique<AudioClipPanel> (*ac, viewState);
+                audioPanel = std::make_unique<AudioClipPanel> (viewState, clip);
                 addChildComponent (*audioPanel);
             }
 
@@ -2186,8 +2325,9 @@ private:
     void handleAsyncUpdate() override   { refresh(); }
 
 public:
-    /** For tests: the piano roll open, if one is. */
-    PianoRoll* getPianoRoll() const     { return pianoRoll.get(); }
+    /** For tests: the piano roll or audio clip panel open, if one is. */
+    PianoRoll* getPianoRoll() const             { return pianoRoll.get(); }
+    AudioClipPanel* getAudioPanel() const       { return audioPanel.get(); }
 };
 
 } // namespace elsewhere

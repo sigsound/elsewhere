@@ -6152,7 +6152,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         fresh();
         engine::EditSelection selection (*selEdit);
         EditViewState vs (*selEdit, selection);
-        AudioSelectionEditor editor (vs, *dynamic_cast<te::AudioClipBase*> (track->getClips()[0]));
+        AudioSelectionEditor editor (vs, track->getClips()[0]->itemID.getRawID());
         editor.setSize (1000, 180);
         editor.setSelection (te::TimeRange (te::TimePosition (1.2s), te::TimePosition (2.6s)));
         editor.createComponentSnapshot (editor.getLocalBounds());   // starts its waveform loading

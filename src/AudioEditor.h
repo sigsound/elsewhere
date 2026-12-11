@@ -89,14 +89,30 @@ namespace AudioEdits
 class AudioSelectionEditor : public juce::Component, private juce::Timer
 {
 public:
-    AudioSelectionEditor (EditViewState& evs, te::AudioClipBase& c)
-        : viewState (evs), track (c.getClipTrack()), span (c.getEditTimeRange()), selection (span)
+    /** For an audio clip of the song, by id: its stretch of its track. */
+    AudioSelectionEditor (EditViewState& evs, uint64_t clip)
+        : viewState (evs), song (evs.song())
     {
+        if (auto* n = song.clip (clip))
+        {
+            const engine::song::Clip c { *n };
+            span = { te::TimePosition::fromSeconds (c.startSeconds()), te::TimePosition::fromSeconds (c.endSeconds()) };
+
+            if (auto* t = engine::OpenSong::trackOf (*n))
+                trackId = engine::OpenSong::idOf (*t);
+        }
+
+        selection = span;
+
         setWantsKeyboardFocus (true);
         startTimerHz (15);
     }
 
     bool hasSelection() const       { return selection.has_value() && selection->getLength() > 0.001s; }
+
+    /** For tests: the clips drawn last, by id, and the stretch of the track shown. */
+    const std::vector<uint64_t>& getDrawnClips() const  { return lastDrawn; }
+    te::TimeRange getSpan() const                       { return span; }
     void selectAll()                { selection = span; repaint(); }
     void setSelection (std::optional<te::TimeRange> r)  { selection = r; repaint(); }
 
@@ -175,9 +191,9 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::background);
-        auto ct = getTrack();
+        auto* trackNode = song.track (trackId);
 
-        if (ct == nullptr)
+        if (trackNode == nullptr)
             return;
 
         auto r = getLocalBounds().toFloat();
@@ -187,15 +203,27 @@ public:
         laneArea = lane;
 
         juce::StringArray stillUsed;
-        auto colour = Theme::ofTrack (*ct);
+        auto colour = Theme::ofTrack (*trackNode);
+        lastDrawn.clear();
 
-        for (auto c : ct->getClips())
+        // The track's audio clips as the song has them; each one's waveform from its file,
+        // through Tracktion's clip, until 15f-9c-5
+        for (auto* node : engine::song::Track { *trackNode }.clips())
         {
-            auto ac = dynamic_cast<te::AudioClipBase*> (c);
-            auto clipRange = c->getEditTimeRange();
+            engine::song::Clip::Kind kind;
+
+            if (! engine::song::Clip::kindOf (*node, kind) || kind != engine::song::Clip::Kind::audio)
+                continue;
+
+            const engine::song::Clip c { *node };
+            auto clipRange = te::TimeRange (te::TimePosition::fromSeconds (c.startSeconds()), te::TimePosition::fromSeconds (c.endSeconds()));
+            auto ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (c.id()));
 
             if (ac == nullptr || ! clipRange.overlaps (span))
                 continue;
+
+            const bool disabled = c.disabled();
+            lastDrawn.push_back (c.id());
 
             auto visible = clipRange.getIntersectionWith (span);
             auto x1 = timeToX (clipRange.getStart()), x2 = timeToX (clipRange.getEnd());
@@ -204,9 +232,9 @@ public:
             g.saveState();
             g.reduceClipRegion (juce::Rectangle<float> (timeToX (visible.getStart()), lane.getY(),
                                                         timeToX (visible.getEnd()) - timeToX (visible.getStart()), lane.getHeight()).toNearestInt());
-            g.setColour (Theme::tint (colour).withMultipliedAlpha (c->disabled ? 0.4f : 1.0f));
+            g.setColour (Theme::tint (colour).withMultipliedAlpha (disabled ? 0.4f : 1.0f));
             g.fillRoundedRectangle (body, 8.0f);
-            g.setColour (colour.withMultipliedAlpha (c->disabled ? 0.4f : 1.0f));
+            g.setColour (colour.withMultipliedAlpha (disabled ? 0.4f : 1.0f));
             drawWaveform (g, *ac, visible, body.reduced (0.0f, 8.0f), stillUsed);
             g.restoreState();
         }
@@ -229,7 +257,7 @@ public:
         }
 
         // Playhead
-        auto pos = Playback (viewState.edit).getPosition();
+        auto pos = Playback (song.tracktionEdit()).getPosition();
 
         if (span.contains (pos))
         {
@@ -281,7 +309,7 @@ public:
         if (! e.mods.isPopupMenu() && ! e.mouseWasDraggedSinceMouseDown() && edgeAt ((float) e.x) == 0)
         {
             selection.reset();
-            Playback (viewState.edit).setPosition (xToTime ((float) e.x));
+            Playback (song.tracktionEdit()).setPosition (xToTime ((float) e.x));
             repaint();
         }
 
@@ -311,14 +339,18 @@ private:
     static constexpr int rulerH = 16;
     static constexpr float pad = 10.0f;
     EditViewState& viewState;
-    te::Track::Ptr track;
+    engine::OpenSong& song;
+    uint64_t trackId = 0;
     te::TimeRange span;
+    std::vector<uint64_t> lastDrawn;    // the clips drawn last, by id
     std::optional<te::TimeRange> selection;
     std::optional<te::TimePosition> anchor;
     juce::Rectangle<float> laneArea;
     std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
 
-    te::ClipTrack* getTrack() const     { return dynamic_cast<te::ClipTrack*> (track.get()); }
+    /** The track as Tracktion has it, for the selection's edits, which split and remove its
+        clips Tracktion's way until 15f-9c-5. */
+    te::ClipTrack* getTrack() const     { return dynamic_cast<te::ClipTrack*> (song.tracktionTrack (trackId)); }
 
     float timeToX (te::TimePosition t) const
     {
@@ -363,14 +395,24 @@ private:
         if (ct == nullptr || ! hasSelection())
             return;
 
-        ct->edit.getUndoManager().beginNewTransaction (name);
+        song.newStep (name);
         fn (*ct);
 
-        if (viewState.getSelectedClip() == nullptr)
-            for (auto c : ct->getClips())
-                if (c->getEditTimeRange().overlaps (span))
+        // If the clip showing went, one of what's left shows, by id
+        auto& selected = viewState.selectionManager.getSelection();
+        const auto stillThere = [&]
+        {
+            for (auto& item : selected.ofKind (engine::Selection::Kind::clip))
+                if (song.clip (item.id) != nullptr)
+                    return true;
+            return false;
+        };
+
+        if (auto* t = song.track (trackId); t != nullptr && ! stillThere())
+            for (auto* node : engine::song::Track { *t }.clips())
+                if (const engine::song::Clip c { *node }; c.startSeconds() < span.getEnd().inSeconds() && c.endSeconds() > span.getStart().inSeconds())
                 {
-                    viewState.selectionManager.selectOnly (c);
+                    selected.selectOnly ({ engine::Selection::Kind::clip, c.id() });
                     break;
                 }
 

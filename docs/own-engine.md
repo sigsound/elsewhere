@@ -2755,6 +2755,26 @@ nothing that plays sound depends on Tracktion's objects.
     selects the same notes, and the songs are the same; the detail view opens the clip
     selected by id with the MIDI clip selected with it and closes it when it's removed
     (`EngineTests.cpp`); the MIDI lanes suite, now on the song; the layout run.
+    15f-9c-4b is done: the audio clip's editors are on the song. The panel holds its clip by
+    id and shows its gain, transpose, whether it follows the tempo, plays reversed, loops and
+    uses warp markers as the song has them, and keeps up with every change to the clip from
+    anywhere: an undo, a redo, another view, a collaborator. Before, only the gain caught up
+    (on a timer), and a switch undone stayed showing what it was. Its settings are song
+    edits, each a step that undoes with its own name: a turn of a knob is one step, where
+    each setting used to join whatever step came before it. The sample editor and the
+    selection editor hold the clip by id and read where it lies and what it plays from the
+    song; the selection editor draws the track's audio clips from the song. Still
+    Tracktion's, found by id, until 15f-9c-5: a clip's file and waveform, the warp markers
+    and their editing, stopping a loop (which works out the clip's place as Tracktion did),
+    the selection's edits (normalize, reverse, delete, trim and split, which split clips
+    Tracktion's way, as the clip menu's do), and the drum section editor, with drum sections.
+    Test: app, 300 random steps on two copies of a song (audio clips on two tracks), one
+    changed Tracktion's way and one through the panel: gain, transpose, following the tempo,
+    reversing, looping on and off, warp markers on and off, undo and redo, and the gain
+    changed and clips split from elsewhere. At every step the panel shows what it showed of
+    Tracktion's clip, the selection editor draws the clips Tracktion's track has there, and
+    the songs are the same (`EngineTests.cpp`); the devices suite (the selection editor's
+    picture); the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

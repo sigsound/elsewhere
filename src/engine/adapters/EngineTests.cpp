@@ -13067,6 +13067,220 @@ namespace
                    + juce::String (drawn) + " drawn, " + juce::String (drags) + " drags)", songsDiffer == 0 && drawn > 20 && drags > 60, firstSong);
     }
 
+    /** The audio clip's editors, on the song by id, against what they showed and did on
+        Tracktion's clip: the panel's gain, transpose, following the tempo, reversing, looping
+        and warp markers, kept up with changes from anywhere (undo, redo, another view), and
+        the clips the selection editor draws of the clip's track. */
+    void audioEditorsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("audio editors");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 8.0);
+
+        juce::String xml;
+        uint64_t idX = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("audio editors.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            auto add = [&] (te::AudioTrack& t, double from, double to)
+            {
+                return t.insertWaveClip ("audio", sine, { { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, te::TimeDuration() }, false);
+            };
+
+            idX = add (*tracks[0], 0.0, 4.0)->itemID.getRawID();
+            add (*tracks[0], 4.0, 7.0);
+            add (*tracks[0], 9.0, 11.0);
+            add (*tracks[1], 1.0, 3.0);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto panel = std::make_unique<AudioClipPanel> (viewB, idX);
+            panel->setSize (1000, 400);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); };
+            auto clipOf = [] (te::Edit& e, uint64_t id) { return dynamic_cast<te::AudioClipBase*> (te::findClipForID (e, te::EditItemID::fromRawID (id))); };
+            const auto span = clipOf (*editA, idX)->getEditTimeRange();
+
+            // What the panel showed of Tracktion's clip, and the clips its selection editor drew
+            auto expected = [&]
+            {
+                auto* x = clipOf (*editA, idX);
+
+                if (x == nullptr)
+                    return juce::String ("(gone)");
+
+                const bool warpEditor = x->getWarpTime();
+                juce::String controls = juce::String (juce::jlimit (-48.0, 24.0, (double) x->getGainDB()) + 0.0, 1) + " dB, "
+                    + juce::String (juce::jlimit (-24.0, 24.0, (double) x->getPitchChange()) + 0.0, 0) + " st"     // (no "-0")
+                    + (x->getAutoTempo() ? ", follows tempo" : "") + (x->getWarpTime() ? ", warp markers" : "")
+                    + (x->getIsReversed() ? ", reversed" : "") + (x->isLooping() ? ", loops" : "")
+                    + (warpEditor ? ", warp editor" : ", selection editor");
+
+                juce::StringArray drawn;
+                if (auto* ct = x->getClipTrack())
+                    for (auto* cl : ct->getClips())
+                        if (dynamic_cast<te::AudioClipBase*> (cl) != nullptr && cl->getEditTimeRange().overlaps (span))
+                            drawn.add (juce::String ((juce::int64) cl->itemID.getRawID()));
+
+                return controls + "\n" + drawn.joinIntoString (" ");
+            };
+            auto shown = [&]
+            {
+                if (viewB.song().clip (idX) == nullptr)
+                    return juce::String ("(gone)");
+
+                auto& sel = panel->getSelectionEditor();
+                sel.setSize (800, 300);
+                sel.createComponentSnapshot (sel.getLocalBounds());    // drawn, to see which clips it draws
+
+                juce::StringArray drawn;
+                for (auto id : sel.getDrawnClips())
+                    drawn.add (juce::String ((juce::int64) id));
+
+                return panel->describeControls() + "\n" + drawn.joinIntoString (" ");
+            };
+
+            const char* kinds[] = { "gain turned", "transposed", "follow tempo switched", "reversed or not", "looped or not",
+                                    "warp markers switched", "undone", "redone", "gain changed elsewhere", "split elsewhere" };
+            juce::Random random (99);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int kind = random.nextInt (10);
+                const auto amount = random.nextFloat();
+                auto* a = clipOf (*editA, idX);
+
+                if (a == nullptr && kind < 6)
+                    continue;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const auto db = std::round ((-48.0 + amount * 72.0) * 10.0) / 10.0;
+                        editA->getUndoManager().beginNewTransaction ("Clip gain");
+                        engine::edits::setClipGain (*a, (float) db);
+                        panel->setGain (db);
+                        break;
+                    }
+                    case 1:
+                    {
+                        const auto st = std::round (-24.0 + amount * 48.0);
+                        editA->getUndoManager().beginNewTransaction ("Transpose clip");
+                        engine::edits::setPitchChange (*a, (float) st);
+                        panel->setPitch (st);
+                        break;
+                    }
+                    case 2:
+                    {
+                        const bool on = ! a->getAutoTempo();
+                        editA->getUndoManager().beginNewTransaction ("Follow tempo");
+                        engine::edits::setAutoTempo (*a, on);
+                        panel->setFollowsTempo (on);
+                        break;
+                    }
+                    case 3:
+                    {
+                        const bool on = ! a->getIsReversed();
+                        editA->getUndoManager().beginNewTransaction ("Reverse clip");
+                        engine::edits::setReversed (*a, on);
+                        panel->setReversed (on);
+                        break;
+                    }
+                    case 4:
+                    {
+                        const bool on = ! a->isLooping();
+                        editA->getUndoManager().beginNewTransaction ("Loop clip");
+
+                        if (on)
+                        {
+                            const auto b = engine::song::beatsOf (*engine::nodeOf (*a), *engine::tempoOf (*editA));
+                            engine::edits::setLoopRangeBeats (*a, { te::BeatPosition::fromBeats (b.offset), te::BeatDuration::fromBeats (b.end - b.start) });
+                        }
+                        else
+                        {
+                            engine::edits::disableLooping (*a);
+                        }
+
+                        panel->setLooping (on);
+                        break;
+                    }
+                    case 5:
+                    {
+                        const bool on = ! a->getWarpTime();
+                        editA->getUndoManager().beginNewTransaction ("Warp markers");
+                        a->setWarpTime (on);
+                        panel->setWarpMarkers (on);
+                        break;
+                    }
+                    case 6: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 7: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    case 8:
+                        for (auto* e : { editA.get(), editB.get() })
+                            if (auto* cl = clipOf (*e, idX))
+                            {
+                                e->getUndoManager().beginNewTransaction ("Gain");
+                                engine::edits::setClipGain (*cl, (float) std::round (-20.0 + amount * 30.0));
+                            }
+                        break;
+                    case 9:
+                    {
+                        const int which = random.nextInt (100);
+
+                        for (auto* e : { editA.get(), editB.get() })
+                            if (auto* t = te::getAudioTracks (*e)[0]; t != nullptr && t->getClips().size() < 8)
+                                if (auto* cl = t->getClips()[which % t->getClips().size()])
+                                {
+                                    e->getUndoManager().beginNewTransaction ("Split");
+                                    engine::edits::splitClip (*cl, cl->getPosition().getStart() + cl->getPosition().getLength() * 0.5);
+                                }
+                        break;
+                    }
+                    default: break;
+                }
+
+                settle();
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe panel:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            panel.reset();
+        }
+
+        c.check ("audio editors: the panel and selection editor show what they showed of Tracktion's clip through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -18854,6 +19068,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("piano roll").contains (only))
             pianoRollAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("audio editors").contains (only))
+            audioEditorsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -19037,6 +19254,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     headersAndMixerAgainstTracktion (c, engine, outDir);
     arrangementAgainstTracktion (c, engine, outDir);
     pianoRollAgainstTracktion (c, engine, outDir);
+    audioEditorsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
