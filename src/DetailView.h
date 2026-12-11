@@ -598,8 +598,16 @@ public:
     PianoRoll (EditViewState& evs, te::MidiClip& c) : viewState (evs), clip (&c)
     {
         clip->state.addListener (this);
-        auto range = clip->getSequence().getNoteNumberRange();
-        auto centreNote = clip->getSequence().getNumNotes() > 0 ? (range.getStart() + range.getEnd()) / 2 : 60;
+        int lowest = 128, highest = -1;
+
+        for (auto n : clip->getSequence().getNotes())
+            if (auto v = valuesOf (*n))
+            {
+                lowest = juce::jmin (lowest, v->pitch);
+                highest = juce::jmax (highest, v->pitch);
+            }
+
+        auto centreNote = highest >= 0 ? (lowest + highest) / 2 : 60;
         scrollY = juce::jmax (0.0f, (float) (127 - centreNote) * keyH - 120.0f);
         setWantsKeyboardFocus (true);
         startTimerHz (30);
@@ -771,8 +779,9 @@ public:
         {
             auto shift = shiftOf (*o);
             auto colour = getClipColour (*o);
-            auto s = o->getStartBeat().inBeats() - o->getContentStartBeat().inBeats() + shift;
-            auto e = o->getEndBeat().inBeats() - o->getContentStartBeat().inBeats() + shift;
+            const auto b = beatsOf (*o);
+            auto s = b.start - b.contentStart + shift;
+            auto e = b.end - b.contentStart + shift;
             g.setColour (colour.withAlpha (0.5f));
             g.drawVerticalLine (juce::roundToInt (beatToX (s)), 0.0f, (float) getHeight());
             g.drawVerticalLine (juce::roundToInt (beatToX (e)), 0.0f, (float) getHeight());
@@ -789,10 +798,12 @@ public:
 
                 for (auto n : ec->getSequence().getNotes())
                 {
-                    auto nr = getNoteBounds (*n, shift);
+                    const auto v = valuesOf (*n);
+                    if (! v) continue;
+                    auto nr = getBounds (v->start + shift, v->length, v->pitch);
                     if (nr.getRight() < (float) keyboardW || nr.getX() > (float) getWidth()) continue;
                     bool sel = selectedNotes.contains (n);
-                    auto velAlpha = 0.45f + 0.55f * (float) n->getVelocity() / 127.0f;
+                    auto velAlpha = 0.45f + 0.55f * (float) v->velocity / 127.0f;
                     g.setColour ((sel ? colour.brighter (0.5f) : colour).withAlpha (velAlpha));
                     g.fillRect (nr);
                     g.setColour (sel ? Colours::text : Colours::panelDark);
@@ -860,7 +871,8 @@ public:
 
             dragMode = getDragModeAt (*n, shiftOf (*hit->clip), e.position);
             captureDragStart();
-            previewNote (n->getNoteNumber(), hit->clip);
+            if (auto v = valuesOf (*n))
+                previewNote (v->pitch, hit->clip);
         }
         else if (auto ghost = getGhostAt (e.position))
         {
@@ -876,7 +888,7 @@ public:
             auto noteNum = yToNote ((float) e.y);
             auto len = lastNoteLength > 0.0 ? lastNoteLength : getGrid();
 
-            if (auto newNote = clip->getSequence().addNote (noteNum, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (len), 100, 0, um))
+            if (auto newNote = engine::edits::addNote (*clip, { noteNum, beat, len, 100, 0 }))
             {
                 selectedNotes = { newNote };
                 dragMode = DragMode::resize;
@@ -893,7 +905,6 @@ public:
         if (dragMode == DragMode::none)
             return;
 
-        auto* um = &clip->edit.getUndoManager();
         auto deltaBeats = e.getDistanceFromDragStartX() / pixelsPerBeat;
         auto deltaNotes = -juce::roundToInt ((float) e.getDistanceFromDragStartY() / keyH);
         auto bypass = e.mods.isCommandDown();
@@ -902,31 +913,33 @@ public:
         {
             auto* n = selectedNotes[i];
             auto& start = dragStarts[(size_t) i];
+            auto* owner = ownerOf (n);
+            const auto now = valuesOf (*n);
+
+            if (owner == nullptr || ! now)
+                continue;
 
             if (dragMode == DragMode::move)
             {
                 auto newStart = juce::jmax (0.0, snapDelta (start.start, deltaBeats, bypass));
-                n->setStartAndLength (te::BeatPosition::fromBeats (newStart), te::BeatDuration::fromBeats (start.length), um);
                 auto newNote = juce::jlimit (0, 127, start.note + deltaNotes);
+                engine::edits::setNote (*owner, *n, newNote, newStart, start.length);
 
-                if (newNote != n->getNoteNumber())
-                {
-                    n->setNoteNumber (newNote, um);
-                    if (i == 0) previewNote (newNote, ownerOf (n));
-                }
+                if (newNote != now->pitch && i == 0)
+                    previewNote (newNote, owner);
             }
             else if (dragMode == DragMode::resizeStart)
             {
                 auto end = start.start + start.length;
                 auto newStart = juce::jlimit (0.0, end - 1.0 / 64.0, snapDelta (start.start, deltaBeats, bypass));
-                n->setStartAndLength (te::BeatPosition::fromBeats (newStart), te::BeatDuration::fromBeats (end - newStart), um);
+                engine::edits::setNote (*owner, *n, now->pitch, newStart, end - newStart);
                 lastNoteLength = end - newStart;
             }
             else
             {
                 auto end = snapDelta (start.start + start.length, deltaBeats, bypass);
                 auto newLen = juce::jmax (1.0 / 64.0, end - start.start);
-                n->setStartAndLength (te::BeatPosition::fromBeats (start.start), te::BeatDuration::fromBeats (newLen), um);
+                engine::edits::setNote (*owner, *n, now->pitch, start.start, newLen);
                 lastNoteLength = newLen;
             }
         }
@@ -966,7 +979,8 @@ public:
         if (auto hit = getNoteAt (e.position))
         {
             selectedNotes.removeFirstMatchingValue (hit->note);
-            hit->clip->getSequence().removeNote (*hit->note, &clip->edit.getUndoManager());
+            clip->edit.getUndoManager().beginNewTransaction ("Delete note");
+            engine::edits::removeNote (*hit->clip, *hit->note);
             repaint();
         }
     }
@@ -1001,7 +1015,7 @@ public:
             um->beginNewTransaction ("Delete notes");
             for (auto n : selectedNotes)
                 if (auto owner = ownerOf (n))
-                    owner->getSequence().removeNote (*n, um);
+                    engine::edits::removeNote (*owner, *n);
             selectedNotes.clear();
             repaint();
             return true;
@@ -1025,7 +1039,9 @@ public:
             auto delta = (k == juce::KeyPress::upKey ? 1 : -1) * (k.getModifiers().isShiftDown() ? 12 : 1);
             um->beginNewTransaction ("Transpose");
             for (auto n : selectedNotes)
-                n->setNoteNumber (juce::jlimit (0, 127, n->getNoteNumber() + delta), um);
+                if (auto owner = ownerOf (n))
+                    if (auto v = valuesOf (*n))
+                        engine::edits::setNote (*owner, *n, v->pitch + delta, v->start, v->length);
             repaint();
             return true;
         }
@@ -1037,8 +1053,7 @@ public:
         target's, so the notes of clips opened with it land on the same lines. */
     void quantise()
     {
-        auto* um = &clip->edit.getUndoManager();
-        um->beginNewTransaction ("Quantise");
+        clip->edit.getUndoManager().beginNewTransaction ("Quantise");
         auto notes = selectedNotes.isEmpty() ? getAllNotes() : selectedNotes;
         auto grid = getGrid();
 
@@ -1046,9 +1061,11 @@ public:
         {
             auto owner = ownerOf (n);
             if (owner == nullptr) continue;
+            auto v = valuesOf (*n);
+            if (! v) continue;
             auto shift = shiftOf (*owner);
-            auto s = juce::jmax (0.0, std::round ((n->getStartBeat().inBeats() + shift) / grid) * grid - shift);
-            n->setStartAndLength (te::BeatPosition::fromBeats (s), n->getLengthBeats(), um);
+            auto s = juce::jmax (0.0, std::round ((v->start + shift) / grid) * grid - shift);
+            engine::edits::setNote (*owner, *n, v->pitch, s, v->length);
         }
 
         repaint();
@@ -1109,7 +1126,30 @@ private:
     float noteToY (int n) const     { return (float) (127 - n) * keyH - scrollY; }
     int yToNote (float y) const     { return juce::jlimit (0, 127, 127 - (int) std::floor ((y + scrollY) / keyH)); }
     double shiftOf (te::MidiClip& c) const { return PianoRollLayers::beatShift (c, *clip); }
-    double songOrigin() const       { return PianoRollLayers::isOnTimeline (*clip) ? clip->getContentStartBeat().inBeats() : 0.0; }
+    double songOrigin() const       { return PianoRollLayers::isOnTimeline (*clip) ? beatsOf (*clip).contentStart : 0.0; }
+
+    /** A note as the song has it. */
+    struct NoteValues { double start = 0, length = 0; int pitch = 0, velocity = 0; };
+
+    std::optional<NoteValues> valuesOf (const te::MidiNote& n) const
+    {
+        if (auto* node = engine::nodeOf (clip->edit, n.state))
+        {
+            const engine::song::Note note { *node };
+            return NoteValues { note.startBeat(), note.lengthBeats(), note.pitch(), note.velocity() };
+        }
+
+        return std::nullopt;
+    }
+
+    /** A clip in beats, as the song has it. */
+    engine::song::ClipBeats beatsOf (const te::Clip& c) const
+    {
+        if (auto* node = engine::nodeOf (c))
+            return engine::song::beatsOf (*node, *engine::tempoOf (c.edit));
+
+        return {};
+    }
 
     double snap (double beat, bool floorIt) const
     {
@@ -1125,14 +1165,12 @@ private:
 
     std::pair<double, double> getRegion() const
     {
-        if (clip->isLooping())
-        {
-            auto s = clip->getLoopStartBeats().inBeats();
-            return { s, s + clip->getLoopLengthBeats().inBeats() };
-        }
+        const auto b = beatsOf (*clip);
 
-        auto s = clip->getOffsetInBeats().inBeats();
-        return { s, s + clip->getLengthInBeats().inBeats() };
+        if (b.loopLength > 0.0)
+            return { b.loopStart, b.loopStart + b.loopLength };
+
+        return { b.offset, b.offset + (b.end - b.start) };
     }
 
     std::optional<double> getPlayheadBeat() const
@@ -1152,14 +1190,21 @@ private:
             return std::nullopt;
         }
 
-        auto pos = transport.getPosition();
+        auto pos = transport.getPosition().inSeconds();
+        auto* node = engine::nodeOf (*clip);
 
-        if (! clip->getEditTimeRange().contains (pos))
+        if (node == nullptr)
             return std::nullopt;
 
-        auto beat = clip->getContentBeatAtTime (pos).inBeats();
+        const engine::song::Clip c { *node };
 
-        if (clip->isLooping())
+        if (pos < c.startSeconds() || pos >= c.endSeconds())
+            return std::nullopt;
+
+        const auto b = beatsOf (*clip);
+        auto beat = engine::tempoOf (clip->edit)->toBeats (pos) - b.contentStart;
+
+        if (b.loopLength > 0.0)
         {
             auto [s, e] = getRegion();
             auto len = e - s;
@@ -1179,7 +1224,10 @@ private:
 
     juce::Rectangle<float> getNoteBounds (te::MidiNote& n, double shift) const
     {
-        return getBounds (n.getStartBeat().inBeats() + shift, n.getLengthBeats().inBeats(), n.getNoteNumber());
+        if (auto v = valuesOf (n))
+            return getBounds (v->start + shift, v->length, v->pitch);
+
+        return {};
     }
 
     /** The editable note under a point: the target's first, as they're drawn on top. */
@@ -1239,7 +1287,10 @@ private:
         dragStarts.clear();
 
         for (auto n : selectedNotes)
-            dragStarts.push_back ({ n->getStartBeat().inBeats(), n->getLengthBeats().inBeats(), n->getNoteNumber() });
+        {
+            const auto v = valuesOf (*n).value_or (NoteValues {});
+            dragStarts.push_back ({ v.start, v.length, v.pitch });
+        }
     }
 
     /** Plays a note on the track of the clip it belongs to (the target's by default). */
@@ -1589,10 +1640,16 @@ public:
             addAndMakeVisible (l);
         };
 
-        setup (gain, gainLabel, "Gain (dB)", -48.0, 24.0, 0.1, clip->getGainDB());
+        // As the song has it
+        const auto* node = engine::nodeOf (*clip);
+        static const engine::Node none ("AUDIOCLIP");
+        const engine::song::AudioClip song { node != nullptr ? *node : none };
+        const auto beats = node != nullptr ? engine::song::beatsOf (*node, *engine::tempoOf (clip->edit)) : engine::song::ClipBeats {};
+
+        setup (gain, gainLabel, "Gain (dB)", -48.0, 24.0, 0.1, song.gainDb());
         gain.onValueChange = [this] { engine::edits::setClipGain (*clip, (float) gain.getValue()); };
 
-        setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0, clip->getPitchChange());
+        setup (pitch, pitchLabel, "Transpose", -24.0, 24.0, 1.0, song.pitchChange());
         pitch.onValueChange = [this] { engine::edits::setPitchChange (*clip, (float) pitch.getValue()); };
 
         auto toggle = [this] (juce::ToggleButton& b, const juce::String& text, bool state, std::function<void()> fn)
@@ -1603,17 +1660,24 @@ public:
             addAndMakeVisible (b);
         };
 
-        toggle (warp, "Follow tempo", clip->getAutoTempo(), [this] { engine::edits::setAutoTempo (*clip, warp.getToggleState()); editor.repaint(); });
+        toggle (warp, "Follow tempo", song.autoTempo(), [this] { engine::edits::setAutoTempo (*clip, warp.getToggleState()); editor.repaint(); });
         toggle (warpMarkers, "Warp markers", clip->getWarpTime(), [this]
         {
             clip->setWarpTime (warpMarkers.getToggleState());
             showEditor();
         });
-        toggle (reverse, "Reverse", clip->getIsReversed(), [this] { engine::edits::setReversed (*clip, reverse.getToggleState()); });
-        toggle (loop, "Loop", clip->isLooping(), [this]
+        toggle (reverse, "Reverse", song.reversed(), [this] { engine::edits::setReversed (*clip, reverse.getToggleState()); });
+        toggle (loop, "Loop", beats.loopLength > 0.0, [this]
         {
             if (loop.getToggleState())
-                engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition() + clip->getOffsetInBeats(), clip->getLengthInBeats() });
+            {
+                // The loop's the part it plays now
+                if (auto* n = engine::nodeOf (*clip))
+                {
+                    const auto b = engine::song::beatsOf (*n, *engine::tempoOf (clip->edit));
+                    engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition::fromBeats (b.offset), te::BeatDuration::fromBeats (b.end - b.start) });
+                }
+            }
             else
                 engine::edits::disableLooping (*clip);
         });
@@ -1640,7 +1704,9 @@ public:
         auto left = getLocalBounds().removeFromLeft (controlsW);
         g.setColour (Colours::text);
         g.setFont (juce::FontOptions (13.0f, juce::Font::bold));
-        g.drawText (clip->getName(), left.removeFromTop (24).reduced (10, 0), juce::Justification::centredLeft, true);
+        const auto* node = engine::nodeOf (*clip);
+        const auto name = node != nullptr ? node->get ("name") : std::string_view();
+        g.drawText (juce::String::fromUTF8 (name.data(), (int) name.size()), left.removeFromTop (24).reduced (10, 0), juce::Justification::centredLeft, true);
 
         g.setColour (Colours::textDim);
         g.setFont (juce::FontOptions (10.5f));

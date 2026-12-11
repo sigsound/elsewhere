@@ -1105,6 +1105,7 @@ ClipBeats beatsOf (const Node& clip, const TempoMap& tempo)
     b.start = tempo.toBeats (c.startSeconds());
     b.end = tempo.toBeats (c.endSeconds());
     b.offset = c.offsetInBeats (tempo);
+    b.contentStart = tempo.toBeats (c.startSeconds() - c.offsetSeconds());
 
     // An audio clip that doesn't follow the tempo loops in seconds, counted in beats at the
     // tempo where it starts
@@ -1125,6 +1126,83 @@ ClipBeats beatsOf (const Node& clip, const TempoMap& tempo)
     }
 
     return b;
+}
+
+void playedNotes (const Node& clip, const TempoMap& tempo, double shift, double from, double to, std::vector<PlayedNote>& out)
+{
+    const auto beats = beatsOf (clip, tempo);
+    const auto spanStart = beats.start - beats.contentStart;
+    const auto spanEnd = beats.end - beats.contentStart;
+    const auto* seq = MidiClip { clip }.sequence();
+
+    if (seq == nullptr || std::min (spanEnd, to - shift) <= std::max (spanStart, from - shift))
+        return;
+
+    // Notes are cut at the clip's ends, and kept if any of them is in view
+    auto add = [&] (const Node& n, int pitch, double s, double e)
+    {
+        s = std::max (s, spanStart);
+        e = std::min (e, spanEnd);
+
+        if (e > s && e + shift > from && s + shift < to)
+            out.push_back ({ &n, s + shift, e - s, pitch });
+    };
+
+    for (size_t i = 0; i < seq->numChildren(); ++i)
+    {
+        auto& n = seq->child (i);
+
+        if (! n.hasType ("NOTE"))
+            continue;
+
+        const Note note { n };
+        const auto ns = note.startBeat(), end = ns + note.lengthBeats();
+
+        if (MidiClip { clip }.looping())
+        {
+            const auto loopStart = beats.loopStart, loopLen = beats.loopLength;
+
+            if (loopLen <= 0.0 || ns < loopStart || ns >= loopStart + loopLen)
+                continue;
+
+            // Each pass ends at the loop's end, so a note is cut there
+            const auto ne = std::min (end, loopStart + loopLen);
+
+            for (auto k = std::floor ((std::max (spanStart, from - shift) - ne) / loopLen); ns + k * loopLen < std::min (spanEnd, to - shift); k += 1.0)
+                add (n, note.pitch(), ns + k * loopLen, ne + k * loopLen);
+        }
+        else
+        {
+            add (n, note.pitch(), ns, end);
+        }
+    }
+}
+
+void setNote (Writer& w, const Node& note, int pitch, double startBeat, double lengthBeats)
+{
+    const Note n { note };
+    const auto path = note.path();
+    startBeat = std::max (0.0, startBeat);
+
+    if (lengthBeats <= 0.0)
+        lengthBeats = 1.0 / 960.0;
+
+    if (Values::getDouble (note, "b", 0.0) != startBeat)
+        setProperty (w, note, "b", Values::fromDouble (startBeat));
+
+    if (auto* now = elsewhere::engine::song::now (w, path); now != nullptr && Values::getDouble (*now, "l", 0.0) != lengthBeats)
+        setProperty (w, *now, "l", Values::fromDouble (lengthBeats));
+
+    pitch = std::clamp (pitch, 0, 127);
+
+    if (auto* now = elsewhere::engine::song::now (w, path); now != nullptr && Note { *now }.pitch() != pitch)
+        setProperty (w, *now, "p", std::to_string (pitch));
+}
+
+void removeNote (Writer& w, const Node& note)
+{
+    if (auto* parent = note.parent())
+        w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (note)));
 }
 
 void setClipMuted (Writer& w, const Node& clip, bool muted)

@@ -11766,6 +11766,278 @@ namespace
         }
     }
 
+    void detailViewsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("detail views");
+        folder.createDirectory();
+
+        // The notes the piano roll showed behind another clip, as it worked them out from
+        // Tracktion's clips, to check the song's played notes against
+        struct Played { double start, length; int pitch; };
+        auto tracktionPlayed = [] (te::MidiClip& c, double shift, double from, double to)
+        {
+            std::vector<Played> out;
+            auto contentStart = c.getContentStartBeat().inBeats();
+            auto spanStart = c.getStartBeat().inBeats() - contentStart;
+            auto spanEnd = c.getEndBeat().inBeats() - contentStart;
+
+            if (juce::jmin (spanEnd, to - shift) <= juce::jmax (spanStart, from - shift))
+                return out;
+
+            auto add = [&] (te::MidiNote* n, double s, double e)
+            {
+                s = juce::jmax (s, spanStart);
+                e = juce::jmin (e, spanEnd);
+
+                if (e > s && e + shift > from && s + shift < to)
+                    out.push_back ({ s + shift, e - s, n->getNoteNumber() });
+            };
+
+            // In the order the song holds them
+            juce::Array<te::MidiNote*> notes;
+
+            for (int i = 0; i < c.getSequence().state.getNumChildren(); ++i)
+                for (auto n : c.getSequence().getNotes())
+                    if (n->state == c.getSequence().state.getChild (i))
+                        notes.add (n);
+
+            for (auto n : notes)
+            {
+                if (c.isLooping())
+                {
+                    auto loopStart = c.getLoopStartBeats().inBeats();
+                    auto loopLen = c.getLoopLengthBeats().inBeats();
+                    auto ns = n->getStartBeat().inBeats();
+
+                    if (loopLen <= 0.0 || ns < loopStart || ns >= loopStart + loopLen)
+                        continue;
+
+                    auto ne = juce::jmin (n->getEndBeat().inBeats(), loopStart + loopLen);
+
+                    for (auto k = std::floor ((juce::jmax (spanStart, from - shift) - ne) / loopLen); ns + k * loopLen < juce::jmin (spanEnd, to - shift); k += 1.0)
+                        add (n, ns + k * loopLen, ne + k * loopLen);
+                }
+                else
+                {
+                    add (n, n->getStartBeat().inBeats(), n->getEndBeat().inBeats());
+                }
+            }
+
+            return out;
+        };
+
+        // Two songs the same: one edited through the engine, the other through Tracktion's notes
+        auto make = [&] (const juce::String& name)
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (name + ".tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+
+            for (int i = 0; i < 3; ++i)
+                for (auto t : { tracks[0], tracks[1] })
+                    if (auto mc = t->insertMIDIClip ("notes " + juce::String (i), { te::TimePosition::fromSeconds (i * 4.0), te::TimePosition::fromSeconds (i * 4.0 + 3.0) }, nullptr))
+                        for (int n = 0; n < 5; ++n)
+                            mc->getSequence().addNote (48 + n * 2 + i, te::BeatPosition::fromBeats (n * 0.75), te::BeatDuration::fromBeats (0.5), 40 + n * 20, 0, nullptr);
+
+            return edit;
+        };
+
+        auto ownEdit = make ("engine"), refEdit = make ("tracktion");
+        auto& e = *ownEdit;
+        auto& r = *refEdit;
+        engine::EditHistory history (e);
+
+        auto clipsOf = [] (te::Edit& ed)
+        {
+            juce::Array<te::MidiClip*> clips;
+
+            for (auto t : te::getAudioTracks (ed))
+                for (auto cl : t->getClips())
+                    if (auto mc = dynamic_cast<te::MidiClip*> (cl))
+                        clips.add (mc);
+
+            return clips;
+        };
+
+        auto noteAt = [] (te::MidiClip& mc, int index) -> te::MidiNote*
+        {
+            int k = 0;
+
+            for (int i = 0; i < mc.getSequence().state.getNumChildren(); ++i)
+                if (auto v = mc.getSequence().state.getChild (i); v.hasType (te::IDs::NOTE) && k++ == index)
+                    for (auto n : mc.getSequence().getNotes())
+                        if (n->state == v)
+                            return n;
+
+            return nullptr;
+        };
+
+        juce::Random random (61);
+        constexpr int steps = 400;
+        int notesCompared = 0, sequencesDiffering = 0, notesDiffering = 0, playedCompared = 0, playedDiffering = 0, shiftsDiffering = 0;
+        juce::String firstSequence, firstNote, firstPlayed;
+        const char* kinds[] = { "a note added", "moved", "pitch changed", "resized", "moved and transposed", "removed", "clip moved",
+                                "clip offset", "clip looped", "clip unlooped", "tempo changed", "undone", "redone" };
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9 * std::max (1.0, std::abs (b)); };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            auto own = clipsOf (e), ref = clipsOf (r);
+            const int ci = random.nextInt (own.size());
+            auto* oc = own[ci];
+            auto* rc = ref[ci];
+            const int count = oc->getSequence().getNumNotes();
+            const int ni = count > 0 ? random.nextInt (count) : 0;
+            auto* on = noteAt (*oc, ni);
+            auto* rn = noteAt (*rc, ni);
+            const int what = random.nextInt (13);
+            const auto start = random.nextInt (24) * 0.25 - 0.5, length = random.nextInt (8) * 0.25;
+            const int pitch = random.nextInt (140) - 6;
+            e.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+            r.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+            auto* rum = &r.getUndoManager();
+
+            switch (what)
+            {
+                case 0:
+                    engine::edits::addNote (*oc, { juce::jlimit (0, 127, pitch), juce::jmax (0.0, start), length, 100, 0 });
+                    rc->getSequence().addNote (juce::jlimit (0, 127, pitch), te::BeatPosition::fromBeats (juce::jmax (0.0, start)), te::BeatDuration::fromBeats (length), 100, 0, rum);
+                    break;
+                case 1: case 3: case 4:
+                    if (on != nullptr && rn != nullptr)
+                    {
+                        const auto newPitch = what == 4 ? pitch : on->getNoteNumber();
+                        const auto newStart = what == 3 ? on->getStartBeat().inBeats() : start;
+                        const auto newLength = what == 1 ? on->getLengthBeats().inBeats() : length;
+                        engine::edits::setNote (*oc, *on, newPitch, newStart, newLength);
+                        rn->setStartAndLength (te::BeatPosition::fromBeats (newStart), te::BeatDuration::fromBeats (newLength), rum);
+                        rn->setNoteNumber (newPitch, rum);
+                    }
+                    break;
+                case 2:
+                    if (on != nullptr && rn != nullptr)
+                    {
+                        engine::edits::setNote (*oc, *on, pitch, on->getStartBeat().inBeats(), on->getLengthBeats().inBeats());
+                        rn->setNoteNumber (pitch, rum);
+                    }
+                    break;
+                case 5:
+                    if (on != nullptr && rn != nullptr && count > 1)
+                    {
+                        engine::edits::removeNote (*oc, *on);
+                        rc->getSequence().removeNote (*rn, rum);
+                    }
+                    break;
+                case 6:
+                {
+                    const auto t = te::TimePosition::fromSeconds (random.nextDouble() * 14.0);
+                    engine::edits::setClipStart (*oc, t, false, true);
+                    engine::edits::setClipStart (*rc, t, false, true);
+                    break;
+                }
+                case 7:
+                {
+                    const auto o = te::TimeDuration::fromSeconds (random.nextDouble() * 1.5);
+                    engine::edits::setClipOffset (*oc, o);
+                    engine::edits::setClipOffset (*rc, o);
+                    break;
+                }
+                case 8:
+                {
+                    const auto s0 = te::BeatPosition::fromBeats (random.nextInt (4) * 0.5);
+                    const te::BeatRange range { s0, s0 + te::BeatDuration::fromBeats (0.5 + random.nextInt (8) * 0.5) };
+                    engine::edits::setLoopRangeBeats (*oc, range);
+                    engine::edits::setLoopRangeBeats (*rc, range);
+                    break;
+                }
+                case 9: engine::edits::disableLooping (*oc); engine::edits::disableLooping (*rc); break;
+                case 10:
+                {
+                    const auto bpm = 70.0 + random.nextInt (90);
+                    engine::edits::setTempo (*e.tempoSequence.getTempo (0), bpm, 0.0f);
+                    engine::edits::setTempo (*r.tempoSequence.getTempo (0), bpm, 0.0f);
+                    break;
+                }
+                case 11: e.getUndoManager().undo(); r.getUndoManager().undo(); break;
+                case 12: e.getUndoManager().redo(); r.getUndoManager().redo(); break;
+            }
+
+            own = clipsOf (e);
+            ref = clipsOf (r);
+            const auto tempo = engine::tempoOf (e);
+
+            for (int i = 0; i < own.size() && i < ref.size(); ++i)
+            {
+                // The notes written the same as Tracktion writes them
+                const auto a = own[i]->getSequence().state.toXmlString(), b = ref[i]->getSequence().state.toXmlString();
+
+                if (a != b && sequencesDiffering++ == 0)
+                    firstSequence = "step " + juce::String (step) + " (" + kinds[what] + "): " + own[i]->getName() + "\n" + a.substring (0, 600) + "\nTracktion's:\n" + b.substring (0, 600);
+
+                // Each note as the song has it, as Tracktion's has it
+                auto* node = engine::nodeOf (*own[i]);
+                auto* seq = node != nullptr ? engine::song::MidiClip { *node }.sequence() : nullptr;
+
+                for (auto n : own[i]->getSequence().getNotes())
+                {
+                    ++notesCompared;
+                    auto* nn = engine::nodeOf (e, n->state);
+                    juce::String why;
+
+                    if (nn == nullptr || nn->parent() != seq)
+                        why = "not in the song";
+                    else if (const engine::song::Note note { *nn }; note.pitch() != n->getNoteNumber() || note.velocity() != n->getVelocity()
+                               || ! near (note.startBeat(), n->getStartBeat().inBeats()) || ! near (note.lengthBeats(), n->getLengthBeats().inBeats()))
+                        why << "pitch " << note.pitch() << " at " << note.startBeat() << " for " << note.lengthBeats() << ", Tracktion's " << n->getNoteNumber()
+                            << " at " << n->getStartBeat().inBeats() << " for " << n->getLengthBeats().inBeats();
+
+                    if (why.isNotEmpty() && notesDiffering++ == 0)
+                        firstNote = "step " + juce::String (step) + " (" + kinds[what] + "): " + why;
+                }
+
+                // Where the piano roll puts this clip's notes behind each other, and the shift
+                // between them
+                for (int j = 0; j < own.size(); ++j)
+                {
+                    auto* target = engine::nodeOf (*own[j]);
+
+                    if (node == nullptr || target == nullptr)
+                        continue;
+
+                    const auto shift = engine::song::beatsOf (*node, *tempo).contentStart - engine::song::beatsOf (*target, *tempo).contentStart;
+                    const auto tShift = own[i]->getContentStartBeat().inBeats() - own[j]->getContentStartBeat().inBeats();
+
+                    if (! near (shift, tShift))
+                        ++shiftsDiffering;
+
+                    const auto from = random.nextInt (16) - 4.0, to = from + 1.0 + random.nextInt (20);
+                    std::vector<engine::song::PlayedNote> played;
+                    engine::song::playedNotes (*node, *tempo, tShift, from, to, played);
+                    const auto expected = tracktionPlayed (*own[i], tShift, from, to);
+                    ++playedCompared;
+                    bool same = played.size() == expected.size();
+
+                    for (size_t k = 0; same && k < played.size(); ++k)
+                        same = played[k].pitch == expected[k].pitch && std::abs (played[k].start - expected[k].start) < 1.0e-9
+                                 && std::abs (played[k].length - expected[k].length) < 1.0e-9;
+
+                    if (! same && playedDiffering++ == 0)
+                        firstPlayed = "step " + juce::String (step) + " (" + kinds[what] + "): " + own[i]->getName() + " in " + own[j]->getName() + ", "
+                                        + juce::String ((int) played.size()) + " notes, Tracktion's " + juce::String ((int) expected.size());
+                }
+            }
+        }
+
+        c.check ("detail views: notes added, moved, transposed, resized and removed in the piano roll written as Tracktion writes them, "
+                 "400 steps with clips moved, offset, looped and the tempo changed, undone and redone",
+                 sequencesDiffering == 0, firstSequence);
+        c.check ("detail views: every note's pitch, start, length and velocity read from the song, as Tracktion's notes have them (" + juce::String (notesCompared) + " notes)",
+                 notesDiffering == 0, firstNote);
+        c.check ("detail views: the notes of other clips the piano roll shows, where they sound, and how far each clip's beats are from another's, "
+                 "as worked out from Tracktion's clips (" + juce::String (playedCompared) + " views)",
+                 playedDiffering == 0 && shiftsDiffering == 0, firstPlayed + (shiftsDiffering > 0 ? " " + juce::String (shiftsDiffering) + " shifts differ" : juce::String()));
+    }
+
     void trackStatesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("track states");
@@ -16665,10 +16937,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("arrangement clips").contains (only))
             arrangementClipsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("detail views").contains (only))
+            detailViewsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
     trackStatesAgainstTracktion (c, engine, outDir);
     arrangementClipsAgainstTracktion (c, engine, outDir);
+    detailViewsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);

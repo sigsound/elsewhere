@@ -168,6 +168,9 @@ namespace song
         bool autoPitch() const noexcept;
         double pitchChange() const noexcept;
 
+        /** Whether it plays its file backwards. */
+        bool reversed() const noexcept;
+
         /** Whether it may play from a file made for it (stretched, say). */
         bool proxyAllowed() const noexcept;
 

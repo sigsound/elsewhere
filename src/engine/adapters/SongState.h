@@ -22,6 +22,7 @@ const ValueTreeMirror& mirrorOf (te::Edit&);
 const Node& songOf (te::Edit&);
 const Node* nodeOf (const te::Track&);
 const Node* nodeOf (const te::Clip&);
+const Node* nodeOf (te::Edit&, const juce::ValueTree&);
 
 std::shared_ptr<const song::Routing> routingOf (te::Edit&);
 

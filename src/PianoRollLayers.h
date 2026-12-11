@@ -4,6 +4,9 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/SongEdits.h"
+#include "engine/adapters/SongState.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -29,63 +32,35 @@ namespace PianoRollLayers
         if (! isOnTimeline (from) || ! isOnTimeline (to))
             return 0.0;
 
-        return from.getContentStartBeat().inBeats() - to.getContentStartBeat().inBeats();
+        auto* f = engine::nodeOf (from);
+        auto* t = engine::nodeOf (to);
+
+        if (f == nullptr || t == nullptr)
+            return 0.0;
+
+        const auto tempo = engine::tempoOf (from.edit);
+        return engine::song::beatsOf (*f, *tempo).contentStart - engine::song::beatsOf (*t, *tempo).contentStart;
     }
 
     struct Ghost
     {
         te::MidiClip* clip = nullptr;
-        te::MidiNote* note = nullptr;
+        const engine::Node* note = nullptr;    ///< the note in the song
         double start = 0.0, length = 0.0;   // in the target's beats
         int pitch = 0;
     };
 
-    /** The playing notes of one clip, in the target's beats, that overlap [from, to). */
+    /** The playing notes of one clip, in the target's beats, that overlap [from, to), as the
+        song has them. */
     inline void addPlayedNotes (te::MidiClip& c, double shift, double from, double to, std::vector<Ghost>& out)
     {
-        // The span the clip plays, in its own beats
-        auto contentStart = c.getContentStartBeat().inBeats();
-        auto spanStart = c.getStartBeat().inBeats() - contentStart;
-        auto spanEnd = c.getEndBeat().inBeats() - contentStart;
-
-        if (juce::jmin (spanEnd, to - shift) <= juce::jmax (spanStart, from - shift))
-            return;
-
-        // Notes are cut at the clip's ends, and kept if any of them is in view
-        auto add = [&] (te::MidiNote* n, double s, double e)
+        if (auto* node = engine::nodeOf (c))
         {
-            s = juce::jmax (s, spanStart);
-            e = juce::jmin (e, spanEnd);
-            if (e > s && e + shift > from && s + shift < to)
-                out.push_back ({ &c, n, s + shift, e - s, n->getNoteNumber() });
-        };
+            std::vector<engine::song::PlayedNote> played;
+            engine::song::playedNotes (*node, *engine::tempoOf (c.edit), shift, from, to, played);
 
-        if (c.isLooping())
-        {
-            auto loopStart = c.getLoopStartBeats().inBeats();
-            auto loopLen = c.getLoopLengthBeats().inBeats();
-
-            if (loopLen <= 0.0)
-                return;
-
-            for (auto n : c.getSequence().getNotes())
-            {
-                auto ns = n->getStartBeat().inBeats();
-                if (ns < loopStart || ns >= loopStart + loopLen)
-                    continue;
-
-                // Each pass ends at the loop end, so a note is cut there
-                auto ne = juce::jmin (n->getEndBeat().inBeats(), loopStart + loopLen);
-                auto first = std::floor ((juce::jmax (spanStart, from - shift) - ne) / loopLen);
-
-                for (auto k = first; ns + k * loopLen < juce::jmin (spanEnd, to - shift); k += 1.0)
-                    add (n, ns + k * loopLen, ne + k * loopLen);
-            }
-        }
-        else
-        {
-            for (auto n : c.getSequence().getNotes())
-                add (n, n->getStartBeat().inBeats(), n->getEndBeat().inBeats());
+            for (auto& p : played)
+                out.push_back ({ &c, p.note, p.start, p.length, p.pitch });
         }
     }
 

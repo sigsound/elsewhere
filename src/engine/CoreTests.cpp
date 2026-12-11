@@ -3637,6 +3637,63 @@ namespace
                    && song::addMarker (nw, none.root(), 1.0, 2.0, "x", 1, true) == nullptr);
     }
 
+    void noteEditChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"x(<EDIT><TRACK id="1">
+              <MIDICLIP id="2" name="n" start="1" length="4" offset="0.5">
+                <SEQUENCE><NOTE p="60" b="1.0" l="1.0" v="100" c="0"/><NOTE p="64" b="6.0" l="3.0" v="90" c="0"/><CONTROL b="1.0" type="7" val="64"/></SEQUENCE>
+              </MIDICLIP>
+              <MIDICLIP id="3" name="l" start="4" length="4" loopStartBeats="1" loopLengthBeats="2">
+                <SEQUENCE><NOTE p="67" b="1.5" l="1.0" v="100" c="0"/><NOTE p="69" b="0.5" l="1.0" v="100" c="0"/></SEQUENCE>
+              </MIDICLIP>
+            </TRACK></EDIT>)x"));
+        const TempoMap tempo;    // 120 BPM: a beat is half a second
+
+        struct Counting final : song::Writer
+        {
+            explicit Counting (Tree& t) : inner (t) {}
+            const Node& root() const override               { return inner.root(); }
+            void apply (const Op& op, Undo u) override      { ++ops; inner.apply (op, u); }
+            song::TreeWriter inner;
+            int ops = 0;
+        } w (tree);
+
+        auto& clip = tree.root().child (0).child (0);
+        auto seq = [&] () -> const Node& { return *song::MidiClip { tree.root().child (0).child (0) }.sequence(); };
+
+        // The first clip plays from beat 2 to 10 of the song, what it plays starting a beat
+        // before it: its notes at 1 to 2 (cut to start at 1, its start) and 6 to 9
+        c.check ("note edits: where what a clip plays would start", song::beatsOf (clip, tempo).contentStart == 1.0);
+
+        std::vector<song::PlayedNote> played;
+        song::playedNotes (clip, tempo, 0.0, 0.0, 100.0, played);
+        c.check ("played notes: each where it sounds, cut at the clip's ends", played.size() == 2 && played[0].start == 1.0 && played[0].length == 1.0
+                   && played[1].start == 6.0 && played[1].length == 3.0 && played[1].pitch == 64);
+
+        played.clear();
+        song::playedNotes (clip, tempo, 10.0, 15.5, 100.0, played);
+        c.check ("played notes: moved into another clip's beats, only those sounding in view", played.size() == 1 && played[0].start == 16.0);
+
+        // The looped clip: beats 8 to 16 in the song, a loop of beats 1 to 3 repeating every 2
+        // beats: the note at 1.5 plays each pass (the tail of the pass before sounding at the
+        // start), cut at the clip's ends; the one at 0.5, outside the loop, never
+        played.clear();
+        song::playedNotes (tree.root().child (0).child (1), tempo, 0.0, 0.0, 100.0, played);
+        c.check ("played notes: a loop's notes, once a pass, cut at the clip's ends", played.size() == 5 && played[0].start == 0.0 && played[0].length == 0.5
+                   && played[1].start == 1.5 && played[4].start == 7.5 && played[4].length == 0.5 && played[2].pitch == 67);
+
+        song::setNote (w, seq().child (0), 62, 2.0, 1.0);
+        c.check ("note edits: a note moved and its pitch changed, only what changed written", w.ops == 2 && seq().child (0).get ("b") == "2.0"
+                   && seq().child (0).get ("p") == "62" && seq().child (0).get ("l") == "1.0");
+
+        song::setNote (w, seq().child (0), 200, -3.0, 0.0);
+        c.check ("note edits: no earlier than the start, a tick at least, pitch 0 to 127", seq().child (0).get ("b") == "0.0"
+                   && std::abs (song::Note { seq().child (0) }.lengthBeats() - 1.0 / 960.0) < 1e-12 && seq().child (0).get ("p") == "127");
+
+        song::removeNote (w, seq().child (1));
+        c.check ("note edits: a note taken out, the controller kept", seq().numChildren() == 2 && seq().child (1).hasType ("CONTROL"));
+    }
+
     void clipBeatsChecks (Checks& c)
     {
         Tree tree (Xml::read (R"x(<EDIT>
@@ -6872,6 +6929,7 @@ int run (std::ostream& log)
     markerChecks (c);
     trackOutputChecks (c);
     clipBeatsChecks (c);
+    noteEditChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

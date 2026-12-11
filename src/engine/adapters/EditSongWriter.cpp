@@ -1071,6 +1071,49 @@ namespace edits
             parent.removeChild (child, undoable ? &edit.getUndoManager() : nullptr);
     }
 
+    te::MidiNote* addNote (te::MidiClip& clip, const song::NewNote& note)
+    {
+        auto& list = clip.getSequence();
+
+        {
+            EditSongWriter w (clip.edit);
+
+            if (auto* n = w.nodeFor (list.state))
+                song::addNote (w, *n, note);
+            else
+                return nullptr;
+        }
+
+        // The note's the last child of the sequence; Tracktion's list may be in another order
+        for (int i = list.state.getNumChildren(); --i >= 0;)
+            if (auto v = list.state.getChild (i); v.hasType (te::IDs::NOTE))
+            {
+                for (auto n : list.getNotes())
+                    if (n->state == v)
+                        return n;
+
+                break;
+            }
+
+        return nullptr;
+    }
+
+    void setNote (te::MidiClip& clip, te::MidiNote& note, int pitch, double startBeat, double lengthBeats)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* n = w.nodeFor (note.state))
+            song::setNote (w, *n, pitch, startBeat, lengthBeats);
+    }
+
+    void removeNote (te::MidiClip& clip, te::MidiNote& note)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* n = w.nodeFor (note.state))
+            song::removeNote (w, *n);
+    }
+
     void replaceNotes (te::MidiClip& clip, const std::vector<song::NewNote>& notes, bool undoable)
     {
         EditSongWriter w (clip.edit);

@@ -190,6 +190,16 @@ namespace edits
     void insertChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, int index, bool undoable = true);
     void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable = true);
 
+    /** A note added to a MIDI clip's current take, at its end (see song::addNote); the
+        note as Tracktion has it, or nullptr. */
+    te::MidiNote* addNote (te::MidiClip&, const song::NewNote&);
+
+    /** A note of a MIDI clip moved, resized or another pitch (see song::setNote). */
+    void setNote (te::MidiClip&, te::MidiNote&, int pitch, double startBeat, double lengthBeats);
+
+    /** A note taken out of a MIDI clip (see song::removeNote). */
+    void removeNote (te::MidiClip&, te::MidiNote&);
+
     /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
     void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
     /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if

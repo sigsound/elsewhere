@@ -2557,6 +2557,27 @@ nothing that plays sound depends on Tracktion's objects.
     redo, with the engine's history and with it off: every clip's start, end, offset and loop
     in beats, mute, name and notes the same as Tracktion's clips (an offset on a ramp's step
     as Tracktion reads it once saved) (`EngineTests.cpp`).
+    15f-6 is done: the detail views read clips and notes from the song, and the piano roll
+    edits notes through the engine. Every note it draws, its pitch, start, length and
+    velocity, comes from the song; adding, moving, transposing, resizing, quantising and
+    deleting notes are engine steps (`song::setNote`, `song::removeNote`, and `song::addNote`
+    as before), each writing only what changes, a note no earlier than its clip's start and at
+    least a tick long. The notes of other clips shown behind the one being edited are worked
+    out from the song (`song::playedNotes`: where each sounds, cut at its clip's ends and its
+    loop's, once a pass), as are the clip's region, where what it plays would start
+    (`ClipBeats::contentStart`) and the playhead inside it. The audio clip panel shows its
+    clip's name, level, transposition, tempo following, reverse and loop as the song has them.
+    Which notes are selected still holds Tracktion's notes until selection moves (15f-9), the
+    velocity and controller lanes move with the automation lanes (15f-7), and warp markers
+    with the media.
+    Test: core, notes moved, transposed, held to their clip's start and a tick, and taken out;
+    the notes another clip plays, cut at its ends, in view, and round a loop (`CoreTests.cpp`);
+    app, 400 random steps of notes added, moved, transposed, resized and removed, with clips
+    moved, offset, looped and unlooped and the tempo changed, undone and redone, made through
+    the engine in one song and through Tracktion's notes in another: the notes written the
+    same, every note read from the song as Tracktion's has it, and the notes of each clip shown
+    behind each other where the piano roll worked them out from Tracktion's clips
+    (`EngineTests.cpp`); the piano roll's own checks in the MIDI lanes suite.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

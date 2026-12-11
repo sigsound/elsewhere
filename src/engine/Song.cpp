@@ -423,6 +423,7 @@ double Clip::gainDb() const noexcept                { return Values::getDouble (
 double AudioClip::gainDb() const noexcept           { return Values::getDouble (node, "gain", 0.0); }
 double AudioClip::pan() const noexcept              { return Values::getDouble (node, "pan", 0.0); }
 bool AudioClip::autoTempo() const noexcept          { return Values::getBool (node, "autoTempo", false); }
+bool AudioClip::reversed() const noexcept           { return Values::getBool (node, "isReversed", false); }
 bool AudioClip::autoPitch() const noexcept          { return Values::getBool (node, "autoPitch", false); }
 double AudioClip::pitchChange() const noexcept      { return Values::getDouble (node, "pitchChange", 0.0); }
 bool AudioClip::proxyAllowed() const noexcept       { return Values::getBool (node, "proxyAllowed", true); }

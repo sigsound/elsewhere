@@ -313,7 +313,29 @@ namespace song
     struct ClipBeats
     {
         double start = 0, end = 0, offset = 0, loopStart = 0, loopLength = 0;
+        double contentStart = 0;    ///< where what it plays would start in the song: the beat of its start less its offset
     };
+
+    /** A note as a clip plays it, in some clip's beats: the part of it that sounds in one pass. */
+    struct PlayedNote
+    {
+        const Node* note = nullptr;
+        double start = 0, length = 0;
+        int pitch = 0;
+    };
+
+    /** The notes a MIDI clip on the timeline plays, moved by `shift` beats, that sound in
+        [from, to): each cut at the clip's ends, and for a looped clip, at the loop's end and
+        once for each pass. Appended to `out`. */
+    void playedNotes (const Node& clip, const TempoMap&, double shift, double from, double to, std::vector<PlayedNote>& out);
+
+    /** A note moved, made longer or shorter, or another pitch, a step that undoes: its start
+        no earlier than the clip's start, its length at least one tick (a 960th of a beat), its
+        pitch 0 to 127; only what changes is written. */
+    void setNote (Writer&, const Node& note, int pitch, double startBeat, double lengthBeats);
+
+    /** A note taken out, a step that undoes. */
+    void removeNote (Writer&, const Node& note);
 
     ClipBeats beatsOf (const Node& clip, const TempoMap&);
 
