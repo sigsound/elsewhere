@@ -2025,7 +2025,7 @@ private:
             r.header->setBounds (0, y, headerWidth, h);
             r.lane->setBounds (headerWidth, y, width - headerWidth, h);
             r.lane->updateLayout();
-            lanes.push_back ({ r.header->getTrack(), y, h });
+            lanes.push_back ({ r.header->getTrackId(), y, h, r.header->isMasterTrack() });
             y += h;
 
             for (size_t i = 0; i < r.takeLanes.size(); ++i)

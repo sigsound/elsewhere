@@ -6171,29 +6171,30 @@ int run (te::Engine& engine, const juce::File& outDir)
         t[0]->setName ("Drums");
         t[1]->setName ("Vox");
         Collab::Identity who { "test", "Nicholas", juce::Colour (0xffd9875a) };
+        engine::EditSelection selection (*noteEdit);
+        EditViewState vs (*noteEdit, selection);
+        auto& song = vs.song();
 
-        Comments::add (*noteEdit, who, t[1]->itemID, { 22s, te::TimePosition (28s) }, "Hearing a bit of popping in the vocals at times");
-        Comments::add (*noteEdit, who, t[0]->itemID, { 6s, te::TimePosition (6s) }, "Kick is too loud here");
-        auto notes = Comments::inSongOrder (*noteEdit, false);
+        Comments::add (song, who, t[1]->itemID.getRawID(), { 22s, te::TimePosition (28s) }, "Hearing a bit of popping in the vocals at times");
+        Comments::add (song, who, t[0]->itemID.getRawID(), { 6s, te::TimePosition (6s) }, "Kick is too loud here");
+        auto notes = Comments::inSongOrder (song, false);
 
         check (r, notes.size() == 2 && notes[0].getText().startsWith ("Kick") && notes[1].getText().startsWith ("Hearing"),
                "the book reads in song order");
-        check (r, notes.size() == 2 && Comments::describeRange (*noteEdit, notes[1].getRange()) == juce::String::fromUTF8 ("bars 12\xe2\x80\x93" "14")
-                  && Comments::describeRange (*noteEdit, notes[0].getRange()) == "bar 4",
-               "ranges read as bars (" + (notes.size() == 2 ? Comments::describeRange (*noteEdit, notes[1].getRange()) + ", " + Comments::describeRange (*noteEdit, notes[0].getRange()) : juce::String()) + ")");
+        check (r, notes.size() == 2 && Comments::describeRange (song, notes[1].getRange()) == juce::String::fromUTF8 ("bars 12\xe2\x80\x93" "14")
+                  && Comments::describeRange (song, notes[0].getRange()) == "bar 4",
+               "ranges read as bars (" + (notes.size() == 2 ? Comments::describeRange (song, notes[1].getRange()) + ", " + Comments::describeRange (song, notes[0].getRange()) : juce::String()) + ")");
 
-        notes[0].state.setProperty ("resolved", true, nullptr);
-        check (r, Comments::inSongOrder (*noteEdit, false).size() == 1 && Comments::inSongOrder (*noteEdit, true).size() == 2,
+        Comments::setResolved (song, notes[0].getId(), true);
+        check (r, Comments::inSongOrder (song, false).size() == 1 && Comments::inSongOrder (song, true).size() == 2,
                "resolved notes leave the book unless shown");
-        notes[0].state.setProperty ("resolved", false, nullptr);
+        Comments::setResolved (song, notes[0].getId(), false);
 
-        juce::ValueTree old (Comments::commentType);
-        old.setProperty ("position", 10.0, nullptr);
+        engine::Node old (Comments::commentType.toString().toStdString());
+        old.set ("position", "10.0");
         check (r, Comments::Comment { old }.getEnd() == 10.0, "an older comment without an end is a point");
 
         // A picture of the book, open at the second note
-        engine::EditSelection selection (*noteEdit);
-        EditViewState vs (*noteEdit, selection);
         vs.openCommentId = notes[1].getId();
         Comments::Book book (vs, who);
         book.setSize (1100, 240);

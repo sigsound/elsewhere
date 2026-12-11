@@ -483,6 +483,24 @@ namespace song
     void removeTake (Writer&, const Node& take);
 
     //==============================================================================
+    /*
+        Comments: the song's ELSEWHERE_COMMENTS, at the end of the EDIT, holding a COMMENT for
+        each note about a stretch of a track or clip: its "cid", "author", "colour", "text",
+        "time" written (milliseconds), "target" (the track's or clip's id), "resolved", and
+        "position" to "end" (seconds; older ones are a point, with no end).
+    */
+
+    /** The song's comments, or null if it has none yet. */
+    const Node* commentsOf (const Node& edit) noexcept;
+
+    /** Adds a comment with these properties, in this order, at the end of the list (making the
+        list if there isn't one, which isn't a step of its own to undo), and returns it. */
+    const Node* addComment (Writer&, const Node& edit, const std::vector<std::pair<std::string, std::string>>& properties);
+
+    /** Takes a comment out. */
+    void removeComment (Writer&, const Node& comment);
+
+    //==============================================================================
     /** Any one setting of anything in the song (a drum section's, say), as the text the
         project file holds for it: set only if it isn't that already, as the app's own
         settings always have been. */

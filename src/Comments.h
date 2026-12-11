@@ -6,6 +6,9 @@
 #include "EditViewState.h"
 #include "Theme.h"
 #include "Collab.h"
+#include "engine/SongEdits.h"
+#include "engine/Values.h"
+#include "engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere
 {
@@ -23,56 +26,69 @@ namespace Comments
 {
     inline const juce::Identifier rootType { "ELSEWHERE_COMMENTS" }, commentType { "COMMENT" };
 
+    /** A comment as the song had it when it was read (its values, so it can be kept). */
     struct Comment
     {
-        juce::ValueTree state;
+        Comment() = default;
+        explicit Comment (const engine::Node& n)
+            : id (std::string (n.get (Collab::cidProp.toString().toStdString()))), author (std::string (n.get ("author"))),
+              colour (std::string (n.get ("colour"))), text (std::string (n.get ("text"))),
+              time ((juce::int64) engine::Values::getDouble (n, "time", 0.0)),
+              target ((uint64_t) engine::Values::getDouble (n, "target", 0.0)),
+              resolved (engine::Values::getBool (n, "resolved", false)),
+              start (engine::Values::getDouble (n, "position", 0.0)),
+              end (n.has ("end") ? engine::Values::getDouble (n, "end", 0.0) : start) {}
 
-        juce::String getId() const          { return state[Collab::cidProp].toString(); }
-        juce::String getAuthor() const      { return state["author"].toString(); }
-        juce::Colour getColour() const      { return juce::Colour::fromString (state["colour"].toString()); }
-        juce::String getText() const        { return state["text"].toString(); }
-        juce::Time getTime() const          { return juce::Time ((juce::int64) state["time"]); }
-        te::EditItemID getTarget() const    { return te::EditItemID::fromVar (state["target"]); }
-        bool isResolved() const             { return (bool) state["resolved"]; }
-        double getStart() const             { return (double) state["position"]; }
-        double getEnd() const               { return state.hasProperty ("end") ? juce::jmax (getStart(), (double) state["end"]) : getStart(); }
+        juce::String id, author, colour, text;
+        juce::int64 time = 0;
+        uint64_t target = 0;
+        bool resolved = false;
+        double start = 0.0, end = 0.0;
+
+        juce::String getId() const          { return id; }
+        juce::String getAuthor() const      { return author; }
+        juce::Colour getColour() const      { return juce::Colour::fromString (colour); }
+        juce::String getText() const        { return text; }
+        juce::Time getTime() const          { return juce::Time (time); }
+        uint64_t getTarget() const          { return target; }
+        bool isResolved() const             { return resolved; }
+        double getStart() const             { return start; }
+        double getEnd() const               { return juce::jmax (start, end); }
 
         te::TimeRange getRange() const      { return { te::TimePosition::fromSeconds (getStart()), te::TimePosition::fromSeconds (getEnd()) }; }
     };
 
-    inline juce::ValueTree getRoot (te::Edit& edit)
+    /** The song's COMMENT with an id, or null. */
+    inline const engine::Node* find (engine::OpenSong& song, const juce::String& id)
     {
-        auto root = edit.state.getChildWithName (rootType);
+        if (auto* list = engine::song::commentsOf (song.root()))
+            for (size_t i = 0; i < list->numChildren(); ++i)
+                if (auto& n = list->child (i); n.hasType (commentType.toString().toStdString()) && juce::String (std::string (n.get ("cid"))) == id)
+                    return &n;
 
-        if (! root.isValid())
-        {
-            root = juce::ValueTree (rootType);
-            engine::edits::appendChild (edit, edit.state, root, false);
-        }
-
-        return root;
+        return nullptr;
     }
 
-    inline std::vector<Comment> getAll (te::Edit& edit)
+    inline std::vector<Comment> getAll (engine::OpenSong& song)
     {
         std::vector<Comment> result;
-        auto root = edit.state.getChildWithName (rootType);
 
-        for (auto c : root)
-            if (c.hasType (commentType))
-                result.push_back ({ c });
+        if (auto* list = engine::song::commentsOf (song.root()))
+            for (size_t i = 0; i < list->numChildren(); ++i)
+                if (list->child (i).hasType (commentType.toString().toStdString()))
+                    result.emplace_back (list->child (i));
 
-        std::sort (result.begin(), result.end(), [] (auto& a, auto& b) { return a.getTime() > b.getTime(); });
+        std::stable_sort (result.begin(), result.end(), [] (auto& a, auto& b) { return a.getTime() > b.getTime(); });
         return result;
     }
 
     /** The comments as the book reads them: by where they start in the song, then by when they
         were written. */
-    inline std::vector<Comment> inSongOrder (te::Edit& edit, bool includeResolved)
+    inline std::vector<Comment> inSongOrder (engine::OpenSong& song, bool includeResolved)
     {
         std::vector<Comment> result;
 
-        for (auto& c : getAll (edit))
+        for (auto& c : getAll (song))
             if (includeResolved || ! c.isResolved())
                 result.push_back (c);
 
@@ -86,55 +102,69 @@ namespace Comments
         return result;
     }
 
-    inline std::vector<Comment> getFor (te::Edit& edit, te::EditItemID target, bool includeResolved = false)
+    inline std::vector<Comment> getFor (engine::OpenSong& song, uint64_t target, bool includeResolved = false)
     {
         std::vector<Comment> result;
 
-        for (auto& c : getAll (edit))
+        for (auto& c : getAll (song))
             if (c.getTarget() == target && (includeResolved || ! c.isResolved()))
                 result.push_back (c);
 
         return result;
     }
 
-    /** Adds a comment and returns its ID. */
-    inline juce::String add (te::Edit& edit, const Collab::Identity& who, te::EditItemID target, te::TimeRange range, const juce::String& text)
+    /** Adds a comment and returns its ID (one made up, unless given; and written now, unless a
+        time's given). */
+    inline juce::String add (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, te::TimeRange range, const juce::String& text,
+                             juce::String id = {}, juce::int64 time = 0)
     {
-        auto id = juce::Uuid().toDashedString();
-        juce::ValueTree c (commentType);
-        c.setProperty (Collab::cidProp, id, nullptr);
-        c.setProperty ("author", who.name, nullptr);
-        c.setProperty ("colour", who.colour.toString(), nullptr);
-        c.setProperty ("text", text, nullptr);
-        c.setProperty ("time", juce::Time::currentTimeMillis(), nullptr);
-        c.setProperty ("target", target.toVar(), nullptr);
-        c.setProperty ("position", range.getStart().inSeconds(), nullptr);
-        c.setProperty ("end", range.getEnd().inSeconds(), nullptr);
-        getRoot (edit).appendChild (c, &edit.getUndoManager());
+        if (id.isEmpty())
+            id = juce::Uuid().toDashedString();
+
+        if (time == 0)
+            time = juce::Time::currentTimeMillis();
+
+        // As the project file has always written them
+        auto t = [] (const juce::var& v) { return engine::toText (v); };
+        const std::vector<std::pair<std::string, std::string>> properties {
+            { Collab::cidProp.toString().toStdString(), t (id) }, { "author", t (who.name) }, { "colour", t (who.colour.toString()) },
+            { "text", t (text) }, { "time", t (time) }, { "target", t ((juce::int64) target) },
+            { "position", t (range.getStart().inSeconds()) }, { "end", t (range.getEnd().inSeconds()) } };
+
+        song.change ({}, [&] (engine::song::Writer& w) { engine::song::addComment (w, song.root(), properties); });
         return id;
     }
 
-    /** The track a comment is about: its target, or its target clip's track. */
-    inline te::Track* trackFor (te::Edit& edit, te::EditItemID target)
+    /** Resolves a comment, or opens it again. */
+    inline void setResolved (engine::OpenSong& song, const juce::String& id, bool resolved)
     {
-        for (auto t : te::getAllTracks (edit))
-        {
-            if (t->itemID == target)
-                return t;
+        if (auto* n = find (song, id))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setProperty (w, *n, "resolved", engine::toText (resolved)); });
+    }
 
-            if (auto ct = dynamic_cast<te::ClipTrack*> (t))
-                for (auto c : ct->getClips())
-                    if (c->itemID == target)
-                        return t;
-        }
+    inline void remove (engine::OpenSong& song, const juce::String& id)
+    {
+        if (auto* n = find (song, id))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::removeComment (w, *n); });
+    }
+
+    /** The track a comment is about: its target, or its target clip's track. */
+    inline const engine::Node* trackFor (engine::OpenSong& song, uint64_t target)
+    {
+        if (auto* t = song.track (target))
+            return t;
+
+        if (auto* c = song.clip (target))
+            return engine::OpenSong::trackOf (*c);
 
         return nullptr;
     }
 
     /** "bars 12–14", or "bar 27" for a point or a stretch inside one bar. */
-    inline juce::String describeRange (te::Edit& edit, te::TimeRange r)
+    inline juce::String describeRange (engine::OpenSong& song, te::TimeRange r)
     {
-        auto barAt = [&] (te::TimePosition t) { return engine::toBarsAndBeats (edit, t).bars + 1; };
+        const auto tempo = song.tempo();
+        auto barAt = [&] (te::TimePosition t) { return tempo->toBarsAndBeats (t.inSeconds()).bars + 1; };
         auto first = barAt (r.getStart());
         auto last = r.getLength() > 0.001s ? barAt (r.getEnd() - 0.001s) : first;   // an end on a barline belongs to the bar before
 
@@ -142,28 +172,28 @@ namespace Comments
                              : "bars " + juce::String (first) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (last);
     }
 
-    inline juce::String describeTarget (te::Edit& edit, te::EditItemID id)
+    inline juce::String describeTarget (engine::OpenSong& song, uint64_t id)
     {
-        auto t = trackFor (edit, id);
-        return t != nullptr ? t->getName() : juce::String ("Project");
+        auto* t = trackFor (song, id);
+        return t != nullptr ? juce::String::fromUTF8 (std::string (t->get ("name")).c_str()) : juce::String ("Project");
     }
 
     /** Asks for the text, then adds a comment; `onAdded` gets its ID. */
-    inline void promptAndAdd (te::Edit& edit, const Collab::Identity& who, te::EditItemID target, te::TimeRange range,
+    inline void promptAndAdd (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, te::TimeRange range,
                               const juce::String& targetName, std::function<void (const juce::String&)> onAdded = {})
     {
-        auto* aw = Theme::newAlertWindow ("Comment on " + targetName, describeRange (edit, range));
+        auto* aw = Theme::newAlertWindow ("Comment on " + targetName, describeRange (song, range));
         Theme::addTextField (*aw, "text", {})->setTextToShowWhenEmpty ("Write a comment", Colours::textDim);
         aw->addButton ("Add Comment", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([&edit, who, target, range, aw, onAdded] (int r)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([&song, who, target, range, aw, onAdded] (int r)
         {
             auto text = aw->getTextEditorContents ("text").trim();
 
             if (r == 1 && text.isNotEmpty())
             {
-                edit.getUndoManager().beginNewTransaction ("Add comment");
-                auto id = add (edit, who, target, range, text);
+                song.newStep ("Add comment");
+                auto id = add (song, who, target, range, text);
 
                 if (onAdded)
                     onAdded (id);
@@ -209,8 +239,8 @@ namespace Comments
             if (vs.revealTime)
                 vs.revealTime (c.getRange().getStart());
 
-            if (auto t = trackFor (vs.edit, c.getTarget()))
-                vs.focusTrack (t);
+            if (auto* t = trackFor (vs.song(), c.getTarget()))
+                vs.focusTrack (engine::OpenSong::idOf (*t));
         }
 
         vs.sendChangeMessage();
@@ -224,7 +254,7 @@ namespace Comments
         book turns to the note under the playhead. Add Comment first asks you to drag across a
         track in the arrangement, to mark what the note is about.
     */
-    class Book : public juce::Component, private juce::ValueTree::Listener, private juce::ChangeListener,
+    class Book : public juce::Component, private engine::OpenSong::Listener, private juce::ChangeListener,
                  private juce::AsyncUpdater, private juce::Timer
     {
     public:
@@ -252,24 +282,8 @@ namespace Comments
             addAndMakeVisible (prevButton);
             addAndMakeVisible (nextButton);
 
-            resolveButton.onClick = [this]
-            {
-                if (auto c = getOpen())
-                {
-                    auto& um = viewState.edit.getUndoManager();
-                    um.beginNewTransaction ("Resolve comment");
-                    engine::edits::setProperty (viewState.edit, c->state, "resolved", ! c->isResolved(), true);
-                }
-            };
-            removeButton.onClick = [this]
-            {
-                if (auto c = getOpen())
-                {
-                    auto& um = viewState.edit.getUndoManager();
-                    um.beginNewTransaction ("Delete comment");
-                    c->state.getParent().removeChild (c->state, &um);
-                }
-            };
+            resolveButton.onClick = [this] { toggleResolved(); };
+            removeButton.onClick = [this] { deleteOpen(); };
             addChildComponent (resolveButton);
             addChildComponent (removeButton);
 
@@ -280,7 +294,7 @@ namespace Comments
             addAndMakeVisible (contentsView);
 
             setWantsKeyboardFocus (true);
-            viewState.edit.state.addListener (this);
+            viewState.song().addListener (this);
             viewState.addChangeListener (this);
             rebuild();
             startTimerHz (8);
@@ -288,14 +302,39 @@ namespace Comments
 
         ~Book() override
         {
-            viewState.edit.state.removeListener (this);
+            viewState.song().removeListener (this);
             viewState.removeChangeListener (this);
         }
+
+        /** Resolves the open note, or opens it again, as its button does. */
+        void toggleResolved()
+        {
+            if (auto c = getOpen())
+            {
+                viewState.song().newStep ("Resolve comment");
+                setResolved (viewState.song(), c->getId(), ! c->isResolved());
+            }
+        }
+
+        /** Deletes the open note, as its button does. */
+        void deleteOpen()
+        {
+            if (auto c = getOpen())
+            {
+                viewState.song().newStep ("Delete comment");
+                remove (viewState.song(), c->getId());
+            }
+        }
+
+        /** For tests: the notes as the book lists them, and which is open. */
+        const std::vector<Comment>& getNotes() const    { return notes; }
+        int getOpenIndex() const                        { return openIndex; }
+        void turnPage (int delta)                       { turn (delta); }
 
         void paint (juce::Graphics& g) override
         {
             g.fillAll (Colours::panelDark);
-            auto& edit = viewState.edit;
+            auto& song = viewState.song();
 
             // While marking a new note's stretch, say how
             if (viewState.addingComment)
@@ -335,7 +374,7 @@ namespace Comments
 
             g.setColour (Colours::textDim);
             g.setFont (juce::FontOptions (12.5f));
-            g.drawText (describeTarget (edit, c->getTarget()) + juce::String::fromUTF8 (" \xc2\xb7 ") + describeRange (edit, c->getRange())
+            g.drawText (describeTarget (song, c->getTarget()) + juce::String::fromUTF8 (" \xc2\xb7 ") + describeRange (song, c->getRange())
                           + (c->isResolved() ? juce::String::fromUTF8 (" \xc2\xb7 resolved") : juce::String()),
                         r.removeFromTop (20), juce::Justification::centredLeft, true);
 
@@ -407,7 +446,7 @@ namespace Comments
 
             void paint (juce::Graphics& g) override
             {
-                auto& edit = book->viewState.edit;
+                auto& song = book->viewState.song();
 
                 for (int i = 0; i < (int) book->notes.size(); ++i)
                 {
@@ -429,9 +468,9 @@ namespace Comments
 
                     g.setFont (juce::FontOptions (12.0f));
                     g.setColour (Colours::textDim);
-                    g.drawText (describeRange (edit, c.getRange()), r.removeFromLeft (76), juce::Justification::centredLeft, true);
+                    g.drawText (describeRange (song, c.getRange()), r.removeFromLeft (76), juce::Justification::centredLeft, true);
                     g.setColour (ink);
-                    g.drawText (describeTarget (edit, c.getTarget()), r.removeFromLeft (72), juce::Justification::centredLeft, true);
+                    g.drawText (describeTarget (song, c.getTarget()), r.removeFromLeft (72), juce::Justification::centredLeft, true);
                     g.setColour (Colours::textDim);
                     g.drawText (c.getText().upToFirstOccurrenceOf ("\n", false, false), r.reduced (4, 0), juce::Justification::centredLeft, true);
                 }
@@ -469,7 +508,7 @@ namespace Comments
 
         void rebuild()
         {
-            notes = inSongOrder (viewState.edit, viewState.showResolvedComments);
+            notes = inSongOrder (viewState.song(), viewState.showResolvedComments);
             openIndex = -1;
 
             for (int i = 0; i < (int) notes.size(); ++i)
@@ -535,14 +574,9 @@ namespace Comments
         void handleAsyncUpdate() override                                   { rebuild(); }
         void changeListenerCallback (juce::ChangeBroadcaster*) override     { triggerAsyncUpdate(); }
 
-        static bool isCommentTree (const juce::ValueTree& v)
-        {
-            return v.hasType (rootType) || v.hasType (commentType) || v.getParent().hasType (rootType);
-        }
-
-        void valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree& c) override           { if (isCommentTree (p) || isCommentTree (c)) triggerAsyncUpdate(); }
-        void valueTreeChildRemoved (juce::ValueTree& p, juce::ValueTree& c, int) override    { if (isCommentTree (p) || isCommentTree (c)) triggerAsyncUpdate(); }
-        void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier&) override { if (v.hasType (commentType)) triggerAsyncUpdate(); }
+        // Any change to the comments, and to the names of tracks they're about
+        void songChanged (const engine::Op&) override   { triggerAsyncUpdate(); }
+        void songReset() override                       { triggerAsyncUpdate(); }
     };
 
     //==============================================================================
@@ -551,22 +585,34 @@ namespace Comments
         in the book, with its first words when there's room. Clicking one opens it. While a new
         comment is being added, dragging across a track marks its stretch (snapped to the grid).
     */
-    class Overlay : public juce::Component, private juce::ValueTree::Listener, private juce::ChangeListener, private juce::AsyncUpdater
+    class Overlay : public juce::Component, private engine::OpenSong::Listener, private juce::ChangeListener, private juce::AsyncUpdater
     {
     public:
-        struct Lane { te::Track::Ptr track; int y = 0, h = 0; };
+        /** A track's lane in the arrangement, by the track's id (0 for none). */
+        struct Lane { uint64_t track = 0; int y = 0, h = 0; bool master = false; };
 
         explicit Overlay (EditViewState& evs) : viewState (evs)
         {
             setWantsKeyboardFocus (true);
-            viewState.edit.state.addListener (this);
+            viewState.song().addListener (this);
             viewState.addChangeListener (this);
         }
 
         ~Overlay() override
         {
-            viewState.edit.state.removeListener (this);
+            viewState.song().removeListener (this);
             viewState.removeChangeListener (this);
+        }
+
+        /** For tests: where each note shown is drawn, in song order (empty where it isn't). */
+        std::vector<juce::Rectangle<float>> getBands() const
+        {
+            std::vector<juce::Rectangle<float>> out;
+
+            for (auto& c : inSongOrder (viewState.song(), viewState.showResolvedComments))
+                out.push_back (bandFor (c));
+
+            return out;
         }
 
         void setLanes (std::vector<Lane> l)
@@ -579,7 +625,7 @@ namespace Comments
 
         void paint (juce::Graphics& g) override
         {
-            auto notes = inSongOrder (viewState.edit, viewState.showResolvedComments);
+            auto notes = inSongOrder (viewState.song(), viewState.showResolvedComments);
 
             for (int i = 0; i < (int) notes.size(); ++i)
             {
@@ -673,8 +719,8 @@ namespace Comments
             viewState.sendChangeMessage();
             repaint();
 
-            if (track != nullptr && viewState.addComment)
-                viewState.addComment (track->itemID, range, track->getName());
+            if (auto* t = viewState.song().track (track); t != nullptr && viewState.addComment)
+                viewState.addComment (te::EditItemID::fromRawID (track), range, juce::String::fromUTF8 (std::string (t->get ("name")).c_str()));
         }
 
         bool keyPressed (const juce::KeyPress& k) override
@@ -701,7 +747,7 @@ namespace Comments
         const Lane* laneAt (int y) const
         {
             for (auto& l : lanes)
-                if (y >= l.y && y < l.y + l.h && l.track != nullptr && ! l.track->isMasterTrack())
+                if (y >= l.y && y < l.y + l.h && l.track != 0 && ! l.master)
                     return &l;
             return nullptr;
         }
@@ -714,11 +760,12 @@ namespace Comments
         /** Where a note sits: along the foot of its track's lane. */
         juce::Rectangle<float> bandFor (const Comment& c) const
         {
-            auto track = trackFor (viewState.edit, c.getTarget());
+            auto* track = trackFor (viewState.song(), c.getTarget());
+            const auto id = track != nullptr ? engine::OpenSong::idOf (*track) : 0;
 
             for (auto& l : lanes)
             {
-                if (l.track.get() != track || l.h < 24)
+                if (id == 0 || l.track != id || l.h < 24)
                     continue;
 
                 auto x1 = viewState.timeToX (c.getRange().getStart()), x2 = viewState.timeToX (c.getRange().getEnd());
@@ -731,7 +778,7 @@ namespace Comments
 
         std::optional<Comment> noteAt (juce::Point<float> p) const
         {
-            auto notes = inSongOrder (viewState.edit, viewState.showResolvedComments);
+            auto notes = inSongOrder (viewState.song(), viewState.showResolvedComments);
 
             for (auto it = notes.rbegin(); it != notes.rend(); ++it)
                 if (bandFor (*it).contains (p))
@@ -747,9 +794,8 @@ namespace Comments
             triggerAsyncUpdate();
         }
 
-        void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& c) override            { if (c.hasType (commentType)) triggerAsyncUpdate(); }
-        void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree& c, int) override     { if (c.hasType (commentType)) triggerAsyncUpdate(); }
-        void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier&) override { if (v.hasType (commentType)) triggerAsyncUpdate(); }
+        void songChanged (const engine::Op&) override   { triggerAsyncUpdate(); }
+        void songReset() override                       { triggerAsyncUpdate(); }
     };
 }
 

@@ -360,11 +360,11 @@ namespace Showcase
         Collab::Identity jun { "jun00000showcase", "Jun", Collab::Identity::colourFor ("jun00000showcase") };
 
         if (tr.keys)
-            Comments::add (edit, ada, tr.keys->itemID, bars (edit, 5, 8), "Love this voicing. Could it open up more in the chorus?");
+            Comments::add (vs.song(), ada, tr.keys->itemID.getRawID(), bars (edit, 5, 8), "Love this voicing. Could it open up more in the chorus?");
         if (tr.vocal)
         {
-            Comments::add (edit, jun, tr.vocal->itemID, bars (edit, 9, 10), "Breath before this line is a little loud");
-            vs.openCommentId = Comments::add (edit, jun, tr.vocal->itemID, bars (edit, 13, 16), "Let's double the vocal here. I'll record one tonight");
+            Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), bars (edit, 9, 10), "Breath before this line is a little loud");
+            vs.openCommentId = Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), bars (edit, 13, 16), "Let's double the vocal here. I'll record one tonight");
         }
 
         mc.showPresence ({ { jun.name, jun.colour, tr.vocal != nullptr ? tr.vocal->itemID : te::EditItemID() } }, "Shared: " + projectName);

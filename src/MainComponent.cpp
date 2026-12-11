@@ -51,18 +51,18 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     viewState->addComment = [this] (te::EditItemID target, te::TimeRange range, const juce::String& name)
     {
         // Once it's written, open it in the notes book
-        Comments::promptAndAdd (project->getEdit(), collab->getIdentity(), target, range, name, [this] (const juce::String& id)
+        Comments::promptAndAdd (viewState->song(), collab->getIdentity(), target.getRawID(), range, name, [this] (const juce::String& id)
         {
             viewState->openCommentId = id;
             viewState->detailMode = EditViewState::DetailMode::comments;
             viewState->sendChangeMessage();
         });
     };
-    viewState->getCommentCount = [this] (te::EditItemID id) { return (int) Comments::getFor (project->getEdit(), id).size(); };
+    viewState->getCommentCount = [this] (te::EditItemID id) { return (int) Comments::getFor (viewState->song(), id.getRawID()).size(); };
     viewState->getCommentText = [this] (te::EditItemID id)
     {
         juce::StringArray lines;
-        for (auto& c : Comments::getFor (project->getEdit(), id))
+        for (auto& c : Comments::getFor (viewState->song(), id.getRawID()))
             lines.add (c.getAuthor() + ": " + c.getText());
         return lines.joinIntoString ("\n");
     };

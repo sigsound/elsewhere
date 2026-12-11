@@ -1631,6 +1631,44 @@ void removeTake (Writer& w, const Node& take)
 }
 
 //==============================================================================
+const Node* commentsOf (const Node& edit) noexcept
+{
+    return edit.firstChild ("ELSEWHERE_COMMENTS");
+}
+
+const Node* addComment (Writer& w, const Node& edit, const std::vector<std::pair<std::string, std::string>>& properties)
+{
+    const auto path = edit.path();
+
+    if (commentsOf (edit) == nullptr)
+        w.apply (Op::insert (path, edit.numChildren(), std::make_shared<Node> ("ELSEWHERE_COMMENTS")), Writer::Undo::no);
+
+    auto* e = now (w, path);
+    auto* list = e != nullptr ? commentsOf (*e) : nullptr;
+
+    if (list == nullptr)
+        return nullptr;
+
+    auto comment = std::make_shared<Node> ("COMMENT");
+
+    for (auto& [name, value] : properties)
+        comment->set (name, value);
+
+    const auto listPath = list->path();
+    const auto index = list->numChildren();
+    w.apply (Op::insert (listPath, index, std::move (comment)));
+
+    auto* after = now (w, listPath);
+    return after != nullptr && index < after->numChildren() ? &after->child (index) : nullptr;
+}
+
+void removeComment (Writer& w, const Node& comment)
+{
+    if (auto* list = comment.parent(); list != nullptr && list->hasType ("ELSEWHERE_COMMENTS") && comment.hasType ("COMMENT"))
+        w.apply (Op::erase (list->path(), (size_t) list->indexOf (comment)));
+}
+
+//==============================================================================
 void setProperty (Writer& w, const Node& n, std::string_view name, std::string_view value, Writer::Undo undo)
 {
     if (auto* text = n.find (name); text == nullptr || *text != value)

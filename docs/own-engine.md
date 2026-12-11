@@ -2793,6 +2793,23 @@ nothing that plays sound depends on Tracktion's objects.
     comped in part and deleted, unused takes deleted; undo and redo. At every step the lanes
     draw the points and the takes, and the parts in use, Tracktion's way would have, and the
     songs are the same (`EngineTests.cpp`); the takes suite; the layout run.
+    15f-9c-4d is done: the comments and the collaborators' pointers are on the song. The
+    comments are read from the song's ELSEWHERE_COMMENTS (new song edits add and remove one;
+    resolving is a property set), and a comment is held as its values, not as a place in
+    Tracktion's tree. What a comment is about is found by id, a track's or a clip's, and its
+    bars from the song's tempo. The notes book and the marks along each track follow every
+    change to the song, as before, and the book's Resolve and Delete are named steps to undo.
+    The arrangement's lanes, which the marks and the pointers are placed by, hold their tracks
+    by id. When two comments were written at the same moment, they now keep the order they
+    were added in, where before it could change from one look to the next.
+    Test: app, 300 random steps on two copies of a song (two tracks, a clip), one changed
+    Tracktion's way and one through the arrangement's marks and the notes book: notes marked
+    across a track with the mouse and added to a clip, resolved, reopened and deleted from
+    the book, its pages turned (moving the playhead), resolved notes shown and hidden,
+    tracks renamed elsewhere, undo and redo. At every step the book lists the notes, what
+    they're about and their bars, opens the page, and the marks sit where Tracktion's way
+    would have them, and the songs are the same (`EngineTests.cpp`); the devices suite (the
+    book's own checks and picture); the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

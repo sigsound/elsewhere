@@ -23,6 +23,7 @@
 #include "../../DetailView.h"
 #include "../../AutomationLane.h"
 #include "../../Takes.h"
+#include "../../Comments.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -13630,6 +13631,320 @@ namespace
                    + juce::String (comped) + " comped)", songsDiffer == 0 && added > 30 && dragged > 30 && comped > 15, firstSong);
     }
 
+    /** The comments, on the song by id, against what they showed and did on Tracktion's edit:
+        notes marked across a track in the arrangement, added to a clip, resolved, reopened and
+        deleted from the book, its pages turned, resolved notes shown and hidden, tracks renamed
+        elsewhere, with undo and redo between. */
+    void commentsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("comments");
+        folder.createDirectory();
+
+        juce::String xml;
+        uint64_t trackIds[2] {}, clipId = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("comments.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            tracks[0]->setName ("Drums");
+            tracks[1]->setName ("Vox");
+            trackIds[0] = tracks[0]->itemID.getRawID();
+            trackIds[1] = tracks[1]->itemID.getRawID();
+            clipId = tracks[1]->insertMIDIClip ("verse", { te::TimePosition::fromSeconds (8.0), te::TimePosition::fromSeconds (16.0) }, nullptr)->itemID.getRawID();
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, marked = 0, resolved = 0, deleted = 0, steps = 300;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            Collab::Identity who { "test", "Nicholas", juce::Colour (0xffd9875a) };
+            juce::String nextId;
+            juce::int64 nextTime = 0;
+
+            // The app's way of adding one, with the id and time the test gives it
+            viewB.addComment = [&] (te::EditItemID target, te::TimeRange range, const juce::String&)
+            {
+                viewB.song().newStep ("Add comment");
+                viewB.openCommentId = Comments::add (viewB.song(), who, target.getRawID(), range, "note " + nextId, nextId, nextTime);
+            };
+
+            const int width = 1200, laneH = 80;
+            Comments::Book book (viewB, who);
+            book.setSize (1100, 240);
+            Comments::Overlay overlay (viewB);
+            overlay.setSize (width, laneH * 2);
+            overlay.setLanes ({ { trackIds[0], 0, laneH, false }, { trackIds[1], laneH, laneH, false } });
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+
+            // Tracktion's way: the comments in Tracktion's edit, as the app kept them there
+            auto rootA = [&]
+            {
+                auto root = editA->state.getChildWithName ("ELSEWHERE_COMMENTS");
+
+                if (! root.isValid())
+                {
+                    root = juce::ValueTree ("ELSEWHERE_COMMENTS");
+                    engine::edits::appendChild (*editA, editA->state, root, false);
+                }
+
+                return root;
+            };
+            auto addA = [&] (uint64_t target, double from, double to, const juce::String& text, const juce::String& id, juce::int64 time)
+            {
+                juce::ValueTree n ("COMMENT");
+                n.setProperty ("cid", id, nullptr);
+                n.setProperty ("author", who.name, nullptr);
+                n.setProperty ("colour", who.colour.toString(), nullptr);
+                n.setProperty ("text", text, nullptr);
+                n.setProperty ("time", time, nullptr);
+                n.setProperty ("target", (juce::int64) target, nullptr);
+                n.setProperty ("position", from, nullptr);
+                n.setProperty ("end", to, nullptr);
+                rootA().appendChild (n, &editA->getUndoManager());
+            };
+            auto findA = [&] (const juce::String& id)
+            {
+                for (auto n : editA->state.getChildWithName ("ELSEWHERE_COMMENTS"))
+                    if (n["cid"].toString() == id)
+                        return n;
+
+                return juce::ValueTree();
+            };
+
+            // What each shows: the book's notes in order (number, what they're about, bars, text,
+            // resolved), the open page, and where each note's band is drawn
+            struct NoteA { juce::String id, text; double start, end; juce::int64 time; uint64_t target; bool resolved; };
+            auto notesA = [&]
+            {
+                std::vector<NoteA> notes;
+
+                for (auto n : editA->state.getChildWithName ("ELSEWHERE_COMMENTS"))
+                    if (viewB.showResolvedComments || ! (bool) n["resolved"])
+                        notes.push_back ({ n["cid"].toString(), n["text"].toString(), (double) n["position"],
+                                           n.hasProperty ("end") ? juce::jmax ((double) n["position"], (double) n["end"]) : (double) n["position"],
+                                           (juce::int64) n["time"], (uint64_t) (juce::int64) n["target"], (bool) n["resolved"] });
+
+                std::stable_sort (notes.begin(), notes.end(), [] (auto& a, auto& b) { return a.time > b.time; });
+                std::stable_sort (notes.begin(), notes.end(), [] (auto& a, auto& b)
+                {
+                    return a.start != b.start ? a.start < b.start : a.time < b.time;
+                });
+                return notes;
+            };
+            auto trackOfA = [&] (uint64_t target) -> te::Track*
+            {
+                for (auto* t : te::getAllTracks (*editA))
+                {
+                    if (t->itemID.getRawID() == target)
+                        return t;
+
+                    if (auto* ct = dynamic_cast<te::ClipTrack*> (t))
+                        for (auto* cl : ct->getClips())
+                            if (cl->itemID.getRawID() == target)
+                                return t;
+                }
+
+                return nullptr;
+            };
+            auto barsA = [&] (double from, double to)
+            {
+                auto barAt = [&] (double s) { return engine::toBarsAndBeats (*editA, te::TimePosition::fromSeconds (s)).bars + 1; };
+                auto f = barAt (from), l = to - from > 0.001 ? barAt (to - 0.001) : f;
+                return f == l ? "bar " + juce::String (f) : "bars " + juce::String (f) + "-" + juce::String (l);
+            };
+            auto bandA = [&] (const NoteA& n) -> juce::Rectangle<float>
+            {
+                auto* t = trackOfA (n.target);
+
+                for (int l = 0; l < 2; ++l)
+                    if (t != nullptr && t->itemID.getRawID() == trackIds[l])
+                    {
+                        auto x1 = viewB.timeToX (te::TimePosition::fromSeconds (n.start)), x2 = viewB.timeToX (te::TimePosition::fromSeconds (n.end));
+                        return { x1, (float) (l * laneH + laneH) - 14.0f - 3.0f, juce::jmax (14.0f, x2 - x1), 14.0f };
+                    }
+
+                return {};
+            };
+            auto expected = [&]
+            {
+                juce::StringArray out;
+                auto notes = notesA();
+                int open = -1;
+
+                for (int i = 0; i < (int) notes.size(); ++i)
+                    if (notes[(size_t) i].id == viewB.openCommentId)
+                        open = i;
+
+                for (int i = 0; i < (int) notes.size(); ++i)
+                {
+                    auto& n = notes[(size_t) i];
+                    auto* t = trackOfA (n.target);
+                    out.add (juce::String (i + 1) + " " + (t != nullptr ? t->getName() : juce::String ("Project")) + ", " + barsA (n.start, n.end)
+                             + ": " + n.text + (n.resolved ? " (resolved)" : "") + " at " + bandA (n).toString());
+                }
+
+                out.add ("open " + juce::String (open < 0 && ! notes.empty() ? 0 : open));
+                return out.joinIntoString ("\n");
+            };
+            auto shown = [&]
+            {
+                juce::StringArray out;
+                auto& notes = book.getNotes();
+                auto bands = overlay.getBands();
+
+                for (int i = 0; i < (int) notes.size(); ++i)
+                {
+                    auto& n = notes[(size_t) i];
+                    auto range = Comments::describeRange (viewB.song(), n.getRange()).replace (juce::String::fromUTF8 ("\xe2\x80\x93"), "-");
+                    out.add (juce::String (i + 1) + " " + Comments::describeTarget (viewB.song(), n.getTarget()) + ", " + range
+                             + ": " + n.getText() + (n.isResolved() ? " (resolved)" : "") + " at "
+                             + (i < (int) bands.size() ? bands[(size_t) i].toString() : juce::String ("?")));
+                }
+
+                out.add ("open " + juce::String (book.getOpenIndex()));
+                return out.joinIntoString ("\n");
+            };
+
+            auto source = juce::Desktop::getInstance().getMainMouseSource();
+            auto event = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent (source, p, m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &overlay, &overlay, now, down, now, 1, false);
+            };
+            const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+
+            const char* kinds[] = { "marked across a track", "added to a clip", "resolved or reopened", "deleted", "page turned",
+                                    "resolved shown or hidden", "undone", "redone", "track renamed elsewhere" };
+            const int weights[] = { 5, 2, 3, 2, 3, 1, 2, 2, 1 };
+            juce::Random random (777);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (21), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int x1 = 10 + random.nextInt (width - 20), x2 = 10 + random.nextInt (width - 20), lane = random.nextInt (2);
+                const int which = random.nextInt (100);
+                nextId = "c" + juce::String (step);
+                nextTime = 1700000000000 + step * 1000;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        // Tracktion's way: where the overlay's drag lands, snapped to the grid
+                        auto snapped = [&] (int x) { return viewB.beatToTime (viewB.snapBeat (viewB.xToBeat ((float) x))); };
+                        const auto a = snapped (x1), b = snapped (x2);
+                        editA->getUndoManager().beginNewTransaction ("Add comment");
+                        addA (trackIds[lane], std::min (a, b).inSeconds(), std::max (a, b).inSeconds(), "note " + nextId, nextId, nextTime);
+
+                        // The overlay's
+                        const juce::Point<float> from ((float) x1, (float) (lane * laneH + 30)), to ((float) x2, (float) (lane * laneH + 30));
+                        viewB.addingComment = true;
+                        overlay.mouseDown (event (from, from, left));
+                        overlay.mouseDrag (event (to, from, left));
+                        overlay.mouseUp (event (to, from, {}));
+                        ++marked;
+                        break;
+                    }
+                    case 1:
+                    {
+                        const double from = 8.0 + random.nextInt (8), to = from + random.nextInt (4);
+                        editA->getUndoManager().beginNewTransaction ("Add comment");
+                        addA (clipId, from, to, "clip " + nextId, nextId, nextTime);
+                        viewB.song().newStep ("Add comment");
+                        Comments::add (viewB.song(), who, clipId, { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) },
+                                       "clip " + nextId, nextId, nextTime);
+                        break;
+                    }
+                    case 2:
+                    case 3:
+                    {
+                        if (book.getOpenIndex() < 0)
+                            continue;
+
+                        const auto id = book.getNotes()[(size_t) book.getOpenIndex()].getId();
+                        auto n = findA (id);
+
+                        if (kind == 2)
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Resolve comment");
+                            engine::edits::setProperty (*editA, n, "resolved", ! (bool) n["resolved"], true);
+                            book.toggleResolved();
+                            ++resolved;
+                        }
+                        else
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Delete comment");
+                            n.getParent().removeChild (n, &editA->getUndoManager());
+                            book.deleteOpen();
+                            ++deleted;
+                        }
+                        break;
+                    }
+                    case 4:
+                    {
+                        // Turning a page moves the playhead to the note: Tracktion's way too
+                        const int before = book.getOpenIndex(), to = before + (which % 2 == 0 ? -1 : 1);
+
+                        if (before >= 0 && to >= 0 && to < (int) book.getNotes().size())
+                            Playback (*editA).setPosition (book.getNotes()[(size_t) to].getRange().getStart());
+
+                        book.turnPage (to - before);
+                        break;
+                    }
+                    case 5: viewB.showResolvedComments = ! viewB.showResolvedComments; viewB.sendChangeMessage(); break;
+                    case 6: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 7: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    case 8:
+                        for (auto* e : { editA.get(), editB.get() })
+                            if (auto* t = te::findTrackForID (*e, te::EditItemID::fromRawID (trackIds[lane])))
+                            {
+                                e->getUndoManager().beginNewTransaction ("Rename");
+                                engine::edits::setName (*t, (lane == 0 ? "Drums " : "Vox ") + juce::String (which));
+                            }
+                        break;
+                    default: break;
+                }
+
+                settle();
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe book and marks:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("comments: the book and the marks along the tracks show what they showed of Tracktion's edit through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("comments: notes marked, added, resolved and deleted change the song just as Tracktion's way did (" + juce::String (marked)
+                   + " marked, " + juce::String (resolved) + " resolved or reopened, " + juce::String (deleted) + " deleted)",
+                 songsDiffer == 0 && marked > 40 && resolved > 15 && deleted > 8, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -19423,6 +19738,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("comments").contains (only))
+            commentsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -19608,6 +19926,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     pianoRollAgainstTracktion (c, engine, outDir);
     audioEditorsAgainstTracktion (c, engine, outDir);
     automationAndTakeLanesAgainstTracktion (c, engine, outDir);
+    commentsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

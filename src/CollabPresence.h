@@ -143,7 +143,7 @@ namespace CollabPresence
         std::optional<juce::Point<float>> positionOf (const EditViewState::Pointer& p) const
         {
             for (auto& l : lanes)
-                if (l.track != nullptr && l.track->itemID == p.track)
+                if (l.track != 0 && l.track == p.track.getRawID())
                     return juce::Point<float> (viewState.beatToX (p.beat), (float) l.y + p.yInTrack * (float) l.h);
 
             return {};
@@ -195,11 +195,11 @@ namespace CollabPresence
             {
                 for (auto& l : lanes)
                 {
-                    if (l.track != nullptr && mouse.y >= (float) l.y && mouse.y < (float) (l.y + l.h))
+                    if (l.track != 0 && mouse.y >= (float) l.y && mouse.y < (float) (l.y + l.h))
                     {
                         local.where = EditViewState::Pointer::Where::arrangement;
                         local.beat = juce::jmax (0.0, viewState.xToBeat (mouse.x));
-                        local.track = l.track->itemID;
+                        local.track = te::EditItemID::fromRawID (l.track);
                         local.yInTrack = (mouse.y - (float) l.y) / (float) juce::jmax (1, l.h);
                         local.clip = {};
                         return;

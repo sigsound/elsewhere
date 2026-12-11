@@ -2650,8 +2650,8 @@ private:
                 if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_COMMENTS", {}).isNotEmpty())
                 {
                     auto& who = mc->getCollab()->getIdentity();
-                    Comments::add (edit, who, at->itemID, { ts.toTime (4_bp), ts.toTime (12_bp) }, "Chords could be wider here");
-                    auto id = Comments::add (edit, who, at->itemID, { ts.toTime (14_bp), ts.toTime (20_bp) }, "Hearing a bit of popping at the end");
+                    Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (4_bp), ts.toTime (12_bp) }, "Chords could be wider here");
+                    auto id = Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (14_bp), ts.toTime (20_bp) }, "Hearing a bit of popping at the end");
                     mc->getViewState().openCommentId = id;
                     mc->getViewState().detailMode = EditViewState::DetailMode::comments;
                     mc->getViewState().sendChangeMessage();
@@ -3350,7 +3350,7 @@ private:
                 engine::edits::setVolumeDb (*t->getVolumePlugin(), -6.0f);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by A");
                 if (auto d = findTrack ("drums"))
-                    Comments::add (edit, mainComponent->getCollab()->getIdentity(), d->itemID, te::TimeRange (4s, te::TimePosition (8s)), "Kick is too loud in the intro");
+                    Comments::add (mainComponent->getViewState().song(), mainComponent->getCollab()->getIdentity(), d->itemID.getRawID(), te::TimeRange (4s, te::TimePosition (8s)), "Kick is too loud in the intro");
 
                 if (auto mc = t->insertMIDIClip ("A riff", te::TimeRange (0s, te::TimePosition (4s)), nullptr))
                     for (int n : { 60, 64, 67 })
