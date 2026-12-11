@@ -8,6 +8,7 @@
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongState.h"
 
 #include <limits>
 
@@ -317,7 +318,6 @@ namespace Collab
         Identity identity;
         bool active = false, applyingRemote = false;
         std::shared_ptr<bool> aliveToken = std::make_shared<bool> (true);   // for callbacks that outlive us
-        std::unique_ptr<engine::ValueTreeMirror> ownSong;    // (when the edit's history doesn't keep one)
 
         juce::int64 lamport = 0, mySeq = 0;
         std::map<juce::String, juce::int64> appliedSeq;       // highest seq applied per user
@@ -468,17 +468,8 @@ namespace Collab
         // own by their "cid", anything else by its index among siblings of the same type.
 
         /** The engine's copy of the song: the one the edit's history keeps when the engine's on,
-            otherwise one of our own. */
-        const engine::ValueTreeMirror& song()
-        {
-            if (auto* history = engine::EditHistory::of (edit))
-                return history->getMirror();
-
-            if (ownSong == nullptr)
-                ownSong = std::make_unique<engine::ValueTreeMirror> (edit.state);
-
-            return *ownSong;
-        }
+            otherwise the one kept for the song (the views and edits share it). */
+        const engine::ValueTreeMirror& song()       { return engine::mirrorOf (edit); }
 
         static juce::var toVar (const engine::Collaboration::Step& s)
         {

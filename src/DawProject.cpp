@@ -4,6 +4,9 @@
 #include "DawProject.h"
 #include "Mixing.h"
 #include "engine/adapters/FileInfo.h"
+#include "engine/adapters/SongState.h"
+#include "engine/adapters/SongTempo.h"
+#include "engine/SongEdits.h"
 
 namespace elsewhere::DawProject
 {
@@ -1017,16 +1020,16 @@ struct Importer::Impl
             return;
 
         auto startBeat = toBeats (c0);
-        auto& sequence = clip->getSequence();
+        std::vector<engine::song::NewNote> notesToAdd;
 
         for (auto& n : found)
         {
             auto b0 = toBeats (n.g0), b1 = toBeats (n.g1);
-            sequence.addNote (n.key, te::BeatPosition::fromBeats (b0 - startBeat),
-                              te::BeatDuration::fromBeats (std::max (1.0e-3, b1 - b0)), n.velocity, 0, nullptr);
+            notesToAdd.push_back ({ n.key, b0 - startBeat, std::max (1.0e-3, b1 - b0), n.velocity, 0 });
         }
 
-        clip->disabled = ctx.disabled;
+        engine::edits::replaceNotes (*clip, notesToAdd, false);
+        engine::edits::setClipMuted (*clip, ctx.disabled);
         midiTracks.insert (ctx.track);
         ++summary.midiClips;
     }
@@ -1114,7 +1117,7 @@ struct Importer::Impl
 
             engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (p.fadeIn));
             engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (run.back().fadeOut));
-            clip->disabled = p.disabled;
+            engine::edits::setClipMuted (*clip, p.disabled);
 
             if (p.gain != 1.0)
                 engine::edits::setClipGain (*clip, juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
@@ -1306,16 +1309,36 @@ namespace
         int nextId = 1;
         std::map<juce::String, juce::String> archivePaths;     // full path -> path in the archive
         std::set<juce::String> usedNames;
-        std::vector<std::pair<te::AudioTrack*, juce::String>> laneTracks;
+        std::vector<std::pair<const engine::Node*, juce::String>> laneTracks;     // the song's tracks with clips, and their ids
         std::vector<double> warpBeats;                          // tempo changes (and beats inside ramps)
         int reversed = 0, missing = 0, returns = 0;
 
-        explicit Exporter (te::Edit& e) : edit (e) {}
+        // The song as the engine holds it, read for everything but its devices and media
+        const engine::Node& song;
+        std::shared_ptr<const engine::TempoMap> tempoMap;
+
+        explicit Exporter (te::Edit& e) : edit (e), song (engine::songOf (e)), tempoMap (engine::tempoOf (e)) {}
 
         juce::String id()                       { return "id" + juce::String (nextId++); }
-        te::TempoSequence& tempo()              { return edit.tempoSequence; }
-        double beatsAt (double seconds)         { return tempo().toBeats (te::TimePosition::fromSeconds (seconds)).inBeats(); }
-        double secondsAt (double beats)         { return tempo().toTime (te::BeatPosition::fromBeats (beats)).inSeconds(); }
+        double beatsAt (double seconds)         { return tempoMap->toBeats (seconds); }
+        double secondsAt (double beats)         { return tempoMap->toSeconds (beats); }
+
+        static juce::String text (std::string_view v)   { return juce::String::fromUTF8 (v.data(), (int) v.size()); }
+
+        /** A time in beats as it's written: one within a nanobeat of a tick (1/960 beat) is
+            written as the tick, so a bar line is written as one (32, not 31.99999999999999)
+            whichever way the tempo was worked through. */
+        static double beatsOut (double beats)
+        {
+            const auto tick = std::round (beats * 960.0) / 960.0;
+            return std::abs (tick - beats) < 1.0e-9 ? tick : beats;
+        }
+
+        /** Tracktion's track for one of the song's, for what's still its own (devices). */
+        te::Track* trackFor (const engine::Node& node)
+        {
+            return te::findTrackForID (edit, te::EditItemID::fromRawID (engine::song::Track { node }.id()));
+        }
 
         juce::String archivePathFor (const juce::File& f)
         {
@@ -1361,14 +1384,14 @@ namespace
             vol->setAttribute ("name", "Volume");
         }
 
-        static juce::String contentTypeFor (te::AudioTrack& t)
+        static juce::String contentTypeFor (const engine::Node& node, te::AudioTrack& t)
         {
             bool audio = false, notes = false;
 
-            for (auto* c : t.getClips())
+            for (auto* c : engine::song::Track { node }.clips())
             {
-                audio = audio || dynamic_cast<te::WaveAudioClip*> (c) != nullptr;
-                notes = notes || dynamic_cast<te::MidiClip*> (c) != nullptr;
+                audio = audio || c->hasType ("AUDIOCLIP");
+                notes = notes || c->hasType ("MIDICLIP");
             }
 
             if (! audio && ! notes)
@@ -1378,10 +1401,15 @@ namespace
             return audio && notes ? "audio notes" : notes ? "notes" : "audio";
         }
 
-        void addTrack (juce::XmlElement& parent, te::Track& t, const juce::String& destination)
+        void addTrack (juce::XmlElement& parent, const engine::Node& node, const juce::String& destination)
         {
-            auto* folder = dynamic_cast<te::FolderTrack*> (&t);
-            auto* audio = dynamic_cast<te::AudioTrack*> (&t);
+            if (! node.hasType ("TRACK") && ! node.hasType ("FOLDERTRACK"))
+                return;
+
+            const engine::song::Track t { node };
+            auto* tracktionTrack = trackFor (node);
+            auto* folder = dynamic_cast<te::FolderTrack*> (tracktionTrack);
+            auto* audio = dynamic_cast<te::AudioTrack*> (tracktionTrack);
 
             if (folder == nullptr && audio == nullptr)
                 return;
@@ -1394,11 +1422,11 @@ namespace
 
             auto trackId = id(), channelId = id();
             auto* track = parent.createNewChildElement ("Track");
-            track->setAttribute ("contentType", folder != nullptr ? "tracks" : contentTypeFor (*audio));
+            track->setAttribute ("contentType", folder != nullptr ? "tracks" : contentTypeFor (node, *audio));
             track->setAttribute ("loaded", "true");
             track->setAttribute ("id", trackId);
-            track->setAttribute ("name", t.getName());
-            track->setAttribute ("color", colourString (t.getColour()));
+            track->setAttribute ("name", text (t.displayName()));
+            track->setAttribute ("color", colourString (juce::Colour ((juce::uint32) engine::song::colourOf (node))));
 
             auto* volume = folder != nullptr ? folder->getVolumePlugin() : audio->getVolumePlugin();
             bool isSubmix = folder != nullptr && volume != nullptr;
@@ -1407,18 +1435,18 @@ namespace
             channel->setAttribute ("audioChannels", 2);
             channel->setAttribute ("destination", destination);
             channel->setAttribute ("role", isSubmix ? "submix" : "regular");
-            channel->setAttribute ("solo", t.isSolo (false) ? "true" : "false");
+            channel->setAttribute ("solo", t.soloed() ? "true" : "false");
             channel->setAttribute ("id", channelId);
-            addMixer (*channel, volume, t.isMuted (false));
+            addMixer (*channel, volume, t.muted());
 
             if (folder != nullptr)
             {
-                for (auto* child : folder->getAllSubTracks (false))
-                    addTrack (*track, *child, isSubmix ? channelId : destination);
+                for (size_t i = 0; i < node.numChildren(); ++i)
+                    addTrack (*track, node.child (i), isSubmix ? channelId : destination);
             }
             else
             {
-                laneTracks.push_back ({ audio, trackId });
+                laneTracks.push_back ({ &node, trackId });
             }
         }
 
@@ -1523,8 +1551,10 @@ namespace
             return spans;
         }
 
-        void exportAudioClip (juce::XmlElement& clips, te::WaveAudioClip& c)
+        void exportAudioClip (juce::XmlElement& clips, const engine::Node& node, te::WaveAudioClip& c)
         {
+            // Its name and whether it's muted from the song; where it plays from in its file,
+            // its fades and stretching stay with the media for now
             auto file = c.getOriginalFile();
 
             if (! file.existsAsFile())
@@ -1564,16 +1594,16 @@ namespace
                 auto length = group.back().b1 - b0;
 
                 auto* clip = clips.createNewChildElement ("Clip");
-                clip->setAttribute ("time", b0);
-                clip->setAttribute ("duration", length);
+                clip->setAttribute ("time", beatsOut (b0));
+                clip->setAttribute ("duration", beatsOut (length));
                 clip->setAttribute ("contentTimeUnit", "beats");
                 clip->setAttribute ("playStart", 0.0);
                 clip->setAttribute ("fadeTimeUnit", "seconds");
                 clip->setAttribute ("fadeInTime", g == 0 ? c.getFadeIn().inSeconds() : 0.0);
                 clip->setAttribute ("fadeOutTime", g + 1 == groups.size() ? c.getFadeOut().inSeconds() : 0.0);
-                clip->setAttribute ("name", c.getName());
+                clip->setAttribute ("name", text (node.get ("name")));
 
-                if (c.disabled)
+                if (engine::song::Clip { node }.disabled())
                     clip->setAttribute ("enable", "false");
 
                 auto* warps = clip->createNewChildElement ("Warps");
@@ -1592,7 +1622,7 @@ namespace
                 auto addWarp = [warps] (double beat, double content)
                 {
                     auto* w = warps->createNewChildElement ("Warp");
-                    w->setAttribute ("time", beat);
+                    w->setAttribute ("time", beatsOut (beat));
                     w->setAttribute ("contentTime", content);
                 };
 
@@ -1616,70 +1646,88 @@ namespace
             }
         }
 
-        void exportMidiClip (juce::XmlElement& clips, te::MidiClip& c)
+        void exportMidiClip (juce::XmlElement& clips, const engine::Node& node)
         {
-            auto b0 = c.getStartBeat().inBeats(), b1 = c.getEndBeat().inBeats();
+            const auto beats = engine::song::beatsOf (node, *tempoMap);
+            const auto b0 = beats.start, b1 = beats.end;
 
             auto* clip = clips.createNewChildElement ("Clip");
-            clip->setAttribute ("time", b0);
-            clip->setAttribute ("duration", b1 - b0);
+            clip->setAttribute ("time", beatsOut (b0));
+            clip->setAttribute ("duration", beatsOut (b1 - b0));
             clip->setAttribute ("contentTimeUnit", "beats");
             clip->setAttribute ("playStart", 0.0);
-            clip->setAttribute ("name", c.getName());
+            clip->setAttribute ("name", text (node.get ("name")));
 
-            if (c.disabled)
+            if (engine::song::Clip { node }.disabled())
                 clip->setAttribute ("enable", "false");
 
             auto* notes = clip->createNewChildElement ("Notes");
             notes->setAttribute ("timeUnit", "beats");
             notes->setAttribute ("id", id());
 
-            auto add = [&] (const te::MidiNote& n, double editBeat, double maxLength)
+            // Its notes in order of their start, those starting together in the order the song
+            // holds them (so a song exports the same every time)
+            std::vector<const engine::Node*> nodes;
+
+            if (auto* seq = engine::song::MidiClip { node }.sequence())
+                for (size_t i = 0; i < seq->numChildren(); ++i)
+                    if (seq->child (i).hasType ("NOTE"))
+                        nodes.push_back (&seq->child (i));
+
+            std::stable_sort (nodes.begin(), nodes.end(), [] (auto* x, auto* y)
+                              { return engine::song::Note { *x }.startBeat() < engine::song::Note { *y }.startBeat(); });
+
+            std::vector<engine::song::Note> sequence;
+
+            for (auto* n : nodes)
+                sequence.push_back ({ *n });
+
+            auto add = [&] (const engine::song::Note& n, double editBeat, double maxLength)
             {
                 if (editBeat < b0 - 1.0e-9 || editBeat >= b1)
                     return;
 
-                auto length = std::min ({ n.getLengthBeats().inBeats(), maxLength, b1 - editBeat });
+                auto length = std::min ({ n.lengthBeats(), maxLength, b1 - editBeat });
                 auto* note = notes->createNewChildElement ("Note");
-                note->setAttribute ("time", editBeat - b0);
-                note->setAttribute ("duration", length);
+                note->setAttribute ("time", beatsOut (editBeat - b0));
+                note->setAttribute ("duration", beatsOut (length));
                 note->setAttribute ("channel", 0);
-                note->setAttribute ("key", n.getNoteNumber());
-                note->setAttribute ("vel", n.getVelocity() / 127.0);
+                note->setAttribute ("key", n.pitch());
+                note->setAttribute ("vel", n.velocity() / 127.0);
                 note->setAttribute ("rel", 0.5);
             };
 
-            auto& sequence = c.getSequence();
-            auto offset = c.getOffsetInBeats().inBeats();
+            const auto offset = beats.offset;
 
-            if (! c.isLooping())
+            if (beats.loopLength <= 0.0)
             {
-                for (auto* n : sequence.getNotes())
-                    add (*n, b0 - offset + n->getStartBeat().inBeats(), inf);
+                for (auto& n : sequence)
+                    add (n, b0 - offset + n.startBeat(), inf);
             }
             else
             {
-                auto loopStart = c.getLoopStartBeats().inBeats(), loopLength = c.getLoopLengthBeats().inBeats();
+                auto loopStart = beats.loopStart, loopLength = beats.loopLength;
                 int i = 0;
 
                 for (auto at = b0 - offset; at < b1 && i < 10000; at += loopLength, ++i)
-                    for (auto* n : sequence.getNotes())
-                        if (auto nb = n->getStartBeat().inBeats(); nb >= loopStart && nb < loopStart + loopLength)
-                            add (*n, at + nb - loopStart, loopStart + loopLength - nb);
+                    for (auto& n : sequence)
+                        if (auto nb = n.startBeat(); nb >= loopStart && nb < loopStart + loopLength)
+                            add (n, at + nb - loopStart, loopStart + loopLength - nb);
             }
         }
 
         //==============================================================================
         void run (const juce::String& projectName)
         {
-            auto& ts = tempo();
+            const auto& tempos = tempoMap->tempos();
+            const auto& timeSigs = tempoMap->timeSigs();
 
-            for (int i = 1; i < ts.getNumTempos(); ++i)
-                warpBeats.push_back (ts.getTempo (i)->getStartBeat().inBeats());
+            for (size_t i = 1; i < tempos.size(); ++i)
+                warpBeats.push_back (tempos[i].beat);
 
-            for (int i = 0; i + 1 < ts.getNumTempos(); ++i)
-                if (std::abs (std::abs (ts.getTempo (i)->getCurve()) - 1.0f) > 1.0e-4f)
-                    for (auto b = std::floor (ts.getTempo (i)->getStartBeat().inBeats()) + 1.0; b < ts.getTempo (i + 1)->getStartBeat().inBeats(); b += 1.0)
+            for (size_t i = 0; i + 1 < tempos.size(); ++i)
+                if (std::abs (std::abs (tempos[i].curve) - 1.0f) > 1.0e-4f)
+                    for (auto b = std::floor (tempos[i].beat) + 1.0; b < tempos[i + 1].beat; b += 1.0)
                         warpBeats.push_back (b);
 
             std::sort (warpBeats.begin(), warpBeats.end());
@@ -1698,22 +1746,21 @@ namespace
             tempoElement->setAttribute ("max", 999.0);
             tempoElement->setAttribute ("min", 20.0);
             tempoElement->setAttribute ("unit", "bpm");
-            tempoElement->setAttribute ("value", ts.getTempo (0)->getBpm());
+            tempoElement->setAttribute ("value", tempos.front().bpm);
             tempoElement->setAttribute ("id", tempoId);
             tempoElement->setAttribute ("name", "Tempo");
 
             auto* sig = transport->createNewChildElement ("TimeSignature");
-            sig->setAttribute ("denominator", ts.getTimeSig (0)->denominator.get());
-            sig->setAttribute ("numerator", ts.getTimeSig (0)->numerator.get());
+            sig->setAttribute ("denominator", timeSigs.front().denominator);
+            sig->setAttribute ("numerator", timeSigs.front().numerator);
             sig->setAttribute ("id", timeSigId);
 
             // Tracks, then the master (other DAWs list it last)
             auto masterChannelId = id();
             auto* structure = project.createNewChildElement ("Structure");
 
-            for (auto* t : te::getAllTracks (edit))
-                if (t->getParentTrack() == nullptr)
-                    addTrack (*structure, *t, masterChannelId);
+            for (size_t i = 0; i < song.numChildren(); ++i)
+                addTrack (*structure, song.child (i), masterChannelId);
 
             auto* master = structure->createNewChildElement ("Track");
             master->setAttribute ("contentType", "audio notes");
@@ -1731,7 +1778,7 @@ namespace
             auto* arrangement = project.createNewChildElement ("Arrangement");
             arrangement->setAttribute ("id", id());
 
-            if (ts.getNumTempos() > 1)
+            if (tempos.size() > 1)
             {
                 auto* automation = arrangement->createNewChildElement ("TempoAutomation");
                 automation->setAttribute ("unit", "bpm");
@@ -1739,30 +1786,28 @@ namespace
                 automation->setAttribute ("id", id());
                 automation->createNewChildElement ("Target")->setAttribute ("parameter", tempoId);
 
-                for (int i = 0; i < ts.getNumTempos(); ++i)
+                for (auto& t : tempos)
                 {
-                    auto* t = ts.getTempo (i);
                     auto* p = automation->createNewChildElement ("RealPoint");
-                    p->setAttribute ("time", t->getStartBeat().inBeats());
-                    p->setAttribute ("value", t->getBpm());
-                    p->setAttribute ("interpolation", std::abs (std::abs (t->getCurve()) - 1.0f) < 1.0e-4f ? "hold" : "linear");
+                    p->setAttribute ("time", beatsOut (t.beat));
+                    p->setAttribute ("value", t.bpm);
+                    p->setAttribute ("interpolation", std::abs (std::abs (t.curve) - 1.0f) < 1.0e-4f ? "hold" : "linear");
                 }
             }
 
-            if (ts.getNumTimeSigs() > 1)
+            if (timeSigs.size() > 1)
             {
                 auto* automation = arrangement->createNewChildElement ("TimeSignatureAutomation");
                 automation->setAttribute ("timeUnit", "beats");
                 automation->setAttribute ("id", id());
                 automation->createNewChildElement ("Target")->setAttribute ("parameter", timeSigId);
 
-                for (int i = 0; i < ts.getNumTimeSigs(); ++i)
+                for (auto& ts : timeSigs)
                 {
-                    auto* s = ts.getTimeSig (i);
                     auto* p = automation->createNewChildElement ("TimeSignaturePoint");
-                    p->setAttribute ("time", s->getStartBeat().inBeats());
-                    p->setAttribute ("numerator", s->numerator.get());
-                    p->setAttribute ("denominator", s->denominator.get());
+                    p->setAttribute ("time", beatsOut (ts.beat));
+                    p->setAttribute ("numerator", ts.numerator);
+                    p->setAttribute ("denominator", ts.denominator);
                 }
             }
 
@@ -1770,7 +1815,7 @@ namespace
             lanes->setAttribute ("timeUnit", "beats");
             lanes->setAttribute ("id", id());
 
-            for (auto& [track, trackId] : laneTracks)
+            for (auto& [node, trackId] : laneTracks)
             {
                 auto* trackLanes = lanes->createNewChildElement ("Lanes");
                 trackLanes->setAttribute ("track", trackId);
@@ -1779,12 +1824,17 @@ namespace
                 auto* clips = trackLanes->createNewChildElement ("Clips");
                 clips->setAttribute ("id", id());
 
-                for (auto* c : track->getClips())
+                for (auto* c : engine::song::Track { *node }.clips())
                 {
-                    if (auto* wave = dynamic_cast<te::WaveAudioClip*> (c))
-                        exportAudioClip (*clips, *wave);
-                    else if (auto* midi = dynamic_cast<te::MidiClip*> (c))
-                        exportMidiClip (*clips, *midi);
+                    if (c->hasType ("AUDIOCLIP"))
+                    {
+                        if (auto* wave = dynamic_cast<te::WaveAudioClip*> (te::findClipForID (edit, te::EditItemID::fromRawID (engine::song::Clip { *c }.id()))))
+                            exportAudioClip (*clips, *c, *wave);
+                    }
+                    else if (c->hasType ("MIDICLIP"))
+                    {
+                        exportMidiClip (*clips, *c);
+                    }
                 }
             }
 

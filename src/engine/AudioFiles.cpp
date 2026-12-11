@@ -138,7 +138,9 @@ namespace
             while (! t.empty() && t.front() == '0')
                 t.erase (0, 1);
 
-            if (t.empty() || ! std::all_of (t.begin(), t.end(), [] (char ch) { return std::isdigit ((unsigned char) ch); }))
+            // (a tempo has at most three digits: a longer run, such as a date or a take number,
+            // isn't one, and could be too big to read)
+            if (t.empty() || t.size() > 3 || ! std::all_of (t.begin(), t.end(), [] (char ch) { return std::isdigit ((unsigned char) ch); }))
                 return 0.0;
 
             const auto v = std::stoi (t);

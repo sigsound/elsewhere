@@ -2600,6 +2600,25 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion in another: written the same, each controller's changes read from the song as
     Tracktion's lane had them, and the curve drawn from the song where Tracktion plays it, at
     12,560 places (`EngineTests.cpp`); the MIDI lanes suite.
+    15f-8 is done: the importers, the exporters and collaboration go through the engine. The
+    DAWproject export reads the song for its tempo and time signatures, its tracks (names,
+    colours, mute, solo, folders, in the song's order) and its clips (where they sit in beats,
+    names, mutes, and a MIDI clip's notes, loops included); a track's devices and an audio
+    clip's media (where it plays from in its file, its fades and stretching, its warp markers)
+    stay with Tracktion for now. The DAWproject import adds its notes and mutes its clips with
+    engine steps (`edits::replaceNotes`, `setClipMuted`), and the session importers place their
+    clips with them (`edits::setClipPosition`). Collaboration shares the song's kept copy
+    (`mirrorOf`) in place of making its own. Stems take the names their tracks show
+    (`song::Track::displayName`: "Track N" for a track without one, as before).
+    Changed: a DAWproject export writes a time within a nanobeat of a tick as the tick, so a
+    bar line is 32.0, not 31.99999999999999 or 8.000000000000004 as it was, whichever way the
+    tempo was worked through; anything else is written as it was.
+    Fixed: a file whose name has a run of more than three digits (a date, a take number) and
+    no tempo in its metadata crashed the app when it was read; a run that long isn't a tempo.
+    Test: core, a long run of digits in a file name, a track's name when it has none
+    (`CoreTests.cpp`); app, the DAWproject suite (`--dawproject-test`), with every file it
+    exports compared against the exports made before this step: the same, apart from bar
+    lines written as whole beats.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -109,7 +109,7 @@ te::WaveAudioClip::Ptr addAudioClip (te::AudioTrack& track, const juce::String& 
     {
         engine::edits::setTimeStretchMode (*clip, stretch ? te::TimeStretcher::defaultMode : te::TimeStretcher::disabled);
         engine::edits::setSpeedRatio (*clip, speed);
-        clip->setPosition (position);     // the length may have been capped before the speed was set
+        engine::edits::setClipPosition (*clip, position);     // the length may have been capped before the speed was set
     }
 
     engine::edits::setFadeIn (*clip, {});
@@ -145,8 +145,8 @@ te::WaveAudioClip::Ptr addWarpedAudioClip (te::AudioTrack& track, const juce::St
     engine::edits::setTimeStretchMode (*clip, te::TimeStretcher::defaultMode);
     clip->setWarpTime (true);
     clip->updateSourceFile();      // start rendering the warped copy it'll play
-    clip->setPosition ({ { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
-                         te::TimeDuration::fromSeconds (offset) });
+    engine::edits::setClipPosition (*clip, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
+                                             te::TimeDuration::fromSeconds (offset) });
     return clip;
 }
 

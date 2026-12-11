@@ -137,7 +137,10 @@ namespace Export
                 continue;
 
             // Returns are fed by sends and buses by tracks, so they count without clips of their own
-            if (t->getClips().isEmpty() && ! Mixing::isReturnTrack (*t) && Routing::getFeeders (*t).isEmpty())
+            auto* node = engine::nodeOf (*t);
+            bool hasClips = node != nullptr && ! engine::song::Track { *node }.clips().empty();
+
+            if (! hasClips && ! Mixing::isReturnTrack (*t) && Routing::getFeeders (*t).isEmpty())
                 continue;
 
             tracks.add (t);
@@ -249,10 +252,13 @@ namespace Export
 
             for (auto t : getStemTracks (edit))
             {
-                auto stemName = juce::File::createLegalFileName (t->getName());
+                // (the name it shows, as the song holds it)
+                auto* node = engine::nodeOf (*t);
+                auto trackName = node != nullptr ? juce::String::fromUTF8 (engine::song::Track { *node }.displayName().c_str()) : t->getName();
+                auto stemName = juce::File::createLegalFileName (trackName);
 
                 for (int suffix = 2; used.contains (stemName); ++suffix)
-                    stemName = juce::File::createLegalFileName (t->getName()) + " " + juce::String (suffix);
+                    stemName = juce::File::createLegalFileName (trackName) + " " + juce::String (suffix);
 
                 used.add (stemName);
 
@@ -261,7 +267,7 @@ namespace Export
                 spec.includeSourceTracks = true;
                 spec.useMasterPlugins = false;
                 spec.destination = p.folder.getChildFile (juce::String (number++).paddedLeft ('0', 2) + " " + stemName + ext).getFullPathName().toStdString();
-                addJob (spec, t->getName());
+                addJob (spec, trackName);
                 ++p.numStems;
             }
         }

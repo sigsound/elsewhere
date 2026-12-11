@@ -77,6 +77,31 @@ bool Track::soloed() const noexcept                 { return Values::getBool (no
 bool Track::soloIsolated() const noexcept           { return Values::getBool (node, "soloIsolate", false); }
 bool Track::processing() const noexcept             { return Values::getBool (node, "process", true); }
 
+std::string Track::displayName() const
+{
+    if (auto n = name(); ! n.empty() || ! node.hasType ("TRACK"))
+        return std::string (n);
+
+    // (the song's root: a track is in folders, which are in it)
+    auto* root = &node;
+
+    while (root->parent() != nullptr)
+        root = root->parent();
+
+    int number = 1;
+
+    for (auto& t : tracksOf (*root))
+    {
+        if (&t.node == &node)
+            break;
+
+        if (t.node.hasType ("TRACK"))
+            ++number;
+    }
+
+    return "Track " + std::to_string (number);
+}
+
 const Node* Track::folder() const noexcept
 {
     auto* p = node.parent();

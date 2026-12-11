@@ -3816,6 +3816,26 @@ namespace
                        && std::abs (l.bpm - 120.0) < 1e-9 && l.tags == std::vector<std::string> { "drums", "dry", "minor" });
         }
 
+        // A track without a name shows its number among those that play clips
+        {
+            Node song ("EDIT");
+            auto& bass = song.insert (std::make_unique<Node> ("TRACK"));
+            bass.set ("name", "Bass");
+            auto& folder = song.insert (std::make_unique<Node> ("FOLDERTRACK"));
+            auto& inFolder = folder.insert (std::make_unique<Node> ("TRACK"));
+            auto& last = song.insert (std::make_unique<Node> ("TRACK"));
+            c.check ("song: a track without a name is \"Track N\"", song::Track { bass }.displayName() == "Bass"
+                       && song::Track { inFolder }.displayName() == "Track 2" && song::Track { last }.displayName() == "Track 3"
+                       && song::Track { folder }.displayName().empty());
+        }
+
+        // A file name with a long run of digits (a date, a take number) has no tempo in it, and
+        // mustn't stop the file being read
+        c.check ("loop info: a long run of digits in a file name isn't a tempo",
+                 loopInfoFrom (FileKind::wav, M {}, rate, 4 * 48000, "Take 20261210191125").bpm == 0.0
+                  && loopInfoFrom (FileKind::wav, M {}, rate, 4 * 48000, "99999999999999999999_120").bpm == 120.0
+                  && loopInfoFrom (FileKind::wav, M {}, rate, 4 * 48000, "beat 0120bpm").bpm == 120.0);
+
         // What an earlier version of the app saved in a WAV
         {
             auto l = loopInfoFrom (FileKind::wav, M { { "tracktion loop info", "<LOOPINFO numBeats=\"6\" numerator=\"6\" denominator=\"8\" rootNote=\"65\" "
