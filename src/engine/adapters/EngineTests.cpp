@@ -11604,6 +11604,168 @@ namespace
         history.reset();
     }
 
+    void arrangementClipsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("arrangement clips");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 8.0);
+
+        for (const bool withHistory : { true, false })
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile (withHistory ? "with-history.tracktionedit" : "engine-off.tracktionedit"));
+            auto& e = *edit;
+            e.ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (e);
+
+            // MIDI and audio clips, the MIDI ones with notes, on two tracks
+            for (int i = 0; i < 4; ++i)
+            {
+                if (auto mc = tracks[0]->insertMIDIClip ("notes " + juce::String (i), { te::TimePosition::fromSeconds (i * 3.0), te::TimePosition::fromSeconds (i * 3.0 + 2.0) }, nullptr))
+                    for (int n = 0; n < 6; ++n)
+                        mc->getSequence().addNote (40 + n * 3, te::BeatPosition::fromBeats (n * 0.5), te::BeatDuration::fromBeats (0.4), 30 + n * 15, 0, nullptr);
+
+                tracks[1]->insertWaveClip ("audio " + juce::String (i), sine, { { te::TimePosition::fromSeconds (i * 3.0), te::TimePosition::fromSeconds (i * 3.0 + 2.0) }, te::TimeDuration() }, false);
+            }
+
+            std::unique_ptr<engine::EditHistory> history;
+
+            if (withHistory)
+                history = std::make_unique<engine::EditHistory> (e);
+
+            juce::Random random (withHistory ? 41 : 42);
+            constexpr int steps = 300;
+            int compared = 0, differing = 0, asSaved = 0;
+            juce::String first;
+            const char* kinds[] = { "moved", "lengthened", "offset", "looped", "unlooped", "muted", "follows the tempo", "tempo changed",
+                                    "a tempo added", "duplicated", "removed", "undone", "redone" };
+
+            auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9 * std::max (1.0, std::abs (b)); };
+
+            for (int step = 0; step < steps; ++step)
+            {
+                juce::Array<te::Clip*> clips;
+
+                for (auto t : te::getAudioTracks (e))
+                    for (auto cl : t->getClips())
+                        clips.add (cl);
+
+                const int what = random.nextInt (13);
+                auto* cl = clips[random.nextInt (clips.size())];
+                e.getUndoManager().beginNewTransaction ("Step " + juce::String (step));
+
+                if (cl != nullptr || what >= 7)
+                {
+                    switch (what)
+                    {
+                        case 0: engine::edits::setClipStart (*cl, te::TimePosition::fromSeconds (random.nextDouble() * 12.0), false, true); break;
+                        case 1: engine::edits::setClipLength (*cl, te::TimeDuration::fromSeconds (0.5 + random.nextDouble() * 4.0), true); break;
+                        case 2: engine::edits::setClipOffset (*cl, te::TimeDuration::fromSeconds (random.nextDouble() * 1.5)); break;
+                        case 3:
+                        {
+                            const auto start = te::BeatPosition::fromBeats (random.nextInt (4) * 0.5);
+                            engine::edits::setLoopRangeBeats (*cl, { start, start + te::BeatDuration::fromBeats (0.5 + random.nextInt (8) * 0.5) });
+                            break;
+                        }
+                        case 4: engine::edits::disableLooping (*cl); break;
+                        case 5:
+                        {
+                            const auto* n = engine::nodeOf (*cl);
+                            engine::edits::setClipMuted (*cl, n == nullptr || ! engine::song::Clip { *n }.disabled());
+                            break;
+                        }
+                        case 6: if (auto ac = dynamic_cast<te::AudioClipBase*> (cl)) engine::edits::setAutoTempo (*ac, ! ac->getAutoTempo()); break;
+                        case 7: engine::edits::setTempo (*e.tempoSequence.getTempo (0), 70.0 + random.nextInt (90), 0.0f); break;
+                        case 8: engine::edits::insertTempo (e.tempoSequence, te::BeatPosition::fromBeats (2.0 + random.nextInt (16)), 70.0 + random.nextInt (90), random.nextBool() ? 0.0f : 1.0f); break;
+                        case 9: if (cl != nullptr && clips.size() < 20) if (auto d = engine::edits::duplicateClip (*cl)) engine::edits::setClipStart (*d, cl->getPosition().getEnd(), false, true); break;
+                        case 10: if (cl != nullptr && clips.size() > 3) engine::edits::removeClip (*cl); break;
+                        case 11: e.getUndoManager().undo(); break;
+                        case 12: e.getUndoManager().redo(); break;
+                    }
+                }
+
+                const auto tempo = engine::tempoOf (e);
+
+                // Tracktion's clips read the tempo from a copy it brings up to date only when
+                // asked through the edit; ask first, so its clips are read as of now
+                e.tempoSequence.getBeatsPerSecondAt (te::TimePosition(), true);
+
+                for (auto t : te::getAudioTracks (e))
+                    for (auto cl2 : t->getClips())
+                    {
+                        ++compared;
+                        juce::String why;
+                        const auto* n = engine::nodeOf (*cl2);
+
+                        if (n == nullptr)
+                        {
+                            why = "not in the song";
+                        }
+                        else
+                        {
+                            const auto b = engine::song::beatsOf (*n, *tempo);
+                            const bool looping = cl2->isLooping();
+                            const auto name = n->get ("name");
+
+                            if (! near (b.start, cl2->getStartBeat().inBeats()))         why << "start " << b.start << ", Tracktion's " << cl2->getStartBeat().inBeats();
+                            else if (! near (b.end, cl2->getEndBeat().inBeats()))        why << "end " << b.end << ", Tracktion's " << cl2->getEndBeat().inBeats();
+                            else if (! near (b.offset, cl2->getOffsetInBeats().inBeats()))
+                            {
+                                // The song holds a time as the saved file does (15 digits); on a
+                                // tempo ramp, the last digit can put a clip's start in the next
+                                // step of the ramp. Then Tracktion, reading the start as saved,
+                                // must agree (as it does once the song's reopened)
+                                const auto savedStart = cl2->state["start"].toString().getDoubleValue();
+                                const auto saved = cl2->getPosition().getOffset().inSeconds() * e.tempoSequence.getBpmAt (te::TimePosition::fromSeconds (savedStart)) / 60.0;
+
+                                if (near (b.offset, saved))
+                                    ++asSaved;
+                                else
+                                    why << "offset " << b.offset << ", Tracktion's " << cl2->getOffsetInBeats().inBeats() << " (" << saved << " as saved)";
+                            }
+                            else if ((b.loopLength > 0.0) != looping)                    why << "looping " << (b.loopLength > 0.0 ? "yes" : "no") << ", Tracktion's " << (looping ? "yes" : "no");
+                            else if (looping && ! near (b.loopLength, cl2->getLoopLengthBeats().inBeats())) why << "loop length " << b.loopLength << ", Tracktion's " << cl2->getLoopLengthBeats().inBeats();
+                            else if (looping && ! near (b.loopStart, cl2->getLoopStartBeats().inBeats()))   why << "loop start " << b.loopStart << ", Tracktion's " << cl2->getLoopStartBeats().inBeats();
+                            else if (engine::song::Clip { *n }.disabled() != cl2->disabled.get())            why << "muted differs";
+                            else if (juce::String::fromUTF8 (name.data(), (int) name.size()) != cl2->getName()) why << "name differs";
+                            else if (auto mc = dynamic_cast<te::MidiClip*> (cl2))
+                            {
+                                const auto* seq = engine::song::MidiClip { *n }.sequence();
+                                const auto& notes = mc->getSequence().getNotes();
+                                int i = 0;
+
+                                for (size_t k = 0; seq != nullptr && k < seq->numChildren(); ++k)
+                                    if (seq->child (k).hasType ("NOTE"))
+                                    {
+                                        const engine::song::Note note { seq->child (k) };
+                                        auto* tn = notes[i++];
+
+                                        if (tn == nullptr || tn->getNoteNumber() != note.pitch() || tn->getVelocity() != note.velocity()
+                                             || ! near (tn->getStartBeat().inBeats(), note.startBeat()) || ! near (tn->getLengthBeats().inBeats(), note.lengthBeats()))
+                                        {
+                                            why << "note " << (i - 1) << " differs";
+                                            break;
+                                        }
+                                    }
+
+                                if (why.isEmpty() && i != notes.size())
+                                    why << i << " notes, Tracktion's " << notes.size();
+                            }
+                        }
+
+                        if (why.isNotEmpty() && differing++ == 0)
+                            first = "step " + juce::String (step) + " (" + kinds[what] + "): " + cl2->getName() + " " + why;
+                    }
+            }
+
+            c.check ("arrangement clips: where each clip lies in beats, its offset, loop, mute, name and notes, as the Arrangement draws them, "
+                     "the same as Tracktion's clips over 300 steps of moves, lengths, offsets, loops, mutes, tempo changes, duplicates, "
+                     "removals, undo and redo (" + juce::String (compared) + " clips compared), "
+                       + (withHistory ? "with the engine's history" : "with the engine off"),
+                     differing == 0, first + (asSaved > 0 ? (first.isEmpty() ? "" : "; ") + juce::String (asSaved) + " offsets on a tempo ramp as Tracktion reads them once saved" : juce::String()));
+        }
+    }
+
     void trackStatesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("track states");
@@ -16500,9 +16662,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("track states").contains (only))
             trackStatesAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("arrangement clips").contains (only))
+            arrangementClipsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
     trackStatesAgainstTracktion (c, engine, outDir);
+    arrangementClipsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("markers").contains (only))
             markersAgainstTracktion (c, engine, outDir);

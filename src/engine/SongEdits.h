@@ -308,6 +308,18 @@ namespace song
         std::string_view name;
     };
 
+    /** How a clip's laid out in beats, to draw it: where it starts and ends in the song, how far
+        into what it plays it starts, and its loop (no length if it doesn't loop). */
+    struct ClipBeats
+    {
+        double start = 0, end = 0, offset = 0, loopStart = 0, loopLength = 0;
+    };
+
+    ClipBeats beatsOf (const Node& clip, const TempoMap&);
+
+    /** Mutes or unmutes a clip (it's kept, silent), a step that undoes. */
+    void setClipMuted (Writer&, const Node& clip, bool muted);
+
     /** A clip anywhere in the song (on a track or in a slot) by its id, or nullptr. */
     const Node* clipWithId (const Node& edit, uint64_t id);
 

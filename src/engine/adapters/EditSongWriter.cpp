@@ -1173,6 +1173,14 @@ namespace edits
         setProperty (clip.edit, clip.state, te::IDs::name, name, true);
     }
 
+    void setClipMuted (te::Clip& clip, bool muted)
+    {
+        EditSongWriter w (clip.edit);
+
+        if (auto* n = w.nodeFor (clip.state))
+            song::setClipMuted (w, *n, muted);
+    }
+
     void setClipName (te::Edit& edit, uint64_t clipId, const juce::String& name)
     {
         if (edit.engine.getPropertyStorage().getProperty (te::SettingID::renameClipRenamesSource))

@@ -1098,6 +1098,41 @@ const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip
 }
 
 //==============================================================================
+ClipBeats beatsOf (const Node& clip, const TempoMap& tempo)
+{
+    const MidiClip c { clip };
+    ClipBeats b;
+    b.start = tempo.toBeats (c.startSeconds());
+    b.end = tempo.toBeats (c.endSeconds());
+    b.offset = c.offsetInBeats (tempo);
+
+    // An audio clip that doesn't follow the tempo loops in seconds, counted in beats at the
+    // tempo where it starts
+    if ((clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP")) && ! Values::getBool (clip, "autoTempo", false))
+    {
+        const auto beatsPerSecond = tempo.bpmAt (c.startSeconds()) / 60.0;
+
+        if (const auto length = Values::getDouble (clip, "loopLength", 0.0); length > 0.0)
+        {
+            b.loopStart = Values::getDouble (clip, "loopStart", 0.0) * beatsPerSecond;
+            b.loopLength = length * beatsPerSecond;
+        }
+    }
+    else if (c.looping())
+    {
+        b.loopStart = c.loopStartBeats();
+        b.loopLength = c.loopLengthBeats();
+    }
+
+    return b;
+}
+
+void setClipMuted (Writer& w, const Node& clip, bool muted)
+{
+    if (Clip { clip }.disabled() != muted)
+        setProperty (w, clip, "disabled", muted ? "1" : "0");
+}
+
 const Node* clipWithId (const Node& edit, uint64_t id)
 {
     const Node* found = nullptr;

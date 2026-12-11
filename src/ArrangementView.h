@@ -54,30 +54,38 @@ inline juce::File getDraggedFile (const juce::DragAndDropTarget::SourceDetails& 
 inline juce::Colour getClipColour (te::Clip& c)
 {
     if (auto t = c.getTrack())
-        return Theme::ofTrack (*t);
+        if (auto* node = engine::nodeOf (*t))
+            return Theme::ofTrack (*node);
 
     return Colours::accent;
 }
 
-/** Draws the notes of a MIDI clip scaled into the given rectangle. */
-inline void drawMidiNotes (juce::Graphics& g, te::MidiClip& mc, juce::Rectangle<float> r, double startBeat, double endBeat, juce::Colour colour)
+/** Draws the notes of a MIDI clip, as the song has them, scaled into the given rectangle. */
+inline void drawMidiNotes (juce::Graphics& g, const engine::Node& clip, const engine::song::ClipBeats& beats, juce::Rectangle<float> r, juce::Colour colour)
 {
-    auto& seq = mc.getSequence();
-    auto notes = seq.getNotes();
+    struct N { double start, end; int pitch; };
+    std::vector<N> notes;
 
-    if (notes.isEmpty() || endBeat <= startBeat)
+    if (auto* seq = engine::song::MidiClip { clip }.sequence())
+        for (size_t i = 0; i < seq->numChildren(); ++i)
+            if (auto& n = seq->child (i); n.hasType ("NOTE"))
+            {
+                const engine::song::Note note { n };
+                notes.push_back ({ note.startBeat(), note.startBeat() + note.lengthBeats(), note.pitch() });
+            }
+
+    const auto clipLen = beats.end - beats.start;
+
+    if (notes.empty() || clipLen <= 0.0)
         return;
 
     int lo = 127, hi = 0;
-    for (auto n : notes) { lo = juce::jmin (lo, n->getNoteNumber()); hi = juce::jmax (hi, n->getNoteNumber()); }
+    for (auto& n : notes) { lo = juce::jmin (lo, n.pitch); hi = juce::jmax (hi, n.pitch); }
     lo = juce::jmax (0, lo - 2); hi = juce::jmin (127, hi + 2);
     auto range = (float) juce::jmax (8, hi - lo + 1);
     auto noteH = juce::jmax (1.5f, r.getHeight() / range);
 
-    auto loopLen = mc.isLooping() ? mc.getLoopLengthBeats().inBeats() : 0.0;
-    auto loopStart = mc.isLooping() ? mc.getLoopStartBeats().inBeats() : 0.0;
-    auto offset = mc.getOffsetInBeats().inBeats();
-    auto clipLen = endBeat - startBeat;
+    const auto loopLen = beats.loopLength, loopStart = beats.loopStart, offset = beats.offset;
 
     g.setColour (colour);
 
@@ -94,18 +102,18 @@ inline void drawMidiNotes (juce::Graphics& g, te::MidiClip& mc, juce::Rectangle<
     if (loopLen > 0.0)
     {
         for (double loopOffset = -offset; loopOffset < clipLen; loopOffset += loopLen)
-            for (auto n : notes)
+            for (auto& n : notes)
             {
-                auto s = n->getStartBeat().inBeats() - loopStart;
-                auto e = juce::jmin (n->getEndBeat().inBeats() - loopStart, loopLen);
+                auto s = n.start - loopStart;
+                auto e = juce::jmin (n.end - loopStart, loopLen);
                 if (s < 0.0 || s >= loopLen) continue;
-                drawNote (loopOffset + s, loopOffset + e, n->getNoteNumber());
+                drawNote (loopOffset + s, loopOffset + e, n.pitch);
             }
     }
     else
     {
-        for (auto n : notes)
-            drawNote (n->getStartBeat().inBeats() - offset, n->getEndBeat().inBeats() - offset, n->getNoteNumber());
+        for (auto& n : notes)
+            drawNote (n.start - offset, n.end - offset, n.pitch);
     }
 }
 
@@ -144,9 +152,15 @@ public:
         if (DrumTrack::isSection (*clip))
             return paintDrumSection (g);
 
+        auto* node = engine::nodeOf (*clip);
+
+        if (node == nullptr)
+            return;
+
+        const auto beats = beatsOf (*node);
         auto colour = getClipColour (*clip);
         bool selected = viewState.selectionManager.isSelected (clip.get());
-        bool muted = clip->disabled;
+        bool muted = engine::song::Clip { *node }.disabled();
 
         if (muted)
             colour = colour.withSaturation (0.0f).withMultipliedBrightness (0.6f);
@@ -157,15 +171,15 @@ public:
 
         g.setColour (Theme::tintLabel (colour));
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
-        g.drawText (clip->getName(), title.withTrimmedLeft (6.0f).withTrimmedRight (4.0f).toNearestInt(), juce::Justification::centredLeft, true);
+        const auto name = node->get ("name");
+        g.drawText (juce::String::fromUTF8 (name.data(), (int) name.size()), title.withTrimmedLeft (6.0f).withTrimmedRight (4.0f).toNearestInt(),
+                    juce::Justification::centredLeft, true);
 
         auto content = r.reduced (4.0f, 2.0f);
 
-        if (auto mc = dynamic_cast<te::MidiClip*> (clip.get()))
+        if (node->hasType ("MIDICLIP"))
         {
-            auto startBeat = clip->getStartBeat().inBeats();
-            auto endBeat = clip->getEndBeat().inBeats();
-            drawMidiNotes (g, *mc, content, startBeat, endBeat, colour);
+            drawMidiNotes (g, *node, beats, content, colour);
         }
         else if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
         {
@@ -174,7 +188,7 @@ public:
 
         // A looped clip: the first pass in full, the repeats after it faded, and a handle where
         // the first repeat begins (drag it to change how long the loop is)
-        if (auto loopX = getLoopHandleX())
+        if (auto loopX = getLoopHandleX (beats))
         {
             auto body = getLocalBounds().toFloat().reduced (1.0f, 1.5f);
             juce::Path shape;
@@ -186,10 +200,10 @@ public:
             g.fillRect (body.withLeft (*loopX));
 
             // Where each later repeat starts, quietly
-            const auto loopLen = clip->getLoopLengthBeats().inBeats();
+            const auto loopLen = beats.loopLength;
             g.setColour (Theme::tintLabel (colour).withAlpha (0.18f));
 
-            for (double b = clip->getStartBeat().inBeats() + 2.0 * loopLen - clip->getOffsetInBeats().inBeats(); b < clip->getEndBeat().inBeats(); b += loopLen)
+            for (double b = beats.start + 2.0 * loopLen - beats.offset; b < beats.end; b += loopLen)
                 g.fillRect (juce::Rectangle<float> (viewState.beatToX (b) - (float) getX(), body.getY(), 1.0f, body.getHeight()));
 
             g.restoreState();
@@ -233,7 +247,12 @@ public:
         const auto label = DrumTrack::getLabel (clip->state);
         auto colour = getClipColour (*clip);
         const bool selected = viewState.selectionManager.isSelected (clip.get());
-        if (clip->disabled)
+        auto* node = engine::nodeOf (*clip);
+
+        if (node == nullptr)
+            return;
+
+        if (engine::song::Clip { *node }.disabled())
             colour = colour.withSaturation (0.0f).withMultipliedBrightness (0.6f);
 
         auto r = paintTintBody (g, colour);
@@ -246,21 +265,25 @@ public:
                     title.withTrimmedLeft (6.0f).withTrimmedRight (4.0f).toNearestInt(), juce::Justification::centredLeft, true);
 
         // The hits as dots in three rows, bigger and stronger the harder they're played
-        if (auto mc = dynamic_cast<te::MidiClip*> (clip.get()); mc != nullptr && mc->getTrack() != nullptr && r.getHeight() > 12.0f)
+        auto* seq = engine::song::MidiClip { *node }.sequence();
+
+        if (seq != nullptr && clip->getTrack() != nullptr && r.getHeight() > 12.0f)
         {
-            const auto map = DrumTrack::noteMapFor (*mc->getTrack());
-            const auto startBeat = clip->getStartBeat().inBeats();
+            const auto map = DrumTrack::noteMapFor (*clip->getTrack());
+            const auto startBeat = beatsOf (*node).start;
             const float rowH = (r.getHeight() - 4.0f) / 3.0f;
 
-            for (auto n : mc->getSequence().getNotes())
+            for (size_t i = 0; i < seq->numChildren(); ++i)
             {
-                auto piece = DrumTrack::pieceForNote (map, n->getNoteNumber());
+                if (! seq->child (i).hasType ("NOTE")) continue;
+                const engine::song::Note n { seq->child (i) };
+                auto piece = DrumTrack::pieceForNote (map, n.pitch());
                 if (! piece) continue;
 
                 const int row = (int) drums::partOf (*piece);
-                const float x = viewState.beatToX (startBeat + n->getStartBeat().inBeats()) - (float) getX();
+                const float x = viewState.beatToX (startBeat + n.startBeat()) - (float) getX();
                 const float y = r.getY() + 2.0f + rowH * ((float) row + 0.5f);
-                const float v = (float) n->getVelocity() / 127.0f;
+                const float v = (float) n.velocity() / 127.0f;
                 const float d = juce::jlimit (2.5f, 7.0f, rowH * (0.35f + 0.35f * v));
                 g.setColour (colour.withAlpha (0.45f + 0.55f * v));
                 g.fillEllipse (juce::Rectangle<float> (d, d).withCentre ({ x + d * 0.5f, y }));
@@ -326,8 +349,14 @@ public:
 
         dragZone = getDragZone (e.x);
         dragStartPos = clip->getPosition();
-        dragStartBeat = clip->getStartBeat().inBeats();
-        dragStartEndBeat = clip->getEndBeat().inBeats();
+        if (auto* node = engine::nodeOf (*clip))
+        {
+            const auto beats = beatsOf (*node);
+            dragStartBeat = beats.start;
+            dragStartEndBeat = beats.end;
+            dragStartOffset = beats.offset;
+        }
+
         dragStartTrack = dynamic_cast<te::ClipTrack*> (clip->getTrack());
         dragStartLoop = clip->getLoopRangeBeats();
         dragged = false;
@@ -373,7 +402,7 @@ public:
             case DragZone::rightEdge:
             {
                 auto newEndBeat = viewState.snapBeat (dragStartEndBeat + deltaBeats, bypassSnap);
-                newEndBeat = juce::jmax (newEndBeat, clip->getStartBeat().inBeats() + 1.0 / 16.0);
+                newEndBeat = juce::jmax (newEndBeat, dragStartBeat + 1.0 / 16.0);
                 auto newEnd = toTime (newEndBeat);
                 engine::edits::setClipLength (*clip, newEnd - clip->getPosition().getStart(), true);
                 break;
@@ -383,7 +412,7 @@ public:
                 // The loop keeps its start; the handle sets its length, on the grid unless Cmd is
                 // held. Past the clip's end it lengthens the loop and the clip shows one pass
                 const auto start = dragStartLoop.getStart();
-                const auto offset = clip->getOffsetInBeats().inBeats();
+                const auto offset = dragStartOffset;
                 const auto handleStart = dragStartBeat + dragStartLoop.getLength().inBeats() - offset;
                 auto beat = viewState.snapBeat (handleStart + deltaBeats, bypassSnap);
                 auto length = juce::jmax (1.0 / 16.0, beat - dragStartBeat + offset);
@@ -448,27 +477,27 @@ private:
     te::Clip::Ptr clip;
     std::unique_ptr<engine::Waveform> thumbnail;
 
+    /** The clip in beats, as the song has it now. */
+    engine::song::ClipBeats beatsOf (const engine::Node& node) const    { return engine::song::beatsOf (node, *engine::tempoOf (clip->edit)); }
+
     DragZone dragZone = DragZone::body;
     te::ClipPosition dragStartPos;
     te::ClipTrack* dragStartTrack = nullptr;
-    double dragStartBeat = 0.0, dragStartEndBeat = 0.0;
+    double dragStartBeat = 0.0, dragStartEndBeat = 0.0, dragStartOffset = 0.0;
     te::BeatRange dragStartLoop;
     bool dragged = false, hoverLoopHandle = false;
 
     /** Where the first repeat of a looped clip starts, if it starts inside the clip. */
-    std::optional<float> getLoopHandleX() const
+    std::optional<float> getLoopHandleX (const engine::song::ClipBeats& beats) const
     {
-        if (! clip->isLooping())
-            return {};
-
-        const auto loopLen = clip->getLoopLengthBeats().inBeats();
+        const auto loopLen = beats.loopLength;
 
         if (loopLen <= 0.0)
             return {};
 
-        const auto b = clip->getStartBeat().inBeats() + loopLen - clip->getOffsetInBeats().inBeats();
+        const auto b = beats.start + loopLen - beats.offset;
 
-        if (b <= clip->getStartBeat().inBeats() || b >= clip->getEndBeat().inBeats())
+        if (b <= beats.start || b >= beats.end)
             return {};
 
         return viewState.beatToX (b) - (float) getX();
@@ -527,7 +556,9 @@ private:
         if (x < edge)                return DragZone::leftEdge;
         if (x > getWidth() - edge)   return DragZone::rightEdge;
 
-        if (auto loopX = getLoopHandleX(); loopX && std::abs ((float) x - *loopX) <= 4.0f)
+        auto* node = engine::nodeOf (*clip);
+
+        if (auto loopX = node != nullptr ? getLoopHandleX (beatsOf (*node)) : std::nullopt; loopX && std::abs ((float) x - *loopX) <= 4.0f)
             return DragZone::loopEnd;
 
         return DragZone::body;
@@ -626,7 +657,8 @@ private:
             if (auto dup = engine::edits::duplicateClip (*clipRef))
                 engine::edits::setClipStart (*dup, clipRef->getPosition().getEnd(), false, true);
         });
-        m.addItem (clip->disabled ? "Unmute Clip" : "Mute Clip", [clipRef] { clipRef->disabled = ! clipRef->disabled.get(); });
+        const bool muted = engine::nodeOf (*clip) != nullptr && engine::song::Clip { *engine::nodeOf (*clip) }.disabled();
+        m.addItem (muted ? "Unmute Clip" : "Mute Clip", [clipRef, muted] { engine::edits::setClipMuted (*clipRef, ! muted); });
 
         if (viewState.addComment)
             m.addItem ("Add Comment...", [clipRef, evs]
@@ -704,7 +736,7 @@ public:
         for (auto t : group.getAllSubTracks (true))
             if (auto ct = dynamic_cast<te::ClipTrack*> (t); ct != nullptr && ! engine::isMuted (*t, true))
                 for (auto c : ct->getClips())
-                    if (! c->disabled)
+                    if (auto* n = engine::nodeOf (*c); n != nullptr && ! engine::song::Clip { *n }.disabled())
                         clips.add (c);
 
         forgetThumbnailsExcept (clips);

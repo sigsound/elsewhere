@@ -2541,6 +2541,22 @@ nothing that plays sound depends on Tracktion's objects.
     own and as heard), submix membership, where its sound goes, and whether anything's soloed
     the same as Tracktion's tracks; the song mirrored once and kept with the engine off, and how
     it's heard worked out at most once a change however often it's read (`EngineTests.cpp`).
+    15f-5 is done: the Arrangement draws its clips from the song. `song::beatsOf` gives where a
+    clip lies in beats, how far into what it plays it starts, and its loop (an audio clip that
+    doesn't follow the tempo loops in seconds, counted in beats where it starts); the clip's
+    name, whether it's muted, a MIDI clip's notes and a drum section's hits are read from the
+    song too, and so are a closed group's muted clips. Muting a clip from its menu is an
+    engine step (`song::setClipMuted`). Waveforms, fades and dragging stay with Tracktion's
+    clips until the media and the drag move. The song holds times as the saved file does, so
+    the Arrangement draws a clip as it will look when the song's reopened: on a tempo ramp,
+    the last digit of a start can put a clip in the next step of the ramp, and Tracktion, which
+    holds more digits until it saves, draws it differently until then.
+    Test: core, a MIDI clip's beats, an audio clip looping in seconds and one in beats, a clip
+    muted and unmuted (`CoreTests.cpp`); app, 300 random steps of moves, lengths, offsets,
+    loops, mutes, following the tempo, tempo changes and ramps, duplicates, removals, undo and
+    redo, with the engine's history and with it off: every clip's start, end, offset and loop
+    in beats, mute, name and notes the same as Tracktion's clips (an offset on a ramp's step
+    as Tracktion reads it once saved) (`EngineTests.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

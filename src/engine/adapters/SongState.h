@@ -21,6 +21,7 @@ namespace elsewhere::engine
 const ValueTreeMirror& mirrorOf (te::Edit&);
 const Node& songOf (te::Edit&);
 const Node* nodeOf (const te::Track&);
+const Node* nodeOf (const te::Clip&);
 
 std::shared_ptr<const song::Routing> routingOf (te::Edit&);
 

@@ -3637,6 +3637,31 @@ namespace
                    && song::addMarker (nw, none.root(), 1.0, 2.0, "x", 1, true) == nullptr);
     }
 
+    void clipBeatsChecks (Checks& c)
+    {
+        Tree tree (Xml::read (R"x(<EDIT>
+              <TRACK id="10" name="Keys">
+                <MIDICLIP id="20" name="a" start="2" length="4" offset="0.5" loopStartBeats="1" loopLengthBeats="2"/>
+                <AUDIOCLIP id="21" name="b" start="1" length="3" offset="0.25" loopStart="0.5" loopLength="1"/>
+                <AUDIOCLIP id="22" name="c" start="1" length="3" autoTempo="1" loopStartBeats="0.5" loopLengthBeats="3"/>
+              </TRACK>
+            </EDIT>)x"));
+        const TempoMap tempo;    // 120 BPM: a beat is half a second
+        auto& track = tree.root().child (0);
+        const auto a = song::beatsOf (track.child (0), tempo), b = song::beatsOf (track.child (1), tempo), d = song::beatsOf (track.child (2), tempo);
+
+        c.check ("clip beats: a MIDI clip where it lies, its offset and loop in beats", a.start == 4.0 && a.end == 12.0 && a.offset == 1.0 && a.loopStart == 1.0 && a.loopLength == 2.0);
+        c.check ("clip beats: an audio clip that doesn't follow the tempo loops in seconds, counted in beats", b.start == 2.0 && b.end == 8.0 && b.offset == 0.5
+                   && b.loopStart == 1.0 && b.loopLength == 2.0);
+        c.check ("clip beats: one that follows the tempo loops in beats", d.loopStart == 0.5 && d.loopLength == 3.0);
+
+        song::TreeWriter w (tree);
+        song::setClipMuted (w, track.child (0), true);
+        const bool muted = song::Clip { track.child (0) }.disabled();
+        song::setClipMuted (w, track.child (0), false);
+        c.check ("clip beats: a clip muted and unmuted", muted && ! song::Clip { track.child (0) }.disabled());
+    }
+
     void trackOutputChecks (Checks& c)
     {
         Tree tree (Xml::read (R"x(<EDIT>
@@ -6846,6 +6871,7 @@ int run (std::ostream& log)
     stretchPlanChecks (c);
     markerChecks (c);
     trackOutputChecks (c);
+    clipBeatsChecks (c);
     midiSendingChecks (c);
     return c.failures + GraphTests::run (log) + SongTests::run (log);
 }

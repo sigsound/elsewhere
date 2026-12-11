@@ -210,6 +210,9 @@ namespace edits
     /** A clip's name (renaming its files too, if the app's set to, as Tracktion does). */
     void setClipName (te::Clip&, const juce::String&);
 
+    /** Mutes or unmutes a clip (see song::setClipMuted). */
+    void setClipMuted (te::Clip&, bool muted);
+
     /** The same for a clip by its id, as a step that undoes; nothing if there's no such clip. */
     void setClipName (te::Edit&, uint64_t clipId, const juce::String&);
 
