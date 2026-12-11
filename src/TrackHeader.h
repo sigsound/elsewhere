@@ -1296,7 +1296,7 @@ private:
 
         if (audioTrack != nullptr)
         {
-            auto numTakes = Takes::getNumTakes (*audioTrack);
+            auto numTakes = Takes::getNumTakes (viewState.song(), itemId().getRawID());
             takesButton.setButtonText (juce::String (numTakes));
             takesButton.setTooltip (juce::String (numTakes) + (numTakes == 1 ? " take" : " takes") + ": show the take lanes to comp them");
             takesButton.setToggleState (viewState.takeLanes.count (itemId()) > 0, juce::dontSendNotification);

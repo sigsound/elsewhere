@@ -2179,7 +2179,7 @@ bool MainComponent::perform (const InvocationInfo& info)
             {
                 auto& lanes = viewState->automationLanes;
                 if (lanes.count (t->itemID)) lanes.erase (t->itemID);
-                else if (auto p = Automation::getDefaultParameter (*t)) lanes[t->itemID] = p;
+                else if (auto p = Automation::getDefaultParameter (*t)) lanes[t->itemID] = EditViewState::choiceOf (*p);
                 viewState->sendChangeMessage();
             }
             break;

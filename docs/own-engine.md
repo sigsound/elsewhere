@@ -2775,6 +2775,24 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's clip, the selection editor draws the clips Tracktion's track has there, and
     the songs are the same (`EngineTests.cpp`); the devices suite (the selection editor's
     picture); the layout run.
+    15f-9c-4c is done: the automation lane and the take lanes are on the song. The view
+    remembers which parameter a track's lane shows by ids (its device's and its own) in place
+    of holding Tracktion's parameter, so the choice survives the device being reloaded. The
+    lane holds its track by id, reads the curve's points from the song and repaints on every
+    change to the song, not only while playing or dragging; adding, dragging, deleting and
+    clearing points are song edits, and deleting a point is its own named undo step. The
+    take lanes hold their track by id, read the takes from the song and work out which parts
+    are in use from the song's clips; deleting takes is a song edit. Still Tracktion's, found
+    by id, until 15f-9c-5: the parameters to choose from, their ranges and value text, the
+    curve a parameter's first point starts (and that its last point takes away), the files
+    of takes and their waveforms, and comping (which clears what's under the comp and puts
+    in the take's file as the clip menu's edits do).
+    Test: app, 400 random steps on two copies of a song (a track for automation, a track with
+    three takes in two lanes), one changed Tracktion's way and one through the lanes: points
+    added and dragged with the mouse, deleted with a double-click, cleared; takes used whole,
+    comped in part and deleted, unused takes deleted; undo and redo. At every step the lanes
+    draw the points and the takes, and the parts in use, Tracktion's way would have, and the
+    songs are the same (`EngineTests.cpp`); the takes suite; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

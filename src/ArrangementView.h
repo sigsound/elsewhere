@@ -1861,13 +1861,13 @@ private:
     juce::String getStructureSignature() const
     {
         juce::String sig;
-        for (auto& [id, param] : viewState.automationLanes) sig << id.toString() << ":" << juce::String::toHexString ((juce::pointer_sized_int) param.get()) << ",";
+        for (auto& [id, choice] : viewState.automationLanes) sig << id.toString() << ":" << juce::String ((juce::int64) choice.device) << "/" << choice.param << ",";
         sig << "|";
         for (auto& id : viewState.collapsedGroups) sig << id.toString() << ",";
         sig << "|";
         for (auto& id : viewState.takeLanes)
-            if (auto t = te::findAudioTrackForID (viewState.edit, id))
-                sig << id.toString() << ":" << Takes::getNumLanes (*t) << ",";
+            if (viewState.song().track (id.getRawID()) != nullptr)
+                sig << id.toString() << ":" << Takes::getNumLanes (viewState.song(), id.getRawID()) << ",";
         return sig;
     }
 
@@ -1979,7 +1979,7 @@ private:
             if (lanes.count (trackRef->itemID))
                 lanes.erase (trackRef->itemID);
             else if (auto p = Automation::getDefaultParameter (*trackRef))
-                lanes[trackRef->itemID] = p;
+                lanes[trackRef->itemID] = EditViewState::choiceOf (*p);
 
             viewState.sendChangeMessage();
         };
@@ -1987,19 +1987,21 @@ private:
         content.addAndMakeVisible (*row.header);
         content.addAndMakeVisible (*row.lane);
 
-        if (auto at = dynamic_cast<te::AudioTrack*> (&t); at != nullptr && viewState.takeLanes.count (t.itemID))
+        if (dynamic_cast<te::AudioTrack*> (&t) != nullptr && viewState.takeLanes.count (t.itemID))
         {
-            for (int i = 0, n = Takes::getNumLanes (*at); i < n; ++i)
+            const auto id = t.itemID.getRawID();
+
+            for (int i = 0, n = Takes::getNumLanes (viewState.song(), id); i < n; ++i)
             {
-                content.addAndMakeVisible (*row.takeHeaders.emplace_back (std::make_unique<Takes::LaneHeader> (t, i)));
-                content.addAndMakeVisible (*row.takeLanes.emplace_back (std::make_unique<Takes::Lane> (viewState, *at, i)));
+                content.addAndMakeVisible (*row.takeHeaders.emplace_back (std::make_unique<Takes::LaneHeader> (viewState.song(), id, i)));
+                content.addAndMakeVisible (*row.takeLanes.emplace_back (std::make_unique<Takes::Lane> (viewState, id, i)));
             }
         }
 
         if (viewState.automationLanes.count (t.itemID))
         {
-            row.automationHeader = std::make_unique<AutomationLaneHeader> (viewState, t);
-            row.automationLane = std::make_unique<AutomationLane> (viewState, t);
+            row.automationHeader = std::make_unique<AutomationLaneHeader> (viewState, t.itemID.getRawID());
+            row.automationLane = std::make_unique<AutomationLane> (viewState, t.itemID.getRawID());
             content.addAndMakeVisible (*row.automationHeader);
             content.addAndMakeVisible (*row.automationLane);
         }

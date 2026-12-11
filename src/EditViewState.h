@@ -262,8 +262,37 @@ public:
     bool showOtherTrackNotes = false;
     std::set<uint64_t> hiddenNoteTracks;      // the tracks whose notes don't show behind the piano roll, by id
 
+    /** The parameter an automation lane shows, by ids: its device's and its own. */
+    struct AutomationChoice
+    {
+        uint64_t device = 0;
+        juce::String param;
+        bool operator== (const AutomationChoice&) const = default;
+    };
+
+    static AutomationChoice choiceOf (te::AutomatableParameter& p)
+    {
+        auto* device = p.getPlugin();
+        return { device != nullptr ? device->itemID.getRawID() : 0, p.paramID };
+    }
+
+    /** The parameter a track's automation lane shows, as Tracktion's device has it (the devices
+        are Tracktion's until 15f-9c-5), or null. */
+    te::AutomatableParameter* parameterFor (te::EditItemID track) const
+    {
+        auto it = automationLanes.find (track);
+        auto* t = it != automationLanes.end() ? te::findTrackForID (edit, track) : nullptr;
+
+        if (t != nullptr)
+            for (auto* p : t->getAllAutomatableParams())
+                if (choiceOf (*p) == it->second)
+                    return p;
+
+        return nullptr;
+    }
+
     // Tracks showing an automation lane, and which parameter it shows
-    std::map<te::EditItemID, te::AutomatableParameter::Ptr> automationLanes;
+    std::map<te::EditItemID, AutomationChoice> automationLanes;
     static constexpr int automationLaneHeight = 70;
 
     /** Tracks showing their take lanes (the takes kept from recording, for comping). */

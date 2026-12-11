@@ -2741,7 +2741,7 @@ private:
                         engine::edits::addPoint (vol->getCurve(), 0s, 0.2f, 0.0f);
                         engine::edits::addPoint (vol->getCurve(), 4s, 0.9f, 0.0f);
                         engine::edits::addPoint (vol->getCurve(), 8s, 0.5f, 0.0f);
-                        vs.automationLanes[t->itemID] = vol.get();
+                        vs.automationLanes[t->itemID] = EditViewState::choiceOf (*vol);
 
                         if (auto send = Mixing::findSend (*t, 0))
                             send->setGainDb (-6.0f);

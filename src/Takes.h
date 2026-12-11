@@ -42,6 +42,7 @@ namespace Takes
     struct Take
     {
         juce::ValueTree state;
+        std::string cid;        // (from the song: how it's found again)
         int number = 0;
         juce::File file;
         te::TimeRange range;
@@ -101,7 +102,7 @@ namespace Takes
         if (added == nullptr)
             return {};
 
-        return { w.stateFor (*added), engine::Values::getInt (*added, "number", 0), file, range, offset };
+        return { w.stateFor (*added), std::string (added->get ("cid")), engine::Values::getInt (*added, "number", 0), file, range, offset };
     }
 
     /** Removes the take from the list. Its audio file is left alone, as a comp may still use it. */
@@ -111,6 +112,108 @@ namespace Takes
 
         if (auto* n = w.nodeFor (take.state))
             engine::song::removeTake (w, *n);
+    }
+
+    //==============================================================================
+    /** A track's takes as the song has them (each found again by its cid). The files are found
+        as Tracktion finds them, until 15f-9c-5. */
+    inline std::vector<Take> getTakes (engine::OpenSong& song, uint64_t trackId)
+    {
+        std::vector<Take> takes;
+        auto* track = song.track (trackId);
+
+        if (track == nullptr)
+            return takes;
+
+        if (auto* list = track->firstChild (takesType.toString().toStdString()))
+        {
+            for (size_t i = 0; i < list->numChildren(); ++i)
+            {
+                auto* t = &list->child (i);
+
+                if (! t->hasType (takeType.toString().toStdString()))
+                    continue;
+
+                Take take;
+                take.cid = std::string (t->get ("cid"));
+                take.number = engine::Values::getInt (*t, "number", 0);
+                take.file = te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (t->get ("source"))));
+                take.range = { te::TimePosition::fromSeconds (engine::Values::getDouble (*t, "start", 0.0)),
+                               te::TimeDuration::fromSeconds (engine::Values::getDouble (*t, "length", 0.0)) };
+                take.offset = te::TimeDuration::fromSeconds (engine::Values::getDouble (*t, "offset", 0.0));
+                takes.push_back (take);
+            }
+        }
+
+        return takes;
+    }
+
+    inline int getNumTakes (engine::OpenSong& song, uint64_t trackId)
+    {
+        return (int) getTakes (song, trackId).size();
+    }
+
+    /** The song's TAKE with a cid on a track, or null. */
+    inline const engine::Node* findTake (engine::OpenSong& song, uint64_t trackId, const std::string& cid)
+    {
+        const engine::Node* found = nullptr;
+
+        if (auto* track = song.track (trackId))
+            track->visit ([&] (const engine::Node& n)
+            {
+                if (found == nullptr && n.hasType (takeType.toString().toStdString()) && n.get ("cid") == cid)
+                    found = &n;
+            });
+
+        return found;
+    }
+
+    /** Takes a take off its track's list, as the song has it. Its file is left alone. */
+    inline void removeTake (engine::OpenSong& song, uint64_t trackId, const Take& take)
+    {
+        if (auto* n = findTake (song, trackId, take.cid))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::removeTake (w, *n); });
+    }
+
+    /** The parts of a take on the track now, from the song's clips: audio clips playing the same
+        file at its own speed, lined up with it. */
+    inline juce::Array<te::TimeRange> getUsedRanges (engine::OpenSong& song, uint64_t trackId, const Take& take)
+    {
+        juce::Array<te::TimeRange> used;
+        auto* track = song.track (trackId);
+
+        if (track == nullptr)
+            return used;
+
+        for (auto* c : engine::song::Track { *track }.clips())
+        {
+            engine::song::Clip clip { *c };
+
+            if (clip.kind() != engine::song::Clip::Kind::audio || clip.speed() != 1.0
+                 || te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (c->get ("source")))) != take.file)
+                continue;
+
+            if (std::abs (clip.startSeconds() - clip.offsetSeconds() - take.origin().inSeconds()) > 0.001)
+                continue;
+
+            const te::TimeRange time { te::TimePosition::fromSeconds (clip.startSeconds()), te::TimePosition::fromSeconds (clip.endSeconds()) };
+
+            if (auto r = time.getIntersectionWith (take.range); r.getLength() > 0.001s)
+                used.add (r);
+        }
+
+        return used;
+    }
+
+    inline std::vector<Take> getUnusedTakes (engine::OpenSong& song, uint64_t trackId)
+    {
+        std::vector<Take> unused;
+
+        for (auto& take : getTakes (song, trackId))
+            if (getUsedRanges (song, trackId, take).isEmpty())
+                unused.push_back (take);
+
+        return unused;
     }
 
     //==============================================================================
@@ -145,6 +248,13 @@ namespace Takes
     {
         int n = 0;
         packLanes (getTakes (track), n);
+        return n;
+    }
+
+    inline int getNumLanes (engine::OpenSong& song, uint64_t trackId)
+    {
+        int n = 0;
+        packLanes (getTakes (song, trackId), n);
         return n;
     }
 
@@ -299,7 +409,7 @@ namespace Takes
     class LaneHeader : public juce::Component
     {
     public:
-        LaneHeader (te::Track& t, int laneIndex) : track (&t), lane (laneIndex) {}
+        LaneHeader (engine::OpenSong& s, uint64_t track, int laneIndex) : song (s), trackId (track), lane (laneIndex) {}
 
         void paint (juce::Graphics& g) override
         {
@@ -309,19 +419,23 @@ namespace Takes
 
             if (lane == 0)
             {
-                auto n = getNumTakes (*track);
+                auto n = getNumTakes (song, trackId);
                 g.setColour (Colours::textDim);
                 g.setFont (juce::FontOptions (10.0f).withKerningFactor (0.2f));
                 g.drawText ("takes  " + juce::String (n), getLocalBounds().withTrimmedLeft (34), juce::Justification::centredLeft);
             }
 
             // A thread down the left edge ties the lanes to their track
-            g.setColour (Theme::ofTrack (*track).withAlpha (0.6f));
-            g.fillRect (juce::Rectangle<float> (20.0f, 0.0f, 1.5f, (float) getHeight()));
+            if (auto* t = song.track (trackId))
+            {
+                g.setColour (Theme::ofTrack (*t).withAlpha (0.6f));
+                g.fillRect (juce::Rectangle<float> (20.0f, 0.0f, 1.5f, (float) getHeight()));
+            }
         }
 
     private:
-        te::Track::Ptr track;
+        engine::OpenSong& song;
+        const uint64_t trackId;
         int lane;
     };
 
@@ -332,19 +446,42 @@ namespace Takes
 
         Drag across a take to comp that part onto the track (snapping to the grid when it's on).
         Click a take to use all of it. Right-click for the rest.
+
+        Holds its track by id and reads the takes, and the parts of them in use, from the song.
+        Comping puts clips on the track Tracktion's way (deleting what's under them and
+        inserting the take's file), until 15f-9c-5.
     */
     class Lane : public juce::Component,
-                 private juce::ValueTree::Listener,
+                 private engine::OpenSong::Listener,
                  private juce::AsyncUpdater
     {
     public:
-        Lane (EditViewState& evs, te::AudioTrack& t, int laneIndex) : viewState (evs), track (&t), lane (laneIndex)
+        Lane (EditViewState& evs, uint64_t track, int laneIndex) : viewState (evs), song (evs.song()), trackId (track), lane (laneIndex)
         {
-            track->state.addListener (this);
+            song.addListener (this);
             refreshTakes();
         }
 
-        ~Lane() override    { track->state.removeListener (this); }
+        ~Lane() override    { song.removeListener (this); }
+
+        /** For tests: each take shown in this lane (its number), and the parts of it in use. */
+        std::vector<std::pair<int, juce::Array<te::TimeRange>>> describe() const
+        {
+            std::vector<std::pair<int, juce::Array<te::TimeRange>>> out;
+
+            for (auto& item : items)
+                out.emplace_back (item.take.number, getUsedRanges (song, trackId, item.take));
+
+            return out;
+        }
+
+        /** Uses a take, or part of it, as a click or swipe does (a null range for all of it). */
+        void use (int takeNumber, std::optional<te::TimeRange> range)
+        {
+            for (auto& item : items)
+                if (item.take.number == takeNumber)
+                    return useTake (item.take, range);
+        }
 
         void paint (juce::Graphics& g) override
         {
@@ -352,7 +489,12 @@ namespace Takes
             g.setColour (Colours::outline);
             g.drawHorizontalLine (getHeight() - 1, 0.0f, (float) getWidth());
 
-            auto colour = Theme::ofTrack (*track);
+            auto* t = song.track (trackId);
+
+            if (t == nullptr)
+                return;
+
+            auto colour = Theme::ofTrack (*t);
 
             for (auto& item : items)
             {
@@ -369,7 +511,7 @@ namespace Takes
                 drawWave (g, item, wave, item.take.range, Colours::textDim.withAlpha (0.5f));
 
                 // ...and the parts in the comp, in the track's colour
-                for (auto used : getUsedRanges (*track, item.take))
+                for (auto used : getUsedRanges (song, trackId, item.take))
                 {
                     auto u = rangeToRect (used).getIntersection (body);
                     g.setColour (Theme::tint (colour));
@@ -436,18 +578,11 @@ namespace Takes
                 return;
 
             auto take = swipeTake->take;
-            auto& um = track->edit.getUndoManager();
 
             if (! e.mouseWasDraggedSinceMouseDown())
-            {
-                um.beginNewTransaction ("Use Take " + juce::String (take.number));
-                useWholeTake (*track, take, &viewState.selectionManager);
-            }
+                useTake (take, std::nullopt);
             else if (swipe && swipe->getLength() > 0.01s)
-            {
-                um.beginNewTransaction ("Comp Take " + juce::String (take.number));
-                comp (*track, take, *swipe, &viewState.selectionManager);
-            }
+                useTake (take, *swipe);
 
             swipe.reset();
             swipeTake = nullptr;
@@ -467,7 +602,8 @@ namespace Takes
         };
 
         EditViewState& viewState;
-        te::AudioTrack::Ptr track;
+        engine::OpenSong& song;
+        const uint64_t trackId;
         int lane;
         std::vector<Item> items;
         Item* swipeTake = nullptr;
@@ -505,38 +641,66 @@ namespace Takes
             item.thumbnail->drawChannels (g, area.toNearestInt(), { start, start + range.getLength() }, 1.0f);
         }
 
+        void useTake (const Take& take, std::optional<te::TimeRange> range)
+        {
+            auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId));
+
+            if (t == nullptr)
+                return;
+
+            song.newStep ((range ? "Comp Take " : "Use Take ") + juce::String (take.number));
+
+            if (range)
+                comp (*t, take, *range, &viewState.selectionManager);
+            else
+                useWholeTake (*t, take, &viewState.selectionManager);
+        }
+
+        /** The menu's choices, by take number (for tests as for the menu). */
+    public:
+        void deleteTake (int takeNumber)
+        {
+            for (auto& take : getTakes (song, trackId))
+                if (take.number == takeNumber)
+                {
+                    song.newStep ("Delete take");
+                    removeTake (song, trackId, take);
+                    return;
+                }
+        }
+
+        void deleteUnusedTakes()
+        {
+            auto unused = getUnusedTakes (song, trackId);
+
+            if (unused.empty())
+                return;
+
+            song.newStep ("Delete unused takes");
+
+            for (auto& u : unused)
+                removeTake (song, trackId, u);
+        }
+
+    private:
         void showMenu (const Take& take)
         {
             juce::PopupMenu m;
-            auto t = track;
+            juce::Component::SafePointer<Lane> safe (this);
+            const int number = take.number;
 
-            m.addItem ("Use Take " + juce::String (take.number), [this, take, t]
-            {
-                t->edit.getUndoManager().beginNewTransaction ("Use Take " + juce::String (take.number));
-                useWholeTake (*t, take, &viewState.selectionManager);
-            });
-
+            m.addItem ("Use Take " + juce::String (number), [safe, number] { if (safe != nullptr) safe->use (number, std::nullopt); });
             m.addSeparator();
-            m.addItem ("Delete Take " + juce::String (take.number), [take, t]
-            {
-                t->edit.getUndoManager().beginNewTransaction ("Delete take");
-                removeTake (*t, take);
-            });
-
-            auto unused = getUnusedTakes (*t);
-            m.addItem ("Delete Unused Takes", ! unused.empty(), false, [unused, t]
-            {
-                t->edit.getUndoManager().beginNewTransaction ("Delete unused takes");
-                for (auto& u : unused)
-                    removeTake (*t, u);
-            });
+            m.addItem ("Delete Take " + juce::String (number), [safe, number] { if (safe != nullptr) safe->deleteTake (number); });
+            m.addItem ("Delete Unused Takes", ! getUnusedTakes (song, trackId).empty(), false,
+                       [safe] { if (safe != nullptr) safe->deleteUnusedTakes(); });
 
             m.showMenuAsync ({});
         }
 
         void refreshTakes()
         {
-            auto takes = getTakes (*track);
+            auto takes = getTakes (song, trackId);
             int numLanes = 0;
             auto laneOf = packLanes (takes, numLanes);
 
@@ -555,8 +719,8 @@ namespace Takes
                         item.thumbnail = std::move (old.thumbnail);
 
                 if (item.thumbnail == nullptr && item.take.file.existsAsFile())
-                    item.thumbnail = std::make_unique<engine::Waveform> (track->edit.engine, te::AudioFile (track->edit.engine, item.take.file),
-                                                                           *this, &track->edit);
+                    item.thumbnail = std::make_unique<engine::Waveform> (song.tracktionEdit().engine, te::AudioFile (song.tracktionEdit().engine, item.take.file),
+                                                                           *this, &song.tracktionEdit());
                 next.push_back (std::move (item));
             }
 
@@ -568,9 +732,25 @@ namespace Takes
         void handleAsyncUpdate() override   { refreshTakes(); }
 
         // Takes coming and going, and clips changing on the track (what's used), all need a repaint
-        void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override          { triggerAsyncUpdate(); }
-        void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override   { triggerAsyncUpdate(); }
-        void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override { repaint(); }
+        void songChanged (const engine::Op& op) override
+        {
+            auto* track = song.track (trackId);
+
+            if (track == nullptr)
+                return;
+
+            const auto path = track->path();
+
+            if (op.path.size() < path.size() || ! std::equal (path.begin(), path.end(), op.path.begin()))
+                return;
+
+            if (op.kind == engine::Op::Kind::set || op.kind == engine::Op::Kind::remove)
+                repaint();
+            else
+                triggerAsyncUpdate();
+        }
+
+        void songReset() override   { triggerAsyncUpdate(); }
     };
 }
 

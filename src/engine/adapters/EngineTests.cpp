@@ -21,6 +21,8 @@
 #include "../../MixerView.h"
 #include "../../ArrangementView.h"
 #include "../../DetailView.h"
+#include "../../AutomationLane.h"
+#include "../../Takes.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -13281,6 +13283,353 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** The automation lane and take lanes, on the song by id, against what they showed and did
+        on Tracktion's track: points added, dragged, deleted and cleared from the lane, takes
+        used whole, comped in part and deleted from their lanes, with undo and redo between. */
+    void automationAndTakeLanesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("automation and take lanes");
+        folder.createDirectory();
+        juce::File files[3];
+
+        for (int i = 0; i < 3; ++i)
+            writeSine (files[i] = folder.getChildFile ("take " + juce::String (i + 1) + ".wav"), 6.0);
+
+        juce::String xml;
+        uint64_t autoTrack = 0, takeTrack = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("automation and take lanes.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            autoTrack = tracks[0]->itemID.getRawID();
+            takeTrack = tracks[1]->itemID.getRawID();
+
+            // Two passes over the same bars (two lanes) and one further on
+            auto at = [] (double s, double l) { return te::TimeRange (te::TimePosition::fromSeconds (s), te::TimeDuration::fromSeconds (l)); };
+            Takes::addTake (*tracks[1], files[0], at (2.0, 4.0), te::TimeDuration());
+            Takes::addTake (*tracks[1], files[1], at (2.0, 4.0), te::TimeDuration());
+            Takes::addTake (*tracks[1], files[2], at (8.0, 3.0), te::TimeDuration::fromSeconds (1.0));
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, added = 0, dragged = 0, deleted = 0, comped = 0, steps = 400;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selA (*editA), selB (*editB);
+            EditViewState viewA (*editA, selA), viewB (*editB, selB);
+            auto trackA = [&] (uint64_t id) { return dynamic_cast<te::AudioTrack*> (te::findTrackForID (*editA, te::EditItemID::fromRawID (id))); };
+            auto* volA = Mixing::findVolume (*trackA (autoTrack))->volParam.get();
+            auto* volB = Mixing::findVolume (*dynamic_cast<te::AudioTrack*> (te::findTrackForID (*editB, te::EditItemID::fromRawID (autoTrack))))->volParam.get();
+            viewB.automationLanes[te::EditItemID::fromRawID (autoTrack)] = EditViewState::choiceOf (*volB);
+
+            const int width = 1000, height = EditViewState::automationLaneHeight;
+            auto lane = std::make_unique<AutomationLane> (viewB, autoTrack);
+            auto header = std::make_unique<AutomationLaneHeader> (viewB, autoTrack);
+            lane->setSize (width, height);
+            std::vector<std::unique_ptr<Takes::Lane>> takeLanes;
+            auto makeTakeLanes = [&]
+            {
+                takeLanes.clear();
+
+                for (int i = 0, n = Takes::getNumLanes (viewB.song(), takeTrack); i < n; ++i)
+                {
+                    takeLanes.push_back (std::make_unique<Takes::Lane> (viewB, takeTrack, i));
+                    takeLanes.back()->setSize (width, EditViewState::takeLaneHeight);
+                }
+            };
+
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+
+            // Tracktion's way: what the lane did on Tracktion's curve
+            auto& curveA = volA->getCurve();
+            const auto area = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height).reduced (0.0f, 5.0f);
+            auto valueToY = [&] (float v)
+            {
+                auto r = volA->getValueRange();
+                auto norm = r.getLength() > 0.0f ? (v - r.getStart()) / r.getLength() : 0.0f;
+                return area.getBottom() - juce::jlimit (0.0f, 1.0f, norm) * area.getHeight();
+            };
+            auto yToValue = [&] (float y)
+            {
+                auto r = volA->getValueRange();
+                return r.getStart() + juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / area.getHeight()) * r.getLength();
+            };
+            auto pointA = [&] (int i) { return juce::Point<float> (viewA.timeToX (curveA.getPointTime (i)), valueToY (curveA.getPointValue (i))); };
+            auto nearA = [&] (juce::Point<float> p)
+            {
+                for (int i = curveA.getNumPoints(); --i >= 0;)
+                    if (pointA (i).getDistanceFrom (p) < 6.0f)
+                        return i;
+
+                return -1;
+            };
+            auto timeAt = [&] (int x) { return viewA.beatToTime (viewA.snapBeat (viewA.xToBeat ((float) x), false)); };
+
+            auto source = juce::Desktop::getInstance().getMainMouseSource();
+            auto event = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m, int clicks = 1)
+            {
+                const auto now = juce::Time::getCurrentTime();
+                return juce::MouseEvent (source, p, m, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, lane.get(), lane.get(), now, down, now, clicks, false);
+            };
+            const auto left = juce::ModifierKeys (juce::ModifierKeys::leftButtonModifier);
+
+            // What each shows: the lane's points where they're drawn, and each take lane's takes and the parts in use
+            auto expected = [&]
+            {
+                juce::StringArray out;
+
+                for (int i = 0; i < curveA.getNumPoints(); ++i)
+                    out.add (juce::String (pointA (i).x, 2) + "," + juce::String (pointA (i).y, 2));
+
+                auto* t = trackA (takeTrack);
+                auto takes = Takes::getTakes (*t);
+                int numLanes = 0;
+                auto laneOf = Takes::packLanes (takes, numLanes);
+
+                for (int l = 0; l < numLanes; ++l)
+                {
+                    juce::String line ("lane " + juce::String (l) + ":");
+
+                    for (size_t k = 0; k < takes.size(); ++k)
+                        if (laneOf[k] == l)
+                        {
+                            line << " " << takes[k].number;
+
+                            for (auto r : Takes::getUsedRanges (*t, takes[k]))
+                                line << " [" << juce::String (r.getStart().inSeconds(), 3) << "-" << juce::String (r.getEnd().inSeconds(), 3) << "]";
+                        }
+
+                    out.add (line);
+                }
+
+                return out.joinIntoString ("\n");
+            };
+            auto shown = [&]
+            {
+                juce::StringArray out;
+
+                for (auto p : lane->getPointPositions())
+                    out.add (juce::String (p.x, 2) + "," + juce::String (p.y, 2));
+
+                for (size_t l = 0; l < takeLanes.size(); ++l)
+                {
+                    juce::String line ("lane " + juce::String ((int) l) + ":");
+
+                    for (auto& [number, used] : takeLanes[l]->describe())
+                    {
+                        line << " " << number;
+
+                        for (auto r : used)
+                            line << " [" << juce::String (r.getStart().inSeconds(), 3) << "-" << juce::String (r.getEnd().inSeconds(), 3) << "]";
+                    }
+
+                    out.add (line);
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            const char* kinds[] = { "point added", "point dragged", "point deleted", "cleared", "take used", "take comped",
+                                    "take deleted", "unused takes deleted", "undone", "redone" };
+            const int weights[] = { 4, 4, 2, 1, 2, 3, 1, 1, 2, 2 };
+            juce::Random random (4242);
+            makeTakeLanes();
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (22), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int x1 = 20 + random.nextInt (width - 40), y1 = 6 + random.nextInt (height - 12);
+                const int x2 = 20 + random.nextInt (width - 40), y2 = 6 + random.nextInt (height - 12);
+                const int which = random.nextInt (100);
+                const double r1 = random.nextDouble(), r2 = random.nextDouble();
+
+                switch (kind)
+                {
+                    case 0:     // a click, then a drag, where there's no point
+                    case 1:     // a drag from a point
+                    {
+                        juce::Point<float> from ((float) x1, (float) y1);
+
+                        if (kind == 1)
+                        {
+                            if (curveA.getNumPoints() == 0)
+                                continue;
+
+                            from = pointA (which % curveA.getNumPoints());
+                        }
+                        else if (nearA (from) >= 0)
+                            continue;
+
+                        const juce::Point<float> to ((float) x2, (float) y2);
+
+                        // Tracktion's way
+                        editA->getUndoManager().beginNewTransaction ("Edit automation");
+                        int index = nearA (from);
+
+                        if (index < 0)
+                            index = engine::edits::addPoint (curveA, timeAt ((int) from.x), yToValue ((float) (int) from.y), 0.0f);
+
+                        index = engine::edits::movePoint (curveA, *volA, index, timeAt ((int) to.x), yToValue ((float) (int) to.y), false);
+
+                        // The lane's
+                        lane->mouseDown (event (from, from, left));
+                        lane->mouseDrag (event (to, from, left));
+                        lane->mouseUp (event (to, from, {}));
+                        ++(kind == 0 ? added : dragged);
+                        break;
+                    }
+                    case 2:
+                    {
+                        if (curveA.getNumPoints() == 0)
+                            continue;
+
+                        const auto at = pointA (which % curveA.getNumPoints());
+                        const int index = nearA (at);
+
+                        // The last point takes the curve away, and Tracktion keeps the value its
+                        // parameter last read from it, which it reads when it gets round to it:
+                        // both brought up to date at the playhead first, to compare like with like
+                        if (curveA.getNumPoints() == 1)
+                        {
+                            volA->updateToFollowCurve (te::TimePosition());
+                            volB->updateToFollowCurve (te::TimePosition());
+                        }
+
+                        editA->getUndoManager().beginNewTransaction ("Delete automation point");
+                        engine::edits::removePoint (curveA, index);
+
+                        lane->mouseDoubleClick (event (at, at, left, 2));
+                        ++deleted;
+                        break;
+                    }
+                    case 3:
+                        editA->getUndoManager().beginNewTransaction ("Clear automation");
+                        engine::edits::clearPoints (curveA);
+                        header->clear();
+                        break;
+
+                    case 4:
+                    case 5:
+                    {
+                        auto takes = Takes::getTakes (*trackA (takeTrack));
+
+                        if (takes.empty())
+                            continue;
+
+                        const auto& take = takes[(size_t) (which % (int) takes.size())];
+                        std::optional<te::TimeRange> range;
+
+                        if (kind == 5)
+                        {
+                            const auto s = take.range.getStart().inSeconds(), l = take.range.getLength().inSeconds();
+                            const auto a = std::round ((s + r1 * l) * 4.0) / 4.0, b = std::round ((s + r2 * l) * 4.0) / 4.0;
+
+                            if (std::abs (a - b) < 0.25)
+                                continue;
+
+                            range = te::TimeRange (te::TimePosition::fromSeconds (std::min (a, b)), te::TimePosition::fromSeconds (std::max (a, b)));
+                            editA->getUndoManager().beginNewTransaction ("Comp Take " + juce::String (take.number));
+                            Takes::comp (*trackA (takeTrack), take, *range, &selA);
+                            ++comped;
+                        }
+                        else
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Use Take " + juce::String (take.number));
+                            Takes::useWholeTake (*trackA (takeTrack), take, &selA);
+                        }
+
+                        for (auto& l : takeLanes)      // (only the lane it's in has it)
+                            l->use (take.number, range);
+                        break;
+                    }
+                    case 6:
+                    {
+                        auto takes = Takes::getTakes (*trackA (takeTrack));
+
+                        if (takes.size() < 3 || takeLanes.empty())    // (kept to comp, mostly)
+                            continue;
+
+                        const auto& take = takes[(size_t) (which % (int) takes.size())];
+                        editA->getUndoManager().beginNewTransaction ("Delete take");
+                        Takes::removeTake (*trackA (takeTrack), take);
+                        takeLanes.front()->deleteTake (take.number);
+                        break;
+                    }
+                    case 7:
+                    {
+                        if (takeLanes.empty())
+                            continue;
+
+                        auto unused = Takes::getUnusedTakes (*trackA (takeTrack));
+
+                        if (unused.size() >= Takes::getTakes (*trackA (takeTrack)).size() - 1)
+                            continue;
+
+                        if (! unused.empty())
+                            editA->getUndoManager().beginNewTransaction ("Delete unused takes");
+
+                        for (auto& u : unused)
+                            Takes::removeTake (*trackA (takeTrack), u);
+
+                        takeLanes.front()->deleteUnusedTakes();
+                        break;
+                    }
+                    case 8: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 9: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    default: break;
+                }
+
+                settle();
+                makeTakeLanes();
+
+                // Tracktion writes the value its volume reads from the curve back to the device when
+                // it gets round to it (its reader catches up on a timer): both brought up to date at the
+                // playhead once it has, to compare like with like
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+                volA->updateToFollowCurve (te::TimePosition());
+                volB->updateToFollowCurve (te::TimePosition());
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe lanes:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            takeLanes.clear();
+            header.reset();
+            lane.reset();
+        }
+
+        c.check ("automation and take lanes: the automation lane and take lanes show what they showed of Tracktion's track through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("automation and take lanes: points added, dragged and deleted, and takes used, comped and deleted, change the song just as Tracktion's way did ("
+                   + juce::String (added) + " added, " + juce::String (dragged) + " dragged, " + juce::String (deleted) + " deleted, "
+                   + juce::String (comped) + " comped)", songsDiffer == 0 && added > 30 && dragged > 30 && comped > 15, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -19071,6 +19420,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("audio editors").contains (only))
             audioEditorsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("automation and take lanes").contains (only))
+            automationAndTakeLanesAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -19255,6 +19607,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     arrangementAgainstTracktion (c, engine, outDir);
     pianoRollAgainstTracktion (c, engine, outDir);
     audioEditorsAgainstTracktion (c, engine, outDir);
+    automationAndTakeLanesAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
