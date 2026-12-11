@@ -41,6 +41,7 @@
 #include "MackieDesk.h"
 #include "Stretch.h"
 #include "TakeLayout.h"
+#include "Selection.h"
 #include "Summary.h"
 #include "Transients.h"
 #include "Modulation.h"
@@ -3814,6 +3815,36 @@ namespace
                                                        { "apple root set", "1" }, { "apple root note", "48" }, { "apple tag", "drums;dry" }, { "apple key", "minor" } }, rate, 8 * 48000);
             c.check ("loop info: an AIFF's loop chunk and tags", l.numBeats == 16.0 && l.numerator == 3 && l.denominator == 4 && l.rootNote == 48
                        && std::abs (l.bpm - 120.0) < 1e-9 && l.tags == std::vector<std::string> { "drums", "dry", "minor" });
+        }
+
+        // What's selected: in order, each once, told of each change (and only a change)
+        {
+            using K = Selection::Kind;
+            struct Counter : Selection::Listener { int n = 0; void selectionChanged (const Selection&) override { ++n; } } heard;
+            Selection sel;
+            sel.addListener (&heard);
+            const Selection::Item t1 { K::track, 1 }, t2 { K::track, 2 }, c5 { K::clip, 5 }, d9 { K::device, 9 };
+
+            sel.selectOnly ({ c5, t1, c5, t2 });
+            const bool ordered = sel.all() == std::vector<Selection::Item> { c5, t1, t2 } && heard.n == 1;
+            sel.selectOnly ({ c5, t1, t2 });
+            const bool sameIsQuiet = heard.n == 1;
+            sel.add (d9);
+            sel.add (t1);
+            const bool added = sel.size() == 4 && sel.all().back() == d9 && heard.n == 2;
+            const bool kinds = sel.ofKind (K::track) == std::vector<Selection::Item> { t1, t2 } && sel.first (K::clip) == c5
+                                && ! sel.first (K::modulator).has_value() && sel.isSelected (d9) && ! sel.isSelected ({ K::clip, 1 });
+            sel.remove (t1);
+            sel.remove (t1);
+            const bool removed = ! sel.isSelected (t1) && heard.n == 3;
+            sel.keepOnly ([] (const Selection::Item& i) { return i.kind != K::device; });
+            sel.keepOnly ([] (const Selection::Item&) { return true; });
+            const bool kept = sel.all() == std::vector<Selection::Item> { c5, t2 } && heard.n == 4;
+            sel.removeListener (&heard);
+            sel.clear();
+            const bool cleared = sel.empty() && heard.n == 4;
+            c.check ("selection: in order, each once, a change heard once", ordered && sameIsQuiet && added);
+            c.check ("selection: by kind, taken out, kept to what's in the song, cleared", kinds && removed && kept && cleared);
         }
 
         // A track without a name shows its number among those that play clips

@@ -110,7 +110,7 @@ namespace
         log.check (withMidi.size() == 3, "the tracks to choose from are the ones with MIDI clips");
 
         // The piano roll: 100 px a beat from beat 0, and note 60 at y = 60 (12 px a row, so 64 is at y = 12)
-        te::SelectionManager sm (engine);
+        engine::EditSelection sm (*edit);
         EditViewState evs (*edit, sm);
         PianoRoll roll (evs, *a);
         roll.setSize (1000, 500);

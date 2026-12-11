@@ -83,7 +83,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         tracks[2]->setName ("Bass");
         EditViewState::setTrackHidden (*tracks[1], true);
 
-        te::SelectionManager sm (engine);
+        engine::EditSelection sm (editA);
         EditViewState vs (editA, sm);
         ControlSurfaces::attach (vs);
         ElsewhereUIBehaviour::currentEdit() = &editA;    // what the surface's transport keys act on
@@ -134,7 +134,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         else if (auto ports = ControlSurfaces::inputPorts (engine); ports.size() > 1)
         {
             ControlSurfaces::setInputPort (engine, ports[1]);
-            engine.getExternalControllerManager().setCurrentEdit (&editA, &sm);
+            engine.getExternalControllerManager().setCurrentEdit (&editA, ControlSurfaces::tracktionSelection() != nullptr
+                                                                             ? &ControlSurfaces::tracktionSelection()->getTracktionSelection() : nullptr);
             log.check (ControlSurfaces::isOn (engine), "with a port it's on (" + ports[1] + ")");
 
             sendToSurface (engine, { 0x90, 0x5d, 0x7f });

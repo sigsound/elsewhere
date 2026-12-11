@@ -210,7 +210,7 @@ private:
     te::Engine& engine;
     AppActions& appActions;
     std::unique_ptr<Project> project;
-    te::SelectionManager selectionManager { engine };
+    std::unique_ptr<engine::EditSelection> selectionManager;     // (made with the project, gone before it)
     std::unique_ptr<EditViewState> viewState;
 
     std::unique_ptr<TransportBar> transportBar;

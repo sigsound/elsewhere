@@ -6150,7 +6150,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // A picture of the clip editor, with part of a fresh take selected
         fresh();
-        te::SelectionManager selection (engine);
+        engine::EditSelection selection (*selEdit);
         EditViewState vs (*selEdit, selection);
         AudioSelectionEditor editor (vs, *dynamic_cast<te::AudioClipBase*> (track->getClips()[0]));
         editor.setSize (1000, 180);
@@ -6192,7 +6192,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, Comments::Comment { old }.getEnd() == 10.0, "an older comment without an end is a point");
 
         // A picture of the book, open at the second note
-        te::SelectionManager selection (engine);
+        engine::EditSelection selection (*noteEdit);
         EditViewState vs (*noteEdit, selection);
         vs.openCommentId = notes[1].getId();
         Comments::Book book (vs, who);
@@ -6255,7 +6255,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     r.log << "Loop handles in the ruler\n";
     {
         auto loopEdit = te::createEmptyEdit (engine, outDir.getChildFile ("loop-test.tracktionedit"));
-        te::SelectionManager selection (engine);
+        engine::EditSelection selection (*loopEdit);
         EditViewState vs (*loopEdit, selection);
         vs.pixelsPerBeat = 20.0;
         TimelineRuler ruler (vs);

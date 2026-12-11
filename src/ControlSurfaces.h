@@ -48,6 +48,53 @@ namespace ControlSurfaces
         return (t.isAudioTrack() || t.isFolderTrack()) && ! t.isMasterTrack() && ! EditViewState::isTrackHidden (t);
     }
 
+    /** Tracktion's surfaces follow a selection of Tracktion's own: this keeps one the same as
+        the engine's, both ways (until those surfaces go, with Tracktion). */
+    class TracktionSelectionBridge  : private juce::ChangeListener
+    {
+    public:
+        explicit TracktionSelectionBridge (engine::EditSelection& s)
+            : ours (s), theirs (s.getEdit().engine)
+        {
+            theirs.select (ours.getSelectedObjects());
+            ours.addChangeListener (this);
+            theirs.addChangeListener (this);
+        }
+
+        ~TracktionSelectionBridge() override
+        {
+            theirs.removeChangeListener (this);
+            ours.removeChangeListener (this);
+        }
+
+        te::SelectionManager& getTracktionSelection() noexcept  { return theirs; }
+        engine::EditSelection& getSelection() noexcept          { return ours; }
+
+    private:
+        engine::EditSelection& ours;
+        te::SelectionManager theirs;
+
+        void changeListenerCallback (juce::ChangeBroadcaster* source) override
+        {
+            // (each side is changed only when it differs, so neither tells the other back)
+            auto mine = ours.getSelectedObjects(), tracktions = theirs.getSelectedObjects();
+
+            if (mine == tracktions)
+                return;
+
+            if (source == &ours)
+                theirs.select (mine);
+            else
+                ours.select (tracktions);
+        }
+    };
+
+    inline std::unique_ptr<TracktionSelectionBridge>& tracktionSelection()
+    {
+        static std::unique_ptr<TracktionSelectionBridge> bridge;
+        return bridge;
+    }
+
     /** Points the surfaces at a project, and at what's visible in it. */
     inline void attach (EditViewState& vs)
     {
@@ -57,9 +104,10 @@ namespace ControlSurfaces
             return;
         }
 
+        tracktionSelection() = std::make_unique<TracktionSelectionBridge> (vs.selectionManager);
         auto& ecm = vs.edit.engine.getExternalControllerManager();
         ecm.isVisibleOnControlSurface = isChannel;
-        ecm.setCurrentEdit (&vs.edit, &vs.selectionManager);
+        ecm.setCurrentEdit (&vs.edit, &tracktionSelection()->getTracktionSelection());
     }
 
     inline void detach (EditViewState& vs)
@@ -74,7 +122,12 @@ namespace ControlSurfaces
 
         auto& ecm = vs.edit.engine.getExternalControllerManager();
         ecm.detachFromEdit (&vs.edit);
-        ecm.detachFromSelectionManager (&vs.selectionManager);
+
+        if (auto& bridge = tracktionSelection(); bridge != nullptr && &bridge->getSelection() == &vs.selectionManager)
+        {
+            ecm.detachFromSelectionManager (&bridge->getTracktionSelection());
+            bridge.reset();
+        }
     }
 
     /** Whether the surfaces follow this project. */

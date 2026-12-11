@@ -174,7 +174,7 @@ namespace Takes
 
     //==============================================================================
     /** Puts part of a take on the track, replacing whatever was there. */
-    inline te::Clip* comp (te::AudioTrack& track, const Take& take, te::TimeRange range, te::SelectionManager* sm = nullptr)
+    inline te::Clip* comp (te::AudioTrack& track, const Take& take, te::TimeRange range, engine::EditSelection* sm = nullptr)
     {
         range = range.getIntersectionWith (take.range);
 
@@ -188,7 +188,7 @@ namespace Takes
         return clip.get();
     }
 
-    inline te::Clip* useWholeTake (te::AudioTrack& track, const Take& take, te::SelectionManager* sm = nullptr)
+    inline te::Clip* useWholeTake (te::AudioTrack& track, const Take& take, engine::EditSelection* sm = nullptr)
     {
         return comp (track, take, take.range, sm);
     }

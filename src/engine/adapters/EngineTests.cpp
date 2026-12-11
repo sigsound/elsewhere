@@ -10,6 +10,7 @@
 #include "../Transport.h"
 #include "../TreeXml.h"
 #include "SongFile.h"
+#include "EditSelection.h"
 #include "../Values.h"
 
 #include "../../HostedFormat.h"
@@ -11768,6 +11769,208 @@ namespace
     }
 
     //==============================================================================
+    /** What's selected, held by the engine (EditSelection) and by Tracktion's SelectionManager,
+        through the same edits to two copies of a song. */
+    void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("selection");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("selection.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (4);
+
+            for (auto* t : te::getAudioTracks (*edit))
+                for (int k = 0; k < 3; ++k)
+                    t->insertMIDIClip ("clip", { te::TimePosition::fromSeconds (k * 4.0), te::TimePosition::fromSeconds (k * 4.0 + 3.0) }, nullptr);
+
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        engine::EditHistory historyA (*editA), historyB (*editB);
+        te::SelectionManager theirs (engine);
+        engine::EditSelection ours (*editB);
+        te::Edit* edits[] = { editA.get(), editB.get() };
+
+        auto tracksOf = [] (te::Edit& e) { return te::getAudioTracks (e); };
+        auto clipsOf = [] (te::Edit& e)
+        {
+            juce::Array<te::Clip*> clips;
+
+            for (auto* t : te::getAudioTracks (e))
+                clips.addArray (t->getClips());
+
+            return clips;
+        };
+
+        auto idsOf = [] (const te::SelectableList& list)
+        {
+            std::vector<engine::Selection::Item> items;
+
+            for (auto* s : list)
+                if (auto i = engine::EditSelection::itemOf (s))
+                    items.push_back (*i);
+
+            return items;
+        };
+
+        auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (5); };
+
+        juce::Random random (424);
+        constexpr int steps = 600;
+        int same = 0, keptWhereTracktionLost = 0, differing = 0, keptGone = 0, tracktionHeldWhatsGone = 0;
+        juce::String first;
+        const char* kinds[] = { "a track picked", "a clip picked", "a clip added", "a device picked", "nothing picked", "a clip removed",
+                                "a track deleted", "undone", "redone", "a clip moved", "a clip made" };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int kind = random.nextInt (11);
+            const int pick = random.nextInt (1000), other = random.nextInt (1000);
+
+            for (int side = 0; side < 2; ++side)
+            {
+                auto& e = *edits[side];
+                auto tracks = tracksOf (e);
+                auto clips = clipsOf (e);
+                auto* track = tracks.isEmpty() ? nullptr : tracks[pick % tracks.size()];
+                auto* clip = clips.isEmpty() ? nullptr : clips[pick % clips.size()];
+
+                auto selectOnly = [&] (te::Selectable* sel) { if (side == 0) theirs.selectOnly (sel); else ours.selectOnly (sel); };
+                auto addTo = [&] (te::Selectable* sel) { if (side == 0) theirs.addToSelection (sel); else ours.addToSelection (sel); };
+
+                switch (kind)
+                {
+                    case 0:  if (track != nullptr) selectOnly (track); break;
+                    case 1:  if (clip != nullptr) selectOnly (clip); break;
+                    case 2:  if (clip != nullptr) addTo (clip); break;
+                    case 3:  if (track != nullptr && track->getVolumePlugin() != nullptr) selectOnly (track->getVolumePlugin()); break;
+                    case 4:  if (side == 0) theirs.deselectAll(); else ours.deselectAll(); break;
+                    case 5:  if (clip != nullptr) { e.getUndoManager().beginNewTransaction(); engine::edits::removeClip (*clip); } break;
+                    case 6:
+                        if (track != nullptr && tracks.size() > 1)
+                        {
+                            // (deleting a track clears every selection of its song, as it always
+                            // has Tracktion's: a note in it may have been selected)
+                            if (side == 0)
+                                theirs.deselectAll();
+
+                            e.getUndoManager().beginNewTransaction();
+                            engine::edits::deleteTrack (track);
+                        }
+                        break;
+                    case 7:  e.getUndoManager().undo(); break;
+                    case 8:  e.getUndoManager().redo(); break;
+                    case 9:
+                        if (clip != nullptr && tracks.size() > 1)
+                        {
+                            e.getUndoManager().beginNewTransaction();
+                            engine::edits::moveClip (*clip, *tracks[other % tracks.size()]);
+                        }
+                        break;
+                    case 10:
+                        if (track != nullptr)
+                        {
+                            e.getUndoManager().beginNewTransaction();
+                            engine::edits::insertMIDIClip (*track, "new", { te::TimePosition::fromSeconds (20.0 + other * 0.01),
+                                                                            te::TimePosition::fromSeconds (21.0 + other * 0.01) });
+                        }
+                        break;
+                    default: break;
+                }
+            }
+
+            settle();
+
+            const auto a = idsOf (theirs.getSelectedObjects());
+            const auto b = ours.getSelection().all();
+
+            // Everything the engine holds is still in the song
+            for (auto& i : b)
+                if (ours.find (i) == nullptr)
+                    ++keptGone;
+
+            if (a == b)
+            {
+                ++same;
+                continue;
+            }
+
+            // Tracktion lets go of what it shows when an undo, a redo or a move makes it again;
+            // the engine keeps it, as it's still in the song. And Tracktion goes on holding a
+            // track that's been deleted until it lets go of the track's object; the engine doesn't
+            std::vector<engine::Selection::Item> bWithoutKept, aInSong;
+            engine::EditSelection lookupA (*editA);
+
+            for (auto& i : a)
+                if (lookupA.find (i) != nullptr)
+                    aInSong.push_back (i);
+
+            const bool tracktionHeldGone = aInSong.size() != a.size();
+            tracktionHeldWhatsGone += tracktionHeldGone ? 1 : 0;
+
+            for (auto& i : b)
+                if (std::find (aInSong.begin(), aInSong.end(), i) != aInSong.end())
+                    bWithoutKept.push_back (i);
+
+            if (bWithoutKept == aInSong)
+            {
+                keptWhereTracktionLost += bWithoutKept.size() != b.size() ? 1 : 0;
+                continue;
+            }
+
+            if (differing++ == 0)
+                first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion " + juce::String ((int) a.size())
+                         + " selected, the engine " + juce::String ((int) b.size());
+        }
+
+        c.check ("selection: the engine's selection as Tracktion's through " + juce::String (steps) + " steps (" + juce::String (same)
+                   + " the same, " + juce::String (keptWhereTracktionLost) + " keeping what Tracktion let go of though it's still in the song, "
+                   + juce::String (tracktionHeldWhatsGone) + " where Tracktion held what had left the song)",
+                 differing == 0, first);
+        c.check ("selection: never holds anything that's left the song", keptGone == 0, juce::String (keptGone));
+
+        // Undoing a clip's removal doesn't select it again; a clip moved and moved back stays selected
+        {
+            ours.deselectAll();
+            settle();
+            auto clips = clipsOf (*editB);
+
+            if (clips.size() >= 2)
+            {
+                auto* gone = clips[0];
+                const auto goneItem = *engine::EditSelection::itemOf (gone);
+                ours.selectOnly (gone);
+                editB->getUndoManager().beginNewTransaction();
+                engine::edits::removeClip (*gone);
+                settle();
+                const bool dropped = ours.getSelection().empty();
+                editB->getUndoManager().undo();
+                settle();
+                const bool notBack = ! ours.getSelection().isSelected (goneItem);
+
+                auto* moving = clipsOf (*editB)[0];
+                auto tracks = tracksOf (*editB);
+                const auto movingItem = *engine::EditSelection::itemOf (moving);
+                ours.selectOnly (moving);
+                editB->getUndoManager().beginNewTransaction();
+                engine::edits::moveClip (*moving, *tracks.getLast());
+                settle();
+                editB->getUndoManager().undo();
+                settle();
+                const bool stays = ours.getSelection().isSelected (movingItem) && ours.find (movingItem) != nullptr;
+
+                c.check ("selection: a removed clip leaves it, and its removal undone doesn't select it again", dropped && notBack);
+                c.check ("selection: a clip moved and moved back by an undo stays selected", stays);
+            }
+        }
+    }
+
+    //==============================================================================
     /** Songs written and read by the engine (SongFile), against Tracktion's own file. */
     void songFilesAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -15344,7 +15547,8 @@ namespace
         const auto state = juce::ValueTree::fromXml (xml);
         auto editA = te::loadEditFromState (engine, state.createCopy());
         auto editB = te::loadEditFromState (engine, state.createCopy());
-        te::SelectionManager smA (engine), smB (engine);
+        te::SelectionManager smA (engine);
+        engine::EditSelection smB (*editB);
         auto* wasFocused = ElsewhereUIBehaviour::currentEdit();
 
         auto isChannel = [] (const te::Track& t)
@@ -15374,7 +15578,13 @@ namespace
 
             SurfaceModel modelA, modelB;
             te::Edit* edits[] = { editA.get(), editB.get() };
-            te::SelectionManager* sms[] = { &smA, &smB };
+            auto selectOnly = [&] (int side, te::Selectable* s)
+            {
+                if (side == 0)
+                    smA.selectOnly (s);
+                else
+                    smB.selectOnly (s);
+            };
 
             auto settle = [&]
             {
@@ -15481,9 +15691,9 @@ namespace
                             case 11: t->setName (flag ? juce::String ("Track ") + juce::String (pick) : juce::String ("Renamed ") + juce::String (pick)); said = "a track renamed"; break;
                             case 12:
                                 if (flag && at != nullptr && at->pluginList.size() > 0)
-                                    sms[i]->selectOnly (at->pluginList[0]);
+                                    selectOnly (i, at->pluginList[0]);
                                 else
-                                    sms[i]->selectOnly (t);
+                                    selectOnly (i, t);
                                 said = "a track or device picked";
                                 break;
                             case 13: EditViewState::setTrackHidden (*t, ! EditViewState::isTrackHidden (*t)); said = "a track hidden or shown"; break;
@@ -17333,6 +17543,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("song files").contains (only))
             songFilesAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("selection").contains (only))
+            selectionAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -17511,6 +17724,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     detailViewsAgainstTracktion (c, engine, outDir);
     lanesAgainstTracktion (c, engine, outDir);
     songFilesAgainstTracktion (c, engine, outDir);
+    selectionAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

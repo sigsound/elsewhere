@@ -30,12 +30,14 @@ inline juce::String fileManagerName()
 namespace engine
 {
     juce::String barsBeatsText (const te::Edit&, te::TimePosition);
+
+    class EditSelection;    // what's selected (engine/adapters/EditSelection.h)
 }
 
 // Song edits made through the engine (engine/adapters/EditSongWriter.h, which needs this file)
 namespace engine::edits
 {
-    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, te::SelectionManager*);
+    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, engine::EditSelection*);
     void removeDevice (te::Plugin&);
     void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable);
     void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable);

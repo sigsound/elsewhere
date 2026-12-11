@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "HostedPlugin.h"
+#include "EditSelection.h"
 #include "OwnEngine.h"
 #include "../TempoMap.h"
 #include "../../HostedFormat.h"
@@ -486,7 +487,13 @@ void HostedPlugin::setEnabled (bool shouldEnable)
     if (was != isEnabled())
     {
         ProcessorPlugin::reset();
-        propertiesChanged();
+
+        // What shows the selected devices shows its new state
+        engine::EditSelection::forEach (edit, [this] (engine::EditSelection& sel)
+        {
+            if (sel.isSelected (this))
+                sel.sendChangeMessage();
+        });
     }
 }
 

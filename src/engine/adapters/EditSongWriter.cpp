@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EditSongWriter.h"
+#include "EditSelection.h"
 #include "SongState.h"
 #include "FileInfo.h"
 #include "EditHistory.h"
@@ -159,9 +160,8 @@ namespace edits
 
         void keepSelectionOnScreen (te::Edit& edit)
         {
-            for (te::SelectionManager::Iterator sm; sm.next();)
-                if (sm->getEdit() == &edit)
-                    sm->keepSelectedObjectsOnScreen();
+            // (nothing shows the selection anywhere it could scroll out of sight)
+            juce::ignoreUnused (edit);
         }
     }
 
@@ -361,9 +361,7 @@ namespace edits
                 mod->remove();
 
         // In case things in the track (notes, say) are selected
-        for (te::SelectionManager::Iterator sm; sm.next();)
-            if (sm->getEdit() == &edit)
-                sm->deselectAll();
+        engine::EditSelection::forEach (edit, [] (engine::EditSelection& s) { s.deselectAll(); });
 
         auto audioTracks = te::getAudioTracks (edit);
         auto& inputs = edit.getEditInputDevices();
@@ -856,7 +854,7 @@ namespace edits
         return second;
     }
 
-    juce::Array<te::Clip*> deleteRegion (te::ClipOwner& owner, te::TimeRange range, te::SelectionManager* selection)
+    juce::Array<te::Clip*> deleteRegion (te::ClipOwner& owner, te::TimeRange range, engine::EditSelection* selection)
     {
         juce::Array<te::Clip*> made;
 
@@ -1175,7 +1173,7 @@ namespace edits
             song::replaceNotes (w, *n, notes, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
     }
     //==============================================================================
-    bool insertDevice (te::PluginList& list, const te::Plugin::Ptr& device, int index, te::SelectionManager* sm)
+    bool insertDevice (te::PluginList& list, const te::Plugin::Ptr& device, int index, engine::EditSelection* sm)
     {
         if (device == nullptr || ! device->state.isValid())
             return false;
@@ -1206,8 +1204,13 @@ namespace edits
         // One in a rack, or one from somewhere the engine doesn't see, goes as Tracktion puts it
         if (listNode == nullptr || parent.hasType (te::IDs::PLUGININSTANCE) || (parent.isValid() && w.nodeFor (device->state) == nullptr))
         {
-            list.insertPlugin (device, index, sm);
-            return device->state.getParent() == list.state;
+            list.insertPlugin (device, index, nullptr);
+            const bool placed = device->state.getParent() == list.state;
+
+            if (placed && sm != nullptr)
+                sm->selectOnly (device.get());
+
+            return placed;
         }
 
         if (parent.isValid())
@@ -1610,7 +1613,7 @@ namespace edits
     }
 
     //==============================================================================
-    te::Modifier::Ptr insertModulator (te::Track& track, juce::ValueTree v, int index, te::SelectionManager* sm)
+    te::Modifier::Ptr insertModulator (te::Track& track, juce::ValueTree v, int index, engine::EditSelection* sm)
     {
         auto* list = track.getModifierList();
 
@@ -1624,7 +1627,14 @@ namespace edits
             EditSongWriter w (edit);
 
             if (w.nodeFor (listState) == nullptr || ! te::ModifierList::isModifier (v.getType()))
-                return list->insertModifier (v, index, sm);
+            {
+                auto m = list->insertModifier (v, index, nullptr);
+
+                if (m != nullptr && sm != nullptr)
+                    sm->selectOnly (m.get());
+
+                return m;
+            }
 
             if (v.getParent().isValid())
                 removeChild (edit, v, true);

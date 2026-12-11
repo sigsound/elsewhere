@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "MackieSurface.h"
+#include "EditSelection.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
 #include "../MackieDesk.h"
@@ -507,7 +508,7 @@ struct EngineSurface::Impl final : private Mixer,
     bool isOn() const   { return input != nullptr; }
 
     //==============================================================================
-    void attach (te::Edit& e, te::SelectionManager* s, std::function<bool (const te::Track&)> visible)
+    void attach (te::Edit& e, engine::EditSelection* s, std::function<bool (const te::Track&)> visible)
     {
         edit = &e;
         selection = s;
@@ -539,7 +540,7 @@ struct EngineSurface::Impl final : private Mixer,
     {
         // The device shown is the one last picked on its own
         if (auto* sm = selection.get(); sm != nullptr && sm->getNumObjectsSelected() == 1)
-            if (auto* p = dynamic_cast<te::Plugin*> (sm->getSelectedObject (0)); p != nullptr && p != shownPlugin.get())
+            if (auto* p = dynamic_cast<te::Plugin*> (sm->getSelectedObjects()[0]); p != nullptr && p != shownPlugin.get())
                 shownPlugin = p;
 
         desk.follow();
@@ -602,7 +603,7 @@ private:
         te::LevelMeasurer::Client client;
     };
 
-    juce::WeakReference<te::SelectionManager> selection;
+    juce::WeakReference<engine::EditSelection> selection;
     std::function<bool (const te::Track&)> isVisible;
     te::Selectable::WeakRef shownPlugin;
     te::AutomatableParameter::Array shownParameters;
@@ -1103,7 +1104,9 @@ private:
             case Command::createMarker:
                 if (ok)
                     if (auto* ed = editIfOnEditScreen())
-                        ed->getMarkerManager().createMarker (-1, ed->getTransport().getPosition(), {}, selection.get());
+                        if (auto marker = ed->getMarkerManager().createMarker (-1, ed->getTransport().getPosition(), {}, nullptr))
+                            if (auto* sm = selection.get())
+                                sm->selectOnly (marker.get());
                 break;
 
             case Command::automationRead:
@@ -1123,10 +1126,11 @@ private:
                     const R ways[] = { R::moveUp, R::moveDown, R::moveLeft, R::moveRight };
                     auto* p = currentPlugin();
 
+                    // (moving from it to what's beside it isn't offered: nothing says what's beside what)
+                    juce::ignoreUnused (ways);
+
                     if (a.flag && p != nullptr && ! sm->isSelected (p))
                         sm->selectOnly (p);
-
-                    sm->selectOtherObjects (ways[juce::jlimit (0, 3, ch)], false);
                 }
                 break;
 
@@ -1258,7 +1262,7 @@ bool EngineSurface::isWaiting() const                       { return impl->isWai
 void EngineSurface::follow()                                { impl->follow(); }
 void EngineSurface::detach()                                { impl->detach(); }
 
-void EngineSurface::attach (te::Edit& e, te::SelectionManager* sm, std::function<bool (const te::Track&)> isVisible)
+void EngineSurface::attach (te::Edit& e, engine::EditSelection* sm, std::function<bool (const te::Track&)> isVisible)
 {
     impl->attach (e, sm, std::move (isVisible));
 }

@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "engine/adapters/SongTempo.h"
+#include "engine/adapters/EditSelection.h"
 
 namespace elsewhere
 {
@@ -13,10 +14,10 @@ namespace elsewhere
 class EditViewState : public juce::ChangeBroadcaster
 {
 public:
-    EditViewState (te::Edit& e, te::SelectionManager& sm) : edit (e), selectionManager (sm) {}
+    EditViewState (te::Edit& e, engine::EditSelection& sm) : edit (e), selectionManager (sm) {}
 
     te::Edit& edit;
-    te::SelectionManager& selectionManager;
+    engine::EditSelection& selectionManager;
 
     //==============================================================================
     // Horizontal zoom/scroll, in beats (the grid follows the tempo map)

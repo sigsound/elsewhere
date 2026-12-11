@@ -46,7 +46,7 @@ namespace elsewhere::engine::mackie
         bool isOn() const;
 
         /** Follows a song: the tracks it shows on its faders are those `isVisible` says. */
-        void attach (te::Edit&, te::SelectionManager*, std::function<bool (const te::Track&)> isVisible);
+        void attach (te::Edit&, engine::EditSelection*, std::function<bool (const te::Track&)> isVisible);
         void detach();
         te::Edit* getEdit() const;
 

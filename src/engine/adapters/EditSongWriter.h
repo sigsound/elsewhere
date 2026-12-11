@@ -159,7 +159,7 @@ namespace edits
         region covers, splits one it falls in the middle of (leaving the gap) and trims back
         one it overlaps at an end. Returns the second halves of clips split, added to the
         selection if one's given. */
-    juce::Array<te::Clip*> deleteRegion (te::ClipOwner&, te::TimeRange, te::SelectionManager* = nullptr);
+    juce::Array<te::Clip*> deleteRegion (te::ClipOwner&, te::TimeRange, engine::EditSelection* = nullptr);
 
     /** Puts a clip there, as Clip::setPosition has (see song::place). */
     void setClipPosition (te::Clip&, te::ClipPosition);
@@ -216,9 +216,9 @@ namespace edits
     void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
     /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if
         it's already in the edit (song::moveDevice), refusing what Tracktion refuses (and
-        saying so, as it does), and selects it if given a SelectionManager. Whether it's
+        saying so, as it does), and selects it if given a selection. Whether it's
         there now. */
-    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, te::SelectionManager* = nullptr);
+    bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, engine::EditSelection* = nullptr);
 
     /** Takes a device out of its list, as Tracktion's removeFromParent does: kept as it is, to
         go back in (see song::removeDevice). */
@@ -323,8 +323,8 @@ namespace edits
 
     /** Puts a modulator on a track's list (see song::insertModulator): the very tree, given an id of
         its own first if it has none, taken off any list it's on. Returns it, selected if
-        given a SelectionManager. */
-    te::Modifier::Ptr insertModulator (te::Track&, juce::ValueTree, int index, te::SelectionManager*);
+        given a selection. */
+    te::Modifier::Ptr insertModulator (te::Track&, juce::ValueTree, int index, engine::EditSelection*);
 
     /** Freezes a track (or unfreezes it) on its own; one whose sound goes to another track
         can't be, as Tracktion has said. */

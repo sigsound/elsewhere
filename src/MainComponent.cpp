@@ -25,7 +25,8 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     project = std::make_unique<Project> (engine, editFile, recover);
     auto& edit = project->getEdit();
 
-    viewState = std::make_unique<EditViewState> (edit, selectionManager);
+    selectionManager = std::make_unique<engine::EditSelection> (edit);
+    viewState = std::make_unique<EditViewState> (edit, *selectionManager);
     sessionRecorder = std::make_unique<SessionRecorder> (edit);
     takeRecorder = std::make_unique<Takes::Recorder> (*viewState);
     ControlSurfaces::attach (*viewState);
@@ -291,7 +292,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         viewState->focusTrack (first);
 
     viewState->addChangeListener (this);
-    selectionManager.addChangeListener (this);
+    selectionManager->addChangeListener (this);
     playbackWatch = std::make_unique<Playback::Watch> (edit, [this] { playbackChanged(); });
 
     updateViewVisibility();
@@ -340,7 +341,7 @@ MainComponent::~MainComponent()
         ElsewhereUIBehaviour::currentEdit() = nullptr;
 
     playbackWatch.reset();
-    selectionManager.removeChangeListener (this);
+    selectionManager->removeChangeListener (this);
     viewState->removeChangeListener (this);
     Playback (project->getEdit()).stopAndDisconnect();
 
@@ -366,7 +367,7 @@ MainComponent::~MainComponent()
     transportBar.reset();
     ControlSurfaces::detach (*viewState);
     takeRecorder.reset();
-    selectionManager.deselectAll();
+    selectionManager->deselectAll();
     viewState.reset();
 }
 
@@ -486,7 +487,7 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
     Mixing::ensureSends (*track);
 
     viewState->focusTrack (track.get());
-    selectionManager.selectOnly (track.get());
+    selectionManager->selectOnly (track.get());
     return track.get();
 }
 
@@ -516,14 +517,14 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
         auto len = te::TimeDuration::fromSeconds (af->lengthInSeconds());
 
         if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { { time, len }, {} }))
-            selectionManager.selectOnly (clip.get());
+            selectionManager->selectOnly (clip.get());
     }
     else if (f.hasFileExtension (te::midiFileExtensions))
     {
         if (auto clip = te::createClipFromFile (f, *at, te::MidiList::looksLikeMPEData (f)))
         {
             engine::edits::setClipStart (*clip, time, false, true);
-            selectionManager.selectOnly (clip.get());
+            selectionManager->selectOnly (clip.get());
         }
     }
 }
@@ -1332,20 +1333,20 @@ void MainComponent::deleteSelected()
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction ("Delete");
 
-    auto clips = selectionManager.getItemsOfType<te::Clip>();
+    auto clips = selectionManager->getItemsOfType<te::Clip>();
 
     if (! clips.isEmpty())
     {
-        selectionManager.deselectAll();
+        selectionManager->deselectAll();
         EditModes::deleteClips (clips, viewState->editMode == EditViewState::EditMode::shuffle);
         return;
     }
 
-    if (auto t = selectionManager.getFirstItemOfType<te::Track>())
+    if (auto t = selectionManager->getFirstItemOfType<te::Track>())
     {
         if (! t->isMasterTrack())
         {
-            selectionManager.deselectAll();
+            selectionManager->deselectAll();
             viewState->focusTrack (nullptr);
             engine::edits::deleteTrack (t);
         }
@@ -1357,7 +1358,7 @@ void MainComponent::duplicateSelected()
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction ("Duplicate");
 
-    auto clips = selectionManager.getItemsOfType<te::Clip>();
+    auto clips = selectionManager->getItemsOfType<te::Clip>();
 
     if (! clips.isEmpty())
     {
@@ -1376,12 +1377,12 @@ void MainComponent::duplicateSelected()
         }
 
         if (! newSelection.isEmpty())
-            selectionManager.select (newSelection);
+            selectionManager->select (newSelection);
 
         return;
     }
 
-    if (auto t = dynamic_cast<te::AudioTrack*> (selectionManager.getFirstItemOfType<te::Track>()))
+    if (auto t = dynamic_cast<te::AudioTrack*> (selectionManager->getFirstItemOfType<te::Track>()))
         engine::edits::duplicateTrack (*t);
 }
 
@@ -1391,7 +1392,7 @@ void MainComponent::splitAtPlayhead()
     edit.getUndoManager().beginNewTransaction ("Split");
     auto pos = Playback (edit).getPosition();
 
-    for (auto c : selectionManager.getItemsOfType<te::Clip>())
+    for (auto c : selectionManager->getItemsOfType<te::Clip>())
         if (c->getEditTimeRange().containsInclusive (pos))
             if (dynamic_cast<te::ClipTrack*> (c->getTrack()) != nullptr)
                 engine::edits::splitClip (*c, pos);
@@ -1577,7 +1578,7 @@ void MainComponent::setMainView (ViewLayout::MainView v)
 //==============================================================================
 void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
 {
-    if (source == viewState.get() || source == &selectionManager)
+    if (source == viewState.get() || source == selectionManager.get())
     {
         routeMidiToFocusedTrack();
 
@@ -2099,9 +2100,9 @@ bool MainComponent::perform (const InvocationInfo& info)
                 break;
             }
 
-            selectionManager.deselectAll();
+            selectionManager->deselectAll();
             for (auto* c : clips)
-                selectionManager.addToSelection (c);
+                selectionManager->addToSelection (c);
 
             A11y::announce ("Captured " + juce::String (clips.size()) + (clips.size() == 1 ? " clip" : " clips"));
             break;
@@ -2160,7 +2161,7 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         case cmdGroupTracks:
         {
-            auto tracks = selectionManager.getItemsOfType<te::Track>();
+            auto tracks = selectionManager->getItemsOfType<te::Track>();
             if (tracks.isEmpty())
                 if (auto t = viewState->focusedTrack.get())
                     tracks.add (t);
@@ -2169,7 +2170,7 @@ bool MainComponent::perform (const InvocationInfo& info)
             if (auto g = Mixing::groupTracks (edit, tracks))
             {
                 viewState->focusTrack (g);
-                selectionManager.selectOnly (g);
+                selectionManager->selectOnly (g);
             }
             break;
         }
@@ -2236,7 +2237,7 @@ void MainComponent::selectTrackFromKeyboard (int delta)
     const int next = current < 0 ? (delta > 0 ? 0 : shown.size() - 1) : juce::jlimit (0, shown.size() - 1, current + delta);
     auto* t = shown[next];
 
-    selectionManager.selectOnly (t);
+    selectionManager->selectOnly (t);
     viewState->focusTrack (t);
     A11y::announce (TrackSpeech::describe (*t));
 

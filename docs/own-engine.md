@@ -2643,6 +2643,30 @@ nothing that plays sound depends on Tracktion's objects.
     the song saved, nothing written while the song's changed for a moment, and damaged, empty
     and other files not read as songs (`EngineTests.cpp`); every suite that saves and opens
     projects.
+    15f-9b is done: what's selected is the engine's. `Selection` holds the tracks, clips,
+    devices and modulators selected by their ids in the song, in the order they were
+    selected, and tells its listeners of each change; `adapters/EditSelection` gives the
+    views the calls they made on Tracktion's selection manager, finding Tracktion's objects
+    again by id, and drops whatever leaves the song. The edits that select what they add (a
+    device, a modulator, a comped take, a region's clips) and clear the selection when a track
+    goes select through it, as the control surface does; Tracktion's own surfaces (with
+    Tracktion's engine or JUCE's devices) follow a selection of Tracktion's kept the same as
+    the engine's, both ways, until they go. A device switched on or off tells what shows the
+    selection, as it did. The note selection in the piano roll is still the piano roll's own.
+    Held by id, a selection outlives the objects that show the song: something moved away and
+    back by an undo stays selected, and something removed and brought back by an undo isn't
+    selected again. Gone, as they did nothing in Elsewhere: keeping the selection on screen
+    after an edit, and the surface's "select the next thing" key (nothing says what's next
+    to what).
+    Test: core, a selection in order with each thing once, a change heard once (and no change
+    not heard), by kind, taken out, kept to what's in the song, cleared (`CoreTests.cpp`);
+    app, 600 random steps picking tracks, clips and devices, adding to and clearing the
+    selection, removing clips, deleting tracks, moving and making clips, undoing and redoing,
+    on two copies of a song, one followed by Tracktion's selection manager and one by the
+    engine's: the same at every step, and never holding anything that's left the song; a clip
+    removed leaves the selection and its removal undone doesn't bring it back; a clip moved
+    and moved back by an undo stays selected (`EngineTests.cpp`); every suite that selects
+    (the surfaces, the MIDI lanes, the devices and the layout run).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
