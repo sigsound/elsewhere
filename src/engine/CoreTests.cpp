@@ -3620,6 +3620,17 @@ namespace
         c.check ("markers: two at the same time in the song's order, the next after them the first", tied != nullptr
                    && markers[0].number == 1 && markers[1].node == tied && song::markerAfter (root, 1.0) == markers[0].node);
 
+        {
+            Tree clips (Xml::read (R"(<EDIT>
+                  <TRACK id="5"><MIDICLIP id="6" name="a"/><CLIPSLOTS><CLIPSLOT id="7"><AUDIOCLIP id="8" name="b"/></CLIPSLOT></CLIPSLOTS></TRACK>
+                </EDIT>)"));
+            auto* onTrack = song::clipWithId (clips.root(), 6);
+            auto* inSlot = song::clipWithId (clips.root(), 8);
+            c.check ("clips: found by id, on a track and in a slot, and not a track or slot of the same id",
+                     onTrack != nullptr && onTrack->get ("name") == "a" && inSlot != nullptr && inSlot->get ("name") == "b"
+                       && song::clipWithId (clips.root(), 5) == nullptr && song::clipWithId (clips.root(), 7) == nullptr);
+        }
+
         Tree none (Xml::read ("<EDIT><MASTERTRACK id=\"2\"/></EDIT>"));
         song::TreeWriter nw (none);
         c.check ("markers: none without a marker track", song::markersOf (none.root()).empty()

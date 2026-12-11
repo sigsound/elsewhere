@@ -308,6 +308,9 @@ namespace song
         std::string_view name;
     };
 
+    /** A clip anywhere in the song (on a track or in a slot) by its id, or nullptr. */
+    const Node* clipWithId (const Node& edit, uint64_t id);
+
     /** The song's marker track, or nullptr. */
     const Node* markerTrackOf (const Node& edit) noexcept;
 

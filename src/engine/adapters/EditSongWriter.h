@@ -211,6 +211,9 @@ namespace edits
     /** A clip's name (renaming its files too, if the app's set to, as Tracktion does). */
     void setClipName (te::Clip&, const juce::String&);
 
+    /** The same for a clip by its id, as a step that undoes; nothing if there's no such clip. */
+    void setClipName (te::Edit&, uint64_t clipId, const juce::String&);
+
     /** An audio clip following the tempo, playing backwards, pitched (-48 to 48 semitones)
         and stretched how, each as Tracktion sets it. */
     void setAutoTempo (te::AudioClipBase&, bool);

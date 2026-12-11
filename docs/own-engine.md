@@ -2501,6 +2501,20 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's tempo sequence at 20 places each step, and the same as the song read afresh; made
     again at most once after a change of tempo however often it's read, and never after another
     change (`EngineTests.cpp`).
+    15f-3 is done: the clip list reads the song through the engine. Its clips (those on tracks
+    that play them, not markers, chords or the arranger's), their names, places and lengths,
+    each track's colour (a folder's tracks in tones of its colour, `Theme::ofTrack` from the
+    song's nodes), and its markers are read from the engine's song, and each row holds its clip
+    or marker by id, not Tracktion's clip. A clip is renamed by its id through the engine
+    (`edits::setClipName`, `song::clipWithId`); with the app set to rename a clip's files as
+    well, Tracktion still does that. The marker strip and the clip list hear of changes from
+    the song's tree, and the go-to-marker commands name markers from the engine, so Tracktion's
+    marker manager isn't used by the app any more. What's selected is still Tracktion's clip
+    until 15f-9. Test: core, a clip found by id on a track and in a slot (`CoreTests.cpp`);
+    app, in the layout run, with a folder of four coloured tracks and their clips (one unnamed,
+    some over a minute) added, every clip read through the engine with the same id, name, place
+    and length as Tracktion's, every track's colour, a folder's tones included, the same read
+    from the song as from Tracktion's tracks, and a clip renamed by id and undone (`Main.cpp`).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

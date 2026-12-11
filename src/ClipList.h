@@ -55,7 +55,6 @@ public:
         addAndMakeVisible (list);
 
         viewState.edit.state.addListener (this);
-        viewState.edit.getMarkerManager().addChangeListener (this);
         viewState.selectionManager.addChangeListener (this);
         setTab (Tab::clips);
     }
@@ -63,7 +62,6 @@ public:
     ~ClipList() override
     {
         viewState.edit.state.removeListener (this);
-        viewState.edit.getMarkerManager().removeChangeListener (this);
         viewState.selectionManager.removeChangeListener (this);
     }
 
@@ -118,9 +116,11 @@ public:
     }
 
 private:
+    /** A clip or marker, by its id, as the song had it when the list was made. */
     struct Row
     {
-        te::Clip::Ptr clip;
+        uint64_t id = 0;
+        bool marker = false;
         juce::String name, detail, time;
         juce::Colour colour;
     };
@@ -182,12 +182,12 @@ private:
             if (! juce::isPositiveAndBelow (row, (int) rows.size()))
                 return;
 
-            auto clip = rows[(size_t) row].clip;
+            const auto r = rows[(size_t) row];
 
             if (e.mods.isPopupMenu())
-                return owner.showMenu (*clip);
+                return owner.showMenu (r);
 
-            owner.reveal (*clip);
+            owner.reveal (r);
         }
 
         void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override
@@ -195,17 +195,16 @@ private:
             if (! juce::isPositiveAndBelow (row, (int) rows.size()))
                 return;
 
-            if (auto m = dynamic_cast<te::MarkerClip*> (rows[(size_t) row].clip.get()))
-                Markers::rename (*m);
+            if (const auto r = rows[(size_t) row]; r.marker)
+                Markers::rename (owner.viewState.edit, r.id);
             else
-                owner.renameClip (*rows[(size_t) row].clip);
+                owner.renameClip (r.id);
         }
 
         void deleteKeyPressed (int row) override
         {
-            if (juce::isPositiveAndBelow (row, (int) rows.size()))
-                if (auto m = dynamic_cast<te::MarkerClip*> (rows[(size_t) row].clip.get()))
-                    Markers::remove (*m);
+            if (juce::isPositiveAndBelow (row, (int) rows.size()) && rows[(size_t) row].marker)
+                Markers::remove (owner.viewState.edit, rows[(size_t) row].id);
         }
 
         juce::var getDragSourceDescription (const juce::SparseSet<int>& selected) override
@@ -213,7 +212,7 @@ private:
             if (owner.tab != Tab::clips || selected.isEmpty() || ! juce::isPositiveAndBelow (selected[0], (int) rows.size()))
                 return {};
 
-            return juce::String (clipDragPrefix) + rows[(size_t) selected[0]].clip->itemID.toString();
+            return juce::String (clipDragPrefix) + te::EditItemID::fromRawID (rows[(size_t) selected[0]].id).toString();
         }
 
         ClipList& owner;
@@ -232,37 +231,44 @@ private:
         auto& edit = viewState.edit;
         auto needle = filter.getText().trim();
         model.rows.clear();
+        engine::EditSongWriter w (edit);
+        const auto& song = w.root();
+
+        auto text = [] (std::string_view t) { return juce::String::fromUTF8 (t.data(), (int) t.size()); };
 
         if (tab == Tab::markers)
         {
-            engine::EditSongWriter w (edit);
+            for (auto& marker : Markers::getSorted (song))
+            {
+                const auto name = text (marker.name);
 
-            for (auto& marker : Markers::getSorted (w.root()))
-                if (auto m = dynamic_cast<te::MarkerClip*> (te::findClipForID (edit, te::EditItemID::fromRawID (Markers::idOf (*marker.node)))))
-                {
-                    const auto name = juce::String::fromUTF8 (marker.name.data(), (int) marker.name.size());
-
-                    if (needle.isEmpty() || name.containsIgnoreCase (needle))
-                        model.rows.push_back ({ m, name, juce::String (marker.number),
-                                                EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (marker.start)), Markers::getColour (*m) });
-                }
+                if (needle.isEmpty() || name.containsIgnoreCase (needle))
+                    model.rows.push_back ({ Markers::idOf (*marker.node), true, name, juce::String (marker.number),
+                                            EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (marker.start)), Markers::colour() });
+            }
         }
         else
         {
-            for (auto t : te::getClipTracks (edit))
+            // Every clip on a track that plays them (not markers, chords or the arranger's)
+            for (auto& track : engine::song::tracksOf (song))
             {
-                if (t->isMarkerTrack() || t->isChordTrack() || t->isArrangerTrack())
+                if (track.kind() != engine::song::Track::Kind::audio)
                     continue;
 
-                for (auto c : t->getClips())
+                const auto trackName = text (track.name());
+
+                for (auto* c : track.clips())
                 {
-                    if (needle.isNotEmpty() && ! c->getName().containsIgnoreCase (needle) && ! t->getName().containsIgnoreCase (needle))
+                    const engine::song::Clip clip { *c };
+                    const auto name = text (c->get ("name"));
+
+                    if (needle.isNotEmpty() && ! name.containsIgnoreCase (needle) && ! trackName.containsIgnoreCase (needle))
                         continue;
 
-                    model.rows.push_back ({ c, c->getName().isNotEmpty() ? c->getName() : juce::String ("(unnamed)"),
-                                            t->getName() + juce::String::fromUTF8 ("  \xc2\xb7  ") + formatLength (*c),
-                                            EngineHelpers::formatBarsBeats (edit, c->getPosition().getStart()),
-                                            Theme::ofTrack (*t) });
+                    model.rows.push_back ({ clip.id(), false, name.isNotEmpty() ? name : juce::String ("(unnamed)"),
+                                            trackName + juce::String::fromUTF8 ("  \xc2\xb7  ") + formatLength (clip.lengthSeconds()),
+                                            EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (clip.startSeconds())),
+                                            Theme::ofTrack (track.node) });
                 }
             }
 
@@ -274,61 +280,89 @@ private:
         repaint();
     }
 
-    static juce::String formatLength (te::Clip& c)
+    static juce::String formatLength (double secs)
     {
-        auto secs = c.getPosition().getLength().inSeconds();
         return secs >= 60.0 ? juce::String ((int) secs / 60) + ":" + juce::String ((int) secs % 60).paddedLeft ('0', 2)
                             : juce::String (secs, 1) + " s";
     }
 
     /** Selects the clip and puts the playhead at its start, scrolling the arrangement to it. */
-    void reveal (te::Clip& c)
+    void reveal (const Row& r)
     {
-        auto start = c.getPosition().getStart();
+        auto& edit = viewState.edit;
+        double startSeconds = 0.0;
 
-        if (dynamic_cast<te::MarkerClip*> (&c) == nullptr)
         {
-            viewState.selectionManager.selectOnly (&c);
-            viewState.focusTrack (c.getTrack());
+            engine::EditSongWriter w (edit);
+            auto* node = engine::song::clipWithId (w.root(), r.id);
+
+            if (node == nullptr)
+                return;
+
+            startSeconds = engine::song::Clip { *node }.startSeconds();
         }
 
-        Playback (viewState.edit).setPosition (start);
+        const auto start = te::TimePosition::fromSeconds (startSeconds);
+
+        // (what's selected is still Tracktion's clip)
+        if (! r.marker)
+            if (auto* c = te::findClipForID (edit, te::EditItemID::fromRawID (r.id)))
+            {
+                viewState.selectionManager.selectOnly (c);
+                viewState.focusTrack (c->getTrack());
+            }
+
+        Playback (edit).setPosition (start);
 
         if (viewState.revealTime)
             viewState.revealTime (start);
     }
 
-    void renameClip (te::Clip& c)
+    void renameClip (uint64_t id)
     {
+        juce::String name;
+
+        {
+            engine::EditSongWriter w (viewState.edit);
+            auto* node = engine::song::clipWithId (w.root(), id);
+
+            if (node == nullptr)
+                return;
+
+            name = juce::String::fromUTF8 (node->get ("name").data(), (int) node->get ("name").size());
+        }
+
         auto* aw = Theme::newAlertWindow ("Rename Clip", {});
-        Theme::addTextField (*aw, "name", c.getName());
+        Theme::addTextField (*aw, "name", name);
         aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, ref = te::Clip::Ptr (&c)] (int res)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, id, ref = juce::WeakReference<te::Selectable> (&viewState.edit)] (int res)
         {
-            if (res == 1)
+            if (res == 1 && ref != nullptr)
             {
-                ref->edit.getUndoManager().beginNewTransaction ("Rename clip");
-                engine::edits::setClipName (*ref, aw->getTextEditorContents ("name"));
+                auto& edit = *static_cast<te::Edit*> (ref.get());
+                edit.getUndoManager().beginNewTransaction ("Rename clip");
+                engine::edits::setClipName (edit, id, aw->getTextEditorContents ("name"));
             }
         }), true);
     }
 
-    void showMenu (te::Clip& c)
+    void showMenu (const Row& r)
     {
-        auto ref = te::Clip::Ptr (&c);
+        auto& edit = viewState.edit;
+        const auto id = r.id;
         juce::PopupMenu m;
-        m.addItem ("Go To", [this, ref] { reveal (*ref); });
+        m.addItem ("Go To", [this, r] { reveal (r); });
 
-        if (auto mc = dynamic_cast<te::MarkerClip*> (&c))
+        if (r.marker)
         {
-            m.addItem ("Rename...", [ref] { if (auto mk = dynamic_cast<te::MarkerClip*> (ref.get())) Markers::rename (*mk); });
+            m.addItem ("Rename...", [&edit, id] { Markers::rename (edit, id); });
             m.addSeparator();
-            m.addItem ("Delete", [ref] { if (auto mk = dynamic_cast<te::MarkerClip*> (ref.get())) Markers::remove (*mk); });
+            m.addItem ("Delete", [&edit, id] { Markers::remove (edit, id); });
         }
         else
         {
-            m.addItem ("Rename...", [this, ref] { renameClip (*ref); });
+            m.addItem ("Rename...", [this, id] { renameClip (id); });
         }
 
         m.showMenuAsync ({});
@@ -342,8 +376,8 @@ private:
             // Keep the list's highlight on the selected clip
             auto selected = viewState.getSelectedClip();
 
-            for (int i = 0; i < (int) model.rows.size(); ++i)
-                if (model.rows[(size_t) i].clip.get() == selected)
+            for (int i = 0; selected != nullptr && i < (int) model.rows.size(); ++i)
+                if (! model.rows[(size_t) i].marker && model.rows[(size_t) i].id == selected->itemID.getRawID())
                     return list.selectRow (i, true, true);
 
             return;

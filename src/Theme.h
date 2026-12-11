@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/SongEdits.h"
 
 namespace elsewhere
 {
@@ -198,6 +199,32 @@ namespace Theme
     /** The colour a track shows in. A group has one colour, chosen for the whole group, and its
         tracks show tones of it from the first (one way) to the last (the other), so they read as
         one family and still tell apart. Other tracks show their own colour. */
+    inline juce::Colour ofTrack (const engine::Node& t)
+    {
+        if (t.hasType ("MASTERTRACK"))
+            return Colours::textDim;
+
+        if (auto* group = t.parent(); group != nullptr && group->hasType ("FOLDERTRACK"))
+        {
+            int n = 0, i = -1;
+
+            for (size_t c = 0; c < group->numChildren(); ++c)
+                if (auto& m = group->child (c); m.hasType ("TRACK") || m.hasType ("FOLDERTRACK"))
+                {
+                    if (&m == &t)
+                        i = n;
+
+                    ++n;
+                }
+
+            const auto k = n > 1 && i >= 0 ? 0.6f - 1.2f * (float) i / (float) (n - 1) : 0.0f;
+            return tone (ofTrack (*group), k);
+        }
+
+        auto c = juce::Colour ((juce::uint32) engine::song::colourOf (t));
+        return c.isTransparent() ? Colours::textDim : forTrack (c);
+    }
+
     inline juce::Colour ofTrack (const te::Track& t)
     {
         if (t.isMasterTrack())

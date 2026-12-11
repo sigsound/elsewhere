@@ -1721,8 +1721,11 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
     if (id >= cmdGoToMarker1 && id <= cmdGoToMarkerLast)
     {
         auto n = (int) (id - cmdGoToMarker1) + 1;
-        auto m = edit.getMarkerManager().getMarkerByID (n);
-        info.setInfo ("Marker " + juce::String (n) + (m != nullptr ? ": " + m->getName() : juce::String()), "Go to marker " + juce::String (n), "Markers", 0);
+        engine::EditSongWriter w (edit);
+        auto* m = engine::song::markerNumbered (w.root(), n);
+        const auto name = m != nullptr ? m->get ("name") : std::string_view();
+        info.setInfo ("Marker " + juce::String (n) + (m != nullptr ? ": " + juce::String::fromUTF8 (name.data(), (int) name.size()) : juce::String()),
+                      "Go to marker " + juce::String (n), "Markers", 0);
         info.setActive (m != nullptr);
         info.addDefaultKeypress ('0' + n, juce::ModifierKeys::altModifier);
         return;

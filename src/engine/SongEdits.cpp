@@ -1023,6 +1023,19 @@ const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip
 }
 
 //==============================================================================
+const Node* clipWithId (const Node& edit, uint64_t id)
+{
+    const Node* found = nullptr;
+
+    edit.visit ([&] (const Node& n)
+    {
+        if (found == nullptr && Clip::isClip (n) && Clip { n }.id() == id)
+            found = &n;
+    });
+
+    return found;
+}
+
 const Node* markerTrackOf (const Node& edit) noexcept
 {
     return edit.firstChild ("MARKERTRACK");

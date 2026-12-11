@@ -1181,6 +1181,22 @@ namespace edits
         setProperty (clip.edit, clip.state, te::IDs::name, name, true);
     }
 
+    void setClipName (te::Edit& edit, uint64_t clipId, const juce::String& name)
+    {
+        if (edit.engine.getPropertyStorage().getProperty (te::SettingID::renameClipRenamesSource))
+        {
+            if (auto* clip = te::findClipForID (edit, te::EditItemID::fromRawID (clipId)))
+                clip->setName (name);
+
+            return;
+        }
+
+        EditSongWriter w (edit);
+
+        if (auto* clip = song::clipWithId (w.root(), clipId))
+            song::setProperty (w, *clip, "name", name.toStdString());
+    }
+
     void setAutoTempo (te::AudioClipBase& clip, bool on)       { setProperty (clip.edit, clip.state, te::IDs::autoTempo, on, true); }
 
     void setRecordedBeats (te::AudioClipBase& clip, double numBeats, double bpm)

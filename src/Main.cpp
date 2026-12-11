@@ -1721,6 +1721,77 @@ private:
         check ("next marker", near (Playback (edit).getPosition(), 5.0));
         Playback (edit).setPosition (te::TimePosition());
 
+        // The clip list's clips and colours, read through the engine, as Tracktion has them: with a
+        // folder of coloured tracks added, their clips long and short, one unnamed
+        auto folder = edit.insertNewFolderTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr, false);
+        const juce::uint32 colours[] = { 0xff3a7bd5, 0, 0xffd53a7b, 0xff7bd53a };
+
+        for (int i = 0; i < 4 && folder != nullptr; ++i)
+            if (auto t = edit.insertNewAudioTrack (te::TrackInsertPoint (folder.get(), nullptr), nullptr))
+            {
+                t->setColour (juce::Colour (colours[i]));
+
+                for (int j = 0; j < 3; ++j)
+                    t->insertMIDIClip (i == 1 && j == 0 ? juce::String() : "Clip " + juce::String (i) + "." + juce::String (j),
+                                       { te::TimePosition::fromSeconds (j * 70.0 + i * 0.37), te::TimePosition::fromSeconds (j * 70.0 + i * 0.37 + 1.5 + j * 30.0) }, nullptr);
+            }
+
+        if (folder != nullptr)
+            folder->setColour (juce::Colour (0xffaa8844));
+
+        {
+            engine::EditSongWriter w (edit);
+            int clipsSame = 0, clipsSeen = 0, coloursSame = 0, tracksSeen = 0;
+
+            for (auto t : te::getAudioTracks (edit))
+                if (auto* node = w.nodeFor (*t))
+                {
+                    const auto ours = engine::song::Track { *node }.clips();
+                    const auto& theirs = t->getClips();
+                    clipsSeen += theirs.size();
+
+                    for (int i = 0; i < theirs.size() && i < (int) ours.size(); ++i)
+                    {
+                        const engine::song::Clip c { *ours[(size_t) i] };
+                        clipsSame += c.id() == theirs[i]->itemID.getRawID()
+                                       && juce::String::fromUTF8 (ours[(size_t) i]->get ("name").data(), (int) ours[(size_t) i]->get ("name").size()) == theirs[i]->getName()
+                                       && std::abs (c.startSeconds() - theirs[i]->getPosition().getStart().inSeconds()) < 1e-9
+                                       && std::abs (c.lengthSeconds() - theirs[i]->getPosition().getLength().inSeconds()) < 1e-9 ? 1 : 0;
+                    }
+                }
+
+            for (auto t : te::getAllTracks (edit))
+                if (auto* node = w.nodeFor (*t); node != nullptr && (t->isAudioTrack() || t->isFolderTrack() || t->isMasterTrack()))
+                {
+                    ++tracksSeen;
+                    coloursSame += Theme::ofTrack (*node) == Theme::ofTrack (*t) ? 1 : 0;
+                }
+
+            check ("clip list: " + juce::String (clipsSeen) + " clips read through the engine as Tracktion has them", clipsSeen > 12 && clipsSame == clipsSeen);
+            check ("clip list: " + juce::String (tracksSeen) + " tracks' colours (tones of a folder's) read from the song as from Tracktion's tracks",
+                   tracksSeen > 6 && coloursSame == tracksSeen);
+        }
+
+        if (folder != nullptr)
+        {
+            for (auto t : folder->getAllSubTracks (true))
+                edit.deleteTrack (t);
+
+            edit.deleteTrack (folder.get());
+        }
+
+        // A clip renamed by its id, undone
+        if (auto first = te::getAudioTracks (edit).getFirst(); first != nullptr && ! first->getClips().isEmpty())
+        {
+            auto* clip = first->getClips().getFirst();
+            const auto was = clip->getName();
+            edit.getUndoManager().beginNewTransaction ("Rename");
+            engine::edits::setClipName (edit, clip->itemID.getRawID(), "Renamed in the list");
+            const bool renamed = clip->getName() == "Renamed in the list";
+            edit.getUndoManager().undo();
+            check ("clip list: a clip renamed by its id, and undone", renamed && clip->getName() == was);
+        }
+
         // Hidden tracks leave the arrangement and mixer
         if (auto first = te::getAudioTracks (edit).getFirst())
             EditViewState::setTrackHidden (*first, true);

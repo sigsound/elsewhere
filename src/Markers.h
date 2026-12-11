@@ -117,12 +117,8 @@ namespace Markers
         }), true);
     }
 
-    // For the clip list, which still lists Tracktion's marker clips
-    inline void remove (te::MarkerClip& m)      { remove (m.edit, m.itemID.getRawID()); }
-    inline void rename (te::MarkerClip& m)      { rename (m.edit, m.itemID.getRawID()); }
-
     /** Markers are ink: only tracks have colours (any colour saved on a marker is kept, not shown). */
-    inline juce::Colour getColour (te::MarkerClip&)     { return Colours::text; }
+    inline juce::Colour colour()     { return Colours::text; }
 }
 
 //==============================================================================
@@ -131,20 +127,21 @@ namespace Markers
     double-click to rename, right-click for more; double-click an empty spot to add one.
 */
 class MarkerStrip : public juce::Component,
-                    private juce::ChangeListener
+                    private juce::ChangeListener,
+                    private juce::ValueTree::Listener
 {
 public:
     static constexpr int height = 17;
 
     MarkerStrip (EditViewState& evs) : viewState (evs)
     {
-        viewState.edit.getMarkerManager().addChangeListener (this);
+        viewState.edit.state.addListener (this);
         viewState.addChangeListener (this);
     }
 
     ~MarkerStrip() override
     {
-        viewState.edit.getMarkerManager().removeChangeListener (this);
+        viewState.edit.state.removeListener (this);
         viewState.removeChangeListener (this);
     }
 
@@ -276,6 +273,20 @@ private:
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { repaint(); }
+
+    // Anything changed on the marker track
+    static bool aboutMarkers (const juce::ValueTree& v)
+    {
+        for (auto t = v; t.isValid(); t = t.getParent())
+            if (t.hasType ("MARKERTRACK"))
+                return true;
+
+        return false;
+    }
+
+    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier&) override  { if (aboutMarkers (v)) repaint(); }
+    void valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree&) override              { if (aboutMarkers (p)) repaint(); }
+    void valueTreeChildRemoved (juce::ValueTree& p, juce::ValueTree&, int) override       { if (aboutMarkers (p)) repaint(); }
 };
 
 } // namespace elsewhere
