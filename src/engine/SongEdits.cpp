@@ -2100,6 +2100,80 @@ const Node* insertModulator (Writer& w, const Node& list, std::shared_ptr<const 
     return l != nullptr && slot < l->numChildren() ? &l->child (slot) : nullptr;
 }
 
+std::vector<const Node*> assignmentsOf (const Node& song, std::string_view modulator)
+{
+    std::vector<const Node*> found;
+
+    song.visit ([&] (const Node& n)
+    {
+        if (n.parent() != nullptr && n.parent()->hasType ("MODIFIERASSIGNMENTS") && n.get ("source") == modulator)
+            found.push_back (&n);
+    });
+
+    return found;
+}
+
+const Node* assignmentFor (const Node& device, std::string_view modulator, std::string_view control)
+{
+    if (auto* list = device.firstChild ("MODIFIERASSIGNMENTS"))
+        for (size_t i = 0; i < list->numChildren(); ++i)
+            if (auto& a = list->child (i); a.get ("source") == modulator && a.get ("paramID") == control)
+                return &a;
+
+    return nullptr;
+}
+
+const Node* modulate (Writer& w, const Node& device, const Node& modulator, std::string_view control, std::string amount)
+{
+    const std::string id (modulator.get ("id"));
+
+    if (&device == &modulator || assignmentFor (device, id, control) != nullptr)
+        return assignmentFor (device, id, control);
+
+    const auto devicePath = device.path();
+
+    if (device.firstChild ("MODIFIERASSIGNMENTS") == nullptr)
+        w.apply (Op::insert (devicePath, device.numChildren(), std::make_shared<Node> ("MODIFIERASSIGNMENTS")));
+
+    auto* d = now (w, devicePath);
+    auto* list = d != nullptr ? d->firstChild ("MODIFIERASSIGNMENTS") : nullptr;
+
+    if (list == nullptr)
+        return nullptr;
+
+    auto a = std::make_shared<Node> (std::string (modulator.type()));
+    a->set ("source", id);
+    a->set ("paramID", std::string (control));
+    a->set ("value", std::move (amount));
+
+    const auto listPath = list->path();
+    w.apply (Op::insert (listPath, list->numChildren(), std::move (a)));
+
+    auto* l = now (w, listPath);
+    return l != nullptr && l->numChildren() > 0 ? &l->child (l->numChildren() - 1) : nullptr;
+}
+
+void removeModulator (Writer& w, const Node& modulator)
+{
+    const auto path = modulator.path();
+    const std::string id (modulator.get ("id"));
+
+    // (each found again, as taking one out moves the rest along)
+    for (;;)
+    {
+        const auto found = assignmentsOf (w.root(), id);
+
+        if (found.empty())
+            break;
+
+        auto* a = found.front();
+        w.apply (Op::erase (a->parent()->path(), (size_t) a->parent()->indexOf (*a)));
+    }
+
+    if (auto* m = now (w, path); m != nullptr && m->parent() != nullptr)
+        w.apply (Op::erase (m->parent()->path(), (size_t) m->parent()->indexOf (*m)));
+}
+
 //==============================================================================
 void setInputTarget (Writer& w, const Node& inputNode, std::string_view targetId, bool only, std::optional<int> index, Writer::Undo undo)
 {

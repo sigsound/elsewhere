@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "engine/adapters/SongModulator.h"
 #include "Common.h"
 #include "Widgets.h"
 #include "devices/DeviceBase.h"
@@ -33,9 +34,12 @@ namespace Modulators
         its offset before converting to bipolar). */
     inline void centre (te::LFOModifier& lfo)
     {
-        auto d = lfo.depthParam->getCurrentBaseValue();
-        auto bipolar = lfo.bipolarParam->getCurrentBaseValue() > 0.5f;
-        engine::edits::setParameter (*lfo.offsetParam, bipolar ? (1.0f - d) * 0.5f : 0.0f);
+        // (as part of whatever step changed the depth, and only if it moves)
+        const SongControl depth (*lfo.depthParam), bipolar (*lfo.bipolarParam), offset (*lfo.offsetParam);
+        const auto want = bipolar.value() > 0.5f ? (1.0f - depth.value()) * 0.5f : 0.0f;
+
+        if (std::abs (offset.value() - want) > 1.0e-6f)
+            offset.change (want);
     }
 
     inline te::LFOModifier::Ptr addLFO (te::Track& track)
@@ -171,42 +175,37 @@ private:
 //==============================================================================
 /** The LFO in the device chain. */
 class LfoPanel : public juce::Component,
+                 private engine::OpenSong::Listener,
+                 private juce::AsyncUpdater,
                  private juce::Timer
 {
 public:
-    LfoPanel (te::Track& t, te::LFOModifier& l)
-        : track (&t), lfo (&l), display (l),
-          rate (SongControl (*l.rateParam), "Hz", colour()), depth (SongControl (*l.depthParam), "Depth", colour()), phase (SongControl (*l.phaseParam), "Phase", colour()),
-          bipolar (SongControl (*l.bipolarParam), "Bipolar", colour())
+    /** The panel for one of the song's LFOs, by its id. */
+    LfoPanel (engine::OpenSong& s, uint64_t id)
+        : modulator (s, id), lfo (dynamic_cast<te::LFOModifier*> (modulator.tracktion())), display (*lfo),
+          rate (modulator.control ("rate"), "Hz", colour()), depth (modulator.control ("depth"), "Depth", colour()),
+          phase (modulator.control ("phase"), "Phase", colour()), bipolar (modulator.control ("biopolar"), "Bipolar", colour())
     {
+        jassert (lfo != nullptr);
+
         for (auto& [name, w] : Modulators::waves())
         {
             auto* b = waveButtons.add (new juce::TextButton (name));
             b->setClickingTogglesState (false);
             b->setColour (juce::TextButton::buttonOnColourId, colour().withAlpha (0.5f));
-            b->onClick = [this, value = w]
-            {
-                engine::edits::setParameter (*lfo->waveParam, (float) value);
-                refresh();
-            };
+            b->onClick = [this, value = w] { chooseWave ((int) value); };
             addAndMakeVisible (b);
         }
 
         rateType.addItemList (te::ModifierCommon::getRateTypeChoices(), 1);
         rateType.changeItemText (1, "Hz (free)");
-        rateType.onChange = [this]
-        {
-            engine::edits::setParameter (*lfo->rateTypeParam, (float) (rateType.getSelectedId() - 1));
-            if (rateType.getSelectedId() > 1)
-                engine::edits::setParameter (*lfo->rateParam, 1.0f);
-            refresh();
-        };
+        rateType.onChange = [this] { chooseRateType (rateType.getSelectedId() - 1); };
         addAndMakeVisible (rateType);
 
         syncType.addItem ("Free running", 1);
         syncType.addItem ("Locked to song", 2);
         syncType.addItem ("Restart on note", 3);
-        syncType.onChange = [this] { engine::edits::setParameter (*lfo->syncTypeParam, (float) (syncType.getSelectedId() - 1)); };
+        syncType.onChange = [this] { chooseSync (syncType.getSelectedId() - 1); };
         syncType.setTooltip ("Free: runs continuously. Locked to song: always in the same place at the same bar. "
                              "Restart on note: starts from the beginning with each MIDI note on this track.");
         addAndMakeVisible (syncType);
@@ -222,7 +221,7 @@ public:
 
         power.setClickingTogglesState (true);
         power.setColour (juce::TextButton::buttonOnColourId, colour());
-        power.onClick = [this] { engine::edits::setParameter (*lfo->enabledParam, power.getToggleState() ? 1.0f : 0.0f); };
+        power.onClick = [this] { setOn (power.getToggleState()); };
         power.setTitle ("Modulator On");
         addAndMakeVisible (power);
 
@@ -232,13 +231,14 @@ public:
             m.addItem ("Delete LFO", [this]
             {
                 ModulationMap::cancel();
-                juce::MessageManager::callAsync ([toRemove = lfo] { toRemove->remove(); });
+                juce::MessageManager::callAsync ([m = modulator] { m.remove(); });
             });
             m.showMenuAsync ({});
         };
         menuButton.setTitle ("Modulator Menu");
         addAndMakeVisible (menuButton);
 
+        modulator.getSong().addListener (this);
         rebuildTargets();
         refresh();
         startTimerHz (4);
@@ -246,9 +246,66 @@ public:
 
     ~LfoPanel() override
     {
+        modulator.getSong().removeListener (this);
+
         if (mapping)
             ModulationMap::cancel();
     }
+
+    uint64_t getModulatorId() const noexcept    { return modulator.getId(); }
+
+    // What the panel's buttons and menus do, each a step to undo (public for tests)
+    void chooseWave (int wave)                  { modulator.control ("wave").changeAsStep ((float) wave, "Change LFO Wave"); refresh(); }
+    void chooseSync (int sync)                  { modulator.control ("syncType").changeAsStep ((float) sync, "Change LFO Sync"); refresh(); }
+    void setOn (bool on)                        { modulator.control ("enabled").changeAsStep (on ? 1.0f : 0.0f, on ? "Turn LFO On" : "Turn LFO Off"); refresh(); }
+
+    void chooseRateType (int type)
+    {
+        // (a rate in bars or beats starts at one of them)
+        auto c = modulator.control ("rateType");
+        c.beginStep ("Change LFO Rate");
+        c.set ((float) type);
+        c.end();
+
+        if (type > 0)
+            modulator.control ("rate").change (1.0f);
+
+        refresh();
+    }
+
+    /** Has it move a control: what a mapping does with the knob clicked. */
+    void mapTo (uint64_t device, const std::string& control)
+    {
+        if (modulator.canMove (device) && modulator.targets().size() < 16)
+            modulator.move (device, control);
+
+        rebuildTargets();
+        refresh();
+    }
+
+    /** What it moves, as its rows show it ("Filter: Cutoff 50 %"). */
+    juce::StringArray describeTargets() const
+    {
+        juce::StringArray out;
+
+        for (auto* r : rows)
+            out.add (r->name.getText() + " " + juce::String (juce::roundToInt (r->amount.getValue())) + " %");
+
+        return out;
+    }
+
+    /** A row's amount dragged to `percent`, or its remove button clicked (for tests). */
+    void dragAmount (int row, double percent)
+    {
+        if (auto* r = rows[row])
+        {
+            r->amount.startedDragging();
+            r->amount.setValue (percent, juce::sendNotificationSync);
+            r->amount.stoppedDragging();
+        }
+    }
+
+    void clickRemove (int row)                  { if (auto* r = rows[row]) r->remove.onClick(); }
 
     static juce::Colour colour()    { return Colours::modulation; }
     static constexpr int idealWidth = 620;
@@ -321,8 +378,8 @@ public:
     }
 
 private:
-    te::Track::Ptr track;
-    te::LFOModifier::Ptr lfo;
+    SongModulator modulator;
+    te::LFOModifier::Ptr lfo;     // the LFO running, for its display (Tracktion's until 15h)
     LfoDisplay display;
     DeviceUI::Knob rate, depth, phase;
     DeviceUI::Toggle bipolar;
@@ -331,15 +388,24 @@ private:
     juce::TextButton mapButton { "Map" }, power, menuButton { juce::String::fromUTF8 ("\xe2\x8b\xaf") };
     juce::Rectangle<int> targetsArea;
     bool mapping = false;
-    size_t lastTargetCount = 0;
-    float lastDepth = -1.0f, lastBipolar = -1.0f;
+    bool recentre = false;
 
     //==============================================================================
+    struct AmountSlider : public juce::Slider
+    {
+        using juce::Slider::startedDragging, juce::Slider::stoppedDragging;
+        std::function<void()> onStart, onStop;
+        bool dragging = false;
+
+        void startedDragging() override     { dragging = true; if (onStart) onStart(); }
+        void stoppedDragging() override     { dragging = false; if (onStop) onStop(); }
+    };
+
     struct TargetRow : public juce::Component
     {
-        TargetRow (Modulators::Target t) : target (std::move (t))
+        TargetRow (const SongModulator& m, SongModulator::Target t) : modulator (m), target (std::move (t))
         {
-            name.setText (Modulators::describe (*target.param), juce::dontSendNotification);
+            name.setText (modulator.describe (target.device, target.control), juce::dontSendNotification);
             name.setFont (juce::FontOptions (11.0f));
             name.setColour (juce::Label::textColourId, Colours::text);
             name.setMinimumHorizontalScale (0.7f);
@@ -347,18 +413,23 @@ private:
 
             amount.setSliderStyle (juce::Slider::LinearBar);
             amount.setRange (-100.0, 100.0, 1.0);
-            amount.setValue (target.assignment->value.get() * 100.0, juce::dontSendNotification);
+            amount.setValue (target.amount * 100.0, juce::dontSendNotification);
             amount.setTextValueSuffix (" %");
             amount.setDoubleClickReturnValue (true, 50.0);
             amount.setColour (juce::Slider::trackColourId, LfoPanel::colour().withAlpha (0.5f));
-            amount.onValueChange = [this] { target.assignment->value = (float) amount.getValue() / 100.0f; };
+            // A drag is one step to undo; a typed or double-clicked amount is one of its own
+            amount.onStart = [this] { modulator.beginAmount(); };
+            amount.onValueChange = [this]
+            {
+                if (! amount.dragging)
+                    modulator.beginAmount();
+
+                modulator.setAmount (target.device, target.control, (float) amount.getValue() / 100.0f);
+            };
             amount.setTooltip ("How far the LFO moves this knob (negative = opposite direction)");
             addAndMakeVisible (amount);
 
-            remove.onClick = [this]
-            {
-                juce::MessageManager::callAsync ([tgt = target] { tgt.param->removeModifier (*tgt.assignment); });
-            };
+            remove.onClick = [this] { modulator.stopMoving (target.device, target.control); };
             remove.setTooltip ("Stop modulating this");
             addAndMakeVisible (remove);
         }
@@ -373,9 +444,10 @@ private:
             name.setBounds (r);
         }
 
-        Modulators::Target target;
+        SongModulator modulator;
+        SongModulator::Target target;
         juce::Label name;
-        juce::Slider amount;
+        AmountSlider amount;
         juce::TextButton remove { "x" };
     };
 
@@ -384,11 +456,8 @@ private:
     void rebuildTargets()
     {
         rows.clear();
-        auto targets = Modulators::getTargets (*track, *lfo);
-        lastTargetCount = targets.size();
-
-        for (auto& t : targets)
-            addAndMakeVisible (rows.add (new TargetRow (t)));
+        for (auto& t : modulator.targets())
+            addAndMakeVisible (rows.add (new TargetRow (modulator, t)));
 
         resized();
         repaint();
@@ -410,25 +479,18 @@ private:
             if (sp == nullptr) return;
             sp->mapping = false;
 
-            if (Modulators::canTarget (*sp->track, *sp->lfo, p))
-            {
-                if (Modulators::getTargets (*sp->track, *sp->lfo).size() < 16)
-                {
-                    bool already = false;
-                    for (auto a : p.getAssignments())
-                        already = already || a->isForModifierSource (*sp->lfo);
-                    if (! already)
-                        p.addModifier (*sp->lfo, 0.5f);
-                }
-            }
+            // (the knob clicked is Tracktion's parameter, until 15h)
+            const auto* device = p.getPlugin();
+
+            if (device != nullptr && sp->modulator.canMove (device->itemID.getRawID()))
+                sp->mapTo (device->itemID.getRawID(), p.paramID.toStdString());
             else
             {
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "LFO",
                     "An LFO can move knobs on its own track. Add an LFO to that track to modulate it.");
+                sp->rebuildTargets();
+                sp->refresh();
             }
-
-            sp->rebuildTargets();
-            sp->refresh();
         });
 
         refresh();
@@ -436,16 +498,16 @@ private:
 
     void refresh()
     {
-        const int w = juce::roundToInt (lfo->waveParam->getCurrentBaseValue());
+        const int w = juce::roundToInt (modulator.control ("wave").value());
         const auto& ws = Modulators::waves();
         for (int i = 0; i < waveButtons.size(); ++i)
             waveButtons[i]->setToggleState (ws[(size_t) i].second == w, juce::dontSendNotification);
 
-        rateType.setSelectedId (juce::roundToInt (lfo->rateTypeParam->getCurrentBaseValue()) + 1, juce::dontSendNotification);
-        syncType.setSelectedId (juce::roundToInt (lfo->syncTypeParam->getCurrentBaseValue()) + 1, juce::dontSendNotification);
+        rateType.setSelectedId (juce::roundToInt (modulator.control ("rateType").value()) + 1, juce::dontSendNotification);
+        syncType.setSelectedId (juce::roundToInt (modulator.control ("syncType").value()) + 1, juce::dontSendNotification);
         rate.setEnabled (rateType.getSelectedId() == 1);
         rate.setAlpha (rate.isEnabled() ? 1.0f : 0.35f);
-        power.setToggleState (lfo->enabledParam->getCurrentBaseValue() > 0.5f, juce::dontSendNotification);
+        power.setToggleState (modulator.control ("enabled").value() > 0.5f, juce::dontSendNotification);
 
         mapButton.setButtonText (mapping ? "Cancel" : "Map");
         mapButton.setColour (juce::TextButton::buttonColourId, mapping ? colour().withAlpha (0.6f) : Colours::panelLight);
@@ -454,24 +516,46 @@ private:
 
     void timerCallback() override
     {
-        // Keep bipolar centred as depth changes
-        auto d = lfo->depthParam->getCurrentBaseValue(), b = lfo->bipolarParam->getCurrentBaseValue();
-        if (std::abs (d - lastDepth) > 1.0e-5f || std::abs (b - lastBipolar) > 1.0e-5f)
-        {
-            if (lastDepth >= 0.0f)
-                Modulators::centre (*lfo);
-            lastDepth = d; lastBipolar = b;
-        }
-
-        // Targets added/removed elsewhere (undo, a collaborator, deleting a device)
-        if (Modulators::getTargets (*track, *lfo).size() != lastTargetCount)
-            rebuildTargets();
-
         if (mapping != ModulationMap::isActive())
         {
             mapping = ModulationMap::isActive() && mapping;
             refresh();
         }
+    }
+
+    // What it moves, or its settings, changed from anywhere (an undo, a collaborator, a device going)
+    void songChanged (const engine::Op& op) override
+    {
+        using Kind = engine::Op::Kind;
+
+        // Kept centred as its depth or polarity changes, in the same step (and not again once
+        // it's centred, so an undo puts back just what was there)
+        if ((op.kind == Kind::set || op.kind == Kind::remove) && (op.name == "depth" || op.name == "biopolar"))
+            if (auto* n = modulator.node(); n != nullptr && op.path == n->path())
+                recentre = true;
+
+        if (op.kind == Kind::insert || op.kind == Kind::erase || op.kind == Kind::move || op.name == "value"
+             || op.name == "wave" || op.name == "rateType" || op.name == "syncType" || op.name == "enabled" || recentre)
+            triggerAsyncUpdate();
+    }
+
+    void songReset() override                   { triggerAsyncUpdate(); }
+
+    void handleAsyncUpdate() override
+    {
+        if (! modulator.exists())
+            return;
+
+        if (std::exchange (recentre, false))
+            Modulators::centre (*lfo);
+
+        // (a row being dragged keeps its slider)
+        for (auto* r : rows)
+            if (r->amount.dragging)
+                return;
+
+        rebuildTargets();
+        refresh();
     }
 };
 

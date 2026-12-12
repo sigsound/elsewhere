@@ -983,6 +983,339 @@ namespace
     //==============================================================================
     /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
         lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    /** The modulators on the song, against Tracktion's way: LFOs' waves, rates, syncs and
+        power changed, controls mapped to them (and one on another track refused), how far
+        they move them dragged, mappings removed, LFOs added and deleted, the depth moved (the
+        LFO kept centred), undo and redo. */
+    void modulatorsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("modulators");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("modulators.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewherePoly"), 0, nullptr);
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 1, nullptr);
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereChorus"), 2, nullptr);
+            tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 0, nullptr);
+            Modulators::addLFO (*tracks[0]);
+            Modulators::addLFO (*tracks[0]);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int waves = 0, rates = 0, syncs = 0, switched = 0, mapped = 0, refused = 0, amounts = 0, unmapped = 0, added = 0, deleted = 0, depths = 0, undone = 0;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            engine::OpenSong songB (*editB, selB);
+            juce::OwnedArray<LfoPanel> panels;
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (30); };
+
+            auto lfosOf = [] (te::Edit& e)
+            {
+                std::vector<te::LFOModifier*> out;
+                if (auto ml = te::getAudioTracks (e)[0]->getModifierList())
+                    for (auto l : te::getModifiersOfType<te::LFOModifier> (*ml))
+                        out.push_back (l);
+                return out;
+            };
+
+            // The song's side as the chain shows it: a panel for each LFO on the track
+            auto rebuild = [&]
+            {
+                panels.clear();
+                for (auto* l : lfosOf (*editB))
+                    panels.add (new LfoPanel (songB, l->itemID.getRawID()))->setSize (LfoPanel::idealWidth, 180);
+            };
+
+            // What an LFO moves, in the order the panel lists them: each device's in turn, in the order they were mapped
+            auto targetsA = [&] (te::LFOModifier& l)
+            {
+                auto t = Modulators::getTargets (*te::getAudioTracks (*editA)[0], l);
+                auto key = [] (const Modulators::Target& x)
+                {
+                    auto* p = x.param->getPlugin();
+                    return std::pair { p->getOwnerList()->indexOf (p), x.assignment->state.getParent().indexOf (x.assignment->state) };
+                };
+                std::stable_sort (t.begin(), t.end(), [&] (auto& x, auto& y) { return key (x) < key (y); });
+                return t;
+            };
+
+            auto describeA = [&]
+            {
+                juce::StringArray out;
+
+                for (auto* l : lfosOf (*editA))
+                {
+                    out.add ("LFO " + juce::String ((juce::int64) l->itemID.getRawID()) + " wave " + juce::String (juce::roundToInt (l->waveParam->getCurrentBaseValue()))
+                             + " rateType " + juce::String (juce::roundToInt (l->rateTypeParam->getCurrentBaseValue())) + " rate " + juce::String (l->rateParam->getCurrentBaseValue(), 3)
+                             + " sync " + juce::String (juce::roundToInt (l->syncTypeParam->getCurrentBaseValue())) + " on " + juce::String ((int) (l->enabledParam->getCurrentBaseValue() > 0.5f))
+                             + " depth " + juce::String (l->depthParam->getCurrentBaseValue(), 3) + " offset " + juce::String (l->offsetParam->getCurrentBaseValue(), 3));
+
+                    for (auto& t : targetsA (*l))
+                        out.add ("  " + Modulators::describe (*t.param) + " " + juce::String (juce::roundToInt (t.assignment->value.get() * 100.0f)) + " %");
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto describeB = [&]
+            {
+                juce::StringArray out;
+
+                for (auto* p : panels)
+                {
+                    const SongModulator m (songB, p->getModulatorId());
+                    out.add ("LFO " + juce::String ((juce::int64) m.getId()) + " wave " + juce::String (juce::roundToInt (m.control ("wave").value()))
+                             + " rateType " + juce::String (juce::roundToInt (m.control ("rateType").value())) + " rate " + juce::String (m.control ("rate").value(), 3)
+                             + " sync " + juce::String (juce::roundToInt (m.control ("syncType").value())) + " on " + juce::String ((int) (m.control ("enabled").value() > 0.5f))
+                             + " depth " + juce::String (m.control ("depth").value(), 3) + " offset " + juce::String (m.control ("offset").value(), 3));
+
+                    for (auto& t : p->describeTargets())
+                        out.add ("  " + t);
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto songXml = [] (te::Edit& e)
+            {
+                auto copy = e.state.createCopy();
+                copy.removeProperty ("lastSignificantChange", nullptr);
+                return copy.toXmlString();
+            };
+
+            // A control of a device, as a mapping would click it: on the LFO's track, or (to be refused) the other
+            auto pickControl = [] (te::Edit& e, int which, bool otherTrack) -> te::AutomatableParameter*
+            {
+                auto* t = te::getAudioTracks (e)[otherTrack ? 1 : 0];
+                std::vector<te::AutomatableParameter*> all;
+                for (auto p : EngineHelpers::getUserPlugins (*t))
+                    for (auto* ap : p->getAutomatableParameters())
+                        all.push_back (ap);
+                return all.empty() ? nullptr : all[(size_t) which % all.size()];
+            };
+
+            auto same2 = [] (te::AutomatableParameter* a, te::Edit& e) -> te::AutomatableParameter*
+            {
+                // The same control in the other copy
+                for (auto* p : e.getAllAutomatableParams (true))
+                    if (p->paramID == a->paramID && p->getPlugin() != nullptr && a->getPlugin() != nullptr
+                         && p->getPlugin()->itemID == a->getPlugin()->itemID)
+                        return p;
+                return nullptr;
+            };
+
+            const char* kinds[] = { "wave", "rate type", "sync", "power", "map", "amount", "unmap", "add LFO", "delete LFO", "depth", "undo", "redo" };
+            const int weights[] = { 3, 2, 2, 2, 5, 4, 2, 1, 1, 2, 3, 3 };
+            juce::Random random (5023);
+            rebuild();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (30), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int which = random.nextInt (1000), value = random.nextInt (1000);
+                auto lfosA = lfosOf (*editA);
+
+                if (lfosA.empty() && kind < 7)
+                    kind = 7;
+
+                if (kind == 8 && lfosA.size() < 2)
+                    kind = 7;
+
+                const size_t li = lfosA.empty() ? 0 : (size_t) which % lfosA.size();
+                auto* lA = lfosA.empty() ? nullptr : lfosA[li];
+                auto* pB = li < (size_t) panels.size() ? panels[(int) li] : nullptr;
+
+                if (kind < 10 && kind != 7 && (pB == nullptr || pB->getModulatorId() != lA->itemID.getRawID()))
+                {
+                    if (differing++ == 0)
+                        first = "step " + juce::String (step) + ": the panels aren't the LFOs";
+                    break;
+                }
+
+                auto& umA = editA->getUndoManager();
+                bool rebuildAfter = false;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const int w = (int) Modulators::waves()[(size_t) value % Modulators::waves().size()].second;
+                        umA.beginNewTransaction ("Change LFO Wave");
+                        engine::edits::setParameter (*lA->waveParam, (float) w);
+                        pB->chooseWave (w);
+                        ++waves;
+                        break;
+                    }
+                    case 1:
+                    {
+                        const int type = value % te::ModifierCommon::getRateTypeChoices().size();
+                        umA.beginNewTransaction ("Change LFO Rate");
+                        engine::edits::setParameter (*lA->rateTypeParam, (float) type);
+                        if (type > 0)
+                            engine::edits::setParameter (*lA->rateParam, 1.0f);
+                        pB->chooseRateType (type);
+                        ++rates;
+                        break;
+                    }
+                    case 2:
+                        umA.beginNewTransaction ("Change LFO Sync");
+                        engine::edits::setParameter (*lA->syncTypeParam, (float) (value % 3));
+                        pB->chooseSync (value % 3);
+                        ++syncs;
+                        break;
+                    case 3:
+                    {
+                        const bool on = lA->enabledParam->getCurrentBaseValue() < 0.5f;
+                        umA.beginNewTransaction (on ? "Turn LFO On" : "Turn LFO Off");
+                        engine::edits::setParameter (*lA->enabledParam, on ? 1.0f : 0.0f);
+                        pB->setOn (on);
+                        ++switched;
+                        break;
+                    }
+                    case 4:
+                    {
+                        const bool other = value % 6 == 0;
+                        auto* a = pickControl (*editA, value, other);
+                        auto* b = a != nullptr ? same2 (a, *editB) : nullptr;
+
+                        if (a == nullptr || b == nullptr)
+                            break;
+
+                        // Tracktion's way, as the panel's mapping was
+                        if (Modulators::canTarget (*te::getAudioTracks (*editA)[0], *lA, *a))
+                        {
+                            if (Modulators::getTargets (*te::getAudioTracks (*editA)[0], *lA).size() < 16)
+                            {
+                                bool already = false;
+                                for (auto as : a->getAssignments())
+                                    already = already || as->isForModifierSource (*lA);
+                                if (! already)
+                                {
+                                    umA.beginNewTransaction ("Modulate");
+                                    a->addModifier (*lA, 0.5f);
+                                }
+                            }
+                            ++mapped;
+                        }
+                        else
+                            ++refused;
+
+                        pB->mapTo (b->getPlugin()->itemID.getRawID(), b->paramID.toStdString());
+                        break;
+                    }
+                    case 5:
+                    {
+                        auto targets = targetsA (*lA);
+
+                        if (targets.empty())
+                            break;
+
+                        const int row = value % (int) targets.size();
+                        const int percent = random.nextInt (201) - 100;
+                        umA.beginNewTransaction ("Change Modulation Amount");
+                        targets[(size_t) row].assignment->value = (float) percent / 100.0f;
+                        pB->dragAmount (row, percent);
+                        ++amounts;
+                        break;
+                    }
+                    case 6:
+                    {
+                        auto targets = targetsA (*lA);
+
+                        if (targets.empty())
+                            break;
+
+                        const int row = value % (int) targets.size();
+                        umA.beginNewTransaction ("Stop Modulating");
+                        targets[(size_t) row].param->removeModifier (*targets[(size_t) row].assignment);
+                        pB->clickRemove (row);
+                        ++unmapped;
+                        break;
+                    }
+                    case 7:
+                        umA.beginNewTransaction ("Add LFO");
+                        Modulators::addLFO (*te::getAudioTracks (*editA)[0]);
+                        songB.newStep ("Add LFO");
+                        Modulators::addLFO (*te::getAudioTracks (*editB)[0]);
+                        rebuildAfter = true;
+                        ++added;
+                        break;
+                    case 8:
+                        umA.beginNewTransaction ("Delete LFO");
+                        lA->remove();
+                        SongModulator (songB, pB->getModulatorId()).remove();
+                        rebuildAfter = true;
+                        ++deleted;
+                        break;
+                    case 9:
+                    {
+                        // The depth knob moved: the LFO kept centred, in the same step
+                        const float d = (float) value / 1000.0f;
+                        umA.beginNewTransaction ("Change Depth");
+                        engine::edits::setParameter (*lA->depthParam, d);
+                        {
+                            auto dd = lA->depthParam->getCurrentBaseValue();
+                            auto bp = lA->bipolarParam->getCurrentBaseValue() > 0.5f;
+                            engine::edits::setParameter (*lA->offsetParam, bp ? (1.0f - dd) * 0.5f : 0.0f);
+                        }
+
+                        const SongModulator m (songB, pB->getModulatorId());
+                        m.control ("depth").changeAsStep (d);
+                        settle();   // (the panel keeps it centred from its timer)
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        ++depths;
+                        break;
+                    }
+                    case 10: umA.undo(); editB->getUndoManager().undo(); rebuildAfter = true; ++undone; break;
+                    case 11: umA.redo(); editB->getUndoManager().redo(); rebuildAfter = true; ++undone; break;
+                    default: break;
+                }
+
+                settle();
+
+                if (rebuildAfter)
+                {
+                    rebuild();
+                    settle();
+                }
+
+                const auto want = describeA(), got = describeB();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe song's:\n" + got;
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("modulators: the LFOs' panels show what Tracktion has (wave, rate, sync, on, depth, centre, what each moves and how far) through "
+                   + juce::String (steps) + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("modulators: changed on the song just as Tracktion's way changed it (" + juce::String (waves) + " waves, " + juce::String (rates) + " rates, "
+                   + juce::String (syncs) + " syncs, " + juce::String (switched) + " turned on or off, " + juce::String (mapped) + " mapped, " + juce::String (refused)
+                   + " refused, " + juce::String (amounts) + " amounts, " + juce::String (unmapped) + " unmapped, " + juce::String (added) + " added, "
+                   + juce::String (deleted) + " deleted, " + juce::String (depths) + " depths, " + juce::String (undone) + " undone or redone)",
+                 songsDiffer == 0 && mapped > 20 && amounts > 10 && unmapped > 3 && deleted > 0 && refused > 0, firstSong);
+    }
+
     /** The device chain and devices' windows on the song, against Tracktion's way: devices
         turned on and off, matching their level, moved along the chain (dragged and from the
         menu), deleted, windows' places kept, the chain following the focused track, undo and
@@ -20512,6 +20845,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device chain").contains (only))
             deviceChainAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("modulators").contains (only))
+            modulatorsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -20701,6 +21037,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     transportAgainstTracktion (c, engine, outDir);
     deviceControlsAgainstTracktion (c, engine, outDir);
     deviceChainAgainstTracktion (c, engine, outDir);
+    modulatorsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

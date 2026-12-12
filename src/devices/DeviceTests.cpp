@@ -5519,7 +5519,9 @@ int run (te::Engine& engine, const juce::File& outDir)
 
             // The panel
             {
-                LfoPanel panel (*track, *lfo);
+                engine::EditSelection lfoSelection (track->edit);
+                engine::OpenSong lfoSong (track->edit, lfoSelection);
+                LfoPanel panel (lfoSong, lfo->itemID.getRawID());
                 panel.setSize (LfoPanel::idealWidth, 180);
                 juce::Image img (juce::Image::ARGB, panel.getWidth(), panel.getHeight(), true);
                 { juce::Graphics g (img); g.fillAll (Colours::panelDark); panel.paintEntireComponent (g, true); }

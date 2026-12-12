@@ -2247,7 +2247,7 @@ private:
             if (auto lfo = Modulators::addLFO (track))
             {
                 {
-                    LfoPanel panel (track, *lfo);
+                    LfoPanel panel (mainComponent->getViewState().song(), lfo->itemID.getRawID());
                     panel.setSize (LfoPanel::idealWidth, height);
                     save (panel, "device_lfo" + suffix);
                 }

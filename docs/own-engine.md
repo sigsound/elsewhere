@@ -2890,6 +2890,30 @@ nothing that plays sound depends on Tracktion's objects.
     the master, undo and redo. At every step the chain shows the focused track's devices as
     Tracktion has them, in order, on or off, matching or not and with their windows' places,
     and the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
+    15f-9c-5b-3 is done: the modulators work on the song. An LFO is a `SongModulator`
+    (engine/adapters/SongModulator.h): known by its id, its own controls worked as
+    SongControls, and what it moves read from the song and changed on it. What a modulator
+    moves is kept by the device whose control it moves, an assignment each (the song's own
+    edits in SongEdits: `assignmentsOf`, `modulate`, `removeModulator`). The LFO's panel is
+    made from its id; choosing its wave, rate, sync or turning it on or off, mapping a knob,
+    dragging how far it moves one, unmapping one and deleting the LFO are each a step to undo,
+    named for what it did, where they had gone into whatever step came before (a drag of the
+    amount was a step of its own for every value it passed through). The panel follows the
+    song (an undo, a collaborator) instead of counting Tracktion's assignments from a timer.
+    An LFO swinging both ways is kept centred as its depth changes from the song's change, in
+    the same step, where a timer had done it; a panel made just before the depth moved had
+    missed it. What an LFO moves is listed each device's in turn, in the order they were
+    mapped (a new one at the bottom of its device's), where Tracktion listed them in the
+    device's own order, which put a new one anywhere. Still Tracktion's until 15h: the
+    modulator running, made from what the song has (its display), and the knob a mapping
+    picks; adding an LFO goes through the device menu as it did.
+    Test: app, 300 random steps on two copies of a song with three devices and two LFOs on a
+    track and a device on another, one changed Tracktion's way and one through the LFOs'
+    panels: waves (30), rates (15), syncs (17), turned on or off (24), knobs mapped (39, and 14
+    on the other track refused), amounts dragged (28), unmapped (14), LFOs added (14) and
+    deleted (13), depths moved (19), undo and redo (51). At every step each panel shows what
+    Tracktion has (wave, rate, sync, on, depth, centre, what it moves and how far), and the
+    songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

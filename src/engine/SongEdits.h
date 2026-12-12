@@ -637,6 +637,28 @@ namespace song
     const Node* insertModulator (Writer&, const Node& list, std::shared_ptr<const Node> modulator, int index,
                                  std::shared_ptr<const void> source = {});
 
+    /*
+        What a modulator moves: an assignment each, kept by the thing whose control it moves (a
+        device's or another modulator's MODIFIERASSIGNMENTS), a node of the modulator's own type
+        with the modulator's id ("source"), the control's id ("paramID") and how far it moves
+        it ("value", -1 to 1, negative the other way).
+    */
+
+    /** The assignments of a modulator (by its id) anywhere in the song, in the song's order. */
+    std::vector<const Node*> assignmentsOf (const Node& song, std::string_view modulator);
+
+    /** A modulator's assignment on a device (or modulator) for one of its controls, or null. */
+    const Node* assignmentFor (const Node& device, std::string_view modulator, std::string_view control);
+
+    /** Has a modulator move a control of a device (or another modulator) by `amount` (as text),
+        as Tracktion makes one: on the end of the device's MODIFIERASSIGNMENTS (made if it has
+        none). Nothing if it already does, or for a modulator and its own control. Returns the
+        assignment. */
+    const Node* modulate (Writer&, const Node& device, const Node& modulator, std::string_view control, std::string amount);
+
+    /** Takes a modulator away: what it moves first, then the modulator. */
+    void removeModulator (Writer&, const Node& modulator);
+
     //==============================================================================
     /*
         Inputs: each input's INPUTDEVICE (in the song's INPUTDEVICES) holds its targets, an

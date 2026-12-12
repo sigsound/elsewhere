@@ -507,7 +507,7 @@ private:
             if (auto* tt = song.tracktionTrack (watchedTrack))
                 if (auto ml = tt->getModifierList())
                     for (auto lfo : te::getModifiersOfType<te::LFOModifier> (*ml))
-                        content.addAndMakeVisible (lfoPanels.add (new LfoPanel (*tt, *lfo)));
+                        content.addAndMakeVisible (lfoPanels.add (new LfoPanel (song, lfo->itemID.getRawID())));
         }
 
         addButton.setVisible (watchedTrack != 0);
