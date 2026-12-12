@@ -6008,6 +6008,15 @@ namespace
         c.check ("input routing: one the song doesn't have", inputs::find (devices, "x", "y") == nullptr);
         c.check ("input routing: where it goes", inputs::goesTo (byId, "1001") && inputs::goesTo (byId, "1002") && ! inputs::goesTo (byId, "1003"));
         c.check ("input routing: armed where it's armed", ! inputs::isArmed (byId, "1001") && inputs::isArmed (byId, "1002"));
+        {
+            // Two destinations for one target, one armed (as undo can leave them): armed there
+            Node twice ("INPUTDEVICE");
+            twice.insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION")).set ("targetID", "1001");
+            auto& armed = twice.insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION"));
+            armed.set ("targetID", "1001");
+            armed.set ("armed", "1");
+            c.check ("input routing: armed where any of its destinations there is", inputs::isArmed (twice, "1001"));
+        }
 
         inputs::Settings s;
         s.monitor = inputs::Monitor::automatic;

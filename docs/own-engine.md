@@ -3010,6 +3010,28 @@ nothing that plays sound depends on Tracktion's objects.
     deleted (13), copied to the Arrangement at the playhead (7), scenes added (23), tracks
     muted (36), undo and redo (155). At every step the columns show the clips, mutes and scenes Tracktion's tracks have
     and the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
+    15f-9c-5d-2 is done: a track's input, arming and freezing are read from the song and
+    changed on it, by the track's id (`adapters/SongInputs.h`). A track's input is the input
+    whose INPUTDEVICE in the song sends to it first; it's armed if that input is armed to
+    record onto it. The input menu, the arm buttons in the track headers, the Mixer and the
+    Session view, the arm command, the MIDI inputs following the selected track, the
+    Arrangement's recording and frozen marks and the Freeze menu all go through it. Which
+    inputs the computer has, and their names, are still the device layer's (Tracktion's
+    until 15h), as is the recording itself, which the engine's recording adapters start
+    through Tracktion's track and slot. Choosing an input or taking it off is a step of its
+    own ("Choose input"): Tracktion's way made it part of whatever step came before, so
+    undoing that took the input away too. Arming and freezing aren't undone, as before, and an
+    input that's recording isn't moved. An input is armed onto a track if any of its
+    destinations there is armed (`inputs::isArmed`; it had read only the first, which undo can
+    leave apart from the rest), so what's monitored automatically and what's shown agree.
+    Test: app, on a pretend interface with a virtual MIDI input, 300 random steps on two
+    copies of a song with three tracks, one changed Tracktion's way (its input instances)
+    and one by id: inputs chosen (98) and taken off (27), tracks armed from the Session view's
+    arm buttons (49), the MIDI inputs following the selection (31), freezing (19), undo and
+    redo (76). At every step
+    each track shows the input and arming Tracktion's inputs give it and the songs are the
+    same (`EngineTests.cpp`); the routing suite's keyboard checks; the devices suite; the
+    layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

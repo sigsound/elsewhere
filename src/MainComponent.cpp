@@ -403,7 +403,7 @@ void MainComponent::routeMidiToFocusedTrack()
     if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at) || lastMidiTarget == at)
         return;
 
-    EngineHelpers::routeMidiInputsTo (*at);
+    SongInputs::routeMidiTo (viewState->song(), at->itemID.getRawID());
     lastMidiTarget = at;
 }
 
@@ -1975,7 +1975,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
                 const bool armable = at != nullptr && ! Mixing::isReturnTrack (*at);
                 info.setInfo ("Arm Track for Recording", "Arm or disarm the selected track", "Track", 0);
                 info.setActive (armable);
-                info.setTicked (armable && EngineHelpers::isTrackArmed (*at));
+                info.setTicked (armable && SongInputs::isArmed (viewState->song(), at->itemID.getRawID()));
                 info.addDefaultKeypress ('r', juce::ModifierKeys::altModifier);
             }
             break;
@@ -2140,14 +2140,17 @@ bool MainComponent::perform (const InvocationInfo& info)
             }
             else if (auto* at = dynamic_cast<te::AudioTrack*> (t); at != nullptr && ! Mixing::isReturnTrack (*at))
             {
-                if (! EngineHelpers::trackHasInput (*at))
+                auto& song = viewState->song();
+                const auto id = at->itemID.getRawID();
+
+                if (! SongInputs::hasInput (song, id))
                 {
                     A11y::announce (name + " has no input. Choose one with its In button first", juce::AccessibilityHandler::AnnouncementPriority::high);
                     break;
                 }
 
-                EngineHelpers::armTrack (*at, ! EngineHelpers::isTrackArmed (*at));
-                A11y::announce (name + (EngineHelpers::isTrackArmed (*at) ? " armed" : " disarmed"));
+                SongInputs::arm (song, id, ! SongInputs::isArmed (song, id));
+                A11y::announce (name + (SongInputs::isArmed (song, id) ? " armed" : " disarmed"));
             }
 
             if (onMenuStateChanged)

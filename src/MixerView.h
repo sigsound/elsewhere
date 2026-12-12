@@ -275,7 +275,7 @@ public:
         // Input (recording tracks) and output
         if (audioTrack != nullptr && ! isReturn)
         {
-            inputButton.onClick = [this] { showInputMenu (*audioTrack, &inputButton); };
+            inputButton.onClick = [this] { showInputMenu (song, trackId, &inputButton); };
             inputButton.setTooltip ("Input");
             inputButton.setDescription ("Input");
             styleRoutingButton (inputButton);
@@ -283,10 +283,10 @@ public:
 
             armButton.onClick = [this]
             {
-                if (! EngineHelpers::trackHasInput (*audioTrack))
-                    return showInputMenu (*audioTrack, &inputButton);
+                if (! SongInputs::hasInput (song, trackId))
+                    return showInputMenu (song, trackId, &inputButton);
 
-                EngineHelpers::armTrack (*audioTrack, ! EngineHelpers::isTrackArmed (*audioTrack));
+                SongInputs::arm (song, trackId, ! SongInputs::isArmed (song, trackId));
                 refresh();
             };
             addAndMakeVisible (armButton);
@@ -780,8 +780,8 @@ private:
 
         if (audioTrack != nullptr && ! isReturn)
         {
-            armButton.setToggleState (EngineHelpers::isTrackArmed (*audioTrack), juce::dontSendNotification);
-            inputButton.setButtonText (getInputName (*audioTrack));
+            armButton.setToggleState (SongInputs::isArmed (song, trackId), juce::dontSendNotification);
+            inputButton.setButtonText (SongInputs::inputName (song, trackId));
         }
 
         outputButton.setButtonText (SongMixer::outputName (song, trackId));

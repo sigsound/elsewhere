@@ -286,7 +286,8 @@ namespace Launcher
         return c != nullptr && isPlayingOrQueued (*c, isQueued);
     }
 
-    /** Recording into a slot (Tracktion's, until 15f-9c-5d-2). */
+    /** Recording into a slot, by id (the engine's recording, which takes Tracktion's track and
+        slot until 15h). */
     inline bool isRecordingSlot (engine::OpenSong& song, uint64_t slot)
     {
         auto* s = te::findClipSlotForID (song.tracktionEdit(), te::EditItemID::fromRawID (slot));
@@ -312,8 +313,8 @@ inline void tintFader (juce::Slider* fader, juce::Colour c)
 //==============================================================================
 /**
     One of a track's clip slots in the Session view, by the song's ids: its clip (if it has
-    one) launched, stopped, made, copied to the Arrangement and deleted on the song. Arming,
-    the track's input and recording into it are still Tracktion's until 15f-9c-5d-2.
+    one) launched, stopped, made, copied to the Arrangement and deleted on the song; an empty
+    one on an armed track records into it.
 */
 class SessionSlot : public juce::Component,
                     public juce::FileDragAndDropTarget,
@@ -634,12 +635,8 @@ private:
         return juce::String::fromUTF8 (name.data(), (int) name.size());
     }
 
-    /** Whether its track's armed (Tracktion's, until 15f-9c-5d-2). */
-    bool isArmed() const
-    {
-        auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId));
-        return t != nullptr && EngineHelpers::isTrackArmed (*t);
-    }
+    /** Whether its track's armed. */
+    bool isArmed() const                { return SongInputs::isArmed (song, trackId); }
 
     void selectClip (uint64_t clip)     { viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::clip, clip }); }
     void selectTrack()                  { viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId }); }
@@ -801,21 +798,16 @@ public:
         muteButton.onClick = [this] { mixer.toggleMute(); refresh(); };
         soloButton.onClick = [this] { mixer.clickSolo(); refresh(); };
 
-        // Arming and the input are Tracktion's until 15f-9c-5d-2
         armButton.onClick = [this]
         {
-            if (auto* at = audioTrack())
-            {
-                if (! EngineHelpers::trackHasInput (*at))
-                    return showInputMenu (*at, &inputButton);
+            if (! SongInputs::hasInput (song, trackId))
+                return showInputMenu (song, trackId, &inputButton);
 
-                EngineHelpers::armTrack (*at, ! EngineHelpers::isTrackArmed (*at));
-            }
-
+            SongInputs::arm (song, trackId, ! SongInputs::isArmed (song, trackId));
             refresh();
         };
 
-        inputButton.onClick = [this] { if (auto* at = audioTrack()) showInputMenu (*at, &inputButton); };
+        inputButton.onClick = [this] { showInputMenu (song, trackId, &inputButton); };
         inputButton.setColour (juce::TextButton::buttonColourId, Colours::panelDark);
         inputButton.setDescription ("Input");
         addAndMakeVisible (inputButton);
@@ -933,8 +925,9 @@ public:
             rename();
     }
 
-    /** Clicks its mute button. */
+    /** Clicks its mute and arm buttons. */
     void pressMute()                        { muteButton.onClick(); }
+    void pressArm()                         { armButton.onClick(); }
 
     /** For tests: what it shows (its name, mute, solo and each slot's clip by id). */
     juce::String describe() const
@@ -963,8 +956,6 @@ private:
                 armButton { juce::String::fromUTF8 ("\xe2\x97\x8f"), Colours::record, "Record Arm" };
     juce::TextButton inputButton;
 
-    te::AudioTrack* audioTrack() const      { return dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)); }
-
     void rename()
     {
         auto* n = song.track (trackId);
@@ -992,11 +983,8 @@ private:
         muteButton.setToggleState (mixer.muted(), juce::dontSendNotification);
         soloButton.setToggleState (mixer.soloed(), juce::dontSendNotification);
 
-        if (auto* at = audioTrack())
-        {
-            armButton.setToggleState (EngineHelpers::isTrackArmed (*at), juce::dontSendNotification);
-            inputButton.setButtonText (getInputName (*at));
-        }
+        armButton.setToggleState (SongInputs::isArmed (song, trackId), juce::dontSendNotification);
+        inputButton.setButtonText (SongInputs::inputName (song, trackId));
 
         repaint();
     }

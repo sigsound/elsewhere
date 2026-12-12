@@ -145,15 +145,15 @@ namespace inputs
         return false;
     }
 
-    /** Whether an input is armed to record onto a target (its first destination there). */
+    /** Whether an input is armed to record onto a target: any of its destinations there (an
+        input can have more than one for a target, and arming arms them all, but undo can leave
+        them apart). */
     inline bool isArmed (const Node& input, std::string_view targetId) noexcept
     {
         for (size_t i = 0; i < input.numChildren(); ++i)
             if (auto& d = input.child (i); d.hasType ("INPUTDEVICEDESTINATION") && d.get ("targetID") == targetId)
-            {
-                const auto armed = d.get ("armed");
-                return armed == "1" || armed == "true";
-            }
+                if (const auto armed = d.get ("armed"); armed == "1" || armed == "true")
+                    return true;
 
         return false;
     }

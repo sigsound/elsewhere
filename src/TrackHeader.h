@@ -11,6 +11,7 @@
 #include "Normalise.h"
 #include "Takes.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/SongInputs.h"
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/FileInfo.h"
@@ -20,59 +21,6 @@
 namespace elsewhere
 {
 //==============================================================================
-/** Pops up the list of inputs (audio interface channels / MIDI devices) for a track. */
-inline void showInputMenu (te::AudioTrack& track, juce::Component* target)
-{
-    juce::PopupMenu m;
-    auto trackRef = te::AudioTrack::Ptr (&track);
-    auto current = EngineHelpers::getInputOnTrack (track);
-
-    m.addItem ("No Input", true, current == nullptr, [trackRef]
-    {
-        EngineHelpers::clearInputsFromTrack (*trackRef);
-        engine::edits::setProperty (trackRef->edit, trackRef->state, EngineHelpers::armedByHandProp(), false, false);
-    });
-    m.addSectionHeader ("Audio Inputs");
-
-    for (auto instance : track.edit.getAllInputDevices())
-    {
-        auto& dev = instance->getInputDevice();
-
-        if (dev.getDeviceType() == te::InputDevice::waveDevice)
-            m.addItem (dev.getAliasOrName(), true, instance == current, [trackRef, instance]
-            {
-                EngineHelpers::clearInputsFromTrack (*trackRef);
-                EngineHelpers::assignInputToTrack (*instance, *trackRef);
-            });
-    }
-
-    m.addSectionHeader ("MIDI Inputs");
-
-    for (auto instance : track.edit.getAllInputDevices())
-    {
-        auto& dev = instance->getInputDevice();
-
-        if (dev.getDeviceType() == te::InputDevice::physicalMidiDevice
-             || dev.getDeviceType() == te::InputDevice::virtualMidiDevice)
-            m.addItem (dev.getAliasOrName(), true, instance == current, [trackRef, instance]
-            {
-                EngineHelpers::clearInputsFromTrack (*trackRef);
-                EngineHelpers::assignInputToTrack (*instance, *trackRef);
-                engine::edits::setProperty (trackRef->edit, trackRef->state, EngineHelpers::armedByHandProp(), true, false);   // a chosen input stays
-            });
-    }
-
-    m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
-}
-
-inline juce::String getInputName (te::AudioTrack& track)
-{
-    if (auto in = EngineHelpers::getInputOnTrack (track))
-        return in->getInputDevice().getAliasOrName();
-
-    return "No Input";
-}
-
 /** Pops up where a track plays to: Main (the default output), a bus (any other track), a
     hardware output or nowhere (for a track that only keys a sidechain). Tracks in a group play
     through the group, so they don't have the choice; buses that would loop aren't offered. */
@@ -307,18 +255,18 @@ inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<v
     if (auto at = dynamic_cast<te::AudioTrack*> (&track); at != nullptr && ! Mixing::isReturnTrack (track))
     {
         auto atRef = te::AudioTrack::Ptr (at);
-        bool frozen = at->isFrozen (te::Track::individualFreeze);
+        auto& song = evs.song();
+        const auto trackId = at->itemID.getRawID();
+        const bool frozen = SongInputs::isFrozen (song, trackId);
 
         m.addSeparator();
-        m.addItem (frozen ? "Unfreeze Track" : "Freeze Track", [atRef, frozen]
+        m.addItem (frozen ? "Unfreeze Track" : "Freeze Track", [&song, trackId, frozen]
         {
-            engine::edits::setFrozen (*atRef, ! frozen);
+            SongInputs::setFrozen (song, trackId, ! frozen);
         });
         m.addItem ("Bounce to New Audio Track", [atRef, &edit, &evs] { bounceTrack (*atRef, edit, evs); });
 
         // All its clips together by default, so the balance between them stays
-        auto& song = evs.song();
-        const auto trackId = at->itemID.getRawID();
         m.addItem ("Normalize Track...", ! Normalise::audioClipsOf (song, trackId).empty(), false, [&song, trackId]
         {
             Normalise::showForClips (song, Normalise::audioClipsOf (song, trackId), Normalise::Process::together);
@@ -704,17 +652,17 @@ public:
             addAndMakeVisible (armButton);
             armButton.onClick = [this]
             {
-                if (! EngineHelpers::trackHasInput (*audioTrack))
+                if (! SongInputs::hasInput (song, trackId))
                 {
-                    showInputMenu (*audioTrack, &inputButton);
+                    showInputMenu (song, trackId, &inputButton);
                     return;
                 }
 
-                EngineHelpers::armTrack (*audioTrack, ! EngineHelpers::isTrackArmed (*audioTrack));
+                SongInputs::arm (song, trackId, ! SongInputs::isArmed (song, trackId));
                 refresh();
             };
 
-            inputButton.onClick = [this] { showInputMenu (*audioTrack, &inputButton); };
+            inputButton.onClick = [this] { showInputMenu (song, trackId, &inputButton); };
             inputButton.setColour (juce::TextButton::buttonColourId, Colours::panelDark);
             addAndMakeVisible (inputButton);
         }
@@ -1273,8 +1221,8 @@ private:
 
         if (audioTrack != nullptr)
         {
-            armButton.setToggleState (EngineHelpers::isTrackArmed (*audioTrack), juce::dontSendNotification);
-            inputButton.setButtonText ("In: " + getInputName (*audioTrack));
+            armButton.setToggleState (SongInputs::isArmed (song, trackId), juce::dontSendNotification);
+            inputButton.setButtonText ("In: " + SongInputs::inputName (song, trackId));
         }
 
         if (outputButton.isVisible())

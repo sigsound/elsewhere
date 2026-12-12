@@ -14516,6 +14516,204 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** Tracks' inputs and arming, on the song by id, against Tracktion's input instances: inputs
+        chosen and taken off from the input menu's functions, tracks armed from the Session
+        view's arm buttons, the MIDI inputs following the selected track, freezing, with undo
+        and redo between. */
+    void inputsAndArmingAgainstTracktion (Checks& c, te::Engine&, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("inputs and arming");
+        folder.deleteRecursively();
+        folder.createDirectory();
+
+        DeviceRig rig (44100.0, 512);
+
+        if (! c.check ("inputs and arming: a pretend interface to take inputs from", rig.isOpen()))
+            return;
+
+        auto& dm = rig.engine.getDeviceManager();
+        [[maybe_unused]] auto made = dm.createVirtualMidiDevice ("Test Arming Keys");
+        dm.rescanMidiDeviceList();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("inputs.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (3);
+            int n = 0;
+            for (auto* t : te::getAudioTracks (*edit))
+                t->setName ("Track " + juce::String (++n));
+            edit->getSceneList().ensureNumberOfScenes (2);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (rig.engine, state.createCopy());
+        auto editB = te::loadEditFromState (rig.engine, state.createCopy());
+
+        // (an edit has its inputs once it's ready to play)
+        Playback (*editA).connect();
+        Playback (*editB).connect();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300, midiInputs = 0, audioInputs = 0;
+        int counts[6] = {};
+        const char* kinds[] = { "input chosen", "input taken off", "armed or disarmed", "MIDI following the selection",
+                                "frozen or unfrozen", "undone or redone" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& song = viewB.song();
+            auto view = std::make_unique<SessionView> (viewB);
+            view->setSize (1000, 700);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto idOf = [&] (int track) { return te::getAudioTracks (*editA)[track]->itemID.getRawID(); };
+
+            const auto inputsB = SongInputs::all (song);
+            for (auto& in : inputsB)
+            {
+                if (in.isMidi())        ++midiInputs;
+                else if (in.isAudio())  ++audioInputs;
+            }
+
+            // What each track shows: its input, armed, armed by hand, frozen
+            auto expected = [&]
+            {
+                juce::String d;
+                for (auto* t : te::getAudioTracks (*editA))
+                {
+                    auto* in = EngineHelpers::getInputOnTrack (*t);
+                    d << t->getName() << ": " << (in != nullptr ? in->getInputDevice().getAliasOrName() : juce::String ("No Input"))
+                      << (EngineHelpers::isTrackArmed (*t) ? ", armed" : "") << (EngineHelpers::isArmedByHand (*t) ? " by hand" : "")
+                      << (t->isFrozen (te::Track::individualFreeze) ? ", frozen" : "") << "\n";
+                }
+                return d;
+            };
+            auto shown = [&]
+            {
+                juce::String d;
+                for (int i = 0; i < 3; ++i)
+                {
+                    const auto id = idOf (i);
+                    auto* n = song.track (id);
+                    d << (n != nullptr ? juce::String::fromUTF8 (engine::song::Track { *n }.displayName().c_str()) : juce::String ("?")) << ": "
+                      << SongInputs::inputName (song, id) << (SongInputs::isArmed (song, id) ? ", armed" : "")
+                      << (SongInputs::isArmedByHand (song, id) ? " by hand" : "") << (SongInputs::isFrozen (song, id) ? ", frozen" : "") << "\n";
+                }
+                return d;
+            };
+
+            juce::Random random (5035);
+            settle();
+
+            for (int step = 0; step < steps && ! inputsB.empty(); ++step)
+            {
+                const int weights[] = { 5, 2, 4, 3, 1, 5 };
+                int kind = 0, pick = random.nextInt (20);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                const int track = random.nextInt (3);
+                auto* tA = te::getAudioTracks (*editA)[track];
+                const auto id = idOf (track);
+
+                if (kind == 2 && ! EngineHelpers::trackHasInput (*tA))
+                    kind = 0;     // (with no input, its arm button opens the input menu)
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const auto now = SongInputs::all (song);     // (as the menu has them when it opens)
+                        const auto& inB = now[(size_t) random.nextInt ((int) now.size())];
+                        te::InputDeviceInstance* inA = nullptr;
+
+                        for (auto* in : editA->getAllInputDevices())
+                            if (&in->getInputDevice() == &inB.instance->getInputDevice())
+                                inA = in;
+
+                        if (inA == nullptr || (! inB.isMidi() && ! inB.isAudio()))
+                            break;
+
+                        editA->getUndoManager().beginNewTransaction ("Choose input");
+                        EngineHelpers::clearInputsFromTrack (*tA);
+                        EngineHelpers::assignInputToTrack (*inA, *tA);
+                        if (inB.isMidi())
+                            engine::edits::setProperty (*editA, tA->state, EngineHelpers::armedByHandProp(), true, false);
+
+                        SongInputs::choose (song, id, inB);
+                        break;
+                    }
+                    case 1:
+                        editA->getUndoManager().beginNewTransaction ("Choose input");
+                        EngineHelpers::clearInputsFromTrack (*tA);
+                        engine::edits::setProperty (*editA, tA->state, EngineHelpers::armedByHandProp(), false, false);
+                        SongInputs::clear (song, id);
+                        break;
+                    case 2:
+                        EngineHelpers::armTrack (*tA, ! EngineHelpers::isTrackArmed (*tA));
+                        if (auto* col = dynamic_cast<SessionTrackColumn*> (view->getColumns()[track]))
+                            col->pressArm();
+                        break;
+                    case 3:
+                        EngineHelpers::routeMidiInputsTo (*tA);
+                        SongInputs::routeMidiTo (song, id);
+                        break;
+                    case 4:
+                    {
+                        const bool frozen = tA->isFrozen (te::Track::individualFreeze);
+                        engine::edits::setFrozen (*tA, ! frozen);
+                        SongInputs::setFrozen (song, id, ! SongInputs::isFrozen (song, id));
+                        break;
+                    }
+                    case 5:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                    default: break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = expected(), got = shown(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's\n" + want + "\nthe song's\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            view.reset();
+
+            for (int k = 0; k < 6; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        editA.reset();
+        editB.reset();
+
+        c.check ("inputs and arming: each track shows the input and arming Tracktion's inputs give it through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same; " + juce::String (audioInputs) + " audio inputs, "
+                   + juce::String (midiInputs) + " MIDI)", differing == 0 && midiInputs > 0 && audioInputs > 0, first);
+        c.check ("inputs and arming: the song changes by id just as Tracktion's way does it (" + done + ")",
+                 songsDiffer == 0 && counts[0] > 20 && counts[2] > 20 && counts[3] > 10, firstSong);
+    }
+
     /** The Session view, by id on the song, against the same edits made on Tracktion's tracks
         and clip slots: MIDI clips made in slots, copied to the Arrangement and deleted, scenes
         added and tracks muted from its columns, with undo and redo between. */
@@ -22005,10 +22203,6 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("audio editors").contains (only))
             audioEditorsAgainstTracktion (c, engine, outDir);
-    audioSelectionAgainstTracktion (c, engine, outDir);
-    warpMarkersAgainstTracktion (c, engine, outDir);
-    drumSectionsAgainstTracktion (c, engine, outDir);
-    sessionViewAgainstTracktion (c, engine, outDir);
         if (juce::String ("audio selection").contains (only))
             audioSelectionAgainstTracktion (c, engine, outDir);
         if (juce::String ("warp markers").contains (only))
@@ -22017,6 +22211,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             drumSectionsAgainstTracktion (c, engine, outDir);
         if (juce::String ("session view").contains (only))
             sessionViewAgainstTracktion (c, engine, outDir);
+        if (juce::String ("inputs and arming").contains (only))
+            inputsAndArmingAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
@@ -22233,6 +22429,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceChainAgainstTracktion (c, engine, outDir);
     modulatorsAgainstTracktion (c, engine, outDir);
     mixerAgainstTracktion (c, engine, outDir);
+    audioSelectionAgainstTracktion (c, engine, outDir);
+    warpMarkersAgainstTracktion (c, engine, outDir);
+    drumSectionsAgainstTracktion (c, engine, outDir);
+    sessionViewAgainstTracktion (c, engine, outDir);
+    inputsAndArmingAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

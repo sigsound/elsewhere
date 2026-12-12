@@ -1029,11 +1029,11 @@ public:
         }
 
         // Recording in progress on this track
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()))
+        if (dynamic_cast<te::AudioTrack*> (track.get()) != nullptr)
         {
             Playback transport (track->edit);
 
-            if (transport.isRecording() && EngineHelpers::isTrackArmed (*at))
+            if (transport.isRecording() && SongInputs::isArmed (viewState.song(), trackId))
             {
                 auto x1 = viewState.timeToX (transport.getTimeWhenStarted());
                 auto x2 = viewState.timeToX (transport.getPosition());
@@ -1071,7 +1071,7 @@ public:
         }
 
         // Frozen tracks: tint and label, clips stay visible underneath
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()); at != nullptr && at->isFrozen (te::Track::individualFreeze))
+        if (SongInputs::isFrozen (viewState.song(), trackId))
         {
             g.setColour (Colours::solo.withAlpha (0.18f));
             g.fillRect (getLocalBounds());
