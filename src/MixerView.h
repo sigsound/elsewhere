@@ -596,7 +596,7 @@ public:
         }
 
         if (e.mods.isPopupMenu() && nameArea.contains (e.getPosition()) && ! isMaster)
-            showTrackMenu (*track, viewState, [this] { rename(); });
+            showTrackMenu (viewState, trackId, [this] { rename(); });
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override

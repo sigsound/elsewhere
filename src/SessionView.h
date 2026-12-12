@@ -913,10 +913,8 @@ public:
         viewState.focusTrack (trackId);
         viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId });
 
-        // (the track menu is Tracktion's track's until 15f-9c-5e)
         if (e.mods.isPopupMenu() && e.y < headerH)
-            if (auto* t = song.tracktionTrack (trackId))
-                showTrackMenu (*t, viewState, [this] { rename(); });
+            showTrackMenu (viewState, trackId, [this] { rename(); });
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
@@ -1097,8 +1095,7 @@ public:
         viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId });
 
         if (e.mods.isPopupMenu() && e.y < SessionTrackColumn::headerH)
-            if (auto* t = song.tracktionTrack (trackId))
-                showTrackMenu (*t, viewState, {});
+            showTrackMenu (viewState, trackId, {});
     }
 
 private:

@@ -172,9 +172,7 @@ private:
             {
                 pressed = -1;
 
-                // (the track menu is the headers', still on Tracktion's tracks)
-                if (auto* tt = owner.song.tracktionTrack (id))
-                    showTrackMenu (*tt, owner.viewState, [o = &owner, id] { o->renameTrack (id); });
+                showTrackMenu (owner.viewState, id, [o = &owner, id] { o->renameTrack (id); });
             }
         }
 

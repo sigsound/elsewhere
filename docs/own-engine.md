@@ -3032,6 +3032,27 @@ nothing that plays sound depends on Tracktion's objects.
     each track shows the input and arming Tracktion's inputs give it and the songs are the
     same (`EngineTests.cpp`); the routing suite's keyboard checks; the devices suite; the
     layout run.
+    15f-9c-5e is in six parts: 15f-9c-5e-1 the track menu and the keyboard's track commands;
+    15f-9c-5e-2 mastering; 15f-9c-5e-3 the importers and exporters; 15f-9c-5e-4
+    collaboration; 15f-9c-5e-5 the link to Somewhere; 15f-9c-5e-6 the window and the project
+    (opening and saving, making tracks and returns, and what's left of the main window).
+    15f-9c-5e-1 is done: the track menu is shown for one of the song's tracks by id, from the
+    track headers, the track list, the Mixer and the Session view. Its colour, freeze and
+    normalize items, grouping, moving into and out of a group, ungrouping and deleting work
+    by id (`Mixing::groupTracks`, `ungroup` and `deleteTrack` for the song), each a step;
+    grouping, ungrouping and deleting go through the engine's adapters, which still tidy
+    what Tracktion holds for a track or a send (its windows and lanes) until 15h, and adding
+    a device and bouncing through the track Tracktion plays (the plug-in catalogue and the
+    render). Deleting a track is a step of its own ("Delete track"), where Tracktion's way
+    joined whatever came before. The keyboard's mute, solo and arm commands, Group Tracks and
+    the track announced when one's selected from the keyboard (`TrackSpeech::describe` for
+    the song) read and change the song.
+    Test: app, 300 random steps on two copies of a song with eight tracks, one changed
+    Tracktion's way and one by id: tracks grouped (45), ungrouped (29), moved into a group
+    (34), deleted (7), coloured (30) and muted (29), undo and redo (126). At every step each
+    track is described from the song as from Tracktion's, its group included, and the songs
+    are the same (`EngineTests.cpp`); the track list, headers and mixer, Session view and
+    inputs checks; the devices suite; the layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

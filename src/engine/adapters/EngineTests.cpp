@@ -14516,6 +14516,204 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** The track menu's actions by id on the song, against Tracktion's tracks: tracks grouped,
+        ungrouped, moved into a group, deleted, coloured and muted, with undo and redo between;
+        and each track described to screen readers from the song as from Tracktion's. */
+    void trackMenusAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("track menus");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("track menus.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (8);
+            int n = 0;
+            for (auto* t : te::getAudioTracks (*edit))
+            {
+                t->setName ("Track " + juce::String (++n));
+                t->setColour (EngineHelpers::trackColourFor (n));
+            }
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[7] = {};
+        const char* kinds[] = { "grouped", "ungrouped", "moved into a group", "deleted", "coloured", "muted", "undone or redone" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& song = viewB.song();
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+
+            auto mixable = [] (te::Edit& e)
+            {
+                juce::Array<te::Track*> tracks;
+                for (auto* t : te::getAllTracks (e))
+                    if (t->isAudioTrack() || t->isFolderTrack())
+                        tracks.add (t);
+                return tracks;
+            };
+
+            auto expected = [&]
+            {
+                juce::String d;
+                for (auto* t : mixable (*editA))
+                    d << TrackSpeech::describe (*t) << " in " << (t->getParentFolderTrack() != nullptr ? t->getParentFolderTrack()->getName() : juce::String ("-")) << "\n";
+                return d;
+            };
+            auto shown = [&]
+            {
+                juce::String d;
+                for (auto& t : engine::song::tracksOf (song.root()))
+                    if (t.kind() == engine::song::Track::Kind::audio || t.kind() == engine::song::Track::Kind::folder)
+                        d << TrackSpeech::describe (song, t.node) << " in "
+                          << (t.folder() != nullptr ? TrackSpeech::name (*t.folder()) : juce::String ("-")) << "\n";
+                return d;
+            };
+
+            juce::Random random (5036);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 3, 2, 3, 2, 2, 2, 6 };
+                int kind = 0, pick = random.nextInt (20);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                auto tracksA = mixable (*editA);
+                juce::Array<te::FolderTrack*> groupsA;
+                for (auto* t : tracksA)
+                    if (auto* g = dynamic_cast<te::FolderTrack*> (t))
+                        groupsA.add (g);
+
+                auto some = [&]
+                {
+                    juce::Array<te::Track*> chosen;
+                    for (int i = 1 + random.nextInt (3); --i >= 0;)
+                        chosen.addIfNotAlreadyThere (tracksA[random.nextInt (tracksA.size())]);
+                    return chosen;
+                };
+                auto idsOf = [] (const juce::Array<te::Track*>& ts)
+                {
+                    std::vector<uint64_t> ids;
+                    for (auto* t : ts)
+                        ids.push_back (t->itemID.getRawID());
+                    return ids;
+                };
+
+                if ((kind == 1 || kind == 2) && groupsA.isEmpty())
+                    kind = 0;
+                if (kind == 3 && te::getAudioTracks (*editA).size() < 3)
+                    kind = 6;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        auto chosen = some();
+                        editA->getUndoManager().beginNewTransaction ("Group tracks");
+                        Mixing::groupTracks (*editA, chosen);
+                        Mixing::groupTracks (song, idsOf (chosen));
+                        break;
+                    }
+                    case 1:
+                    {
+                        auto* g = groupsA[random.nextInt (groupsA.size())];
+                        const auto id = g->itemID.getRawID();
+                        editA->getUndoManager().beginNewTransaction ("Ungroup");
+                        Mixing::ungroup (*editA, *g);
+                        Mixing::ungroup (song, id);
+                        break;
+                    }
+                    case 2:
+                    {
+                        auto* g = groupsA[random.nextInt (groupsA.size())];
+                        auto moving = Mixing::movableTracks (*editA, some());
+
+                        if (! Mixing::canMoveTracks (*editA, moving, *g, Mixing::TrackDrop::into))
+                        {
+                            kind = 6;
+                            break;
+                        }
+
+                        editA->getUndoManager().beginNewTransaction ("Move to group");
+                        const auto ids = idsOf (moving);
+                        const auto gId = g->itemID.getRawID();
+                        Mixing::moveTracks (*editA, moving, *g, Mixing::TrackDrop::into);
+                        Mixing::moveTracks (song, ids, gId, Mixing::TrackDrop::into, "Move to group");
+                        break;
+                    }
+                    case 3:
+                    {
+                        auto* t = te::getAudioTracks (*editA)[random.nextInt (te::getAudioTracks (*editA).size())];
+                        const auto id = t->itemID.getRawID();
+                        editA->getUndoManager().beginNewTransaction ("Delete track");
+                        engine::edits::deleteTrack (t);
+                        Mixing::deleteTrack (song, id);
+                        break;
+                    }
+                    case 4:
+                    {
+                        auto* t = tracksA[random.nextInt (tracksA.size())];
+                        const int colour = 1 + random.nextInt (12);
+                        applyColourChoice (*t, colour);
+                        applyColourChoice (song, t->itemID.getRawID(), colour);
+                        break;
+                    }
+                    case 5:
+                    {
+                        auto* t = tracksA[random.nextInt (tracksA.size())];
+                        engine::edits::setMuted (*t, ! engine::isMuted (*t, false));
+                        if (auto* n = song.track (t->itemID.getRawID()))
+                            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setMuted (w, *n, ! engine::song::Track { *n }.muted()); });
+                        break;
+                    }
+                    default:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = expected(), got = shown(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's\n" + want + "\nthe song's\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            for (int k = 0; k < 7; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("track menus: each track is described from the song as from Tracktion's through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("track menus: grouping, ungrouping, moving, deleting and colouring by id change the song as Tracktion's way does ("
+                   + done + ")", songsDiffer == 0 && counts[0] > 20 && counts[1] > 5 && counts[3] > 5, firstSong);
+    }
+
     /** Tracks' inputs and arming, on the song by id, against Tracktion's input instances: inputs
         chosen and taken off from the input menu's functions, tracks armed from the Session
         view's arm buttons, the MIDI inputs following the selected track, freezing, with undo
@@ -22213,6 +22411,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             sessionViewAgainstTracktion (c, engine, outDir);
         if (juce::String ("inputs and arming").contains (only))
             inputsAndArmingAgainstTracktion (c, engine, outDir);
+        if (juce::String ("track menus").contains (only))
+            trackMenusAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
@@ -22434,6 +22634,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     drumSectionsAgainstTracktion (c, engine, outDir);
     sessionViewAgainstTracktion (c, engine, outDir);
     inputsAndArmingAgainstTracktion (c, engine, outDir);
+    trackMenusAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

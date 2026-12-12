@@ -271,6 +271,58 @@ namespace Mixing
         }
     }
 
+    /** Tracks by id as Tracktion's (the tracks the engine's adapters work on until 15h). */
+    inline juce::Array<te::Track*> tracktionTracksOf (engine::OpenSong& song, const std::vector<uint64_t>& ids)
+    {
+        juce::Array<te::Track*> tracks;
+
+        for (auto id : ids)
+            if (auto* t = song.tracktionTrack (id))
+                tracks.add (t);
+
+        return tracks;
+    }
+
+    /** Wraps tracks in a new submix group where the first of them was, a step; its id, or 0.
+        (Made through the engine's adapters, which tidy what Tracktion holds for the sends the
+        tracks lose, until 15h.) */
+    inline uint64_t groupTracks (engine::OpenSong& song, const std::vector<uint64_t>& ids)
+    {
+        auto tracks = tracktionTracksOf (song, ids);
+
+        if (tracks.isEmpty())
+            return 0;
+
+        song.newStep ("Group tracks");
+        auto* group = groupTracks (song.tracktionEdit(), tracks);
+        return group != nullptr ? group->itemID.getRawID() : 0;
+    }
+
+    /** Moves a group's tracks back out and deletes the group, a step. */
+    inline void ungroup (engine::OpenSong& song, uint64_t groupId)
+    {
+        if (auto* g = dynamic_cast<te::FolderTrack*> (song.tracktionTrack (groupId)))
+        {
+            song.newStep ("Ungroup");
+            ungroup (song.tracktionEdit(), *g);
+        }
+    }
+
+    /** Deletes a track (and what's in it), a step. */
+    inline void deleteTrack (engine::OpenSong& song, uint64_t trackId)
+    {
+        auto* n = song.track (trackId);
+
+        if (n == nullptr || ! engine::song::canDelete (*n))
+            return;
+
+        if (auto* t = song.tracktionTrack (trackId))
+        {
+            song.newStep ("Delete track");
+            engine::edits::deleteTrack (t);
+        }
+    }
+
     /** A click on a track's solo button. Solos add up, so soloing a
         guitar and then its return plays both. Cmd-click solos just this track (or, when it's
         already the only one, un-solos it). */

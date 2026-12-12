@@ -239,74 +239,85 @@ inline void showColourMenu (engine::OpenSong& song, uint64_t trackId, juce::Comp
                                            [s = &song, trackId] (int result) { applyColourChoice (*s, trackId, result); });
 }
 
-/** Menu of per-track actions, shared by the arrangement headers and session strips. */
-inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<void()> onRename)
+/** Menu of per-track actions, shared by the arrangement headers and session strips, for one of
+    the song's tracks by id. Each action is a step on the song; adding a device and bouncing go
+    through the track Tracktion plays (the plug-in catalogue and the render are Tracktion's
+    until 15h). */
+inline void showTrackMenu (EditViewState& evs, uint64_t trackId, std::function<void()> onRename)
 {
+    auto& song = evs.song();
+    auto* n = song.track (trackId);
+
+    if (n == nullptr)
+        return;
+
+    using S = engine::OpenSong;
     juce::PopupMenu m;
-    auto trackRef = te::Track::Ptr (&track);
-    auto& edit = track.edit;
+    auto* s = &song;
+    auto* viewState = &evs;
+    const bool isFolder = S::isFolder (*n), isTrack = n->hasType ("TRACK"), inGroup = engine::song::Track { *n }.folder() != nullptr;
 
     m.addItem ("Rename", [onRename] { if (onRename) onRename(); });
-    m.addSubMenu (track.getParentFolderTrack() != nullptr || track.isFolderTrack() ? "Group Colour" : "Colour", colourMenu (track));
+    m.addSubMenu (inGroup || isFolder ? "Group Colour" : "Colour", colourMenu (*n));
 
-    if (dynamic_cast<te::AudioTrack*> (&track) != nullptr || dynamic_cast<te::FolderTrack*> (&track) != nullptr)
-        m.addItem ("Add Device...", [trackRef] { PluginMenu::showForTrack (*trackRef, -1); });
+    if (isTrack || isFolder)
+        m.addItem ("Add Device...", [s, trackId] { if (auto* t = s->tracktionTrack (trackId)) PluginMenu::showForTrack (*t, -1); });
 
-    if (auto at = dynamic_cast<te::AudioTrack*> (&track); at != nullptr && ! Mixing::isReturnTrack (track))
+    if (isTrack && ! S::isReturn (*n))
     {
-        auto atRef = te::AudioTrack::Ptr (at);
-        auto& song = evs.song();
-        const auto trackId = at->itemID.getRawID();
         const bool frozen = SongInputs::isFrozen (song, trackId);
 
         m.addSeparator();
-        m.addItem (frozen ? "Unfreeze Track" : "Freeze Track", [&song, trackId, frozen]
+        m.addItem (frozen ? "Unfreeze Track" : "Freeze Track", [s, trackId, frozen] { SongInputs::setFrozen (*s, trackId, ! frozen); });
+        m.addItem ("Bounce to New Audio Track", [s, trackId, viewState]
         {
-            SongInputs::setFrozen (song, trackId, ! frozen);
+            if (auto* at = dynamic_cast<te::AudioTrack*> (s->tracktionTrack (trackId)))
+                bounceTrack (*at, s->tracktionEdit(), *viewState);
         });
-        m.addItem ("Bounce to New Audio Track", [atRef, &edit, &evs] { bounceTrack (*atRef, edit, evs); });
 
         // All its clips together by default, so the balance between them stays
-        m.addItem ("Normalize Track...", ! Normalise::audioClipsOf (song, trackId).empty(), false, [&song, trackId]
+        m.addItem ("Normalize Track...", ! Normalise::audioClipsOf (song, trackId).empty(), false, [s, trackId]
         {
-            Normalise::showForClips (song, Normalise::audioClipsOf (song, trackId), Normalise::Process::together);
+            Normalise::showForClips (*s, Normalise::audioClipsOf (*s, trackId), Normalise::Process::together);
         });
     }
 
     m.addSeparator();
 
-    auto selectedTracks = evs.selectionManager.getItemsOfType<te::Track>();
-    if (! selectedTracks.contains (&track))
-        selectedTracks.add (&track);
+    // The selected tracks, this one among them
+    std::vector<uint64_t> selected;
+    for (auto& item : evs.selectionManager.getSelection().ofKind (engine::Selection::Kind::track))
+        selected.push_back (item.id);
+    if (std::find (selected.begin(), selected.end(), trackId) == selected.end())
+        selected.push_back (trackId);
 
-    m.addItem ("Group Tracks  (Cmd+G)", [selectedTracks, &edit, &evs]
+    m.addItem ("Group Tracks  (Cmd+G)", [s, selected, viewState]
     {
-        edit.getUndoManager().beginNewTransaction ("Group tracks");
-        if (auto g = Mixing::groupTracks (edit, selectedTracks))
-            evs.focusTrack (g);
+        if (const auto g = Mixing::groupTracks (*s, selected))
+            viewState->focusTrack (g);
     });
 
     // Into a group that's already there (dragging a track onto a group's header does the same)
     {
         juce::PopupMenu groups;
-        auto moving = Mixing::movableTracks (edit, selectedTracks);
+        const auto moving = Mixing::movableTracks (song, selected);
 
-        for (auto t : te::getAllTracks (edit))
+        for (auto& t : engine::song::tracksOf (song.root()))
         {
-            auto g = dynamic_cast<te::FolderTrack*> (t);
+            const auto g = t.id();
 
-            if (g == nullptr || ! Mixing::canMoveTracks (edit, moving, *g, Mixing::TrackDrop::into))
+            if (t.kind() != engine::song::Track::Kind::folder || ! Mixing::canMoveTracks (song, moving, g, Mixing::TrackDrop::into))
                 continue;
 
             bool allInIt = true;
-            for (auto mt : moving)
-                allInIt = allInIt && mt->getParentTrack() == g;
+            for (auto id : moving)
+                if (auto* mt = song.track (id))
+                    allInIt = allInIt && engine::song::Track { *mt }.folder() == &t.node;
 
             if (! allInIt)
-                groups.addItem (g->getName(), [moving, gRef = te::Track::Ptr (g), &edit]
+                groups.addItem (juce::String::fromUTF8 (t.displayName().c_str()), [s, moving, g]
                 {
-                    edit.getUndoManager().beginNewTransaction ("Move to group");
-                    Mixing::moveTracks (edit, moving, *gRef, Mixing::TrackDrop::into);
+                    Mixing::moveTracks (*s, moving, g, Mixing::TrackDrop::into, "Move to group");
                 });
         }
 
@@ -315,30 +326,28 @@ inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<v
     }
 
     // Out of its group, to just after it
-    if (auto parent = track.getParentTrack(); parent != nullptr && parent->isFolderTrack())
-        m.addItem ("Remove from Group", [selectedTracks, parentRef = te::Track::Ptr (parent), &edit]
+    if (auto* parent = engine::song::Track { *n }.folder())
+        m.addItem ("Remove from Group", [s, selected, parentId = S::idOf (*parent)]
         {
-            edit.getUndoManager().beginNewTransaction ("Remove from group");
-            Mixing::moveTracks (edit, selectedTracks, *parentRef, Mixing::TrackDrop::after);
+            Mixing::moveTracks (*s, selected, parentId, Mixing::TrackDrop::after, "Remove from group");
         });
 
-    if (auto ft = dynamic_cast<te::FolderTrack*> (&track))
-        m.addItem ("Ungroup", [ft, &edit, &evs]
+    if (isFolder)
+        m.addItem ("Ungroup", [s, trackId, viewState]
         {
-            edit.getUndoManager().beginNewTransaction ("Ungroup");
-            evs.selectionManager.deselectAll();
-            evs.focusTrack (nullptr);
-            Mixing::ungroup (edit, *ft);
+            viewState->selectionManager.deselectAll();
+            viewState->focusTrack ((te::Track*) nullptr);
+            Mixing::ungroup (*s, trackId);
         });
 
     m.addSeparator();
-    m.addItem ("Delete Track", [trackRef, &edit, &evs]
+    m.addItem ("Delete Track", engine::song::canDelete (*n), false, [s, trackId, viewState]
     {
-        evs.selectionManager.deselectAll();
-        engine::edits::deleteTrack (trackRef.get());
+        viewState->selectionManager.deselectAll();
+        Mixing::deleteTrack (*s, trackId);
     });
 
-    m.showMenuAsync ({}, [trackRef] (int result) { applyColourChoice (*trackRef, result); });
+    m.showMenuAsync ({}, [s, trackId] (int result) { applyColourChoice (*s, trackId, result); });
 }
 
 //==============================================================================
@@ -424,6 +433,27 @@ namespace TrackSpeech
     inline juce::String describe (te::Track& t)
     {
         juce::StringArray parts { name (t), kind (t), states (t) };
+        parts.removeEmptyStrings();
+        return parts.joinIntoString (", ");
+    }
+
+    inline juce::String states (engine::OpenSong& song, const engine::Node& t)
+    {
+        juce::StringArray parts;
+        const engine::song::Track track { t };
+
+        if (track.muted())   parts.add ("muted");
+        if (track.soloed())  parts.add ("soloed");
+
+        if (t.hasType ("TRACK") && SongInputs::isArmed (song, engine::OpenSong::idOf (t)))
+            parts.add ("armed");
+
+        return parts.joinIntoString (", ");
+    }
+
+    inline juce::String describe (engine::OpenSong& song, const engine::Node& t)
+    {
+        juce::StringArray parts { name (t), kind (t), states (song, t) };
         parts.removeEmptyStrings();
         return parts.joinIntoString (", ");
     }
@@ -999,7 +1029,7 @@ public:
         canDragTracks = ! e.mods.isPopupMenu() && ! isMaster && ! isReturn();
 
         if (e.mods.isPopupMenu() && ! isMaster)
-            showTrackMenu (*track, viewState, [this] { name.showEditor(); });
+            showTrackMenu (viewState, trackId, [this] { name.showEditor(); });
     }
 
     void mouseDoubleClick (const juce::MouseEvent&) override

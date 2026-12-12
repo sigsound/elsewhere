@@ -1952,30 +1952,32 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdSoloTrack:
         case cmdArmTrack:
         {
-            auto* t = viewState->focusedTrack.get();
-            auto* at = dynamic_cast<te::AudioTrack*> (t);
-            const bool mixes = t != nullptr && ! t->isMasterTrack() && (at != nullptr || t->isFolderTrack());
+            auto& song = viewState->song();
+            const auto trackId = viewState->focusedTrackId();
+            auto* n = song.track (trackId);
+            using S = engine::OpenSong;
+            const bool mixes = n != nullptr && ! S::isMaster (*n) && (n->hasType ("TRACK") || S::isFolder (*n));
 
             if (id == cmdMuteTrack)
             {
                 info.setInfo ("Mute Track", "Mute or unmute the selected track", "Track", 0);
                 info.setActive (mixes);
-                info.setTicked (mixes && engine::isMuted (*t, false));
+                info.setTicked (mixes && engine::song::Track { *n }.muted());
                 info.addDefaultKeypress ('m', juce::ModifierKeys::altModifier);
             }
             else if (id == cmdSoloTrack)
             {
                 info.setInfo ("Solo Track", "Solo the selected track, or stop soloing it", "Track", 0);
                 info.setActive (mixes);
-                info.setTicked (mixes && engine::isSoloed (*t, false));
+                info.setTicked (mixes && engine::song::Track { *n }.soloed());
                 info.addDefaultKeypress ('s', juce::ModifierKeys::altModifier);
             }
             else
             {
-                const bool armable = at != nullptr && ! Mixing::isReturnTrack (*at);
+                const bool armable = n != nullptr && n->hasType ("TRACK") && ! S::isReturn (*n);
                 info.setInfo ("Arm Track for Recording", "Arm or disarm the selected track", "Track", 0);
                 info.setActive (armable);
-                info.setTicked (armable && SongInputs::isArmed (viewState->song(), at->itemID.getRawID()));
+                info.setTicked (armable && SongInputs::isArmed (song, trackId));
                 info.addDefaultKeypress ('r', juce::ModifierKeys::altModifier);
             }
             break;
@@ -2121,36 +2123,36 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdSoloTrack:
         case cmdArmTrack:
         {
-            auto* t = viewState->focusedTrack.get();
+            auto& song = viewState->song();
+            const auto trackId = viewState->focusedTrackId();
+            auto* n = song.track (trackId);
 
-            if (t == nullptr || t->isMasterTrack())
+            if (n == nullptr || engine::OpenSong::isMaster (*n))
                 break;
 
-            const auto name = TrackSpeech::name (*t);
+            const auto name = TrackSpeech::name (*n);
+            auto now = [&] { return song.track (trackId); };
 
             if (info.commandID == cmdMuteTrack)
             {
-                engine::edits::setMuted (*t, ! engine::isMuted (*t, false));
-                A11y::announce (name + (engine::isMuted (*t, false) ? " muted" : " unmuted"));
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::setMuted (w, *n, ! engine::song::Track { *n }.muted()); });
+                A11y::announce (name + (now() != nullptr && engine::song::Track { *now() }.muted() ? " muted" : " unmuted"));
             }
             else if (info.commandID == cmdSoloTrack)
             {
-                Mixing::clickSolo (*t);
-                A11y::announce (name + (engine::isSoloed (*t, false) ? " soloed" : " not soloed"));
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::clickSolo (w, *n, juce::ModifierKeys::currentModifiers.isCommandDown()); });
+                A11y::announce (name + (now() != nullptr && engine::song::Track { *now() }.soloed() ? " soloed" : " not soloed"));
             }
-            else if (auto* at = dynamic_cast<te::AudioTrack*> (t); at != nullptr && ! Mixing::isReturnTrack (*at))
+            else if (n->hasType ("TRACK") && ! engine::OpenSong::isReturn (*n))
             {
-                auto& song = viewState->song();
-                const auto id = at->itemID.getRawID();
-
-                if (! SongInputs::hasInput (song, id))
+                if (! SongInputs::hasInput (song, trackId))
                 {
                     A11y::announce (name + " has no input. Choose one with its In button first", juce::AccessibilityHandler::AnnouncementPriority::high);
                     break;
                 }
 
-                SongInputs::arm (song, id, ! SongInputs::isArmed (song, id));
-                A11y::announce (name + (SongInputs::isArmed (song, id) ? " armed" : " disarmed"));
+                SongInputs::arm (song, trackId, ! SongInputs::isArmed (song, trackId));
+                A11y::announce (name + (SongInputs::isArmed (song, trackId) ? " armed" : " disarmed"));
             }
 
             if (onMenuStateChanged)
@@ -2169,16 +2171,16 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         case cmdGroupTracks:
         {
-            auto tracks = selectionManager->getItemsOfType<te::Track>();
-            if (tracks.isEmpty())
-                if (auto t = viewState->focusedTrack.get())
-                    tracks.add (t);
+            std::vector<uint64_t> tracks;
+            for (auto& item : selectionManager->getSelection().ofKind (engine::Selection::Kind::track))
+                tracks.push_back (item.id);
+            if (tracks.empty() && viewState->focusedTrackId() != 0)
+                tracks.push_back (viewState->focusedTrackId());
 
-            edit.getUndoManager().beginNewTransaction ("Group tracks");
-            if (auto g = Mixing::groupTracks (edit, tracks))
+            if (const auto g = Mixing::groupTracks (viewState->song(), tracks))
             {
                 viewState->focusTrack (g);
-                selectionManager->selectOnly (g);
+                selectionManager->getSelection().selectOnly ({ engine::Selection::Kind::track, g });
             }
             break;
         }
@@ -2247,7 +2249,8 @@ void MainComponent::selectTrackFromKeyboard (int delta)
 
     selectionManager->selectOnly (t);
     viewState->focusTrack (t);
-    A11y::announce (TrackSpeech::describe (*t));
+    if (auto* n = viewState->song().track (t->itemID.getRawID()))
+        A11y::announce (TrackSpeech::describe (viewState->song(), *n));
 
     if (onMenuStateChanged)
         onMenuStateChanged();
