@@ -1528,8 +1528,9 @@ private:
 
 //==============================================================================
 /** Waveform of an audio clip's source in warped time, with editable warp markers. Holds the
-    clip by id: where it plays from and how long, from the song; its file, its warp markers
-    and their editing are Tracktion's clip's, found by id, until 15f-9c-5. */
+    clip by id: where it plays from and how long, and its warp markers, from the song, each
+    edit a step to undo; its file's waveform and transients through Tracktion's clip, found by
+    id, until 15h. */
 class SampleEditor : public juce::Component, private juce::Timer
 {
 public:
@@ -1554,8 +1555,8 @@ public:
 
         auto* track = engine::OpenSong::trackOf (*node);
         auto colour = (track != nullptr ? Theme::ofTrack (*track) : Colours::accent).brighter (0.3f);
-        auto& wtm = clip->getWarpTimeManager();
-        bool warping = clip->getWarpTime();
+        const bool warping = engine::song::warps (*node);
+        const auto markers = engine::song::warpMarkersOf (*node);
 
         if (thumbnail->getTotalLength() <= 0.0)
         {
@@ -1576,18 +1577,16 @@ public:
         if (warping)
         {
             // Draw each segment between markers stretched to its warped position
-            auto markers = getSortedMarkers();
-
             for (size_t i = 0; i + 1 < markers.size(); ++i)
             {
-                auto x1 = timeToX (markers[i].warpTime.inSeconds());
-                auto x2 = timeToX (markers[i + 1].warpTime.inSeconds());
+                auto x1 = timeToX (markers[i].warped);
+                auto x2 = timeToX (markers[i + 1].warped);
 
                 if (x2 - x1 < 1.0f)
                     continue;
 
                 thumbnail->drawChannels (g, juce::Rectangle<float> (x1, r.getY(), x2 - x1, r.getHeight()).toNearestInt(),
-                                         { markers[i].sourceTime, markers[i + 1].sourceTime }, 1.0f);
+                                         { te::TimePosition::fromSeconds (markers[i].source), te::TimePosition::fromSeconds (markers[i + 1].source) }, 1.0f);
             }
         }
         else
@@ -1602,7 +1601,7 @@ public:
 
             for (auto t : *transients)
             {
-                auto x = timeToX (warping ? wtm.sourceTimeToWarpTime (t).inSeconds() : t.inSeconds());
+                auto x = timeToX (warping ? engine::song::warpedOf (markers, t.inSeconds()) : t.inSeconds());
                 g.drawVerticalLine (juce::roundToInt (x), markersArea.getBottom(), markersArea.getBottom() + 6.0f);
             }
         }
@@ -1610,11 +1609,9 @@ public:
         // Warp markers
         if (warping)
         {
-            auto markers = wtm.getMarkers();
-
-            for (int i = 0; i < markers.size(); ++i)
+            for (int i = 0; i < (int) markers.size(); ++i)
             {
-                auto x = timeToX (markers[i]->warpTime.inSeconds());
+                auto x = timeToX (markers[(size_t) i].warped);
                 bool active = i == dragIndex;
                 g.setColour (active ? Colours::text : Colours::mute);
                 g.drawVerticalLine (juce::roundToInt (x), markersArea.getY(), (float) getHeight());
@@ -1641,37 +1638,23 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        auto* clip = tracktionClip();
-
-        if (clip == nullptr || ! clip->getWarpTime())
-            return;
-
-        auto& wtm = clip->getWarpTimeManager();
         dragIndex = findMarkerNear ((float) e.x);
 
         if (dragIndex >= 0 && e.mods.isPopupMenu())
         {
-            clip->edit.getUndoManager().beginNewTransaction ("Delete warp marker");
-            wtm.removeMarker (dragIndex);
+            deleteMarker (dragIndex);
             dragIndex = -1;
-            repaint();
             return;
         }
 
         if (dragIndex >= 0)
-            clip->edit.getUndoManager().beginNewTransaction ("Move warp marker");
+            song.newStep ("Move warp marker");
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        auto* clip = tracktionClip();
-
-        if (dragIndex < 0 || clip == nullptr)
-            return;
-
-        auto t = te::TimePosition::fromSeconds (juce::jmax (0.0, xToTime ((float) e.x)));
-        dragIndex = findMarkerIndexAfterMove (clip->getWarpTimeManager().moveMarker (dragIndex, t));
-        repaint();
+        if (dragIndex >= 0)
+            moveMarker (dragIndex, juce::jmax (0.0, xToTime ((float) e.x)));
     }
 
     void mouseUp (const juce::MouseEvent&) override
@@ -1682,16 +1665,53 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        auto* clip = tracktionClip();
+        if (findMarkerNear ((float) e.x) < 0)
+            addMarker (xToTime ((float) e.x));
+    }
 
-        if (clip == nullptr || ! clip->getWarpTime() || findMarkerNear ((float) e.x) >= 0)
-            return;
+    //==============================================================================
+    /** What a double-click, a drag (as part of the step its mouse-down began) and a right-click
+        do, at a warped time; nothing unless the clip warps. */
+    void addMarker (double warped)
+    {
+        if (auto* node = warpingClip())
+        {
+            const auto source = engine::song::sourceOf (engine::song::warpMarkersOf (*node), warped);
+            song.change ("Add warp marker", [&] (engine::song::Writer& w) { engine::song::insertWarpMarker (w, *node, { source, warped }); });
+            repaint();
+        }
+    }
 
-        auto& wtm = clip->getWarpTimeManager();
-        auto warpT = te::TimePosition::fromSeconds (xToTime ((float) e.x));
-        clip->edit.getUndoManager().beginNewTransaction ("Add warp marker");
-        wtm.insertMarker (te::WarpMarker (wtm.warpTimeToSourceTime (warpT), warpT));
-        repaint();
+    void moveMarker (int index, double warped)
+    {
+        if (auto* node = warpingClip())
+        {
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::moveWarpMarker (w, *node, index, warped); });
+            repaint();
+        }
+    }
+
+    void deleteMarker (int index)
+    {
+        if (auto* node = warpingClip())
+        {
+            song.change ("Delete warp marker", [&] (engine::song::Writer& w) { engine::song::removeWarpMarker (w, *node, index); });
+            repaint();
+        }
+    }
+
+    engine::OpenSong& getSong() const noexcept   { return song; }
+
+    /** For tests: where its markers are drawn, "source>warped" each. */
+    juce::String describeMarkers() const
+    {
+        juce::StringArray all;
+
+        if (auto* node = song.clip (clipId); node != nullptr && engine::song::warps (*node))
+            for (auto m : engine::song::warpMarkersOf (*node))
+                all.add (juce::String (m.source, 4) + ">" + juce::String (m.warped, 4));
+
+        return all.joinIntoString (" ");
     }
 
 private:
@@ -1714,11 +1734,10 @@ private:
 
     double getDisplayLength() const
     {
-        auto* clip = tracktionClip();
         auto len = thumbnail != nullptr ? thumbnail->getTotalLength() : 0.0;
 
-        if (clip != nullptr && clip->getWarpTime())
-            len = juce::jmax (len, clip->getWarpTimeManager().getWarpEndMarkerTime().inSeconds());
+        if (auto* node = song.clip (clipId); node != nullptr && engine::song::warps (*node))
+            len = juce::jmax (len, engine::song::warpEndOf (*node));
 
         return juce::jmax (0.001, len);
     }
@@ -1726,38 +1745,44 @@ private:
     float timeToX (double t) const   { return (float) (t / getDisplayLength()) * (float) getWidth(); }
     double xToTime (float x) const   { return (double) x / juce::jmax (1, getWidth()) * getDisplayLength(); }
 
-    std::vector<te::WarpMarker> getSortedMarkers() const
+    /** The clip, if it warps (with its first markers, if it hasn't any yet). */
+    const engine::Node* warpingClip()
     {
-        std::vector<te::WarpMarker> result;
-        auto* clip = tracktionClip();
+        auto* node = song.clip (clipId);
 
-        for (auto m : clip->getWarpTimeManager().getMarkers())
-            result.push_back (*m);
+        if (node == nullptr || ! engine::song::warps (*node))
+            return nullptr;
 
-        std::sort (result.begin(), result.end(), [] (auto& a, auto& b) { return a.warpTime < b.warpTime; });
-        return result;
+        if (engine::song::warpMarkersOf (*node).empty())
+        {
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::ensureWarpMarkers (w, *node, fileSeconds()); });
+            node = song.clip (clipId);
+        }
+
+        return node;
+    }
+
+    /** How long the clip's file is (read through Tracktion's clip, until 15h). */
+    double fileSeconds() const
+    {
+        if (auto* c = tracktionClip())
+            return te::AudioFile (c->edit.engine, c->getOriginalFile()).getLength();
+
+        return 0.0;
     }
 
     int findMarkerNear (float x) const
     {
-        auto markers = tracktionClip()->getWarpTimeManager().getMarkers();
+        if (auto* node = song.clip (clipId); node != nullptr && engine::song::warps (*node))
+        {
+            const auto markers = engine::song::warpMarkersOf (*node);
 
-        for (int i = 0; i < markers.size(); ++i)
-            if (std::abs (timeToX (markers[i]->warpTime.inSeconds()) - x) < 6.0f)
-                return i;
+            for (int i = 0; i < (int) markers.size(); ++i)
+                if (std::abs (timeToX (markers[(size_t) i].warped) - x) < 6.0f)
+                    return i;
+        }
 
         return -1;
-    }
-
-    int findMarkerIndexAfterMove (te::TimePosition newTime) const
-    {
-        auto markers = tracktionClip()->getWarpTimeManager().getMarkers();
-
-        for (int i = 0; i < markers.size(); ++i)
-            if (markers[i]->warpTime == newTime)
-                return i;
-
-        return dragIndex;
     }
 
     std::optional<double> getPlayheadSourceTime() const
@@ -1898,17 +1923,18 @@ public:
         }
     }
 
-    /** Warp markers are still Tracktion's (its clip's warp time), until 15f-9c-5. */
+    /** Turns warp markers on or off (on, with the first two if it has none yet). */
     void setWarpMarkers (bool on)
     {
-        if (auto* c = tracktionClip())
+        if (auto* node = song.clip (clipId))
         {
-            song.newStep ("Warp markers");
-            c->setWarpTime (on);
+            const auto seconds = fileSeconds();
+            song.change ("Warp markers", [&] (engine::song::Writer& w) { engine::song::setWarps (w, *node, on, seconds); });
         }
     }
 
     AudioSelectionEditor& getSelectionEditor()      { return selectionEditor; }
+    SampleEditor& getSampleEditor()                 { return editor; }
 
     /** For tests: what the controls show. */
     juce::String describeControls() const
@@ -1976,6 +2002,15 @@ private:
 
     const engine::Node* node() const                { return song.clip (clipId); }
     te::AudioClipBase* tracktionClip() const        { return dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clipId)); }
+
+    /** How long the clip's file is (read through Tracktion's clip, until 15h). */
+    double fileSeconds() const
+    {
+        if (auto* c = tracktionClip())
+            return te::AudioFile (c->edit.engine, c->getOriginalFile()).getLength();
+
+        return 0.0;
+    }
 
     /** The controls as the song has the clip now (a knob being turned is left alone). */
     void refresh()

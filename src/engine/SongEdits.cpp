@@ -2372,4 +2372,193 @@ void setPunching (Writer& w, const Node& transport, bool on)
         setProperty (w, *t, "recordPunchInOut", on ? "1" : "0", Writer::Undo::no);
 }
 
+//==============================================================================
+namespace
+{
+    const Node* warpListOf (const Node& clip) noexcept
+    {
+        auto* time = clip.firstChild ("WARPTIME");
+        return time != nullptr ? time->firstChild ("WARPMARKERS") : nullptr;
+    }
+}
+
+bool warps (const Node& clip) noexcept
+{
+    return Values::getBool (clip, "warpTime", false);
+}
+
+std::vector<WarpMarker> warpMarkersOf (const Node& clip)
+{
+    std::vector<WarpMarker> markers;
+
+    if (auto* list = warpListOf (clip))
+        for (size_t i = 0; i < list->numChildren(); ++i)
+            if (auto& m = list->child (i); m.type() == "WARPMARKER")
+                markers.push_back ({ Values::getDouble (m, "sourceTime", 0.0), Values::getDouble (m, "warpTime", 0.0) });
+
+    return markers;
+}
+
+double warpEndOf (const Node& clip) noexcept
+{
+    auto* time = clip.firstChild ("WARPTIME");
+    return time != nullptr ? Values::getDouble (*time, "warpEndMarkerTime", 0.0) : 0.0;
+}
+
+namespace
+{
+    /** A place on one side mapped to the other, as the engine plays a warped clip: between two
+        markers stretched to fit, before the first and after the last as it is. */
+    template <typename From, typename To>
+    double mapWarp (const std::vector<WarpMarker>& markers, double t, From from, To to) noexcept
+    {
+        if (markers.empty())
+            return t;
+
+        const auto& first = markers.front();
+        const auto& last = markers.back();
+
+        if (t <= from (first))  return to (first) + (t - from (first));
+        if (t >= from (last))   return to (last) + (t - from (last));
+
+        size_t i = 1;
+        while (i < markers.size() && from (markers[i]) < t)
+            ++i;
+
+        const auto& a = markers[i - 1];
+        const auto& b = markers[i];
+        const auto length = from (b) - from (a);
+
+        return length > 0.0 ? to (a) + (to (b) - to (a)) * ((t - from (a)) / length) : to (a);
+    }
+}
+
+double warpedOf (const std::vector<WarpMarker>& markers, double source) noexcept
+{
+    return mapWarp (markers, source, [] (const WarpMarker& m) { return m.source; }, [] (const WarpMarker& m) { return m.warped; });
+}
+
+double sourceOf (const std::vector<WarpMarker>& markers, double warped) noexcept
+{
+    return mapWarp (markers, warped, [] (const WarpMarker& m) { return m.warped; }, [] (const WarpMarker& m) { return m.source; });
+}
+
+void ensureWarpMarkers (Writer& w, const Node& clip, double fileSeconds)
+{
+    if (auto* list = warpListOf (clip); list != nullptr && list->numChildren() > 0)
+        return;
+
+    const auto path = clip.path();
+
+    if (clip.firstChild ("WARPTIME") == nullptr)
+        w.apply (Op::insert (path, clip.numChildren(), std::make_shared<Node> ("WARPTIME")));
+
+    auto* c = now (w, path);
+    auto* time = c != nullptr ? c->firstChild ("WARPTIME") : nullptr;
+
+    if (time == nullptr)
+        return;
+
+    if (time->firstChild ("WARPMARKERS") == nullptr)
+        w.apply (Op::insert (time->path(), time->numChildren(), std::make_shared<Node> ("WARPMARKERS")));
+
+    if (auto* cl = now (w, path))
+    {
+        insertWarpMarker (w, *cl, { 0.0, 0.0 });
+
+        if (auto* again = now (w, path))
+            insertWarpMarker (w, *again, { fileSeconds, fileSeconds });
+    }
+
+    if (fileSeconds > 0.0)
+        if (auto* cl = now (w, path))
+            if (auto* t = cl->firstChild ("WARPTIME"))
+                setProperty (w, *t, "warpEndMarkerTime", Values::fromDouble (fileSeconds));
+}
+
+void setWarps (Writer& w, const Node& clip, bool on, double fileSeconds)
+{
+    // Its markers first, so whatever follows the switch finds them there
+    const auto path = clip.path();
+
+    if (on)
+        ensureWarpMarkers (w, clip, fileSeconds);
+
+    if (auto* c = now (w, path))
+        setProperty (w, *c, "warpTime", on ? "1" : "0");
+}
+
+int insertWarpMarker (Writer& w, const Node& clip, WarpMarker marker)
+{
+    auto* list = warpListOf (clip);
+
+    if (list == nullptr)
+        return -1;
+
+    size_t index = 0;
+    const auto markers = warpMarkersOf (clip);
+
+    while (index < markers.size() && markers[index].warped < marker.warped)
+        ++index;
+
+    auto m = std::make_shared<Node> ("WARPMARKER");
+    m->set ("sourceTime", Values::fromDouble (marker.source));
+    m->set ("warpTime", Values::fromDouble (marker.warped));
+    w.apply (Op::insert (list->path(), index, std::move (m)));
+    return (int) index;
+}
+
+double moveWarpMarker (Writer& w, const Node& clip, int index, double warped)
+{
+    auto* list = warpListOf (clip);
+    const auto markers = warpMarkersOf (clip);
+
+    if (list == nullptr || index < 0 || (size_t) index >= markers.size())
+        return warped;
+
+    const auto i = (size_t) index;
+
+    if (i > 0)
+    {
+        const auto& a = markers[i - 1];
+        const auto sourceLength = markers[i].source - a.source;
+        const auto ratio = (warped - a.warped) / sourceLength;
+
+        if (ratio < 0.10001)        warped = a.warped + sourceLength * 0.10001;
+        else if (ratio > 19.9999)   warped = a.warped + sourceLength * 19.9999;
+    }
+
+    if (i + 1 < markers.size())
+    {
+        const auto& b = markers[i + 1];
+        const auto sourceLength = b.source - markers[i].source;
+        const auto ratio = (b.warped - warped) / sourceLength;
+
+        if (ratio < 0.10001)        warped = b.warped - sourceLength * 0.10001;
+        else if (ratio > 19.9999)   warped = b.warped - sourceLength * 19.9999;
+    }
+
+    // Nothing lands before the clip's start (the last marker may go past the file's end: that
+    // stretches the end of it longer)
+    if (warped < 0.0)
+        warped = 0.0;
+
+    setProperty (w, list->child (i), "warpTime", Values::fromDouble (warped));
+    return warped;
+}
+
+void removeWarpMarker (Writer& w, const Node& clip, int index)
+{
+    auto* list = warpListOf (clip);
+    const auto markers = warpMarkersOf (clip);
+
+    if (list == nullptr || index < 0 || (size_t) index >= markers.size())
+        return;
+
+    if (index == 0 || (size_t) index + 1 == markers.size())
+        moveWarpMarker (w, clip, index, markers[(size_t) index].source);
+    else
+        w.apply (Op::erase (list->path(), (size_t) index));
+}
+
 } // namespace elsewhere::engine::song

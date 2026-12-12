@@ -23,8 +23,10 @@ namespace Transients
         if (clip.getAutoTempo())
             return juce::Array<te::TimePosition>();
 
-        auto& wtm = clip.getWarpTimeManager();
         const auto found = engine::transientsOf (clip);
+        auto* node = engine::nodeOf (clip);
+        const bool warps = node != nullptr && engine::song::warps (*node);
+        const auto markers = warps ? engine::song::warpMarkersOf (*node) : std::vector<engine::song::WarpMarker>();
 
         if (! found)
             return {};
@@ -37,7 +39,7 @@ namespace Transients
 
         for (auto t : sourceTimes)
         {
-            auto local = clip.getWarpTime() ? wtm.sourceTimeToWarpTime (t) : t;
+            auto local = warps ? te::TimePosition::fromSeconds (engine::song::warpedOf (markers, t.inSeconds())) : t;
             auto editTime = pos.getStart() + te::TimeDuration::fromSeconds (local.inSeconds() / speed) - pos.getOffset();
 
             if (editTime >= pos.getStart() && editTime < pos.getEnd())

@@ -6,6 +6,8 @@
 #include "EditHistory.h"
 #include "Launching.h"
 #include "ValueTreeMirror.h"
+#include "SongState.h"
+#include "../SongEdits.h"
 #include "../Clips.h"
 #include "../FoldDown.h"
 #include "../Session.h"
@@ -1485,10 +1487,11 @@ namespace
             clip.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
             clip.semitones = ac.getPitchChange();
 
-            // Its warp markers: each a place in the file and where it lands, warped
-            if (ac.getWarpTime())
-                for (auto* m : ac.getWarpTimeManager().getMarkers())
-                    clip.warp.push_back ({ m->sourceTime.inSeconds(), m->warpTime.inSeconds() });
+            // Its warp markers: each a place in the file and where it lands, warped, as the
+            // song has them (Tracktion's own list of them can be left on a tree an undo took away)
+            if (auto* node = nodeOf (ac); node != nullptr && song::warps (*node))
+                for (auto m : song::warpMarkersOf (*node))
+                    clip.warp.push_back ({ m.source, m.warped });
 
             clip.level = [level = ac.getLiveClipLevel()]
             {

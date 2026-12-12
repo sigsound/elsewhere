@@ -465,6 +465,49 @@ namespace song
 
     //==============================================================================
     /*
+        Warp markers. An audio clip that warps ("warpTime") keeps its markers in a WARPTIME
+        (with "warpEndMarkerTime") holding WARPMARKERS, each WARPMARKER a place in its file
+        ("sourceTime") and where it lands once warped ("warpTime"), in warped order. There are
+        always at least two: the file's start and its end, which move but don't go.
+    */
+    struct WarpMarker { double source = 0.0, warped = 0.0; };
+
+    /** Whether an audio clip warps. */
+    bool warps (const Node& clip) noexcept;
+
+    /** A clip's warp markers, in order; none if it has never warped. */
+    std::vector<WarpMarker> warpMarkersOf (const Node& clip);
+
+    /** Where its warped audio ends ("warpEndMarkerTime"), or 0 if it isn't kept. */
+    double warpEndOf (const Node& clip) noexcept;
+
+    /** Where a place in a clip's file lands once warped, as the engine plays it: between two
+        markers stretched to fit, before the first and after the last as it is. */
+    double warpedOf (const std::vector<WarpMarker>&, double source) noexcept;
+
+    /** Where in a clip's file a warped place is (the same, the other way). */
+    double sourceOf (const std::vector<WarpMarker>&, double warped) noexcept;
+
+    /** Gives a clip its first two markers (its file's start and end, `fileSeconds` long) if it
+        has none yet. */
+    void ensureWarpMarkers (Writer&, const Node& clip, double fileSeconds);
+
+    /** Turns warping on or off (on, with its first markers if it has none). */
+    void setWarps (Writer&, const Node& clip, bool on, double fileSeconds);
+
+    /** Adds a marker in warped order (after any at the same place); its index. */
+    int insertWarpMarker (Writer&, const Node& clip, WarpMarker);
+
+    /** Moves a marker to a warped place, kept from stretching what's either side of it more
+        than 20 times or squeezing it below a tenth, and from landing before the clip's start;
+        where it went. */
+    double moveWarpMarker (Writer&, const Node& clip, int index, double warped);
+
+    /** Takes a marker out; an end marker goes back to where it is in the file instead. */
+    void removeWarpMarker (Writer&, const Node& clip, int index);
+
+    //==============================================================================
+    /*
         Takes. A track keeps the takes recorded on it in a list of its own ("ELSEWHERE_TAKES",
         made the first time one's added), each a TAKE: its number, the file it plays, where
         it was recorded ("start", "length") and how far into its file that is ("offset").

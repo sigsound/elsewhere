@@ -2952,6 +2952,27 @@ nothing that plays sound depends on Tracktion's objects.
     normalizing (35), undo and redo (59). At every step the editor draws the clips Tracktion's
     track has and the songs are the same (`EngineTests.cpp`); the devices suite's selection
     and normalize checks; the layout run.
+    15f-9c-5c-2 is done: warp markers and transients work on the song, by id. A clip's
+    markers are read from the song (`song::warpMarkersOf`, `warps`, `warpEndOf`) and changed
+    on it: warping turned on (with the file's start and end as its first two markers),
+    markers added in warped order, dragged (kept from stretching what's either side of them
+    more than 20 times or squeezing it below a tenth) and deleted (an end marker goes back to
+    where it is in the file instead), each a step to undo. The engine reads a clip's markers
+    from the song too, rather than from Tracktion's warp time, whose list can be left on a
+    tree an undo took away. Better than Tracktion: a warped place maps to the file the way
+    the engine plays it (between markers stretched, outside them as it is), so a marker added
+    or a transient drawn lands where the audio is heard; Tracktion put a place past the last
+    marker on a line to the file's end, wherever that marker was. The first marker can't land
+    before the clip's start; the last may go past the file's end, stretching it longer. Still
+    Tracktion's: the file's waveform, length and transients (read through its clip, 15h), and
+    the importers' markers (15f-9c-5e).
+    Test: app, 300 random steps on two copies of a song with a six-second clip, one changed
+    through Tracktion's warp time and one through the clip panel and its sample editor:
+    warping switched (81), markers added (57), dragged (63, each a few moves in one step) and
+    deleted (22), undo and redo (77). At every step the editor shows the markers Tracktion's
+    clip has and the songs are the same; a warped place maps to the file as the engine plays
+    it (`EngineTests.cpp`); the transients, stretched clips and audio editors checks; the
+    devices suite; the layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

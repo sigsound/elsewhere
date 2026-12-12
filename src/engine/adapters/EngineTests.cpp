@@ -14453,6 +14453,8 @@ namespace
                         const bool on = ! a->getWarpTime();
                         editA->getUndoManager().beginNewTransaction ("Warp markers");
                         a->setWarpTime (on);
+                        if (on)
+                            a->getWarpTimeManager();    // (its first two markers, as the sample editor made them)
                         panel->setWarpMarkers (on);
                         break;
                     }
@@ -14511,6 +14513,169 @@ namespace
         c.check ("audio editors: the panel and selection editor show what they showed of Tracktion's clip through " + juce::String (steps)
                    + " steps (" + juce::String (same) + " the same)", differing == 0, first);
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
+    }
+
+    /** Warp markers, on the song by id, against Tracktion's warp time manager: warping turned
+        on and off from the clip panel, markers added, dragged and deleted in its sample editor,
+        with undo and redo between. */
+    void warpMarkersAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("warp markers");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 6.0);
+
+        juce::String xml;
+        uint64_t idX = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("warp markers.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto* t = te::getAudioTracks (*edit)[0];
+            idX = t->insertWaveClip ("audio", sine, { { 0_tp, te::TimePosition::fromSeconds (6.0) }, te::TimeDuration() }, false)->itemID.getRawID();
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[6] = {};
+        const char* kinds[] = { "warping switched", "marker added", "marker dragged", "marker deleted", "undone", "redone" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto panel = std::make_unique<AudioClipPanel> (viewB, idX);
+            panel->setSize (1000, 400);
+            auto& sample = panel->getSampleEditor();
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto clipA = [&] { return dynamic_cast<te::AudioClipBase*> (te::findClipForID (*editA, te::EditItemID::fromRawID (idX))); };
+
+            auto expected = [&]
+            {
+                juce::StringArray all;
+                if (auto* a = clipA(); a != nullptr && a->getWarpTime())
+                    for (auto* m : a->getWarpTimeManager().getMarkers())
+                        all.add (juce::String (m->sourceTime.inSeconds(), 4) + ">" + juce::String (m->warpTime.inSeconds(), 4));
+                return all.joinIntoString (" ");
+            };
+            auto markersA = [&]
+            {
+                std::vector<engine::song::WarpMarker> markers;
+                for (auto* m : clipA()->getWarpTimeManager().getMarkers())
+                    markers.push_back ({ m->sourceTime.inSeconds(), m->warpTime.inSeconds() });
+                return markers;
+            };
+
+            juce::Random random (5032);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 2, 5, 6, 3, 3, 2 };
+                int kind = 0, pick = random.nextInt (21);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                auto* a = clipA();
+                const bool warping = a->getWarpTime();
+
+                if (! warping && (kind == 1 || kind == 2 || kind == 3))
+                    kind = 0;
+
+                switch (kind)
+                {
+                    case 0:
+                        editA->getUndoManager().beginNewTransaction ("Warp markers");
+                        a->setWarpTime (! warping);
+                        if (! warping)
+                            a->getWarpTimeManager();
+                        panel->setWarpMarkers (! warping);
+                        break;
+                    case 1:
+                    {
+                        // Between the first marker and the last, to a millisecond
+                        const auto markers = markersA();
+                        const auto from = markers.front().warped, to = markers.back().warped;
+                        const auto warped = std::round ((from + random.nextDouble() * (to - from)) * 1000.0) / 1000.0;
+                        auto& wtm = a->getWarpTimeManager();
+                        editA->getUndoManager().beginNewTransaction ("Add warp marker");
+                        wtm.insertMarker (te::WarpMarker (te::TimePosition::fromSeconds (engine::song::sourceOf (markers, warped)), te::TimePosition::fromSeconds (warped)));
+                        sample.addMarker (warped);
+                        break;
+                    }
+                    case 2:
+                    {
+                        const auto markers = markersA();
+                        const int index = random.nextInt ((int) markers.size());
+                        editA->getUndoManager().beginNewTransaction ("Move warp marker");
+                        sample.getSong().newStep ("Move warp marker");
+
+                        // A drag: a few moves in one step
+                        for (int moves = 1 + random.nextInt (3); --moves >= 0;)
+                        {
+                            const auto warped = std::round (random.nextDouble() * 8.0 * 1000.0) / 1000.0;
+                            a->getWarpTimeManager().moveMarker (index, te::TimePosition::fromSeconds (warped));
+                            sample.moveMarker (index, warped);
+                        }
+                        break;
+                    }
+                    case 3:
+                    {
+                        const int index = random.nextInt ((int) markersA().size());
+                        editA->getUndoManager().beginNewTransaction ("Delete warp marker");
+                        a->getWarpTimeManager().removeMarker (index);
+                        sample.deleteMarker (index);
+                        break;
+                    }
+                    case 4: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 5: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    default: break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = expected(), got = sample.describeMarkers(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's " + want + "\nthe editor's " + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            panel.reset();
+
+            for (int k = 0; k < 6; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("warp markers: the sample editor shows the markers Tracktion's clip has through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("warp markers: its edits change the song by id just as Tracktion's warp time did (" + done + ")",
+                 songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[3] > 10, firstSong);
+
+        // Where a click lands in the file is where the engine plays it from: between markers
+        // stretched, and before the first or past the last as it is (Tracktion's warp time put a
+        // place past the last marker on a line to the file's end, wherever that marker was)
+        const std::vector<engine::song::WarpMarker> m { { 0.0, 0.5 }, { 2.0, 3.0 } };
+        const bool mapped = engine::song::sourceOf (m, 4.0) == 3.0 && engine::song::warpedOf (m, 3.0) == 4.0
+                         && engine::song::sourceOf (m, 1.75) == 1.0 && engine::song::warpedOf (m, 1.0) == 1.75
+                         && engine::song::sourceOf (m, 0.25) == -0.25;
+        c.check ("warp markers: a warped place maps to the file as the engine plays it, inside the markers and out", mapped);
     }
 
     /** The clip editor's selection editor, on the song by id, against its edits made on
@@ -21484,8 +21649,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("audio editors").contains (only))
             audioEditorsAgainstTracktion (c, engine, outDir);
     audioSelectionAgainstTracktion (c, engine, outDir);
+    warpMarkersAgainstTracktion (c, engine, outDir);
         if (juce::String ("audio selection").contains (only))
             audioSelectionAgainstTracktion (c, engine, outDir);
+        if (juce::String ("warp markers").contains (only))
+            warpMarkersAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
