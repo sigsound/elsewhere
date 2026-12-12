@@ -97,10 +97,10 @@ public:
         enum class Where { none, arrangement, pianoRoll, window };
         Where where = Where::none;
         double beat = 0.0;              // song beats (piano roll: song beats too, not the clip's)
-        te::EditItemID track;           // arrangement: the track it's over
+        uint64_t track = 0;             // arrangement: the track it's over (its id)
         float yInTrack = 0.0f;          // arrangement: 0..1 down that track
         float pitch = 0.0f;             // piano roll: note number, fractional (60.5 is halfway up middle C's row)
-        te::EditItemID clip;            // piano roll: the clip open in it
+        uint64_t clip = 0;              // piano roll: the clip open in it (its id)
         juce::String region;            // window: the part of the window it's over ("transport", "mixer"...)
         float fx = 0.0f, fy = 0.0f;     // window: 0..1 across and down that part
 
@@ -120,7 +120,7 @@ public:
     {
         juce::String name;
         juce::Colour colour;
-        te::EditItemID focusedTrack;
+        uint64_t focusedTrack = 0;      // the track they have selected (its id)
         juce::String userId;
         Pointer pointer;                // where their mouse is, while it's somewhere we can show
     };

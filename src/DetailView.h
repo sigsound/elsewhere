@@ -696,7 +696,7 @@ public:
 
     ~PianoRoll() override
     {
-        if (viewState.localPointer.where == EditViewState::Pointer::Where::pianoRoll && viewState.localPointer.clip == itemId())
+        if (viewState.localPointer.where == EditViewState::Pointer::Where::pianoRoll && viewState.localPointer.clip == clipId)
             viewState.localPointer = {};
 
         song.removeListener (this);
@@ -1438,7 +1438,7 @@ private:
 
         bool others = false;
         for (auto& c : viewState.collaborators)
-            others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == itemId());
+            others = others || (c.pointer.where == EditViewState::Pointer::Where::pianoRoll && c.pointer.clip == clipId);
 
         auto* target = song.clip (clipId);
 
@@ -1459,7 +1459,7 @@ private:
 
     std::optional<juce::Point<float>> positionOf (const EditViewState::Pointer& p) const
     {
-        if (p.where != EditViewState::Pointer::Where::pianoRoll || p.clip != itemId())
+        if (p.where != EditViewState::Pointer::Where::pianoRoll || p.clip != clipId)
             return {};
 
         return juce::Point<float> (beatToX (p.beat - songOrigin()), pitchToY (p.pitch));
@@ -1496,11 +1496,11 @@ private:
             local.where = EditViewState::Pointer::Where::pianoRoll;
             local.beat = xToBeat (mouse.x) + songOrigin();
             local.pitch = yToPitch (mouse.y);
-            local.clip = itemId();
-            local.track = track != nullptr ? te::EditItemID::fromRawID (engine::OpenSong::idOf (*track)) : te::EditItemID();
+            local.clip = clipId;
+            local.track = track != nullptr ? engine::OpenSong::idOf (*track) : 0;
             local.yInTrack = 0.0f;
         }
-        else if (local.where == EditViewState::Pointer::Where::pianoRoll && local.clip == itemId())
+        else if (local.where == EditViewState::Pointer::Where::pianoRoll && local.clip == clipId)
         {
             local = {};
         }

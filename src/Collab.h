@@ -83,7 +83,7 @@ namespace Collab
     {
         juce::String userId, name;
         juce::Colour colour;
-        te::EditItemID focusedTrack;
+        uint64_t focusedTrack = 0;
         double playheadSeconds = 0.0;
         bool playing = false, recording = false;
         juce::Time lastSeen;
@@ -144,7 +144,7 @@ namespace Collab
         }
 
         /** Our own presence details, published to the others. */
-        te::EditItemID focusedTrack;
+        uint64_t focusedTrack = 0;
         juce::var activity;
 
         //==============================================================================
@@ -234,7 +234,7 @@ namespace Collab
             juce::DynamicObject::Ptr o = new juce::DynamicObject();
             o->setProperty ("name", identity.name);
             o->setProperty ("colour", identity.colour.toString());
-            o->setProperty ("track", focusedTrack.toVar());
+            o->setProperty ("track", juce::String ((juce::int64) focusedTrack));
             o->setProperty ("playhead", Playback (edit).getPosition().inSeconds());
             o->setProperty ("playing", Playback (edit).isPlaying());
             o->setProperty ("recording", Playback (edit).isRecording());
@@ -1172,7 +1172,7 @@ namespace Collab
             p.userId = uid;
             p.name = json["name"].toString();
             p.colour = juce::Colour::fromString (json["colour"].toString());
-            p.focusedTrack = te::EditItemID::fromVar (json["track"]);
+            p.focusedTrack = (uint64_t) json["track"].toString().getLargeIntValue();
             p.playheadSeconds = (double) json["playhead"];
             p.playing = (bool) json["playing"];
             p.recording = (bool) json["recording"];

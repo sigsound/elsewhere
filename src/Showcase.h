@@ -367,7 +367,7 @@ namespace Showcase
             vs.openCommentId = Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), bars (edit, 13, 16), "Let's double the vocal here. I'll record one tonight");
         }
 
-        mc.showPresence ({ { jun.name, jun.colour, tr.vocal != nullptr ? tr.vocal->itemID : te::EditItemID() } }, "Shared: " + projectName);
+        mc.showPresence ({ { jun.name, jun.colour, tr.vocal != nullptr ? tr.vocal->itemID.getRawID() : (uint64_t) 0 } }, "Shared: " + projectName);
 
         // The guitars as one combined waveform, so the whole song fits
         if (tr.guitars != nullptr)

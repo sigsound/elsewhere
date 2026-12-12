@@ -3078,6 +3078,15 @@ nothing that plays sound depends on Tracktion's objects.
     and audio exports and stems are rendered by Tracktion, until 15h.
     Test: app, the DAWproject suite (its round trip reads each track's level and pan back),
     the export suite.
+    15f-9c-5e-4 is done: collaborators' presence holds the song's ids, not Tracktion's: the
+    track each one has selected, the track or clip their pointer is over, and the clip their
+    view has open, which following selects by id on the song. They're sent as before, so
+    either engine talks to the other. Syncing the project between collaborators stays on the
+    ValueTree it mirrors, and a clip's audio arriving over the connection is read again by
+    Tracktion's clip, until 15h.
+    Test: app, collab-network on both engines (pointers, pings, following), collab-sync, the
+    collaboration pictures (presence on the tracks, pointers in the Arrangement and the piano
+    roll).
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

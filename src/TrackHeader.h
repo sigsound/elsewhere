@@ -848,7 +848,7 @@ public:
 
         for (auto& c : viewState.collaborators)
         {
-            if (c.focusedTrack != itemId())
+            if (c.focusedTrack != trackId)
                 continue;
 
             x -= 15.0f;

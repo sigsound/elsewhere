@@ -162,14 +162,14 @@ public:
 
         o->setProperty ("w", p.where == EditViewState::Pointer::Where::arrangement ? "arr" : "piano");
         o->setProperty ("b", p.beat);
-        o->setProperty ("t", p.track.toVar());
+        o->setProperty ("t", juce::String ((juce::int64) p.track));
 
         if (p.where == EditViewState::Pointer::Where::arrangement)
             o->setProperty ("y", p.yInTrack);
         else
         {
             o->setProperty ("n", p.pitch);
-            o->setProperty ("c", p.clip.toVar());
+            o->setProperty ("c", juce::String ((juce::int64) p.clip));
         }
 
         return juce::var (o.get());
@@ -193,10 +193,10 @@ public:
         else                    return p;
 
         p.beat = (double) v["b"];
-        p.track = te::EditItemID::fromVar (v["t"]);
+        p.track = (uint64_t) v["t"].toString().getLargeIntValue();
         p.yInTrack = (float) (double) v["y"];
         p.pitch = (float) (double) v["n"];
-        p.clip = te::EditItemID::fromVar (v["c"]);
+        p.clip = (uint64_t) v["c"].toString().getLargeIntValue();
         return p;
     }
 
@@ -240,8 +240,8 @@ private:
         o->setProperty ("ppb", viewState.pixelsPerBeat);
         o->setProperty ("detail", (int) viewState.detailMode);
 
-        if (auto* c = viewState.getSelectedClip())
-            o->setProperty ("clip", c->itemID.toVar());
+        if (auto clips = viewState.selectionManager.getSelection().ofKind (engine::Selection::Kind::clip); ! clips.empty())
+            o->setProperty ("clip", juce::String ((juce::int64) clips.front().id));
 
         if (auto p = toVar (viewState.localPointer); ! p.isVoid())
             o->setProperty ("pointer", p);
@@ -252,7 +252,7 @@ private:
     void sendPresence (bool force)
     {
         collab.activity = makeActivity();
-        collab.focusedTrack = viewState.focusedTrack != nullptr ? viewState.focusedTrack->itemID : te::EditItemID();
+        collab.focusedTrack = viewState.focusedTrackId();
 
         if (live.getNumConnected() == 0)
             return;
@@ -261,7 +261,7 @@ private:
         // (The playhead too while stopped, so moving it shows straight away; while playing it moves
         // all the time, and the others work out where it's got to)
         Playback transport (viewState.edit);
-        auto summary = juce::JSON::toString (collab.activity, true) + collab.focusedTrack.toString()
+        auto summary = juce::JSON::toString (collab.activity, true) + juce::String ((juce::int64) collab.focusedTrack)
                         + (transport.isPlaying() ? juce::String ("p") : juce::String (transport.getPosition().inSeconds(), 3))
                         + (transport.isRecording() ? "r" : "");
         auto now = juce::Time::getMillisecondCounter();
@@ -310,7 +310,7 @@ private:
         // Track focus and names change the layout; pointers only need the overlays (they poll)
         juce::String signature;
         for (auto& c : people)
-            signature << c.userId << c.name << c.colour.toString() << c.focusedTrack.toString() << ";";
+            signature << c.userId << c.name << c.colour.toString() << juce::String ((juce::int64) c.focusedTrack) << ";";
 
         viewState.collaborators = std::move (people);
 
@@ -368,16 +368,16 @@ private:
         }
 
         // The clip they have open, in the same panel
-        auto clipId = te::EditItemID::fromVar (activity["clip"]);
+        const auto clipId = (uint64_t) activity["clip"].toString().getLargeIntValue();
         auto detail = (EditViewState::DetailMode) juce::jlimit (0, 3, (int) activity["detail"]);
+        auto& selection = viewState.selectionManager.getSelection();
+        const engine::Selection::Item theirs { engine::Selection::Kind::clip, clipId };
 
-        if (clipId.isValid())
+        if (clipId != 0 && viewState.song().clip (clipId) != nullptr
+             && (selection.ofKind (engine::Selection::Kind::clip).empty() || ! (selection.ofKind (engine::Selection::Kind::clip).front() == theirs)))
         {
-            if (auto* clip = te::findClipForID (viewState.edit, clipId); clip != nullptr && viewState.getSelectedClip() != clip)
-            {
-                viewState.selectionManager.selectOnly (clip);
-                changed = true;
-            }
+            selection.selectOnly (theirs);
+            changed = true;
         }
 
         if (detail != viewState.detailMode && detail != EditViewState::DetailMode::live)

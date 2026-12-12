@@ -1909,13 +1909,13 @@ private:
         // Jun points at the vocal in bar 13 as he talks; Ada's pointer is on a note in the keys clip
         EditViewState::Pointer junAt;
         junAt.where = EditViewState::Pointer::Where::arrangement;
-        junAt.track = tracks->vocal->itemID;
+        junAt.track = tracks->vocal->itemID.getRawID();
         junAt.beat = vs.timeToBeat (edit.tempoSequence.toTime (te::BeatPosition::fromBeats (12 * vs.getBeatsPerBar())));
         junAt.yInTrack = 0.45f;
 
         EditViewState::Pointer adaAt;
         adaAt.where = EditViewState::Pointer::Where::pianoRoll;
-        adaAt.clip = tracks->keysClip->itemID;
+        adaAt.clip = tracks->keysClip->itemID.getRawID();
         auto& notes = tracks->keysClip->getSequence().getNotes();
         auto* note = notes.size() > 3 ? notes[3] : notes.getFirst();
         adaAt.beat = tracks->keysClip->getStartBeat().inBeats() - tracks->keysClip->getOffsetInBeats().inBeats()
@@ -1923,8 +1923,8 @@ private:
         adaAt.pitch = note != nullptr ? (float) note->getNoteNumber() + 0.5f : 60.5f;
 
         auto people = std::make_shared<std::vector<EditViewState::Collaborator>> (std::vector<EditViewState::Collaborator> {
-            { jun.name, jun.colour, tracks->vocal->itemID, jun.userId, junAt },
-            { ada.name, ada.colour, tracks->keys->itemID, ada.userId, adaAt } });
+            { jun.name, jun.colour, tracks->vocal->itemID.getRawID(), jun.userId, junAt },
+            { ada.name, ada.colour, tracks->keys->itemID.getRawID(), ada.userId, adaAt } });
 
         auto setPeople = [mc, &vs, &bar, people] (const juce::String& following)
         {
@@ -2019,8 +2019,8 @@ private:
         junAt.fx = (float) juce::String (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_SHOT_X", "0.42")).getDoubleValue();
         junAt.fy = 0.45f;
 
-        vs.collaborators = { { jun.name, jun.colour, tracks->vocal->itemID, jun.userId, junAt },
-                             { ada.name, ada.colour, tracks->keys->itemID, ada.userId, {} } };
+        vs.collaborators = { { jun.name, jun.colour, tracks->vocal->itemID.getRawID(), jun.userId, junAt },
+                             { ada.name, ada.colour, tracks->keys->itemID.getRawID(), ada.userId, {} } };
         bar.getTalkingUserIds = [] { return juce::StringArray(); };
         bar.getUnreachableUserIds = [] { return juce::StringArray(); };
         bar.getRecordingUserIds = [id = ada.userId] { return juce::StringArray (id); };
@@ -3034,7 +3034,7 @@ private:
                 {
                     vs.holdLocalPointer = true;
                     vs.localPointer.where = EditViewState::Pointer::Where::arrangement;
-                    vs.localPointer.track = t->itemID;
+                    vs.localPointer.track = t->itemID.getRawID();
                     vs.localPointer.beat = 13.5;
                     vs.localPointer.yInTrack = 0.5f;
                     presence->point();
