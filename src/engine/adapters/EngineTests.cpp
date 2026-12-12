@@ -14517,6 +14517,175 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** Shuffle on the song by id, against Tracktion's clips: clips deleted closing up (or
+        leaving the gap), dropped among the others on the same track or another, and trimmed
+        with the clips after them following, with undo and redo between. */
+    void shuffleAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("shuffle");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("shuffle.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (3);
+            juce::Random r (77);
+
+            for (auto* t : te::getAudioTracks (*edit))
+            {
+                double at = 0.0;
+
+                for (int i = 0; i < 12; ++i)
+                {
+                    const auto length = 0.5 + r.nextInt (8) * 0.25;
+                    t->insertMIDIClip ("c" + juce::String (i), { te::TimePosition::fromSeconds (at), te::TimePosition::fromSeconds (at + length) }, nullptr);
+                    at += length + r.nextInt (3) * 0.5;
+                }
+            }
+
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, steps = 300;
+        int counts[6] = {};
+        const char* kinds[] = { "deleted closing up", "deleted leaving the gap", "dropped on the track", "dropped on another", "trimmed", "undone or redone" };
+        juce::String firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            engine::OpenSong song (*editB, selB);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            juce::Random random (3141);
+            settle();
+
+            auto clipsOf = [] (te::Edit& e)
+            {
+                juce::Array<te::Clip*> all;
+                for (auto* t : te::getAudioTracks (e))
+                    all.addArray (t->getClips());
+                return all;
+            };
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 2, 1, 3, 2, 3, 5 };
+                int kind = 0, pick = random.nextInt (16);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                auto clipsA = clipsOf (*editA);
+                auto tracksA = te::getAudioTracks (*editA);
+
+                if (clipsA.size() < 4 && kind < 2)
+                    kind = 5;
+
+                if (clipsA.isEmpty() && kind < 5)
+                    kind = 5;
+
+                auto* clipA = clipsA.isEmpty() ? nullptr : clipsA[random.nextInt (clipsA.size())];
+                const auto id = clipA != nullptr ? clipA->itemID.getRawID() : 0;
+
+                switch (kind)
+                {
+                    case 0:
+                    case 1:
+                    {
+                        juce::Array<te::Clip*> pickedA;
+                        std::vector<uint64_t> pickedB;
+
+                        for (int i = 1 + random.nextInt (2); --i >= 0;)
+                            if (auto* p = clipsA[random.nextInt (clipsA.size())]; ! pickedA.contains (p))
+                            {
+                                pickedA.add (p);
+                                pickedB.push_back (p->itemID.getRawID());
+                            }
+
+                        editA->getUndoManager().beginNewTransaction ("Delete");
+                        EditModes::deleteClips (pickedA, kind == 0);
+                        song.newStep ("Delete");
+                        EditModes::deleteClips (song, pickedB, kind == 0);
+                        break;
+                    }
+                    case 2:
+                    case 3:
+                    {
+                        auto* fromTrack = dynamic_cast<te::ClipTrack*> (clipA->getTrack());
+                        auto* toTrack = kind == 3 ? tracksA[random.nextInt (tracksA.size())] : fromTrack;
+                        const auto from = clipA->getPosition().time;
+                        const auto to = te::TimePosition::fromSeconds (random.nextInt (40) * 0.25);
+                        auto* clipB = song.tracktionClip (id);
+                        auto* toTrackB = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (toTrack->itemID.getRawID()));
+
+                        editA->getUndoManager().beginNewTransaction ("Move");
+                        engine::edits::setClipStart (*clipA, to, false, true);
+                        if (toTrack != fromTrack)
+                            engine::edits::moveClip (*clipA, *toTrack);
+                        settle();   // (a clip moved to another track is made again there)
+                        if (auto* moved = te::findClipForID (*editA, te::EditItemID::fromRawID (id)))
+                            EditModes::shuffleDrop (*moved, fromTrack, from);
+
+                        song.newStep ("Move");
+                        engine::edits::setClipStart (*clipB, to, false, true);
+                        if (toTrack != fromTrack)
+                            engine::edits::moveClip (*clipB, *toTrackB);
+                        settle();
+                        EditModes::shuffleDrop (song, id, fromTrack->itemID.getRawID(), from.getStart().inSeconds(), from.getEnd().inSeconds());
+                        break;
+                    }
+                    case 4:
+                    {
+                        auto* track = dynamic_cast<te::ClipTrack*> (clipA->getTrack());
+                        const auto from = clipA->getPosition().time;
+                        const auto delta = te::TimeDuration::fromSeconds ((random.nextInt (9) - 4) * 0.125);
+                        const auto end = juce::jmax (from.getStart() + te::TimeDuration::fromSeconds (0.125), from.getEnd() + delta);
+
+                        editA->getUndoManager().beginNewTransaction ("Trim");
+                        engine::edits::setClipEnd (*clipA, end, false);
+                        EditModes::shiftClipsFrom (*track, from.getEnd(), clipA->getPosition().getEnd() - from.getEnd(), clipA);
+
+                        song.newStep ("Trim");
+                        engine::edits::setClipEnd (*song.tracktionClip (id), end, false);
+                        EditModes::shiftClipsFrom (song, track->itemID.getRawID(), from.getEnd().inSeconds(),
+                                                   engine::song::Clip { *song.clip (id) }.endSeconds() - from.getEnd().inSeconds(), id);
+                        break;
+                    }
+                    default:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa == xb)
+                    ++same;
+                else if (firstSong.isEmpty())
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            for (int k = 0; k < 6; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("shuffle: deleting, dropping and trimming by id change the song as Tracktion's way does through "
+                   + juce::String (steps) + " steps (" + done + ")", same == steps && counts[0] + counts[1] > 20 && counts[2] > 20 && counts[4] > 20, firstSong);
+    }
+
     /** XML with every decimal number rounded to nine places: for songs whose times may differ
         in the last bit of a double where Tracktion works a length out from its end. */
     juce::String withNumbersRounded (const juce::String& xml)
@@ -22645,6 +22814,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             trackMenusAgainstTracktion (c, engine, outDir);
         if (juce::String ("album").contains (only))
             albumAgainstTracktion (c, engine, outDir);
+        if (juce::String ("shuffle").contains (only))
+            shuffleAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
@@ -22868,6 +23039,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     inputsAndArmingAgainstTracktion (c, engine, outDir);
     trackMenusAgainstTracktion (c, engine, outDir);
     albumAgainstTracktion (c, engine, outDir);
+    shuffleAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

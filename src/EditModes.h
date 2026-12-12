@@ -105,6 +105,144 @@ namespace EditModes
     }
 
     //==============================================================================
+    // The same on the song, by id: the clips moved by the song's own edits, joining the step
+    // being made. (A clip taken out goes through the clip Tracktion plays until 15h, which
+    // drops what Tracktion keeps for it.)
+
+    /** A track's clips in the Arrangement but one, by id, earliest first. */
+    inline std::vector<uint64_t> otherClips (const engine::OpenSong& song, uint64_t trackId, uint64_t except)
+    {
+        std::vector<std::pair<double, uint64_t>> list;
+
+        if (auto* t = song.track (trackId))
+            for (auto* c : engine::song::Track { *t }.clips())
+                if (const engine::song::Clip clip { *c }; clip.id() != except)
+                    list.push_back ({ clip.startSeconds(), clip.id() });
+
+        std::stable_sort (list.begin(), list.end(), [] (auto& a, auto& b) { return a.first < b.first; });
+        std::vector<uint64_t> ids;
+
+        for (auto& [start, id] : list)
+            ids.push_back (id);
+
+        return ids;
+    }
+
+    /** Moves every clip on the track that starts at or after `from` (seconds) by `delta`. */
+    inline void shiftClipsFrom (engine::OpenSong& song, uint64_t trackId, double from, double delta, uint64_t except = 0)
+    {
+        if (delta == 0.0)
+            return;
+
+        auto clips = otherClips (song, trackId, except);
+
+        // Moving right, from the end, as clips have always moved (so none passes over another)
+        if (delta > 0.0)
+            std::reverse (clips.begin(), clips.end());
+
+        std::vector<std::pair<std::vector<size_t>, double>> moves;
+
+        for (auto id : clips)
+            if (auto* c = song.clip (id))
+                if (const auto start = engine::song::Clip { *c }.startSeconds(); start >= from - 1.0e-6)
+                    moves.push_back ({ c->path(), std::max (0.0, start + delta) });
+
+        if (moves.empty())
+            return;
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            for (auto& [path, start] : moves)
+                if (auto* c = w.root().at (path))
+                    engine::song::setClipStart (w, *c, start, false, true);
+        });
+    }
+
+    /** Closes the gap a clip left behind (after it's deleted or moved away): `start` to `end`. */
+    inline void closeGap (engine::OpenSong& song, uint64_t trackId, double start, double end, uint64_t except = 0)
+    {
+        shiftClipsFrom (song, trackId, end, -(end - start), except);
+    }
+
+    /** Shuffle drop, by id: the clip slots in at the clip boundary nearest where it was dropped,
+        and the clips after it move along to make room. It came from `fromStart` to `fromEnd`
+        on `fromTrack` (0: nowhere to close up). */
+    inline void shuffleDrop (engine::OpenSong& song, uint64_t clipId, uint64_t fromTrack, double fromStart, double fromEnd)
+    {
+        auto* n = song.clip (clipId);
+        auto* track = n != nullptr ? n->parent() : nullptr;
+
+        if (track == nullptr || ! engine::song::Track::isTrack (*track))
+            return;
+
+        const auto trackId = engine::OpenSong::idOf (*track);
+
+        // The hole it left closes up first
+        if (fromTrack != 0)
+            closeGap (song, fromTrack, fromStart, fromEnd, clipId);
+
+        const auto others = otherClips (song, trackId, clipId);
+
+        if (others.empty() || song.clip (clipId) == nullptr)
+            return;
+
+        const engine::song::Clip clip { *song.clip (clipId) };
+        const auto dropped = clip.startSeconds(), length = clip.lengthSeconds();
+
+        // Boundaries: every other clip's start and end
+        auto best = engine::song::Clip { *song.clip (others.front()) }.startSeconds();
+
+        for (auto id : others)
+        {
+            const engine::song::Clip other { *song.clip (id) };
+
+            for (auto b : { other.startSeconds(), other.endSeconds() })
+                if (std::abs (b - dropped) < std::abs (best - dropped))
+                    best = b;
+        }
+
+        shiftClipsFrom (song, trackId, best, length, clipId);
+
+        if (auto* c = song.clip (clipId))
+        {
+            const auto path = c->path();
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                if (auto* m = w.root().at (path))
+                    engine::song::setClipStart (w, *m, best, false, true);
+            });
+        }
+    }
+
+    /** Deletes clips by id; in Shuffle the clips after each one close up. */
+    inline void deleteClips (engine::OpenSong& song, const std::vector<uint64_t>& clipIds, bool shuffle)
+    {
+        struct Removed { uint64_t track; double start, end; };
+        std::vector<Removed> removed;
+
+        for (auto id : clipIds)
+        {
+            auto* n = song.clip (id);
+
+            if (n == nullptr)
+                continue;
+
+            // Only a clip right on a track closes up (not one in a Session slot)
+            if (shuffle && n->parent() != nullptr && engine::song::Track::isTrack (*n->parent()))
+                removed.push_back ({ engine::OpenSong::idOf (*n->parent()), engine::song::Clip { *n }.startSeconds(), engine::song::Clip { *n }.endSeconds() });
+
+            if (auto* c = song.tracktionClip (id))
+                engine::edits::removeClip (*c);
+        }
+
+        // Latest first, so each gap closes with the earlier ones still in place
+        std::stable_sort (removed.begin(), removed.end(), [] (auto& a, auto& b) { return a.start > b.start; });
+
+        for (auto& r : removed)
+            closeGap (song, r.track, r.start, r.end);
+    }
+
+    //==============================================================================
     inline juce::String formatSpotBars (te::Edit& edit, te::TimePosition t)
     {
         auto bb = engine::toBarsAndBeats (edit, t);

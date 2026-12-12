@@ -100,13 +100,7 @@ namespace AudioEdits
     /** Removes the audio in the range, leaving a gap (or, in Shuffle mode, closing it up). */
     inline void remove (engine::OpenSong& song, uint64_t track, te::TimeRange range, bool shuffle)
     {
-        juce::Array<te::Clip*> clips;
-
-        for (auto id : isolate (song, track, range))
-            if (auto* tc = song.tracktionClip (id))
-                clips.add (tc);
-
-        EditModes::deleteClips (clips, shuffle);
+        EditModes::deleteClips (song, isolate (song, track, range), shuffle);
     }
 
     /** Keeps only the range of what's in `span`. */

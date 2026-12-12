@@ -1679,19 +1679,20 @@ private:
             clips.add (track->insertMIDIClip ("c" + juce::String (i), { te::TimePosition::fromSeconds (i * 2.0), te::TimePosition::fromSeconds (i * 2.0 + 2.0) }, nullptr).get());
 
         auto c0 = clips[0], c2 = clips[2];
+        auto& shuffleSong = mainComponent->getViewState().song();
 
-        // Delete the middle one: the last closes up
-        EditModes::deleteClips ({ clips[1] }, true);
+        // Delete the middle one (by id, on the song): the last closes up
+        EditModes::deleteClips (shuffleSong, { clips[1]->itemID.getRawID() }, true);
         check ("shuffle delete closes the gap", near (c2->getPosition().getStart(), 2.0) && near (c0->getPosition().getStart(), 0.0));
 
         // Drag the first to just past the second's middle: it slots in after it
         auto from = c0->getPosition().time;
         c0->setStart (te::TimePosition::fromSeconds (3.4), false, true);
-        EditModes::shuffleDrop (*c0, track.get(), from);
+        EditModes::shuffleDrop (shuffleSong, c0->itemID.getRawID(), track->itemID.getRawID(), from.getStart().inSeconds(), from.getEnd().inSeconds());
         check ("shuffle drop reorders", near (c2->getPosition().getStart(), 0.0) && near (c0->getPosition().getStart(), 2.0));
 
         // Delete without shuffle leaves the gap
-        EditModes::deleteClips ({ c2 }, false);
+        EditModes::deleteClips (shuffleSong, { c2->itemID.getRawID() }, false);
         check ("slip delete leaves the gap", near (c0->getPosition().getStart(), 2.0));
 
         auto bar2 = edit.tempoSequence.toTime (te::tempo::BarsAndBeats { 1, {} });

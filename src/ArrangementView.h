@@ -574,30 +574,38 @@ private:
     /** Shuffle, after a drag: the track closes up around the change. */
     void applyShuffle()
     {
-        auto& edit = clip->edit;
-        auto id = clip->itemID;
-        auto from = dragStartPos.time;
-        auto fromTrack = te::Track::Ptr (dragStartTrack);
+        auto& song = viewState.song();
+        const auto id = clip->itemID.getRawID();
+        const auto fromStart = dragStartPos.time.getStart().inSeconds(), fromEnd = dragStartPos.time.getEnd().inSeconds();
+        const auto fromTrack = dragStartTrack != nullptr ? dragStartTrack->itemID.getRawID() : (uint64_t) 0;
+        auto* n = song.clip (id);
+
+        if (n == nullptr)
+            return;
 
         if (dragZone == DragZone::body)
         {
             // After any move to another track, which the lane does asynchronously
-            juce::MessageManager::callAsync ([&edit, id, from, fromTrack]
+            juce::MessageManager::callAsync ([&song, id, fromTrack, fromStart, fromEnd]
             {
-                if (auto c = te::findClipForID (edit, id))
-                    EditModes::shuffleDrop (*c, dynamic_cast<te::ClipTrack*> (fromTrack.get()), from);
+                EditModes::shuffleDrop (song, id, fromTrack, fromStart, fromEnd);
             });
         }
-        else if (dragZone == DragZone::rightEdge && dragStartTrack != nullptr)
+        else if (dragZone == DragZone::rightEdge && fromTrack != 0)
         {
-            EditModes::shiftClipsFrom (*dragStartTrack, from.getEnd(), clip->getPosition().getEnd() - from.getEnd(), clip.get());
+            EditModes::shiftClipsFrom (song, fromTrack, fromEnd, engine::song::Clip { *n }.endSeconds() - fromEnd, id);
         }
-        else if (dragZone == DragZone::leftEdge && dragStartTrack != nullptr)
+        else if (dragZone == DragZone::leftEdge && fromTrack != 0)
         {
             // The clip keeps its start; what was trimmed off comes out of the clips after it
-            auto trimmed = clip->getPosition().getStart() - from.getStart();
-            engine::edits::setClipStart (*clip, from.getStart(), false, true);
-            EditModes::shiftClipsFrom (*dragStartTrack, from.getEnd(), te::TimeDuration() - trimmed, clip.get());
+            const auto trimmed = engine::song::Clip { *n }.startSeconds() - fromStart;
+            const auto path = n->path();
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                if (auto* c = w.root().at (path))
+                    engine::song::setClipStart (w, *c, fromStart, false, true);
+            });
+            EditModes::shiftClipsFrom (song, fromTrack, fromEnd, -trimmed, id);
         }
     }
 
@@ -766,7 +774,8 @@ private:
         m.addItem ("Delete", [clipRef, evs]
         {
             evs->selectionManager.deselectAll();
-            EditModes::deleteClips ({ clipRef.get() }, evs->editMode == EditViewState::EditMode::shuffle);
+            evs->song().newStep ("Delete");
+            EditModes::deleteClips (evs->song(), { clipRef->itemID.getRawID() }, evs->editMode == EditViewState::EditMode::shuffle);
         });
 
         m.showMenuAsync ({}, [clipRef] (int result)

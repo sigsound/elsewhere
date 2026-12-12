@@ -1339,17 +1339,17 @@ void MainComponent::deleteSelected()
     auto& selection = selectionManager->getSelection();
     song.newStep ("Delete");
 
-    // The clips picked, by id (made, moved and deleted through the clips Tracktion plays until 15h)
-    juce::Array<te::Clip*> clips;
+    // The clips picked, by id
+    std::vector<uint64_t> clips;
 
     for (auto& item : selection.ofKind (engine::Selection::Kind::clip))
-        if (auto* c = song.tracktionClip (item.id))
-            clips.add (c);
+        if (song.clip (item.id) != nullptr)
+            clips.push_back (item.id);
 
-    if (! clips.isEmpty())
+    if (! clips.empty())
     {
         selection.clear();
-        EditModes::deleteClips (clips, viewState->editMode == EditViewState::EditMode::shuffle);
+        EditModes::deleteClips (song, clips, viewState->editMode == EditViewState::EditMode::shuffle);
         return;
     }
 

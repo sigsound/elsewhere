@@ -3098,6 +3098,20 @@ nothing that plays sound depends on Tracktion's objects.
     Test: app, the layout run's checks: a clip picked by id duplicated (the copy just after
     it, picked), split at the playhead, the two deleted, and undo bringing them back; the
     comments checks.
+    15f-9c-5e-7 is done: Shuffle works on the song by id (`EditModes::deleteClips`,
+    `shuffleDrop`, `shiftClipsFrom` and `closeGap` for the song). Deleting clips closes up
+    the clips after them on their tracks, a clip dropped slots in at the nearest boundary
+    and the clips after it make room, and a clip trimmed at either end takes the clips after
+    it along: each a change to the song joining the step being made, from the Edit menu,
+    the clip's menu, an audio selection taken out, and a clip dragged or trimmed in the
+    Arrangement. Deleting from the clip's menu is now a step of its own ("Delete"), where it
+    joined whatever came before. A clip taken out still goes through the clip Tracktion plays
+    (which drops what Tracktion keeps for it) until 15h.
+    Test: app, 300 random steps on two copies of a song of three tracks of twelve clips, one
+    changed Tracktion's way and one by id: clips deleted closing up (16) or leaving the gap
+    (11), dropped on their track (57) or another (33), trimmed (60), undo and redo (123); the
+    songs are the same at every step (`EngineTests.cpp`); the layout run's Shuffle checks, now
+    by id; the audio selection, warp markers and track menus checks; the devices suite.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
