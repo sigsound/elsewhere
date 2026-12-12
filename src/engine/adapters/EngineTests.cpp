@@ -4176,6 +4176,11 @@ namespace
             hosted.initialise (params);
             hosted.prepareToPlay (rate, blockSize);
             engine.getDeviceManager().dispatchPendingUpdates();
+
+            // The rig plays blocks one after another as fast as it can, not in real time, so
+            // Tracktion's guard against a late block (it lets the next go silent once it's
+            // measured one over the time a block has) would only drop a block on a busy machine
+            engine.getDeviceManager().setCpuLimitBeforeMuting (1000.0);
         }
 
         ~LiveRig()

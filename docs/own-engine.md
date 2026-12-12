@@ -3151,6 +3151,13 @@ nothing that plays sound depends on Tracktion's objects.
     - When the engine plays fewer blocks than it was given, the live checks now say how many
       it turned down and why (the song not live, no graph, or otherwise) and why any graph
       it couldn't play was so, to find the rest.
+    - The rest of the short block counts: Tracktion lets the next block go silent once it
+      has measured one over the time a block has (its guard against a machine that can't
+      keep up). The live test rig plays blocks as fast as it can rather than in real time,
+      so on a busy machine a heavy block (LFOs and an envelope follower, say) tripped the
+      guard and the next block was never played, which the new message showed (none turned
+      down, no graph failed). The rig now turns that guard off for its own engine; the app
+      keeps it.
     - Collaboration over the network: a recording still on its way when Bob first looks
       (a busy machine takes longer) is looked for again every half second, for up to 13 s
       after it was made, rather than failed at 8 s.
