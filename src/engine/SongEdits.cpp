@@ -2561,4 +2561,112 @@ void removeWarpMarker (Writer& w, const Node& clip, int index)
         w.apply (Op::erase (list->path(), (size_t) index));
 }
 
+//==============================================================================
+std::vector<const Node*> slotsOf (const Node& track)
+{
+    std::vector<const Node*> slots;
+
+    if (auto* list = track.firstChild ("CLIPSLOTS"))
+        for (size_t i = 0; i < list->numChildren(); ++i)
+            if (list->child (i).hasType ("CLIPSLOT"))
+                slots.push_back (&list->child (i));
+
+    return slots;
+}
+
+const Node* clipInSlot (const Node& slot) noexcept
+{
+    for (size_t i = 0; i < slot.numChildren(); ++i)
+        if (Clip::isClip (slot.child (i)))
+            return &slot.child (i);
+
+    return nullptr;
+}
+
+std::vector<const Node*> scenesOf (const Node& edit)
+{
+    std::vector<const Node*> scenes;
+
+    if (auto* list = edit.firstChild ("SCENES"))
+        for (size_t i = 0; i < list->numChildren(); ++i)
+            if (list->child (i).hasType ("SCENE"))
+                scenes.push_back (&list->child (i));
+
+    return scenes;
+}
+
+const Node* slotWithId (const Node& edit, uint64_t id)
+{
+    const Node* found = nullptr;
+    const auto text = std::to_string (id);
+
+    edit.visit ([&] (const Node& n)
+    {
+        if (found == nullptr && n.hasType ("CLIPSLOT") && n.get ("id") == text)
+            found = &n;
+    });
+
+    return found;
+}
+
+void ensureSlots (Writer& w, const Node& track, size_t count, Writer::Undo undo)
+{
+    const auto path = track.path();
+
+    if (track.firstChild ("CLIPSLOTS") == nullptr)
+        w.apply (Op::insert (path, track.numChildren(), std::make_shared<Node> ("CLIPSLOTS")), undo);
+
+    for (;;)
+    {
+        auto* t = now (w, path);
+        auto* list = t != nullptr ? t->firstChild ("CLIPSLOTS") : nullptr;
+
+        if (list == nullptr || slotsOf (*t).size() >= count)
+            return;
+
+        auto slot = std::make_shared<Node> ("CLIPSLOT");
+        slot->set ("id", std::to_string (w.newItemId()));
+        w.apply (Op::insert (list->path(), list->numChildren(), std::move (slot)), undo);
+    }
+}
+
+void ensureScenes (Writer& w, const Node& edit, size_t count, Writer::Undo undo)
+{
+    const auto path = edit.path();
+
+    if (edit.firstChild ("SCENES") == nullptr)
+        w.apply (Op::insert (path, edit.numChildren(), std::make_shared<Node> ("SCENES")), undo);
+
+    for (;;)
+    {
+        auto* e = now (w, path);
+        auto* list = e != nullptr ? e->firstChild ("SCENES") : nullptr;
+
+        if (list == nullptr || scenesOf (*e).size() >= count)
+            break;
+
+        w.apply (Op::insert (list->path(), list->numChildren(), std::make_shared<Node> ("SCENE")), undo);
+    }
+
+    // Every track a slot for each scene (found again each time: adding moves nothing, but the
+    // song a writer holds may be a new one after each change)
+    std::vector<std::vector<size_t>> tracks;
+
+    if (auto* e = now (w, path))
+    {
+        const auto total = scenesOf (*e).size();
+        count = total > count ? total : count;
+
+        e->visit ([&] (const Node& n)
+        {
+            if (n.hasType ("TRACK"))
+                tracks.push_back (n.path());
+        });
+    }
+
+    for (auto& t : tracks)
+        if (auto* track = now (w, t))
+            ensureSlots (w, *track, count, undo);
+}
+
 } // namespace elsewhere::engine::song

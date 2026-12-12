@@ -2991,6 +2991,25 @@ nothing that plays sound depends on Tracktion's objects.
     redo (79). At every step the editor shows what Tracktion's clip has and the songs are the
     same, the regenerated notes included (`EngineTests.cpp`); the take lanes' comping
     checks; the devices suite; the layout run.
+    15f-9c-5d is in two parts: 15f-9c-5d-1 the Session view's slots, columns and scenes on
+    the song, by id; 15f-9c-5d-2 recording, a track's inputs and arming, and freezing.
+    15f-9c-5d-1 is done: the Session view follows the song. Its columns are made from the
+    song's tracks (a group before its tracks, as in the Arrangement) and made again when a
+    track, slot, scene, send or a slot's clip comes or goes, or a track's name, colour or
+    hiding changes. A slot holds its track's and its own ids: its clip is the one the song
+    has in it, launched and stopped by id (through the clip Tracktion plays until 15h), and
+    making a MIDI clip, copying it to the Arrangement and deleting it are each a step. A
+    column's fader, pan and sends are the song's controls on its devices, and mute and solo
+    are steps on the song. The scenes are the song's (`song::scenesOf`); adding one is a step
+    that gives every track a slot for it (`song::ensureScenes`), and a song with none is given
+    eight when the view opens, as before, though now not as part of whatever step came before
+    it. Recording into a slot, arming and a track's input stay Tracktion's until 15f-9c-5d-2,
+    and a file dropped on a slot is imported Tracktion's way until 15f-9c-5e.
+    Test: app, 300 random steps on two copies of a song with three tracks and eight scenes, one
+    changed Tracktion's way and one through the Session view: MIDI clips made in slots (66),
+    deleted (13), copied to the Arrangement at the playhead (7), scenes added (23), tracks
+    muted (36), undo and redo (155). At every step the columns show the clips, mutes and scenes Tracktion's tracks have
+    and the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

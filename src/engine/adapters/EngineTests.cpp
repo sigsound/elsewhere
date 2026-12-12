@@ -21,6 +21,7 @@
 #include "../../MixerView.h"
 #include "../../ArrangementView.h"
 #include "../../DetailView.h"
+#include "../../SessionView.h"
 #include "../../AutomationLane.h"
 #include "../../Takes.h"
 #include "../../Comments.h"
@@ -14515,6 +14516,176 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** The Session view, by id on the song, against the same edits made on Tracktion's tracks
+        and clip slots: MIDI clips made in slots, copied to the Arrangement and deleted, scenes
+        added and tracks muted from its columns, with undo and redo between. */
+    void sessionViewAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("session view");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("session view.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (3);
+            int n = 0;
+            for (auto* t : te::getAudioTracks (*edit))
+                t->setName ("Track " + juce::String (++n));
+            edit->getSceneList().ensureNumberOfScenes (8);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[6] = {};
+        const char* kinds[] = { "MIDI clip made", "deleted", "copied to the Arrangement", "scene added", "muted", "undone or redone" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto view = std::make_unique<SessionView> (viewB);
+            view->setSize (1000, 700);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto columnB = [&] (int i) { return dynamic_cast<SessionTrackColumn*> (view->getColumns()[i]); };
+
+            // What the view showed of Tracktion's tracks
+            auto expected = [&]
+            {
+                juce::String d;
+                for (auto* t : te::getAudioTracks (*editA))
+                {
+                    d << t->getName() << (engine::isMuted (*t, false) ? " muted" : "") << ":";
+                    for (auto* s : t->getClipSlotList().getClipSlots())
+                        d << " " << (juce::int64) (s->getClip() != nullptr ? s->getClip()->itemID.getRawID() : 0);
+                    d << "\n";
+                }
+                return d << editA->getSceneList().getScenes().size() << " scenes";
+            };
+            auto shown = [&]
+            {
+                juce::String d;
+                for (auto* col : view->getColumns())
+                    if (auto* tc = dynamic_cast<SessionTrackColumn*> (col))
+                        d << tc->describe() << "\n";
+                return d << (view->getScenes() != nullptr ? view->getScenes()->getNumScenes() : -1) << " scenes";
+            };
+
+            juce::Random random (5034);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 6, 3, 2, 1, 2, 5 };
+                int kind = 0, pick = random.nextInt (19);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                const int track = random.nextInt (3);
+                auto* tA = te::getAudioTracks (*editA)[track];
+                auto slotsA = tA->getClipSlotList().getClipSlots();
+                const int slot = random.nextInt (slotsA.size());
+                auto* colB = columnB (track);
+                auto* slotB = colB != nullptr ? colB->getSlot (slot) : nullptr;
+
+                if (slotB == nullptr)
+                    break;
+
+                const bool hasClip = slotsA[slot]->getClip() != nullptr;
+
+                if ((kind == 0 && hasClip) || ((kind == 1 || kind == 2) && ! hasClip))
+                    kind = 5;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        auto bar = engine::quarterNotesPerBar (*editA);
+                        editA->getUndoManager().beginNewTransaction ("Create MIDI clip");
+                        if (auto mc = engine::edits::insertMIDIClip (*slotsA[slot], "MIDI Clip", te::TimeRange (0s, engine::toTime (*editA, bar))))
+                            engine::edits::setLoopRangeBeats (*mc, { 0_bp, te::BeatDuration::fromBeats (bar) });
+                        slotB->createMidiClip();
+                        break;
+                    }
+                    case 1:
+                        editA->getUndoManager().beginNewTransaction ("Delete clip");
+                        engine::edits::removeClip (*slotsA[slot]->getClip());
+                        slotB->deleteClip();
+                        break;
+                    case 2:
+                    {
+                        const auto at = te::TimePosition::fromSeconds (random.nextInt (16) * 0.5);
+                        Playback (*editA).setPosition (at);
+                        Playback (*editB).setPosition (at);
+
+                        auto* clip = slotsA[slot]->getClip();
+                        auto copy = clip->state.createCopy();
+                        te::EditItemID::remapIDs (copy, nullptr, *editA);
+                        editA->getUndoManager().beginNewTransaction ("Copy to Arrangement");
+                        if (auto newClip = engine::edits::insertClipWithState (*tA, copy))
+                        {
+                            engine::edits::setClipStart (*newClip, at, false, true);
+                            if (newClip->isLooping())
+                                engine::edits::setClipLength (*newClip, engine::toTime (*editA, (newClip->getStartBeat() + newClip->getLoopLengthBeats()).inBeats()) - at, false);
+                        }
+                        slotB->copyToArrangement();
+                        break;
+                    }
+                    case 3:
+                        editA->getUndoManager().beginNewTransaction ("Add scene");
+                        editA->getSceneList().ensureNumberOfScenes (editA->getSceneList().getScenes().size() + 1);
+                        view->getScenes()->addSceneStep();
+                        break;
+                    case 4:
+                        editA->getUndoManager().beginNewTransaction ("Mute");
+                        engine::edits::setMuted (*tA, ! engine::isMuted (*tA, false));
+                        colB->pressMute();
+                        break;
+                    case 5:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                    default: break;
+                }
+
+                ++counts[kind];
+                settle();
+                view->rebuildNow();
+
+                if (const auto want = expected(), got = shown(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's\n" + want + "\nthe view's\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            view.reset();
+
+            for (int k = 0; k < 6; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("session view: its columns show what Tracktion's tracks and slots have through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("session view: its edits change the song by id, just as on Tracktion's tracks and slots (" + done + ")",
+                 songsDiffer == 0 && counts[0] > 20 && counts[2] > 5 && counts[3] > 3, firstSong);
+    }
+
     /** The drum section editor, on the song by id, against its edits on Tracktion's clip: its
         style, name, feel, parts and their variation, fills, swing, fill and crash, a new
         variation, the track's kit notes and Convert to MIDI, with undo and redo between; the
@@ -21837,12 +22008,15 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     audioSelectionAgainstTracktion (c, engine, outDir);
     warpMarkersAgainstTracktion (c, engine, outDir);
     drumSectionsAgainstTracktion (c, engine, outDir);
+    sessionViewAgainstTracktion (c, engine, outDir);
         if (juce::String ("audio selection").contains (only))
             audioSelectionAgainstTracktion (c, engine, outDir);
         if (juce::String ("warp markers").contains (only))
             warpMarkersAgainstTracktion (c, engine, outDir);
         if (juce::String ("drum sections").contains (only))
             drumSectionsAgainstTracktion (c, engine, outDir);
+        if (juce::String ("session view").contains (only))
+            sessionViewAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);

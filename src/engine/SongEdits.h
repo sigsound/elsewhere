@@ -465,6 +465,31 @@ namespace song
 
     //==============================================================================
     /*
+        The Session's clip slots and scenes. A track keeps its slots in CLIPSLOTS, each a
+        CLIPSLOT with an id holding at most one clip; the song keeps its scenes in SCENES, each
+        a SCENE (with a "name", if it's been given one). A track has a slot for each scene.
+    */
+
+    /** A track's slots, in order. */
+    std::vector<const Node*> slotsOf (const Node& track);
+
+    /** The clip in a slot, or nullptr. */
+    const Node* clipInSlot (const Node& slot) noexcept;
+
+    /** The song's scenes, in order. */
+    std::vector<const Node*> scenesOf (const Node& edit);
+
+    /** A slot anywhere in the song by its id, or nullptr. */
+    const Node* slotWithId (const Node& edit, uint64_t id);
+
+    /** Gives a track slots (each with an id of its own) until it has `count`. */
+    void ensureSlots (Writer&, const Node& track, size_t count, Writer::Undo = Writer::Undo::yes);
+
+    /** Adds scenes until the song has `count`, and gives every track a slot for each. */
+    void ensureScenes (Writer&, const Node& edit, size_t count, Writer::Undo = Writer::Undo::yes);
+
+    //==============================================================================
+    /*
         Warp markers. An audio clip that warps ("warpTime") keeps its markers in a WARPTIME
         (with "warpEndMarkerTime") holding WARPMARKERS, each WARPMARKER a place in its file
         ("sourceTime") and where it lands once warped ("warpTime"), in warped order. There are

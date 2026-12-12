@@ -209,7 +209,12 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             files.add (juce::File (p));
         importAsNewTracks (files, time);
     };
-    session->onFileDropped = [this] (const juce::File& f, te::ClipSlot& s) { importFileToSlot (f, s); };
+    session->onFileDropped = [this] (const juce::File& f, uint64_t slotId)
+    {
+        // (the import is Tracktion's, into its slot, until 15f-9c-5e)
+        if (auto* s = te::findClipSlotForID (project->getEdit(), te::EditItemID::fromRawID (slotId)))
+            importFileToSlot (f, *s);
+    };
     browser->onFileChosen = [this] (const juce::File& f)
     {
         if (f.hasFileExtension ("elsewhere;tandem"))
