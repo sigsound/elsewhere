@@ -275,6 +275,8 @@ private:
     // Workers
     Workers options;
     std::atomic<int> realtimeWorkers { 0 };
+    std::atomic<int> specBlockSize { 0 };       // the latest plan's, for the workers to be real-time to
+    std::atomic<double> specRate { 0.0 };
     std::vector<std::thread> workers;
     std::unique_ptr<std::atomic<uint64_t>[]> workerBlock;   // the block each worker is in, 0 when idle
     std::atomic<uint64_t> block { 0 };

@@ -755,6 +755,8 @@ void Player::setPlan (std::unique_ptr<Plan> plan)
 {
     collectGarbage();
     latest = plan.get();
+    specRate.store (plan->spec.sampleRate, std::memory_order_relaxed);
+    specBlockSize.store (plan->spec.maxBlockSize, std::memory_order_release);
 
     // A plan handed over before that never started is the main thread's to delete
     delete next.exchange (plan.release(), std::memory_order_acq_rel);
@@ -1006,8 +1008,36 @@ void Player::workerLoop (int index)
     double realtimeRate = 0.0;
     bool isRealtime = false;
 
+    // Real-time, woken every block, as soon as it knows how long a block is (and again if that
+    // changes): checked each time round, so a worker that's yet to be handed a block is ready
+    // for its first
+    auto keepRealtime = [&]
+    {
+        if (! options.realtime)
+            return;
+
+        const auto size = specBlockSize.load (std::memory_order_acquire);
+        const auto rate = specRate.load (std::memory_order_relaxed);
+
+        if (size > 0 && rate > 0.0)
+        {
+            if (size != realtimeBlockSize || std::abs (rate - realtimeRate) > 0.5)
+            {
+                realtimeBlockSize = size;
+                realtimeRate = rate;
+                const bool ok = makeThisThreadRealtime ((double) size / rate);
+
+                if (ok != isRealtime)
+                    realtimeWorkers.fetch_add (ok ? 1 : -1);
+
+                isRealtime = ok;
+            }
+        }
+    };
+
     while (! quit.load())
     {
+        keepRealtime();
         auto number = block.load (std::memory_order_acquire);
 
         if (number == seen)
@@ -1029,28 +1059,6 @@ void Player::workerLoop (int index)
 
         seen = number;
         workerBlock[(size_t) index].store (number);
-
-        // Real-time, woken every block, once it knows how long a block is (and again if that
-        // changes)
-        if (options.realtime)
-        {
-            if (auto* plan = active.load (std::memory_order_acquire))
-            {
-                const auto& spec = plan->spec;
-
-                if (spec.maxBlockSize != realtimeBlockSize || std::abs (spec.sampleRate - realtimeRate) > 0.5)
-                {
-                    realtimeBlockSize = spec.maxBlockSize;
-                    realtimeRate = spec.sampleRate;
-                    const bool ok = makeThisThreadRealtime ((double) spec.maxBlockSize / spec.sampleRate);
-
-                    if (ok != isRealtime)
-                        realtimeWorkers.fetch_add (ok ? 1 : -1);
-
-                    isRealtime = ok;
-                }
-            }
-        }
 
         if (options.beforeEachBlock)
             options.beforeEachBlock();

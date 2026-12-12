@@ -3136,6 +3136,25 @@ nothing that plays sound depends on Tracktion's objects.
     Test: app, the layout run's check that the app's settings are the file and folder
     Tracktion keeps; the devices suite; the full suites (every view's timers, the file
     browser and drops, and the settings read and written as they ran).
+    Code with no app around it (the record tests make their own engine) gets a scratch
+    settings file in the temporary folder, never the user's.
+    15g-2 starts on the checks that fail now and then, fixing causes rather than loosening
+    checks:
+    - A song rebuilt as it plays (an edit, a change of input) kept playing the graph it had
+      until the new one was handed over, but the engine said it wasn't live while it built
+      the new one, so the device's blocks in that time went to Tracktion's graph instead.
+      Now it stays live through a rebuild and lets go only if the new graph can't be built.
+    - Workers became real-time audio work only when first handed a block, so a short song
+      played before a sleeping worker woke left them all ordinary threads. Now each becomes
+      real-time as soon as the player has a graph, from its block size and rate (read
+      without touching a plan a worker isn't in, which may be on its way out).
+    - When the engine plays fewer blocks than it was given, the live checks now say how many
+      it turned down and why (the song not live, no graph, or otherwise) and why any graph
+      it couldn't play was so, to find the rest.
+    - Collaboration over the network: a recording still on its way when Bob first looks
+      (a busy machine takes longer) is looked for again every half second, for up to 13 s
+      after it was made, rather than failed at 8 s.
+    Test: app, the live and graph groups, collab-network on the engine; the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

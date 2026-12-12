@@ -4307,6 +4307,8 @@ namespace
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
+            const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
+            const auto failedBuildsBefore = engine::LivePlayback::getFailedBuilds().size();
             const auto clockDifferencesBefore = engine::LivePlayback::getNumClockDifferences();
             const auto takesBefore = engine::Recording::getNumTakesStarted();
             const auto midiTakesBefore = engine::Recording::getNumMidiTakesStarted();
@@ -4357,8 +4359,19 @@ namespace
                               && engine::LivePlayback::getNumBlocksPlayed() - blocksBefore >= numBlocks;
 
             if (! playedOnEngine && whyNot.isEmpty())
+            {
+                const auto declined = engine::LivePlayback::getNumDeclinedBlocks();
                 whyNot = "the engine played " + juce::String (engine::LivePlayback::getNumBlocksPlayed() - blocksBefore)
-                           + " of " + juce::String (numBlocks) + " blocks";
+                           + " of " + juce::String (numBlocks) + " blocks; it turned down "
+                           + juce::String (declined.notLive - declinedBefore.notLive) + " as the song wasn't live, "
+                           + juce::String (declined.noGraph - declinedBefore.noGraph) + " with no graph, "
+                           + juce::String (declined.other - declinedBefore.other) + " otherwise";
+
+                const auto failed = engine::LivePlayback::getFailedBuilds();
+
+                for (int i = failedBuildsBefore; i < failed.size(); ++i)
+                    whyNot << "; a graph it couldn't play: " << failed[i];
+            }
 
             clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
             workers = engine::LivePlayback::getWorkers (*edit);

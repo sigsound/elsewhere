@@ -3182,7 +3182,10 @@ private:
                 else
                     fail ("no track for the recording");
             });
-            at (27.0, [=, this, &edit]
+            // Checked from 8 s on, and again every half second while the file's still on its way
+            // (a busy machine can take longer), up to 13 s after
+            auto recordingArrived = std::make_shared<std::function<void (double)>>();
+            *recordingArrived = [=, this, &edit] (double when)
             {
                 if (role != "B") return;
                 te::WaveAudioClip* clip = nullptr;
@@ -3194,11 +3197,17 @@ private:
                 auto f = clip->getOriginalFile();
                 auto arrived = Project::getArrivedFolder (mainComponent->getProject().getEditFile());
                 auto af = engine::FileInfo::of (edit.engine, f);
+                const auto waiting = mainComponent->getCollab()->getWaitingMedia().size();
+
+                if ((! f.isAChildOf (arrived) || ! af->valid) && waiting > 0 && when < 32.0)
+                    return at (when + 0.5, [recordingArrived, when] { (*recordingArrived) (when + 0.5); });
+
                 std::cout << "NET B recording: " << f.getFullPathName() << (af->valid ? ", playable" : ", not playable")
-                          << ", waiting for " << mainComponent->getCollab()->getWaitingMedia().size() << " file(s)" << std::endl;
+                          << ", waiting for " << (int) waiting << " file(s), after " << juce::String (when - 19.0, 1) << " s" << std::endl;
                 if (! f.isAChildOf (arrived)) fail ("the recording didn't come over the connection");
                 if (! af->valid || af->lengthInSeconds() < 0.9) fail ("the recording that arrived isn't playable");
-            });
+            };
+            at (27.0, [recordingArrived] { (*recordingArrived) (27.0); });
 
             // 9. Alice sets a loop; Bob's loop is the same
             at (20.0, [=, &edit]

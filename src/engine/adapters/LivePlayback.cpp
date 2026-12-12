@@ -39,6 +39,14 @@ namespace elsewhere::engine
 namespace
 {
     std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 };
+    std::atomic<int64_t> declinedNotLive { 0 }, declinedNoGraph { 0 }, declinedOther { 0 };
+
+    /** Why each graph the engine couldn't play was so (main thread, for tests). */
+    juce::StringArray& failedBuilds()
+    {
+        static juce::StringArray list;
+        return list;
+    }
 
     /** Why the engine can't play an edit live, beyond what songFromEdit() refuses; empty if
         it can. */
@@ -467,11 +475,13 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             engine can't play it. */
         bool build (double sampleRate, int blockSize, juce::String& whyNot)
         {
-            live = false;
+            // The graph it plays now carries on playing while the next is built, and is only
+            // let go if the next can't be: a rebuild as the song plays leaves no gap
+            auto fail = [this] { live = false; return false; };
             whyNot = whyNotLive (edit);
 
             if (whyNot.isNotEmpty())
-                return false;
+                return fail();
 
             Song newSong;
             auto newTempo = std::make_shared<TempoMap>();
@@ -544,7 +554,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             };
 
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
-                return false;
+                return fail();
 
             // The workers join the audio device's work as it is now
             {
@@ -560,7 +570,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             if (newGraph == nullptr || ! player.setGraph (*newGraph, newSpec, error))
             {
                 whyNot = error;
-                return false;
+                return fail();
             }
 
             song = std::move (newSong);
@@ -1684,7 +1694,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         juce::String whyNot;
 
         if (! song->build (params.sampleRate, params.blockSize, whyNot))
+        {
+            failedBuilds().add (whyNot);
             return {};
+        }
 
         std::vector<LiveSongNode::Input> inputs;
 
@@ -1970,18 +1983,23 @@ namespace
         {
             const Block pc { audio, referenceSampleRange, audio.getNumFrames() };
 
-            if (song == nullptr || ! song->isLive() || pc.numSamples > maxSamples || pc.numSamples == 0)
-                return decline();
+            if (song == nullptr || ! song->isLive())
+                return decline (declinedNotLive);
+
+            if (pc.numSamples > maxSamples || pc.numSamples == 0)
+                return decline (declinedOther);
 
             plan = song->getHostGraph();
 
-            if (plan == nullptr || ! plan->eligible || plan->sampleRate <= 0.0
-                 || plan->songLatency < 0 || plan->songLatency > delayCapacity - (int) maxSamples)
-                return decline();
+            if (plan == nullptr || plan->sampleRate <= 0.0)
+                return decline (declinedNoGraph);
+
+            if (! plan->eligible || plan->songLatency < 0 || plan->songLatency > delayCapacity - (int) maxSamples)
+                return decline (declinedOther);
 
             for (int c = 0; c < plan->numDeviceChannels; ++c)
                 if (plan->deviceIndex[(size_t) c] >= (int) pc.audio.getNumChannels())
-                    return decline();
+                    return decline (declinedOther);
 
             if (! hosting)
             {
@@ -2035,8 +2053,9 @@ namespace
         bool updateReferencePositionOnJump = true;
         int64_t latencyToCountDown = 0, referencePositionOnJump = 0;
 
-        bool decline() noexcept
+        bool decline (std::atomic<int64_t>& why) noexcept
         {
+            why.fetch_add (1, std::memory_order_relaxed);
             hosting = false;
             return false;
         }
@@ -2472,6 +2491,16 @@ std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
 }
 
 int64_t LivePlayback::getNumHostedBlocks() noexcept         { return blocksHosted.load(); }
+
+juce::StringArray LivePlayback::getFailedBuilds()
+{
+    return failedBuilds();
+}
+
+LivePlayback::Declined LivePlayback::getNumDeclinedBlocks() noexcept
+{
+    return { declinedNotLive.load(), declinedNoGraph.load(), declinedOther.load() };
+}
 int64_t LivePlayback::getNumSongGuestBlocks() noexcept      { return songGuestBlocks.load(); }
 int64_t LivePlayback::getNumSongGraphsFromTracktion() noexcept { return songGraphsFromTracktion.load(); }
 int64_t LivePlayback::getNumInputRebuilds() noexcept        { return inputRebuilds.load(); }

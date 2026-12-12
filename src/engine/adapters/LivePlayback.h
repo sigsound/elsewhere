@@ -89,6 +89,14 @@ namespace elsewhere::engine
             for tests. */
         int64_t getNumHostedBlocks() noexcept;
 
+        /** How many blocks the engine has turned down so far, by why (for tests): the song
+            wasn't live, it had no graph to play, or the block didn't fit. */
+        struct Declined { int64_t notLive = 0, noGraph = 0, other = 0; };
+        Declined getNumDeclinedBlocks() noexcept;
+
+        /** Why each graph the engine couldn't play so far was so, oldest first (for tests). */
+        juce::StringArray getFailedBuilds();
+
         /** How many blocks the engine's clocks have kept, and how many of those Tracktion
             worked out differently, for tests. */
         int64_t getNumClockedBlocks() noexcept;
