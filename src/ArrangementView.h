@@ -173,7 +173,9 @@ public:
             dragStartLoopLength = engine::song::Clip { *n }.loopLengthBeats();
         }
 
-        dragStartTrack = dynamic_cast<te::ClipTrack*> (clip->getTrack());
+        // The track it's on (not a Session slot's), by id
+        auto* on = node() != nullptr ? node()->parent() : nullptr;
+        dragStartTrack = on != nullptr && engine::song::Track::isTrack (*on) ? engine::OpenSong::idOf (*on) : 0;
         dragged = false;
     }
 
@@ -463,7 +465,7 @@ public:
             return;
         }
 
-        clip->edit.getUndoManager().beginNewTransaction ("Edit clip");
+        song.newStep ("Edit clip");
         startDrag (getDragZone (e.x));
 
         // Alt-drag duplicates, leaving the original in place
@@ -501,7 +503,7 @@ public:
         // Spot: a click (not a drag) asks where the clip should start
         if (! dragged && dragZone == DragZone::body && ! e.mods.isPopupMenu() && ! e.mods.isAnyModifierKeyDown()
              && viewState.editMode == EditViewState::EditMode::spot && e.getNumberOfClicks() == 1)
-            EditModes::showSpotDialog (*clip);
+            EditModes::showSpotDialog (viewState.song(), clip->itemID.getRawID());
 
         dragged = false;
 
@@ -542,7 +544,7 @@ private:
 
     DragZone dragZone = DragZone::body;
     te::ClipPosition dragStartPos;
-    te::ClipTrack* dragStartTrack = nullptr;
+    uint64_t dragStartTrack = 0;
     double dragStartBeat = 0.0, dragStartEndBeat = 0.0, dragStartOffset = 0.0, dragStartLoopStart = 0.0, dragStartLoopLength = 0.0;
     bool dragged = false, hoverLoopHandle = false;
 
@@ -577,7 +579,7 @@ private:
         auto& song = viewState.song();
         const auto id = clip->itemID.getRawID();
         const auto fromStart = dragStartPos.time.getStart().inSeconds(), fromEnd = dragStartPos.time.getEnd().inSeconds();
-        const auto fromTrack = dragStartTrack != nullptr ? dragStartTrack->itemID.getRawID() : (uint64_t) 0;
+        const auto fromTrack = dragStartTrack;
         auto* n = song.clip (id);
 
         if (n == nullptr)

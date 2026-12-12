@@ -293,21 +293,28 @@ namespace EditModes
         return te::TimePosition::fromSeconds (secs);
     }
 
-    /** Spot: asks for the clip's exact start, in bars or in minutes and seconds. */
-    inline void showSpotDialog (te::Clip& clip)
+    /** Spot: asks for a clip's exact start (by id), in bars or in minutes and seconds, and
+        moves it there as a step. */
+    inline void showSpotDialog (engine::OpenSong& song, uint64_t clipId)
     {
-        auto& edit = clip.edit;
-        auto start = clip.getPosition().getStart();
+        auto* n = song.clip (clipId);
+
+        if (n == nullptr)
+            return;
+
+        auto& edit = song.tracktionEdit();
+        const auto start = te::TimePosition::fromSeconds (engine::song::Clip { *n }.startSeconds());
+        const auto name = n->get ("name");
         auto barsText = formatSpotBars (edit, start);
         auto timeText = EngineHelpers::formatTime (start);
 
-        auto* aw = Theme::newAlertWindow ("Spot Clip", "Move \"" + clip.getName() + "\" to start at:");
+        auto* aw = Theme::newAlertWindow ("Spot Clip", "Move \"" + juce::String::fromUTF8 (name.data(), (int) name.size()) + "\" to start at:");
         Theme::addTextField (*aw, "bars", barsText, "Bar.Beat.16th");
         Theme::addTextField (*aw, "time", timeText, "Min:Sec");
         aw->addButton ("Move", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, ref = te::Clip::Ptr (&clip), barsText, timeText] (int result)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, &song, clipId, barsText, timeText] (int result)
         {
             if (result != 1)
                 return;
@@ -317,7 +324,7 @@ namespace EditModes
 
             // Whichever field was changed wins; the time is the more exact one
             auto newStart = time != timeText ? parseSpotTime (time)
-                          : bars != barsText ? parseSpotBars (ref->edit, bars)
+                          : bars != barsText ? parseSpotBars (song.tracktionEdit(), bars)
                           : std::optional<te::TimePosition>();
 
             if (! newStart)
@@ -328,8 +335,15 @@ namespace EditModes
                 return;
             }
 
-            ref->edit.getUndoManager().beginNewTransaction ("Spot clip");
-            engine::edits::setClipStart (*ref, *newStart, false, true);
+            if (auto* c = song.clip (clipId))
+            {
+                const auto path = c->path();
+                song.change ("Spot clip", [&] (engine::song::Writer& w)
+                {
+                    if (auto* m = w.root().at (path))
+                        engine::song::setClipStart (w, *m, newStart->inSeconds(), false, true);
+                });
+            }
         }), true);
     }
 }

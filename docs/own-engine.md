@@ -3112,6 +3112,12 @@ nothing that plays sound depends on Tracktion's objects.
     (11), dropped on their track (57) or another (33), trimmed (60), undo and redo (123); the
     songs are the same at every step (`EngineTests.cpp`); the layout run's Shuffle checks, now
     by id; the audio selection, warp markers and track menus checks; the devices suite.
+    15f-9c-5e-8 is done: Spot reads the clip's start and name from the song by id and moves
+    it there as a step ("Spot clip") on the song; and a clip dragged in the Arrangement keeps
+    the track it started on by id (none for a clip in a Session slot), and begins its step on
+    the song.
+    Test: app, the arrangement checks (clips dragged, trimmed, faded and moved between
+    tracks), the shuffle checks, the layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
