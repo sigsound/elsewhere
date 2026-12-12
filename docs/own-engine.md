@@ -2937,8 +2937,8 @@ nothing that plays sound depends on Tracktion's objects.
     sends, inserts and their keys) and the songs are the same (`EngineTests.cpp`); the
     routing suite (output names read from the song); the devices suite; the layout run.
     15f-9c-5c, the audio clip work, is done in parts: 15f-9c-5c-1 normalizing and the clip
-    editor's selection; 15f-9c-5c-2 warp markers and transients; 15f-9c-5c-3 comping and
-    takes; 15f-9c-5c-4 drum sections and renaming a clip's file.
+    editor's selection; 15f-9c-5c-2 warp markers and transients; 15f-9c-5c-3 comping, drum
+    sections and renaming a clip's file.
     15f-9c-5c-1 is done: normalizing and the selection editor work on the song, by id. The
     Normalize dialog is given clips by id (from a clip's menu, the clip editor or a track's
     menu) and puts its changes on each clip's gain on the song, one step to undo. The
@@ -2973,6 +2973,24 @@ nothing that plays sound depends on Tracktion's objects.
     clip has and the songs are the same; a warped place maps to the file as the engine plays
     it (`EngineTests.cpp`); the transients, stretched clips and audio editors checks; the
     devices suite; the layout run.
+    15f-9c-5c-3 is done: comping, drum sections and renaming a clip work on the song, by id.
+    A take lane comps a take onto its track by the track's id (`Takes::comp`, the region
+    cleared and the clip made by the engine through the track Tracktion plays until 15h). The
+    drum section editor holds its section by id and follows the song: its settings are read
+    from it (`DrumTrack::readSettings` for a song node) and each change is a step on it (a
+    drag one step), the kit notes are set on the track, and Convert to MIDI is a step; the
+    section's notes are written again from its settings by the drum watcher, as before, and
+    its preview draws the notes the song has. Renaming a clip renames just the clip: Tracktion
+    could rename its file as well (through its own project manager, which the app doesn't
+    use, behind a setting it never turns on); a song keeps its files by path, and a
+    collaborator's copy goes by it too.
+    Test: app, 300 random steps on two copies of a song with a drum section, one changed
+    Tracktion's way and one through the editor: styles (25), names (18), the feel dragged
+    (27), parts switched (22), variations (14), fills (26) and swing (23) dragged, fills and
+    crashes switched (24), new variations (13), kit notes (19), Convert to MIDI (10), undo and
+    redo (79). At every step the editor shows what Tracktion's clip has and the songs are the
+    same, the regenerated notes included (`EngineTests.cpp`); the take lanes' comping
+    checks; the devices suite; the layout run.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

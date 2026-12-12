@@ -2341,12 +2341,11 @@ private:
             drumEditor.reset();
             shownClip = node != nullptr ? clip : 0;
 
-            // The drum section editor is still on Tracktion's clip, found by id, until 15f-9c-5
             auto* tclip = node != nullptr ? song.tracktionClip (clip) : nullptr;
 
-            if (auto sectionClip = dynamic_cast<te::MidiClip*> (tclip); sectionClip != nullptr && wantsDrumEditor)
+            if (node != nullptr && isMidi && wantsDrumEditor)
             {
-                drumEditor = std::make_unique<DrumSectionEditor> (*sectionClip);
+                drumEditor = std::make_unique<DrumSectionEditor> (song, clip);
                 drumEditor->onConverted = [this] { juce::MessageManager::callAsync ([sp = SafePointer<DetailView> (this)] { if (sp) sp->refresh(); }); };
                 addChildComponent (*drumEditor);
             }

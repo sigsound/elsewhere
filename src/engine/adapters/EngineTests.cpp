@@ -14515,6 +14515,192 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** The drum section editor, on the song by id, against its edits on Tracktion's clip: its
+        style, name, feel, parts and their variation, fills, swing, fill and crash, a new
+        variation, the track's kit notes and Convert to MIDI, with undo and redo between; the
+        watcher writes each section's notes again on both. */
+    void drumSectionsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("drum sections");
+        folder.createDirectory();
+
+        juce::String xml;
+        uint64_t idX = 0;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("drum sections.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto* t = te::getAudioTracks (*edit)[0];
+            t->state.setProperty (DrumTrack::trackProp, true, nullptr);
+            DrumTrack::Watcher watcher (*edit, [] { return false; });
+            idX = DrumTrack::createSection (*t, 0.0, 16.0, "Verse", drums::Style::rock)->itemID.getRawID();
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[12] = {};
+        const char* kinds[] = { "style chosen", "renamed", "feel dragged", "part switched", "variation dragged", "fills dragged",
+                                "swing dragged", "fill or crash switched", "new variation", "kit notes chosen", "undone or redone",
+                                "converted to MIDI" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            DrumTrack::Watcher watcherA (*editA, [] { return false; }), watcherB (*editB, [] { return false; });
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto editor = std::make_unique<DrumSectionEditor> (viewB.song(), idX);
+            editor->setSize (1000, 230);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto clipA = [&] { return dynamic_cast<te::MidiClip*> (te::findClipForID (*editA, te::EditItemID::fromRawID (idX))); };
+
+            // What the editor showed of Tracktion's clip
+            auto expected = [&]
+            {
+                const auto& v = clipA()->state;
+                const auto st = DrumTrack::readSettings (v);
+                juce::String d = DrumTrack::getLabel (v) + "; style " + juce::String ((int) st.style) + "; feel "
+                               + juce::String (st.complexity, 3) + "," + juce::String (st.loudness, 3);
+                for (int i = 0; i < 3; ++i)
+                    d << "; part " << i << (st.partOn[(size_t) i] ? " on " : " off ") << juce::roundToInt (st.variation[(size_t) i] * 100.0);
+                d << "; fills " << juce::roundToInt (st.fills * 100.0) << "; swing " << (st.swing < 0.0 ? -1 : juce::roundToInt (st.swing * 100.0))
+                  << (st.fillAtEnd ? "; fill at end" : "") << (st.crashAtStart ? "; crash" : "");
+                return d;
+            };
+
+            // A setting changed Tracktion's way and through the editor
+            auto set = [&] (const juce::Identifier& id, const juce::var& value, const juce::String& name)
+            {
+                if (name.isNotEmpty())
+                    editA->getUndoManager().beginNewTransaction (name);
+                engine::edits::setProperty (*editA, clipA()->state, id, value, true);
+                editor->setProp (id, value, name);
+            };
+            auto drag = [&] (const juce::Identifier& id, const juce::String& name, std::function<juce::var()> value, int moves)
+            {
+                editA->getUndoManager().beginNewTransaction (name);
+                viewB.song().newStep (name);
+                while (--moves >= 0)
+                    set (id, value(), {});
+            };
+
+            const juce::Identifier varProps[] = { DrumTrack::Props::var0, DrumTrack::Props::var1, DrumTrack::Props::var2 };
+            const juce::Identifier partProps[] = { DrumTrack::Props::part0, DrumTrack::Props::part1, DrumTrack::Props::part2 };
+            juce::Random random (5033);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 3, 2, 3, 2, 3, 2, 2, 2, 2, 2, 5, 1 };
+                int kind = 0, pick = random.nextInt (29);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                const bool isSection = DrumTrack::isSection (clipA()->state);
+
+                if (! isSection && kind != 10)
+                    kind = 10;      // (a clip converted to MIDI has nothing to set: undo brings the section back)
+
+                switch (kind)
+                {
+                    case 0: set (DrumTrack::Props::style, random.nextInt ((int) drums::Style::count), "Drum style"); break;
+                    case 1:
+                    {
+                        const char* names[] = { "Intro", "Verse", "Chorus", "Bridge", "Outro", "Break", "Fill" };
+                        set (DrumTrack::Props::label, juce::String (names[random.nextInt (7)]), "Rename section");
+                        break;
+                    }
+                    case 2:
+                    {
+                        editA->getUndoManager().beginNewTransaction ("Drum feel");
+                        viewB.song().newStep ("Drum feel");
+
+                        for (int moves = 1 + random.nextInt (4); --moves >= 0;)
+                        {
+                            const double cx = random.nextInt (1001) / 1000.0, ly = random.nextInt (1001) / 1000.0;
+                            engine::edits::setProperty (*editA, clipA()->state, DrumTrack::Props::complexity, cx, true);
+                            engine::edits::setProperty (*editA, clipA()->state, DrumTrack::Props::loudness, ly, true);
+                            editor->setFeel (cx, ly);
+                        }
+                        break;
+                    }
+                    case 3:
+                    {
+                        const int part = random.nextInt (3);
+                        set (partProps[part], ! DrumTrack::readSettings (clipA()->state).partOn[(size_t) part], "Drum parts");
+                        break;
+                    }
+                    case 4: drag (varProps[random.nextInt (3)], "Drum variation", [&] { return juce::var (random.nextInt (101) / 100.0); }, 1 + random.nextInt (3)); break;
+                    case 5: drag (DrumTrack::Props::fills, "Drum fills", [&] { return juce::var (random.nextInt (101) / 100.0); }, 1 + random.nextInt (3)); break;
+                    case 6: drag (DrumTrack::Props::swing, "Drum swing", [&] { return juce::var (random.nextInt (5) == 0 ? -1.0 : random.nextInt (101) / 100.0); }, 1 + random.nextInt (3)); break;
+                    case 7:
+                    {
+                        const auto st = DrumTrack::readSettings (clipA()->state);
+
+                        if (random.nextBool())
+                            set (DrumTrack::Props::fillAtEnd, ! st.fillAtEnd, "Drum fill");
+                        else
+                            set (DrumTrack::Props::crash, ! st.crashAtStart, "Drum crash");
+                        break;
+                    }
+                    case 8: set (DrumTrack::Props::seed, random.nextInt (1000000) + 1, "New variation"); break;
+                    case 9:
+                    {
+                        const juce::String maps[] = { {}, "gm", "c1", "36,38,42,46,49,51,45,47,50,39,54,56" };
+                        const auto map = maps[random.nextInt (4)];
+                        editA->getUndoManager().beginNewTransaction ("Kit notes");
+                        engine::edits::setProperty (*editA, te::getAudioTracks (*editA)[0]->state, DrumTrack::noteMapProp, map, true);
+                        editor->setKitNotes (map);
+                        break;
+                    }
+                    case 10:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                    case 11:
+                        editA->getUndoManager().beginNewTransaction ("Convert to MIDI");
+                        DrumTrack::convertToMidi (*clipA());
+                        editor->convertToMidi();
+                        break;
+                    default: break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = expected(), got = editor->describe(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's " + want + "\nthe editor's " + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            editor.reset();
+
+            for (int k = 0; k < 12; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("drum sections: the editor shows what Tracktion's clip has through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("drum sections: its edits change the song by id, notes and all, just as on Tracktion's clip (" + done + ")",
+                 songsDiffer == 0 && counts[2] > 10 && counts[9] > 5 && counts[11] > 2, firstSong);
+    }
+
     /** Warp markers, on the song by id, against Tracktion's warp time manager: warping turned
         on and off from the clip panel, markers added, dragged and deleted in its sample editor,
         with undo and redo between. */
@@ -21650,10 +21836,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             audioEditorsAgainstTracktion (c, engine, outDir);
     audioSelectionAgainstTracktion (c, engine, outDir);
     warpMarkersAgainstTracktion (c, engine, outDir);
+    drumSectionsAgainstTracktion (c, engine, outDir);
         if (juce::String ("audio selection").contains (only))
             audioSelectionAgainstTracktion (c, engine, outDir);
         if (juce::String ("warp markers").contains (only))
             warpMarkersAgainstTracktion (c, engine, outDir);
+        if (juce::String ("drum sections").contains (only))
+            drumSectionsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);

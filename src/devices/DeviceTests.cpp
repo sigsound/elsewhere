@@ -5952,7 +5952,9 @@ int run (te::Engine& engine, const juce::File& outDir)
         // The editor panel
         {
             um.undo();
-            DrumSectionEditor ed (*section);
+            engine::EditSelection drumSelection (*edit);
+            EditViewState drumView (*edit, drumSelection);
+            DrumSectionEditor ed (drumView.song(), section->itemID.getRawID());
             ed.setSize (1000, 230);
             juce::Image img (juce::Image::ARGB, ed.getWidth(), ed.getHeight(), true);
             { juce::Graphics g (img); ed.paintEntireComponent (g, true); }

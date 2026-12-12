@@ -343,7 +343,6 @@ private:
         {
             if (res == 1 && safe != nullptr)
             {
-                // (renaming the clip's file too, if that's set, is Tracktion's until 15f-9c-5c)
                 auto& song = safe->viewState.song();
                 song.newStep ("Rename clip");
                 engine::edits::setClipName (song.tracktionEdit(), id, aw->getTextEditorContents ("name"));

@@ -1265,10 +1265,8 @@ namespace edits
     //==============================================================================
     void setClipName (te::Clip& clip, const juce::String& name)
     {
-        // Renaming the clip's files as well is Tracktion's project manager's to do
-        if (clip.edit.engine.getPropertyStorage().getProperty (te::SettingID::renameClipRenamesSource))
-            return clip.setName (name);
-
+        // Just the clip: its file keeps its name (a song keeps its files by path, and a
+        // collaborator's copy goes by it too)
         setProperty (clip.edit, clip.state, te::IDs::name, name, true);
     }
 
@@ -1282,14 +1280,6 @@ namespace edits
 
     void setClipName (te::Edit& edit, uint64_t clipId, const juce::String& name)
     {
-        if (edit.engine.getPropertyStorage().getProperty (te::SettingID::renameClipRenamesSource))
-        {
-            if (auto* clip = te::findClipForID (edit, te::EditItemID::fromRawID (clipId)))
-                clip->setName (name);
-
-            return;
-        }
-
         EditSongWriter w (edit);
 
         if (auto* clip = song::clipWithId (w.root(), clipId))

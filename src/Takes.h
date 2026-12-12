@@ -303,6 +303,23 @@ namespace Takes
         return comp (track, take, take.range, sm);
     }
 
+    /** The same for a track of the song, by id (the region cleared and the clip made by the
+        engine, through the track Tracktion still plays, until 15h); the new clip's id, or 0. */
+    inline uint64_t comp (engine::OpenSong& song, uint64_t trackId, const Take& take, te::TimeRange range,
+                          engine::EditSelection* sm = nullptr)
+    {
+        if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
+            if (auto* clip = comp (*t, take, range, sm))
+                return clip->itemID.getRawID();
+
+        return 0;
+    }
+
+    inline uint64_t useWholeTake (engine::OpenSong& song, uint64_t trackId, const Take& take, engine::EditSelection* sm = nullptr)
+    {
+        return comp (song, trackId, take, take.range, sm);
+    }
+
     /** Takes no part of which is on the track. */
     inline std::vector<Take> getUnusedTakes (te::AudioTrack& track)
     {
@@ -643,17 +660,15 @@ namespace Takes
 
         void useTake (const Take& take, std::optional<te::TimeRange> range)
         {
-            auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId));
-
-            if (t == nullptr)
+            if (song.track (trackId) == nullptr)
                 return;
 
             song.newStep ((range ? "Comp Take " : "Use Take ") + juce::String (take.number));
 
             if (range)
-                comp (*t, take, *range, &viewState.selectionManager);
+                comp (song, trackId, take, *range, &viewState.selectionManager);
             else
-                useWholeTake (*t, take, &viewState.selectionManager);
+                useWholeTake (song, trackId, take, &viewState.selectionManager);
         }
 
         /** The menu's choices, by take number (for tests as for the menu). */

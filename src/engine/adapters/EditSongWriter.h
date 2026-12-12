@@ -229,7 +229,7 @@ namespace edits
 
     /** Turns a device on or off (one that can't be turned off stays on), see song::setDeviceEnabled. */
     void setDeviceEnabled (te::Plugin&, bool on);
-    /** A clip's name (renaming its files too, if the app's set to, as Tracktion does). */
+    /** A clip's name (its file keeps its own). */
     void setClipName (te::Clip&, const juce::String&);
 
     /** Mutes or unmutes a clip (see song::setClipMuted). */

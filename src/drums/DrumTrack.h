@@ -72,6 +72,29 @@ namespace DrumTrack
 
     inline juce::String getLabel (const juce::ValueTree& v)   { return v.getProperty (Props::label, "Section").toString(); }
 
+    /** The same, as the song has them. */
+    inline drums::SectionSettings readSettings (const engine::Node& n)
+    {
+        namespace Values = engine::Values;
+        drums::SectionSettings s;
+        s.style = (drums::Style) juce::jlimit (0, (int) drums::Style::count - 1, Values::getInt (n, "tdStyle", 0));
+        s.complexity = Values::getDouble (n, "tdComplexity", 0.4);
+        s.loudness = Values::getDouble (n, "tdLoudness", 0.6);
+        s.partOn = { Values::getBool (n, "tdPart0", true), Values::getBool (n, "tdPart1", true), Values::getBool (n, "tdPart2", true) };
+        s.variation = { Values::getDouble (n, "tdVar0", 0.3), Values::getDouble (n, "tdVar1", 0.3), Values::getDouble (n, "tdVar2", 0.3) };
+        s.fills = Values::getDouble (n, "tdFills", 0.35);
+        s.fillAtEnd = Values::getBool (n, "tdFillEnd", true);
+        s.crashAtStart = Values::getBool (n, "tdCrash", true);
+        s.swing = Values::getDouble (n, "tdSwing", -1.0);
+        s.seed = (uint32_t) Values::getInt (n, "tdSeed", 1);
+        return s;
+    }
+
+    inline juce::String getLabel (const engine::Node& n)
+    {
+        return n.has ("tdLabel") ? juce::String::fromUTF8 (n.get ("tdLabel").data(), (int) n.get ("tdLabel").size()) : juce::String ("Section");
+    }
+
     //==============================================================================
     /** Elsewhere Drums' pad for each piece (its pads play notes 36-51 in its own order). */
     inline int elsewhereDrumsNote (drums::Piece p)

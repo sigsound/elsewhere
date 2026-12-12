@@ -5,6 +5,8 @@
 
 #include "DrumTrack.h"
 #include "../Theme.h"
+#include "../engine/adapters/OpenSong.h"
+#include "../engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere
 {
@@ -63,7 +65,8 @@ private:
 class DrumPatternPreview : public juce::Component
 {
 public:
-    void setClip (te::MidiClip* c)     { clip = c; repaint(); }
+    /** Shows a section of the song, by id. */
+    void setClip (engine::OpenSong* s, uint64_t c)     { song = s; clipId = c; repaint(); }
 
     void paint (juce::Graphics& g) override
     {
@@ -71,18 +74,30 @@ public:
         g.setColour (Colours::display);
         g.fillRoundedRectangle (r, 4.0f);
 
-        if (clip == nullptr || clip->getTrack() == nullptr)
+        auto* node = song != nullptr ? song->clip (clipId) : nullptr;
+        auto* trackNode = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
+        auto* track = trackNode != nullptr ? song->tracktionTrack (engine::OpenSong::idOf (*trackNode)) : nullptr;
+
+        if (node == nullptr || track == nullptr)
             return;
 
-        const auto map = DrumTrack::noteMapFor (*clip->getTrack());
-        const double length = (clip->getEndBeat() - clip->getStartBeat()).inBeats();
-        const int beatsPerBar = juce::jmax (1, clip->edit.tempoSequence.getTimeSig (0)->numerator.get());
+        // (which note each drum is depends on the instrument Tracktion plays, until 15h)
+        const auto map = DrumTrack::noteMapFor (*track);
+        const auto beats = engine::song::beatsOf (*node, *song->tempo());
+        const double length = beats.end - beats.start;
+        const int beatsPerBar = juce::jmax (1, song->tracktionEdit().tempoSequence.getTimeSig (0)->numerator.get());
+
+        std::vector<engine::song::Note> notes;
+        if (auto* seq = engine::song::MidiClip { *node }.sequence())
+            for (size_t i = 0; i < seq->numChildren(); ++i)
+                if (seq->child (i).hasType ("NOTE"))
+                    notes.push_back ({ seq->child (i) });
 
         // Which pieces appear, in kit order
         std::vector<drums::Piece> rows;
         std::array<bool, (size_t) drums::Piece::count> used {};
-        for (auto n : clip->getSequence().getNotes())
-            if (auto p = DrumTrack::pieceForNote (map, n->getNoteNumber()))
+        for (auto& n : notes)
+            if (auto p = DrumTrack::pieceForNote (map, n.pitch()))
                 used[(size_t) *p] = true;
         for (int i = (int) drums::Piece::count; --i >= 0;)
             if (used[(size_t) i]) rows.push_back ((drums::Piece) i);
@@ -123,31 +138,34 @@ public:
         }
 
         const float dot = juce::jlimit (3.0f, 8.0f, rowH * 0.7f);
-        for (auto n : clip->getSequence().getNotes())
+        for (auto& n : notes)
         {
-            auto p = DrumTrack::pieceForNote (map, n->getNoteNumber());
+            auto p = DrumTrack::pieceForNote (map, n.pitch());
             if (! p) continue;
             const int row = rowOf (*p);
             if (row < 0) continue;
 
             const float y = grid.getY() + rowH * ((float) row + 0.5f);
-            const float v = (float) n->getVelocity() / 127.0f;
+            const float v = (float) n.velocity() / 127.0f;
             g.setColour (Colours::accent.withAlpha (0.25f + 0.75f * v));
-            g.fillEllipse (juce::Rectangle<float> (dot, dot).withCentre ({ xFor (n->getStartBeat().inBeats()), y }));
+            g.fillEllipse (juce::Rectangle<float> (dot, dot).withCentre ({ xFor (n.startBeat()), y }));
         }
     }
 
 private:
-    te::MidiClip::Ptr clip;
+    engine::OpenSong* song = nullptr;
+    uint64_t clipId = 0;
 };
 
 //==============================================================================
-/** Settings for one drum section (shown in the Clip panel when a section is selected). */
+/** Settings for one drum section of the song, by id (shown in the Clip panel when a section
+    is selected): each change a step to undo, a drag one step; it follows the song (an undo, a
+    collaborator). Its notes are written again from its settings by DrumTrack's watcher. */
 class DrumSectionEditor : public juce::Component,
-                          private juce::ValueTree::Listener
+                          private engine::OpenSong::Listener
 {
 public:
-    DrumSectionEditor (te::MidiClip& c) : clip (&c)
+    DrumSectionEditor (engine::OpenSong& s, uint64_t clip) : song (s), clipId (clip)
     {
         label.setJustification (juce::Justification::centredLeft);
         label.onReturnKey = label.onFocusLost = [this] { setProp (DrumTrack::Props::label, label.getText().trim(), "Rename section"); };
@@ -169,12 +187,8 @@ public:
             addAndMakeVisible (b);
         }
 
-        xy.onGestureStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum feel"); };
-        xy.onChange = [this] (double cx, double ly)
-        {
-            engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::complexity, cx, true);
-            engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::loudness, ly, true);
-        };
+        xy.onGestureStart = [this] { song.newStep ("Drum feel"); };
+        xy.onChange = [this] (double cx, double ly) { setFeel (cx, ly); };
         addAndMakeVisible (xy);
 
         const juce::Identifier partProps[] = { DrumTrack::Props::part0, DrumTrack::Props::part1, DrumTrack::Props::part2 };
@@ -188,14 +202,14 @@ public:
             addAndMakeVisible (t);
 
             auto* s = variationSliders.add (makeSlider ("Variation"));
-            s->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum variation"); };
-            s->onValueChange = [this, s, prop = varProps[i]] { engine::edits::setProperty (clip->edit, clip->state, prop, s->getValue() / 100.0, true); };
+            s->onDragStart = [this] { song.newStep ("Drum variation"); };
+            s->onValueChange = [this, s, prop = varProps[i]] { setProp (prop, s->getValue() / 100.0, {}); };
             addAndMakeVisible (s);
         }
 
         fills.reset (makeSlider ("Fills"));
-        fills->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum fills"); };
-        fills->onValueChange = [this] { engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::fills, fills->getValue() / 100.0, true); };
+        fills->onDragStart = [this] { song.newStep ("Drum fills"); };
+        fills->onValueChange = [this] { setProp (DrumTrack::Props::fills, fills->getValue() / 100.0, {}); };
         addAndMakeVisible (*fills);
 
         swing.reset (makeSlider ("Swing"));
@@ -203,8 +217,8 @@ public:
         swing->setDoubleClickReturnValue (true, -1.0);
         swing->setRange (-1.0, 100.0, 1.0);
         swing->textFromValueFunction = [] (double v) { return v < 0.0 ? juce::String ("Swing: style") : "Swing: " + juce::String (juce::roundToInt (v)) + " %"; };
-        swing->onDragStart = [this] { clip->edit.getUndoManager().beginNewTransaction ("Drum swing"); };
-        swing->onValueChange = [this] { engine::edits::setProperty (clip->edit, clip->state, DrumTrack::Props::swing, swing->getValue() < 0.0 ? -1.0 : swing->getValue() / 100.0, true); };
+        swing->onDragStart = [this] { song.newStep ("Drum swing"); };
+        swing->onValueChange = [this] { setProp (DrumTrack::Props::swing, swing->getValue() < 0.0 ? -1.0 : swing->getValue() / 100.0, {}); };
         addAndMakeVisible (*swing);
 
         fillAtEnd.setButtonText ("Fill at the end");
@@ -224,27 +238,75 @@ public:
         addAndMakeVisible (kitNotes);
 
         convert.setTooltip ("Turn this section into an ordinary MIDI clip to edit the notes by hand");
-        convert.onClick = [this]
-        {
-            clip->edit.getUndoManager().beginNewTransaction ("Convert to MIDI");
-            DrumTrack::convertToMidi (*clip);
-            if (onConverted) onConverted();
-        };
+        convert.onClick = [this] { convertToMidi(); };
         addAndMakeVisible (convert);
 
-        preview.setClip (clip.get());
+        preview.setClip (&song, clipId);
         addAndMakeVisible (preview);
 
-        clip->state.addListener (this);
+        song.addListener (this);
         refresh();
     }
 
-    ~DrumSectionEditor() override   { clip->state.removeListener (this); }
+    ~DrumSectionEditor() override   { song.removeListener (this); }
 
     /** Called after Convert to MIDI (the Clip panel switches to the piano roll). */
     std::function<void()> onConverted;
 
-    te::MidiClip* getClip() const   { return clip.get(); }
+    uint64_t getClipId() const      { return clipId; }
+
+    //==============================================================================
+    /** What its controls do, for tests as for the controls: a setting changed as a step of
+        its own (or, with no name, as part of the step under way, as a drag is). */
+    void setProp (const juce::Identifier& id, const juce::var& value, const juce::String& undoName)
+    {
+        if (auto* node = song.clip (clipId))
+            song.change (undoName, [&] (engine::song::Writer& w)
+            {
+                engine::song::setProperty (w, *node, id.toString().toStdString(), engine::toText (value));
+            });
+    }
+
+    /** The feel pad moved, as part of the step its gesture began. */
+    void setFeel (double complexity, double loudness)
+    {
+        setProp (DrumTrack::Props::complexity, complexity, {});
+        setProp (DrumTrack::Props::loudness, loudness, {});
+    }
+
+    /** Which notes the drums are played on ("" automatic, "gm", "c1" or a note for each). */
+    void setKitNotes (const juce::String& map)
+    {
+        if (auto* node = song.clip (clipId))
+            if (auto* track = engine::OpenSong::trackOf (*node))
+                song.change ("Kit notes", [&] (engine::song::Writer& w)
+                {
+                    engine::song::setProperty (w, *track, DrumTrack::noteMapProp.toString().toStdString(), map.toStdString());
+                });
+    }
+
+    /** Makes it an ordinary MIDI clip (the notes it has, its settings gone), one step. */
+    void convertToMidi()
+    {
+        // (through Tracktion's clip, found by id, until 15h)
+        if (auto* c = dynamic_cast<te::MidiClip*> (song.tracktionClip (clipId)))
+        {
+            song.newStep ("Convert to MIDI");
+            DrumTrack::convertToMidi (*c);
+            if (onConverted) onConverted();
+        }
+    }
+
+    /** For tests: what its controls show. */
+    juce::String describe() const
+    {
+        juce::String d = label.getText() + "; style " + juce::String (styleIndex()) + "; feel " + juce::String (xy.x, 3) + "," + juce::String (xy.y, 3);
+        for (int i = 0; i < 3; ++i)
+            d << "; part " << i << (partToggles[i]->getToggleState() ? " on " : " off ") << variationSliders[i]->getValue();
+        d << "; fills " << fills->getValue() << "; swing " << swing->getValue()
+          << (fillAtEnd.getToggleState() ? "; fill at end" : "") << (crash.getToggleState() ? "; crash" : "");
+        return d;
+    }
 
     void paint (juce::Graphics& g) override
     {
@@ -312,7 +374,8 @@ public:
     }
 
 private:
-    te::MidiClip::Ptr clip;
+    engine::OpenSong& song;
+    const uint64_t clipId;
     juce::TextEditor label;
     juce::OwnedArray<juce::TextButton> labelButtons, styleButtons;
     DrumXYPad xy;
@@ -324,37 +387,59 @@ private:
     DrumPatternPreview preview;
     juce::Rectangle<int> sectionTitle, styleTitle, feelTitle, partsTitle;
 
+    int styleIndex() const
+    {
+        for (int i = 0; i < styleButtons.size(); ++i)
+            if (styleButtons[i]->getToggleState())
+                return i;
+        return -1;
+    }
+
     void showKitNotesMenu()
     {
-        auto track = clip->getTrack();
-        if (track == nullptr) return;
+        auto* node = song.clip (clipId);
+        auto* trackNode = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
 
-        const auto current = track->state.getProperty (DrumTrack::noteMapProp).toString();
-        auto set = [tr = te::Track::Ptr (track)] (const juce::String& v)
-        {
-            tr->edit.getUndoManager().beginNewTransaction ("Kit notes");
-            engine::edits::setProperty (tr->edit, tr->state, DrumTrack::noteMapProp, v, true);
-        };
+        if (trackNode == nullptr)
+            return;
+
+        const auto current = juce::String::fromUTF8 (trackNode->get ("tdNoteMap").data(), (int) trackNode->get ("tdNoteMap").size());
+        juce::Component::SafePointer<DrumSectionEditor> sp (this);
+        auto set = [sp] (const juce::String& v) { if (sp != nullptr) sp->setKitNotes (v); };
 
         juce::PopupMenu m;
         m.addItem ("Automatic (from the instrument)", true, current.isEmpty(), [set] { set ({}); });
         m.addItem ("General MIDI (MT Power Drum Kit, most drum plug-ins)", true, current == "gm", [set] { set ("gm"); });
         m.addItem ("Pads from C1 (Sitala, MPC-style samplers)", true, current == "c1", [set] { set ("c1"); });
         m.addSeparator();
-        m.addItem ("Custom...", true, current.containsChar (','), [this, tr = te::Track::Ptr (track)]
+        m.addItem ("Custom...", true, current.containsChar (','), [sp]
         {
-            auto* editor = new KitNotesEditor (*tr);
-            juce::CallOutBox::launchAsynchronously (std::unique_ptr<juce::Component> (editor), kitNotes.getScreenBounds(), nullptr);
+            if (sp == nullptr)
+                return;
+
+            if (auto* track = sp->trackOfClip())
+            {
+                auto* editor = new KitNotesEditor (DrumTrack::noteMapFor (*track), [sp] (const juce::String& v) { if (sp != nullptr) sp->setKitNotes (v); });
+                juce::CallOutBox::launchAsynchronously (std::unique_ptr<juce::Component> (editor), sp->kitNotes.getScreenBounds(), nullptr);
+            }
         });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kitNotes));
+    }
+
+    /** The section's track as Tracktion plays it, for the notes its instrument takes (15h). */
+    te::Track* trackOfClip() const
+    {
+        auto* node = song.clip (clipId);
+        auto* trackNode = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
+        return trackNode != nullptr ? song.tracktionTrack (engine::OpenSong::idOf (*trackNode)) : nullptr;
     }
 
     /** Type in the note each drum plays on. */
     struct KitNotesEditor : public juce::Component
     {
-        KitNotesEditor (te::Track& t) : track (&t)
+        KitNotesEditor (std::function<int (drums::Piece)> map, std::function<void (const juce::String&)> applyMap)
+            : onApply (std::move (applyMap))
         {
-            auto map = DrumTrack::noteMapFor (t);
             for (int i = 0; i < (int) drums::Piece::count; ++i)
             {
                 auto* l = labels.add (new juce::Label ({}, drums::pieceName ((drums::Piece) i)));
@@ -384,11 +469,10 @@ private:
         {
             juce::StringArray notes;
             for (auto* e : editors) notes.add (juce::String (juce::jlimit (0, 127, e->getText().getIntValue())));
-            track->edit.getUndoManager().beginNewTransaction ("Kit notes");
-            engine::edits::setProperty (track->edit, track->state, DrumTrack::noteMapProp, notes.joinIntoString (","), true);
+            onApply (notes.joinIntoString (","));
         }
 
-        te::Track::Ptr track;
+        std::function<void (const juce::String&)> onApply;
         juce::OwnedArray<juce::Label> labels;
         juce::OwnedArray<juce::TextEditor> editors;
     };
@@ -402,17 +486,16 @@ private:
         return s;
     }
 
-    void setProp (const juce::Identifier& id, const juce::var& value, const juce::String& undoName)
-    {
-        clip->edit.getUndoManager().beginNewTransaction (undoName);
-        engine::edits::setProperty (clip->edit, clip->state, id, value, true);
-    }
-
     void refresh()
     {
-        const auto s = DrumTrack::readSettings (clip->state);
+        auto* node = song.clip (clipId);
+
+        if (node == nullptr)
+            return;
+
+        const auto s = DrumTrack::readSettings (*node);
         if (! label.hasKeyboardFocus (true))
-            label.setText (DrumTrack::getLabel (clip->state), juce::dontSendNotification);
+            label.setText (DrumTrack::getLabel (*node), juce::dontSendNotification);
 
         for (int i = 0; i < styleButtons.size(); ++i)
             styleButtons[i]->setToggleState (i == (int) s.style, juce::dontSendNotification);
@@ -435,9 +518,26 @@ private:
         preview.repaint();
     }
 
-    void valueTreePropertyChanged (juce::ValueTree&, const juce::Identifier&) override   { refresh(); }
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree&) override               { preview.repaint(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree&, int) override        { preview.repaint(); }
+    /** Something in its section changed (or its track's kit notes): shows it. */
+    void songChanged (const engine::Op& op) override
+    {
+        auto* node = song.clip (clipId);
+
+        if (node == nullptr)
+            return;
+
+        const auto path = node->path();
+        auto* track = engine::OpenSong::trackOf (*node);
+        const bool inClip = op.path.size() >= path.size() && std::equal (path.begin(), path.end(), op.path.begin());
+        const bool onTrack = track != nullptr && op.path == track->path();
+
+        if (inClip && op.path == path)
+            refresh();
+        else if (inClip || onTrack)
+            preview.repaint();
+    }
+
+    void songReset() override       { refresh(); }
 };
 
 } // namespace elsewhere
