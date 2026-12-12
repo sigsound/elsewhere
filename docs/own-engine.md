@@ -3070,6 +3070,14 @@ nothing that plays sound depends on Tracktion's objects.
     billionth of a second (`EngineTests.cpp`): Tracktion reads a clip's length back as its
     end less its start, which can be a bit off in the last place, where the song reads the
     length it keeps; the mastering suite; the album as the release pictures show it.
+    15f-9c-5e-3 is done: a DAWproject export reads each track's level and pan from its fader
+    on the song (`song::faderOf`, the master's in MASTERVOLUME), the level and pan the song
+    keeps rather than where automation has them at the playhead, and leaves the returns out
+    by the song's return bus. Whether a track with no clips is an instrument's still comes
+    from its devices, and the importers still build songs through the engine's adapters,
+    and audio exports and stems are rendered by Tracktion, until 15h.
+    Test: app, the DAWproject suite (its round trip reads each track's level and pan back),
+    the export suite.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

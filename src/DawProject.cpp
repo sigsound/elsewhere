@@ -7,6 +7,8 @@
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/SongTempo.h"
 #include "engine/SongEdits.h"
+#include "engine/Values.h"
+#include "engine/VolumeAndPan.h"
 
 namespace elsewhere::DawProject
 {
@@ -1360,8 +1362,23 @@ namespace
             return path;
         }
 
-        void addMixer (juce::XmlElement& channel, te::VolumeAndPanPlugin* volume, bool muted)
+        /** The master track, as the song has it. */
+        const engine::Node* masterNode() const
         {
+            for (auto& t : engine::song::tracksOf (song))
+                if (t.kind() == engine::song::Track::Kind::master)
+                    return &t.node;
+
+            return nullptr;
+        }
+
+        /** A fader's level and pan as the song keeps them (null: none, at 0 dB in the middle). */
+        void addMixer (juce::XmlElement& channel, const engine::Node* fader, bool muted)
+        {
+            const auto db = fader != nullptr ? engine::Fader::decibelsFromPosition ((float) engine::Values::getDouble (*fader, "volume", engine::Fader::positionFromDecibels (0.0f)))
+                                             : 0.0f;
+            const auto panValue = fader != nullptr ? engine::Values::getDouble (*fader, "pan", 0.0) : 0.0;
+
             auto* mute = channel.createNewChildElement ("Mute");
             mute->setAttribute ("value", muted ? "true" : "false");
             mute->setAttribute ("id", id());
@@ -1371,7 +1388,7 @@ namespace
             pan->setAttribute ("max", 1.0);
             pan->setAttribute ("min", 0.0);
             pan->setAttribute ("unit", "normalized");
-            pan->setAttribute ("value", volume != nullptr ? (volume->getPan() + 1.0) / 2.0 : 0.5);
+            pan->setAttribute ("value", (panValue + 1.0) / 2.0);
             pan->setAttribute ("id", id());
             pan->setAttribute ("name", "Pan");
 
@@ -1379,7 +1396,7 @@ namespace
             vol->setAttribute ("max", 2.0);
             vol->setAttribute ("min", 0.0);
             vol->setAttribute ("unit", "linear");
-            vol->setAttribute ("value", volume != nullptr ? (double) juce::Decibels::decibelsToGain (volume->getVolumeDb(), -100.0f) : 1.0);
+            vol->setAttribute ("value", (double) juce::Decibels::decibelsToGain (db, -100.0f));
             vol->setAttribute ("id", id());
             vol->setAttribute ("name", "Volume");
         }
@@ -1414,7 +1431,7 @@ namespace
             if (folder == nullptr && audio == nullptr)
                 return;
 
-            if (audio != nullptr && Mixing::isReturnTrack (*audio))
+            if (audio != nullptr && engine::song::returnBus (node) >= 0)
             {
                 ++returns;
                 return;
@@ -1428,7 +1445,7 @@ namespace
             track->setAttribute ("name", text (t.displayName()));
             track->setAttribute ("color", colourString (juce::Colour ((juce::uint32) engine::song::colourOf (node))));
 
-            auto* volume = folder != nullptr ? folder->getVolumePlugin() : audio->getVolumePlugin();
+            auto* volume = engine::song::faderOf (song, node);
             bool isSubmix = folder != nullptr && volume != nullptr;
 
             auto* channel = track->createNewChildElement ("Channel");
@@ -1773,7 +1790,8 @@ namespace
             masterChannel->setAttribute ("role", "master");
             masterChannel->setAttribute ("solo", "false");
             masterChannel->setAttribute ("id", masterChannelId);
-            addMixer (*masterChannel, edit.getMasterVolumePlugin().get(), false);
+            auto* masterTrack = masterNode();
+            addMixer (*masterChannel, masterTrack != nullptr ? engine::song::faderOf (song, *masterTrack) : nullptr, false);
 
             auto* arrangement = project.createNewChildElement ("Arrangement");
             arrangement->setAttribute ("id", id());
