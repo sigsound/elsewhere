@@ -8,6 +8,7 @@
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/SongTempo.h"
 #include "engine/Song.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -32,76 +33,67 @@ namespace Markers
 
     /** Adds a marker, numbered with the lowest number free and named for it unless it's given
         a name, as long as a bar at its tempo; returns its id (0 if there's no marker track). */
-    inline uint64_t add (te::Edit& edit, te::TimePosition at, const juce::String& name = {})
+    inline uint64_t add (engine::OpenSong& song, te::TimePosition at, const juce::String& name = {})
     {
-        edit.getUndoManager().beginNewTransaction ("Add marker");
-        engine::EditSongWriter w (edit);
-        const auto& song = w.root();
-        const auto number = engine::song::nextMarkerNumber (song);
-        const auto bar = engine::song::barFrom (*engine::tempoOf (edit), at.inSeconds());
+        song.newStep ("Add marker");
+        const auto number = engine::song::nextMarkerNumber (song.root());
+        const auto bar = engine::song::barFrom (*song.tempo(), at.inSeconds());
 
-        // A new marker keeps to bars and beats, or stays put in time, as the app's set
+        // A new marker keeps to bars and beats, or stays put in time, as the app's set (the
+        // settings are Tracktion's until 15g)
+        auto& edit = song.tracktionEdit();
         const int mode = edit.engine.getPropertyStorage().getProperty (te::SettingID::newMarker);
         const bool followsBars = mode == 0 || (mode == 2 && edit.getTimecodeFormat().isBarsBeats());
 
-        auto* m = engine::song::addMarker (w, song, at.inSeconds(), bar, (name.isNotEmpty() ? name : "Marker " + juce::String (number)).toStdString(),
-                                           number, followsBars);
-        return m != nullptr ? idOf (*m) : 0;
+        uint64_t id = 0;
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            auto* m = engine::song::addMarker (w, song.root(), at.inSeconds(), bar,
+                                               (name.isNotEmpty() ? name : "Marker " + juce::String (number)).toStdString(), number, followsBars);
+            id = m != nullptr ? idOf (*m) : 0;
+        });
+        return id;
     }
 
     inline double startOf (const engine::Node& marker)      { return engine::song::placeOf (marker).start; }
 
-    inline bool goTo (te::Edit& edit, int number)
+    inline bool goTo (engine::OpenSong& song, int number)
     {
-        engine::EditSongWriter w (edit);
-
-        if (auto* m = engine::song::markerNumbered (w.root(), number))
+        if (auto* m = engine::song::markerNumbered (song.root(), number))
         {
-            Playback (edit).setPosition (te::TimePosition::fromSeconds (startOf (*m)));
+            Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (*m)));
             return true;
         }
 
         return false;
     }
 
-    inline void goToNext (te::Edit& edit, bool forwards)
+    inline void goToNext (engine::OpenSong& song, bool forwards)
     {
-        Playback transport (edit);
-        engine::EditSongWriter w (edit);
+        Playback transport (song);
         const auto now = transport.getPosition().inSeconds();
 
-        if (auto* m = forwards ? engine::song::markerAfter (w.root(), now) : engine::song::markerBefore (w.root(), now - 0.001))
+        if (auto* m = forwards ? engine::song::markerAfter (song.root(), now) : engine::song::markerBefore (song.root(), now - 0.001))
             transport.setPosition (te::TimePosition::fromSeconds (startOf (*m)));
         else if (! forwards)
             transport.setPosition (te::TimePosition());
     }
 
-    inline void remove (te::Edit& edit, uint64_t id)
+    inline void remove (engine::OpenSong& song, uint64_t id)
     {
-        engine::EditSongWriter w (edit);
-
-        if (auto* m = find (w.root(), id))
-        {
-            edit.getUndoManager().beginNewTransaction ("Delete marker");
-            engine::song::removeClip (w, *m);
-        }
+        if (auto* m = find (song.root(), id))
+            song.change ("Delete marker", [&] (engine::song::Writer& w) { engine::song::removeClip (w, *m); });
     }
 
-    inline void setName (te::Edit& edit, uint64_t id, const juce::String& name)
+    inline void setName (engine::OpenSong& song, uint64_t id, const juce::String& name)
     {
-        engine::EditSongWriter w (edit);
-
-        if (auto* m = find (w.root(), id))
-        {
-            edit.getUndoManager().beginNewTransaction ("Rename marker");
-            engine::song::setProperty (w, *m, "name", name.toStdString());
-        }
+        if (auto* m = find (song.root(), id))
+            song.change ("Rename marker", [&] (engine::song::Writer& w) { engine::song::setProperty (w, *m, "name", name.toStdString()); });
     }
 
-    inline void rename (te::Edit& edit, uint64_t id)
+    inline void rename (engine::OpenSong& song, uint64_t id)
     {
-        engine::EditSongWriter w (edit);
-        auto* m = find (w.root(), id);
+        auto* m = find (song.root(), id);
 
         if (m == nullptr)
             return;
@@ -110,10 +102,10 @@ namespace Markers
         Theme::addTextField (*aw, "name", juce::String::fromUTF8 (m->get ("name").data(), (int) m->get ("name").size()));
         aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, id, ref = juce::WeakReference<te::Selectable> (&edit)] (int res)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, id, &song, ref = juce::WeakReference<te::Selectable> (&song.tracktionEdit())] (int res)
         {
-            if (res == 1 && ref != nullptr)
-                setName (*static_cast<te::Edit*> (ref.get()), id, aw->getTextEditorContents ("name"));
+            if (res == 1 && ref != nullptr)     // (while the song's still open)
+                setName (song, id, aw->getTextEditorContents ("name"));
         }), true);
     }
 
@@ -128,20 +120,20 @@ namespace Markers
 */
 class MarkerStrip : public juce::Component,
                     private juce::ChangeListener,
-                    private juce::ValueTree::Listener
+                    private engine::OpenSong::Listener
 {
 public:
     static constexpr int height = 17;
 
-    MarkerStrip (EditViewState& evs) : viewState (evs)
+    MarkerStrip (EditViewState& evs) : viewState (evs), song (evs.song())
     {
-        viewState.edit.state.addListener (this);
+        song.addListener (this);
         viewState.addChangeListener (this);
     }
 
     ~MarkerStrip() override
     {
-        viewState.edit.state.removeListener (this);
+        song.removeListener (this);
         viewState.removeChangeListener (this);
     }
 
@@ -151,8 +143,7 @@ public:
         g.fillAll (Colours::background);
         g.setFont (juce::FontOptions (10.0f));
 
-        engine::EditSongWriter w (viewState.edit);
-        auto markers = Markers::getSorted (w.root());
+        auto markers = Markers::getSorted (song.root());
 
         for (size_t i = 0; i < markers.size(); ++i)
         {
@@ -194,7 +185,7 @@ public:
         }
 
         dragStart = startOf (dragging);
-        viewState.edit.getUndoManager().beginNewTransaction ("Move marker");
+        song.newStep ("Move marker");
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -205,10 +196,8 @@ public:
         dragMoved = true;
         auto beat = viewState.snapBeat (viewState.timeToBeat (te::TimePosition::fromSeconds (dragStart)) + e.getDistanceFromDragStartX() / viewState.pixelsPerBeat,
                                         e.mods.isCommandDown());
-        engine::EditSongWriter w (viewState.edit);
-
-        if (auto* m = Markers::find (w.root(), dragging))
-            engine::song::setClipStart (w, *m, viewState.beatToTime (beat).inSeconds(), false, true);
+        if (auto* m = Markers::find (song.root(), dragging))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setClipStart (w, *m, viewState.beatToTime (beat).inSeconds(), false, true); });
 
         repaint();
     }
@@ -216,7 +205,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (dragging != 0 && ! dragMoved && ! e.mods.isPopupMenu() && e.getNumberOfClicks() == 1)
-            Playback (viewState.edit).setPosition (te::TimePosition::fromSeconds (startOf (dragging)));
+            Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (dragging)));
 
         dragging = 0;
         repaint();
@@ -225,21 +214,21 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (auto id = findMarkerAt ((float) e.x))
-            return Markers::rename (viewState.edit, id);
+            return Markers::rename (song, id);
 
-        Markers::add (viewState.edit, viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x))));
+        Markers::add (song, viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x))));
     }
 
 private:
     EditViewState& viewState;
+    engine::OpenSong& song;
     uint64_t dragging = 0;      ///< the marker held, by its id
     double dragStart = 0.0;
     bool dragMoved = false;
 
     double startOf (uint64_t id)
     {
-        engine::EditSongWriter w (viewState.edit);
-        auto* m = Markers::find (w.root(), id);
+        auto* m = Markers::find (song.root(), id);
         return m != nullptr ? Markers::startOf (*m) : 0.0;
     }
 
@@ -247,9 +236,7 @@ private:
     uint64_t findMarkerAt (float x)
     {
         uint64_t found = 0;
-        engine::EditSongWriter w (viewState.edit);
-
-        for (auto& m : Markers::getSorted (w.root()))
+        for (auto& m : Markers::getSorted (song.root()))
         {
             auto mx = viewState.timeToX (te::TimePosition::fromSeconds (m.start));
 
@@ -262,31 +249,27 @@ private:
 
     void showMenu (uint64_t id)
     {
-        auto& edit = viewState.edit;
+        auto& s = song;
         juce::PopupMenu menu;
-        menu.addItem ("Go To", [this, id] { Playback (viewState.edit).setPosition (te::TimePosition::fromSeconds (startOf (id))); });
-        menu.addItem ("Rename...", [&edit, id] { Markers::rename (edit, id); });
+        menu.addItem ("Go To", [this, id] { Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (id))); });
+        menu.addItem ("Rename...", [&s, id] { Markers::rename (s, id); });
 
         menu.addSeparator();
-        menu.addItem ("Delete", [&edit, id] { Markers::remove (edit, id); });
+        menu.addItem ("Delete", [&s, id] { Markers::remove (s, id); });
         menu.showMenuAsync ({});
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { repaint(); }
 
-    // Anything changed on the marker track
-    static bool aboutMarkers (const juce::ValueTree& v)
+    // Anything changed on the marker track (or the tempo, which places markers that keep to bars)
+    void songChanged (const engine::Op& op) override
     {
-        for (auto t = v; t.isValid(); t = t.getParent())
-            if (t.hasType ("MARKERTRACK"))
-                return true;
-
-        return false;
+        for (auto* n = song.root().at (op.path); n != nullptr; n = n->parent())
+            if (n->hasType ("MARKERTRACK") || n->hasType ("TEMPOSEQUENCE"))
+                return repaint();
     }
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier&) override  { if (aboutMarkers (v)) repaint(); }
-    void valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree&) override              { if (aboutMarkers (p)) repaint(); }
-    void valueTreeChildRemoved (juce::ValueTree& p, juce::ValueTree&, int) override       { if (aboutMarkers (p)) repaint(); }
+    void songReset() override   { repaint(); }
 };
 
 } // namespace elsewhere

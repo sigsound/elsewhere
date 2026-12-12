@@ -5,6 +5,7 @@
 #include "EditSongWriter.h"
 #include "SongState.h"
 #include "SongTempo.h"
+#include "EditTransport.h"
 
 namespace elsewhere::engine
 {
@@ -103,6 +104,26 @@ void OpenSong::change (const juce::String& undoName, const std::function<void (s
 
     EditSongWriter w (edit);
     f (w);
+}
+
+SongTransport& OpenSong::transport() const
+{
+    return transportOf (edit);
+}
+
+double OpenSong::lengthSeconds() const
+{
+    double end = 0.0;
+
+    // Every track's clips, the markers' and chords' too, as Tracktion measured it
+    root().visit ([&] (const Node& n)
+    {
+        if (song::Track::isTrack (n))
+            for (auto* c : song::Track { n }.clips())
+                end = std::max (end, song::Clip { *c }.endSeconds());
+    });
+
+    return end;
 }
 
 std::shared_ptr<const TempoMap> OpenSong::tempo() const

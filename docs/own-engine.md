@@ -2810,6 +2810,36 @@ nothing that plays sound depends on Tracktion's objects.
     they're about and their bars, opens the page, and the marks sit where Tracktion's way
     would have them, and the songs are the same (`EngineTests.cpp`); the devices suite (the
     book's own checks and picture); the layout run.
+    15f-9c-5, the rest of the app, is done in parts too: 15f-9c-5a the transport and markers
+    (playing and the playhead, the loop and punch, the transport bar's settings, the markers
+    and the clip list); 15f-9c-5b the devices (their panels and windows, modulators, faders,
+    sends and routing); 15f-9c-5c the audio clip work left with Tracktion (comping, warp
+    markers, transients, normalizing and the selection editor's edits, drum sections); 15f-9c-5d
+    the Session view, recording and freezing; 15f-9c-5e the window and the project (opening and
+    saving, the importers and exporters, collaboration, the link to Somewhere and mastering).
+    After it, Tracktion's edit is held only by the engine's adapters, as the song's mirror.
+    15f-9c-5a is done: the transport and markers are on the song. `Playback` is made from the
+    open song, and reads the loop, whether it loops or punches in and out, and the pre-roll
+    from the song; the engine's transport is the song's (`OpenSong::transport`). The markers
+    are added, renamed, deleted and gone to on the song, the marker strip and the clip list
+    hold the song and follow its changes, and the clip list selects a clip and reads its bars
+    by the song's tempo. The transport bar reads and sets the click and the launch
+    quantisation on the song, and now shows the song's launch quantisation (it showed a bar
+    whatever the song had) and follows every change to the song: an undo, a collaborator.
+    Choosing a launch quantisation is a step to undo with its name. A place read as bars a hair
+    before a sixteenth (a clip that keeps its beats, placed again in seconds after a tempo
+    change) now reads as that sixteenth: Tracktion's tempo sequence, and the app, read it as
+    the sixteenth before (bar 4.4.4 for a clip on bar 5). Still Tracktion's until 15g: the
+    count-in and the setting for whether a new marker keeps to bars, as the engine's settings;
+    arming automation to record; renaming a clip's file with it (until 15f-9c-5c).
+    Test: app, 400 random steps on two copies of a song (two tracks, a clip on each), one
+    changed Tracktion's way and one through the song (`Playback`, the transport bar, the
+    markers): looping and punching switched, the brace moved, the pre-roll, click and launch
+    quantisation chosen, markers added (59), renamed, deleted and gone to, the tempo changed
+    elsewhere, undo and redo. At every step what the song's readers show (the transport, the
+    transport bar's settings, the clip list's markers and clips with their bars, the playhead)
+    is what Tracktion had, and the songs are the same (`EngineTests.cpp`); the layout run (its
+    marker checks).
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -24,6 +24,8 @@
 #include "../../AutomationLane.h"
 #include "../../Takes.h"
 #include "../../Comments.h"
+#include "../../ClipList.h"
+#include "../../TransportBar.h"
 #include "../../PluginMenu.h"
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
@@ -852,7 +854,12 @@ namespace
             edit.tempoSequence.insertTempo (te::BeatPosition::fromBeats (16.0), 140.0, 0.0f);
             edit.tempoSequence.insertTimeSig (te::BeatPosition::fromBeats (32.0));
         });
-        step ("a marker", [&] { Markers::add (edit, te::TimePosition::fromSeconds (3.0), "Chorus"); }, false);
+        step ("a marker", [&]
+        {
+            engine::EditSelection selection (edit);
+            engine::OpenSong song (edit, selection);
+            Markers::add (song, te::TimePosition::fromSeconds (3.0), "Chorus");
+        }, false);
         step ("a return track", [&] { Mixing::createReturnTrack (edit); });
         step ("a group", [&] { Mixing::groupTracks (edit, { tracks()[2], tracks()[3] }); });
         step ("moving a clip", [&]
@@ -13945,6 +13952,272 @@ namespace
                  songsDiffer == 0 && marked > 40 && resolved > 15 && deleted > 8, firstSong);
     }
 
+    /** The transport and the markers, read from and changed on the song, against Tracktion's
+        own: looping, punching in and out, the loop, the pre-roll, the click and the launch
+        quantisation from the transport bar; markers added, renamed, deleted and gone to; and
+        the clip list's markers and clips, with the tempo changed elsewhere and undo and redo. */
+    void transportAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("transport");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("transport.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            tracks[0]->setName ("Keys");
+            tracks[1]->setName ("Bass");
+            tracks[0]->insertMIDIClip ("verse", { te::TimePosition::fromSeconds (0.0), te::TimePosition::fromSeconds (8.0) }, nullptr);
+            tracks[1]->insertMIDIClip ("chorus", { te::TimePosition::fromSeconds (8.0), te::TimePosition::fromSeconds (14.0) }, nullptr);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, markersAdded = 0, steps = 400;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& songB = viewB.song();
+            TransportBar bar (viewB);
+            ClipList list (viewB);
+            list.setSize (250, 600);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            static const juce::Identifier preRoll ("elsewherePreRollBars");
+
+            // Tracktion's way of reading a place as bars, from its own tempo sequence (a hair
+            // later: a clip that keeps its beats, placed again in seconds after a tempo change, can
+            // land a hair before its beat, which Tracktion read as the sixteenth before; the app
+            // reads it as the beat it's on)
+            auto barsA = [&] (double seconds)
+            {
+                const auto bb = editA->tempoSequence.toBarsAndBeats (te::TimePosition::fromSeconds (seconds + 1.0e-6));
+                const auto beats = bb.beats.inBeats();
+                const auto beat = (int) std::floor (beats);
+                return juce::String (bb.bars + 1) + "." + juce::String (beat + 1) + "." + juce::String ((int) std::floor ((beats - beat) * 4.0) + 1);
+            };
+            auto markersA = [&]
+            {
+                std::vector<te::MarkerClip*> markers;
+
+                for (auto* m : editA->getMarkerManager().getMarkers())
+                    markers.push_back (m);
+
+                std::stable_sort (markers.begin(), markers.end(), [] (auto* a, auto* b) { return a->getPosition().getStart() < b->getPosition().getStart(); });
+                return markers;
+            };
+
+            auto expected = [&]
+            {
+                auto& t = editA->getTransport();
+                juce::StringArray out;
+                out.add (juce::String ("loop ") + (t.looping.get() ? "on" : "off") + ", punch " + (editA->recordingPunchInOut.get() ? "on" : "off")
+                         + ", brace " + juce::String (t.getLoopRange().getStart().inSeconds(), 3) + "-" + juce::String (t.getLoopRange().getEnd().inSeconds(), 3)
+                         + ", pre-roll " + juce::String ((int) editA->state.getProperty (preRoll, 0))
+                         + ", click " + (editA->clickTrackEnabled.get() ? "on" : "off")
+                         + ", launches every " + juce::String (te::toBarFraction (editA->getLaunchQuantisation().type.get()), 4) + " bar");
+
+                for (auto* m : markersA())
+                    out.add (m->getName() + " | " + juce::String (m->getMarkerID()) + " | " + barsA (m->getPosition().getStart().inSeconds()));
+
+                juce::StringArray clips;
+                for (auto* tr : te::getAudioTracks (*editA))
+                    for (auto* cl : tr->getClips())
+                    {
+                        const auto len = cl->getPosition().getLength().inSeconds();
+                        clips.add ((cl->getName().isNotEmpty() ? cl->getName() : juce::String ("(unnamed)")) + " | " + tr->getName()
+                                   + juce::String::fromUTF8 ("  \xc2\xb7  ") + (len >= 60.0 ? juce::String ((int) len / 60) + ":" + juce::String ((int) len % 60).paddedLeft ('0', 2)
+                                                                                         : juce::String (len, 1) + " s")
+                                   + " | " + barsA (cl->getPosition().getStart().inSeconds()));
+                    }
+
+                clips.sortNatural();
+                out.addArray (clips);
+                out.add ("at " + juce::String (Playback (*editA).getPosition().inSeconds(), 3));
+                return out.joinIntoString ("\n");
+            };
+            auto shown = [&]
+            {
+                Playback p (songB);
+                juce::StringArray out;
+                out.add (juce::String ("loop ") + (p.isLooping() ? "on" : "off") + ", punch " + (p.isPunching() ? "on" : "off")
+                         + ", brace " + juce::String (p.getLoopRange().getStart().inSeconds(), 3) + "-" + juce::String (p.getLoopRange().getEnd().inSeconds(), 3)
+                         + ", pre-roll " + juce::String (p.getPreRollBars())
+                         + ", click " + (bar.clickOn() ? "on" : "off")
+                         + ", launches every " + juce::String (bar.launchQuantisation(), 4) + " bar");
+
+                list.setTab (ClipList::Tab::markers);
+                out.addArray (list.describeRows());
+                list.setTab (ClipList::Tab::clips);
+                out.addArray (list.describeRows());
+                out.add ("at " + juce::String (p.getPosition().inSeconds(), 3));
+                return out.joinIntoString ("\n");
+            };
+
+            const char* kinds[] = { "looping switched", "punching switched", "brace moved", "pre-roll chosen", "click switched",
+                                    "launch quantisation chosen", "marker added", "marker deleted", "marker renamed", "gone to a marker",
+                                    "tempo changed elsewhere", "undone", "redone" };
+            const int weights[] = { 2, 2, 2, 1, 2, 2, 4, 2, 2, 3, 1, 2, 2 };
+            static const double fractions[] = { 0.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0, 2.0, 4.0 };
+            juce::Random random (515);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (27), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int which = random.nextInt (1000);
+                const double r1 = std::round (random.nextDouble() * 64.0) / 4.0, r2 = std::round (random.nextDouble() * 64.0) / 4.0;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const bool on = ! editA->getTransport().looping.get();
+                        engine::edits::setLooping (*editA, on);
+                        Playback (songB).setLooping (on);
+                        break;
+                    }
+                    case 1:
+                    {
+                        const bool on = ! editA->recordingPunchInOut.get();
+                        engine::edits::setPunching (*editA, on);
+                        Playback (songB).setPunching (on);
+                        break;
+                    }
+                    case 2:
+                    {
+                        const te::TimeRange r (te::TimePosition::fromSeconds (std::min (r1, r2)), te::TimePosition::fromSeconds (std::max (r1, r2) + 1.0));
+                        engine::edits::setLoopRange (*editA, r);
+                        Playback (songB).setLoopRange (r);
+                        break;
+                    }
+                    case 3:
+                        editA->state.setProperty (preRoll, which % 3, nullptr);
+                        Playback (songB).setPreRollBars (which % 3);
+                        break;
+                    case 4:
+                    {
+                        const bool on = ! editA->clickTrackEnabled.get();
+                        editA->clickTrackEnabled = on;
+                        bar.setClick (on);
+                        break;
+                    }
+                    case 5:
+                        editA->getUndoManager().beginNewTransaction ("Launch quantisation");
+                        editA->getLaunchQuantisation().type = te::fromBarFraction (fractions[which % 8]);
+                        bar.setLaunchQuantisation (which % 8);
+                        break;
+                    case 6:
+                    {
+                        // Tracktion's way, as the app added markers before (through the song's writer)
+                        editA->getUndoManager().beginNewTransaction ("Add marker");
+                        {
+                            engine::EditSongWriter w (*editA);
+                            const auto number = engine::song::nextMarkerNumber (w.root());
+                            engine::song::addMarker (w, w.root(), r1, engine::song::barFrom (*engine::tempoOf (*editA), r1),
+                                                     ("Marker " + juce::String (number)).toStdString(), number, true);
+                        }
+
+                        Markers::add (songB, te::TimePosition::fromSeconds (r1));
+                        ++markersAdded;
+                        break;
+                    }
+                    case 7:
+                    case 8:
+                    {
+                        auto markers = markersA();
+
+                        if (markers.empty())
+                            continue;
+
+                        auto* m = markers[(size_t) (which % (int) markers.size())];
+                        const auto id = m->itemID.getRawID();
+
+                        if (kind == 7)
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Delete marker");
+                            m->removeFromParent();
+                            Markers::remove (songB, id);
+                        }
+                        else
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Rename marker");
+                            m->setName ("Bridge " + juce::String (which));
+                            Markers::setName (songB, id, "Bridge " + juce::String (which));
+                        }
+                        break;
+                    }
+                    case 9:
+                    {
+                        // Tracktion's way: the next marker after the playhead, or the one before
+                        const bool forwards = which % 2 == 0;
+                        const auto now = Playback (*editA).getPosition().inSeconds();
+                        std::optional<double> to;
+
+                        for (auto* m : markersA())
+                        {
+                            const auto at = m->getPosition().getStart().inSeconds();
+
+                            if (forwards && at > now && ! to)
+                                to = at;
+                            else if (! forwards && at < now - 0.001)
+                                to = at;
+                        }
+
+                        if (to || ! forwards)
+                            Playback (*editA).setPosition (te::TimePosition::fromSeconds (to.value_or (0.0)));
+
+                        Markers::goToNext (songB, forwards);
+                        break;
+                    }
+                    case 10:
+                        for (auto* e : { editA.get(), editB.get() })
+                        {
+                            e->getUndoManager().beginNewTransaction ("Tempo");
+                            engine::setSongBpm (*e, 80.0 + which % 80);
+                        }
+                        break;
+                    case 11: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 12: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    default: break;
+                }
+
+                settle();
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe song's:\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("transport: the loop, punch, pre-roll, click, launch quantisation, markers, clip list and playhead read from the song as Tracktion has them through "
+                   + juce::String (steps) + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("transport: changed on the song just as Tracktion's way changed it (" + juce::String (markersAdded) + " markers added)",
+                 songsDiffer == 0 && markersAdded > 40, firstSong);
+    }
+
     void selectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("selection");
@@ -19741,6 +20014,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("comments").contains (only))
             commentsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("transport and markers").contains (only))
+            transportAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -19927,6 +20203,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     audioEditorsAgainstTracktion (c, engine, outDir);
     automationAndTakeLanesAgainstTracktion (c, engine, outDir);
     commentsAgainstTracktion (c, engine, outDir);
+    transportAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

@@ -1703,8 +1703,9 @@ private:
         edit.deleteTrack (track.get());
 
         // Markers
-        auto m1 = Markers::add (edit, te::TimePosition::fromSeconds (2.0), "Verse");
-        auto m2 = Markers::add (edit, te::TimePosition::fromSeconds (5.0), "Chorus");
+        auto& song = mainComponent->getViewState().song();
+        auto m1 = Markers::add (song, te::TimePosition::fromSeconds (2.0), "Verse");
+        auto m2 = Markers::add (song, te::TimePosition::fromSeconds (5.0), "Chorus");
         {
             engine::EditSongWriter w (edit);
             auto* n1 = Markers::find (w.root(), m1);
@@ -1713,11 +1714,11 @@ private:
                                              && n2 == engine::song::markerNumbered (w.root(), 2)
                                              && n2->get ("name") == "Chorus");
         }
-        Markers::goTo (edit, 2);
+        Markers::goTo (song, 2);
         check ("go to marker 2", near (Playback (edit).getPosition(), 5.0));
-        Markers::goToNext (edit, false);
+        Markers::goToNext (song, false);
         check ("previous marker", near (Playback (edit).getPosition(), 2.0));
-        Markers::goToNext (edit, true);
+        Markers::goToNext (song, true);
         check ("next marker", near (Playback (edit).getPosition(), 5.0));
         Playback (edit).setPosition (te::TimePosition());
 

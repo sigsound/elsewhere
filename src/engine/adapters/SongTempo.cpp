@@ -82,7 +82,14 @@ std::shared_ptr<const TempoMap> tempoOf (const te::Edit& edit)
 
 juce::String barsBeatsText (const te::Edit& edit, te::TimePosition t)
 {
-    const auto bb = toBarsAndBeats (edit, t);
+    return barsBeatsText (*tempoOf (edit), t.inSeconds());
+}
+
+juce::String barsBeatsText (const TempoMap& tempo, double seconds)
+{
+    // A place a hair before a sixteenth (a clip that keeps its beats, placed again in seconds
+    // after a tempo change) reads as that sixteenth, not the one before it
+    const auto bb = tempo.toBarsAndBeats (seconds + 1.0e-6);
     const auto beat = (int) std::floor (bb.beats);
     const auto sixteenths = (int) std::floor ((bb.beats - beat) * 4.0);
     return juce::String (bb.bars + 1) + "." + juce::String (beat + 1) + "." + juce::String (sixteenths + 1);

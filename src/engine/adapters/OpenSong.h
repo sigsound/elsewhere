@@ -6,6 +6,7 @@
 #include "../../Common.h"
 #include "../Song.h"
 #include "../SongEdits.h"
+#include "../SongTransport.h"
 #include "../TempoMap.h"
 #include "../Tree.h"
 #include "EditSelection.h"
@@ -58,6 +59,15 @@ public:
     /** The song's tempo map, as it is now. */
     std::shared_ptr<const TempoMap> tempo() const;
 
+    /** Playing, stopping and the playhead: the engine's transport for the song. */
+    SongTransport& transport() const;
+
+    /** The song's TRANSPORT (its loop, and whether it loops or punches in and out). */
+    const Node* transportNode() const                   { return root().firstChild ("TRANSPORT"); }
+
+    /** How long the song is: where the last clip on its tracks ends, in seconds. */
+    double lengthSeconds() const;
+
     /** Starts a step that can be undone, named for the Undo menu, that the changes after it
         (made with no name) join: a drag, say. */
     void newStep (const juce::String& undoName);
@@ -101,3 +111,8 @@ private:
 };
 
 } // namespace elsewhere::engine
+
+namespace elsewhere
+{
+    inline Playback::Playback (engine::OpenSong& s) : edit (s.tracktionEdit()) {}
+}

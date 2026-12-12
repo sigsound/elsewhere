@@ -8,6 +8,8 @@
 #include "Mark.h"
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/ValueTreeMirror.h"
+#include "engine/Values.h"
 #include "io/adapters/DeviceLayer.h"
 #include "engine/adapters/AudioDevices.h"
 
@@ -251,10 +253,11 @@ private:
 };
 
 //==============================================================================
-class TransportBar : public juce::Component, public juce::TooltipClient, private juce::Timer
+class TransportBar : public juce::Component, public juce::TooltipClient, private juce::Timer,
+                     private engine::OpenSong::Listener, private juce::AsyncUpdater
 {
 public:
-    TransportBar (EditViewState& evs) : viewState (evs), edit (evs.edit), transport (evs.edit)
+    TransportBar (EditViewState& evs) : viewState (evs), edit (evs.edit), transport (evs.song())
     {
         tempo.onValueChange = [this] (double bpm)
         {
@@ -294,7 +297,7 @@ public:
         };
         addAndMakeVisible (timeSig);
 
-        metronome.onToggleClick = [this] { edit.clickTrackEnabled = ! edit.clickTrackEnabled.get(); refresh(); };
+        metronome.onToggleClick = [this] { setClick (! clickOn()); refresh(); };
         metronome.onShowCountIn = [this] { showCountInMenu(); };
         addAndMakeVisible (metronome);
 
@@ -305,9 +308,9 @@ public:
             else
                 transport.play();
         };
-        stopButton.onClick = [this] { Playback (edit).stopOrReturnToZero(); };
-        recordButton.onClick = [this] { Playback (edit).toggleRecord(); };
-        loopButton.onClick = [this] { Playback (edit).setLooping (! transport.isLooping()); refresh(); };
+        stopButton.onClick = [this] { Playback (viewState.song()).stopOrReturnToZero(); };
+        recordButton.onClick = [this] { Playback (viewState.song()).toggleRecord(); };
+        loopButton.onClick = [this] { Playback (viewState.song()).setLooping (! transport.isLooping()); refresh(); };
         loopButton.setTooltip ("Loop (Cmd+L)");
         playButton.setTooltip ("Play (Space)");
         stopButton.setTooltip ("Stop; press again to go back to the start");
@@ -336,7 +339,7 @@ public:
             if (juce::ModifierKeys::currentModifiers.isPopupMenu())
                 return showPreRollMenu();
 
-            Playback (edit).setPunching (! Playback (edit).isPunching());
+            Playback (viewState.song()).setPunching (! Playback (viewState.song()).isPunching());
             refresh();
         };
         addAndMakeVisible (punchButton);
@@ -437,11 +440,16 @@ public:
         setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
 
         watch = std::make_unique<Playback::Watch> (edit, [this] { refresh(); });
+        viewState.song().addListener (this);
         refresh();
         startTimerHz (20);
     }
 
-    ~TransportBar() override { watch.reset(); }
+    ~TransportBar() override
+    {
+        viewState.song().removeListener (this);
+        watch.reset();
+    }
 
     std::function<void()> onToggleView, onLiveClicked;
     std::function<void (EditViewState::EditMode)> onEditMode;
@@ -980,8 +988,8 @@ private:
         m.addSectionHeader ("Pre-roll before the punch-in");
 
         for (int bars : { 0, 1, 2 })
-            m.addItem (bars == 0 ? "None" : bars == 1 ? "1 Bar" : "2 Bars", true, Playback (edit).getPreRollBars() == bars,
-                       [this, bars] { Playback (edit).setPreRollBars (bars); });
+            m.addItem (bars == 0 ? "None" : bars == 1 ? "1 Bar" : "2 Bars", true, Playback (viewState.song()).getPreRollBars() == bars,
+                       [this, bars] { Playback (viewState.song()).setPreRollBars (bars); });
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&punchButton));
     }
@@ -996,12 +1004,48 @@ private:
         return left > 0.0 ? (int) std::ceil (left) : 0;
     }
 
+    /** The launch quantisations to choose from, as fractions of a bar (as the song keeps them). */
+    static constexpr double launchQuantisations[] = { 0.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0, 2.0, 4.0 };
+
+public:
+    /** How Session launches are quantised, as the song has it (a bar, if it doesn't say). */
+    double launchQuantisation() const
+    {
+        return engine::Values::getDouble (viewState.song().root(), "launchQuantisation", 1.0);
+    }
+
+    /** Quantises Session launches to one of the choices (by its index), as a step to undo. */
+    void setLaunchQuantisation (int index)
+    {
+        const auto fraction = launchQuantisations[juce::jlimit (0, 7, index)];
+        auto& song = viewState.song();
+
+        if (std::abs (launchQuantisation() - fraction) > 1.0e-9)
+            song.change ("Launch quantisation", [&] (engine::song::Writer& w)
+            {
+                engine::song::setProperty (w, song.root(), "launchQuantisation", engine::toText (juce::var (fraction)));
+            });
+    }
+
+    /** The click (the metronome), as the song has it. */
+    bool clickOn() const
+    {
+        auto* click = viewState.song().root().firstChild ("CLICKTRACK");
+        return click != nullptr && engine::Values::getBool (*click, "active", false);
+    }
+
+    void setClick (bool on)
+    {
+        auto& song = viewState.song();
+
+        if (auto* click = song.root().firstChild ("CLICKTRACK"))
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setProperty (w, *click, "active", on ? "1" : "0", engine::song::Writer::Undo::no); });
+    }
+
+private:
     void applyLaunchQuantisation()
     {
-        static const te::LaunchQType types[] = { te::LaunchQType::none, te::LaunchQType::sixteenth, te::LaunchQType::eighth,
-                                                 te::LaunchQType::quarter, te::LaunchQType::half, te::LaunchQType::bar,
-                                                 te::LaunchQType::twoBars, te::LaunchQType::fourBars };
-        edit.getLaunchQuantisation().type = types[juce::jlimit (0, 7, quantBox.getSelectedId() - 1)];
+        setLaunchQuantisation (quantBox.getSelectedId() - 1);
     }
 
     void applyGrid()
@@ -1030,10 +1074,15 @@ private:
         playButton.setToggleState (transport.isPlaying(), juce::dontSendNotification);
         recordButton.setToggleState (transport.isRecording(), juce::dontSendNotification);
         loopButton.setToggleState (transport.isLooping(), juce::dontSendNotification);
-        punchButton.setToggleState (Playback (edit).isPunching(), juce::dontSendNotification);
+        punchButton.setToggleState (Playback (viewState.song()).isPunching(), juce::dontSendNotification);
 
         editModeBox.setSelectedId ((int) viewState.editMode + 1, juce::dontSendNotification);
-        metronome.setState (edit.clickTrackEnabled.get(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
+        metronome.setState (clickOn(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
+
+        // The launch quantisation the song has (opening a song, an undo, a collaborator)
+        for (int i = 0; i < 8; ++i)
+            if (std::abs (launchQuantisation() - launchQuantisations[i]) < 1.0e-9 && quantBox.getSelectedId() != i + 1)
+                quantBox.setSelectedId (i + 1, juce::dontSendNotification);
         automationArm.setToggleState (edit.getAutomationRecordManager().isWritingAutomation(), juce::dontSendNotification);
         const bool sessionClips = EngineHelpers::anyTrackPlayingSessionClips (edit);
         if (sessionClips != backToArrangement.isVisible())
@@ -1050,6 +1099,11 @@ private:
             timeSig.setText (juce::String (engine::songTimeSignature (edit).numerator) + "/" + juce::String (engine::songTimeSignature (edit).denominator),
                              juce::dontSendNotification);
     }
+
+    // The loop, the click, the launch quantisation, the tempo: changed from anywhere
+    void songChanged (const engine::Op&) override   { triggerAsyncUpdate(); }
+    void songReset() override                       { triggerAsyncUpdate(); }
+    void handleAsyncUpdate() override               { refresh(); }
 
     void timerCallback() override
     {

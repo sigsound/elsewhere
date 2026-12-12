@@ -2000,7 +2000,7 @@ bool MainComponent::perform (const InvocationInfo& info)
     auto& edit = project->getEdit();
 
     if (info.commandID >= cmdGoToMarker1 && info.commandID <= cmdGoToMarkerLast)
-        return Markers::goTo (edit, (int) (info.commandID - cmdGoToMarker1) + 1);
+        return Markers::goTo (viewState->song(), (int) (info.commandID - cmdGoToMarker1) + 1);
 
     switch (info.commandID)
     {
@@ -2046,9 +2046,9 @@ bool MainComponent::perform (const InvocationInfo& info)
                 updateViewVisibility();
             }
             break;
-        case cmdAddMarker:      Markers::add (edit, Playback (edit).getPosition()); break;
-        case cmdPrevMarker:     Markers::goToNext (edit, false); break;
-        case cmdNextMarker:     Markers::goToNext (edit, true); break;
+        case cmdAddMarker:      Markers::add (viewState->song(), Playback (viewState->song()).getPosition()); break;
+        case cmdPrevMarker:     Markers::goToNext (viewState->song(), false); break;
+        case cmdNextMarker:     Markers::goToNext (viewState->song(), true); break;
         case cmdPrevTransient:  moveToTransient (false); break;
         case cmdNextTransient:  moveToTransient (true); break;
         case cmdShowArrangement: setMainView (ViewLayout::MainView::arrangement); break;

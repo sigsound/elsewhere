@@ -5,6 +5,14 @@
 
 #include "Common.h"
 #include "engine/adapters/EditTransport.h"
+#include "engine/Tree.h"
+#include "engine/Values.h"
+
+namespace elsewhere::engine
+{
+    class OpenSong;
+    const Node& songOf (te::Edit&);    // (adapters/SongState.h, which needs Common.h, which includes this)
+}
 
 namespace elsewhere::engine::AudioDevices { void muteWhenLate (te::Engine&, bool); }   // (AudioDevices.h)
 
@@ -27,11 +35,17 @@ namespace elsewhere
     link and the tests. What it does, and the rules for it, are the engine's
     (engine/SongTransport.h), which still tells Tracktion's transport to play the song.
 
-    It's a cheap value: make one wherever it's needed, as `Playback (edit)`.
+    The loop, punching in and out and the pre-roll are read from the song and changed by
+    song edits.
+
+    It's a cheap value: make one wherever it's needed, as `Playback (song)`.
 */
 class Playback
 {
 public:
+    explicit Playback (engine::OpenSong&);      // (in OpenSong.h)
+
+    /** From Tracktion's edit, for the parts of the app that still hold it (until 15f-9c-5e). */
     explicit Playback (te::Edit& e) : edit (e) {}
 
     //==============================================================================
@@ -71,20 +85,25 @@ public:
     //==============================================================================
     /*  Punch and loop share the brace on the ruler: with punch on it marks where recording
         happens, and the engine can't do both at once, so turning one on turns the other off. */
-    bool isLooping() const                      { return transport().looping.get(); }
+    bool isLooping() const                      { return engine::Values::getBool (transportNode(), "looping", false); }
 
     void setLooping (bool loop)                 { engine::edits::setLooping (edit, loop); }
 
-    bool isPunching() const                     { return edit.recordingPunchInOut.get(); }
+    bool isPunching() const                     { return engine::Values::getBool (transportNode(), "recordPunchInOut", false); }
 
     void setPunching (bool punch)               { engine::edits::setPunching (edit, punch); }
 
     /** The brace on the ruler: the loop, or where recording punches in and out. */
-    te::TimeRange getLoopRange() const          { return transport().getLoopRange(); }
+    te::TimeRange getLoopRange() const
+    {
+        auto& t = transportNode();
+        const auto a = engine::Values::getDouble (t, "loopPoint1", 0.0), b = engine::Values::getDouble (t, "loopPoint2", 0.0);
+        return { te::TimePosition::fromSeconds (std::min (a, b)), te::TimePosition::fromSeconds (std::max (a, b)) };
+    }
     void setLoopRange (te::TimeRange r)         { engine::edits::setLoopRange (edit, r); }
 
     /** Bars played before the punch-in when recording starts from stopped (0, 1 or 2). */
-    int getPreRollBars() const                  { return (int) edit.state.getProperty (preRollProp, 0); }
+    int getPreRollBars() const                  { return engine::Values::getInt (engine::songOf (edit), preRollProp.toString().toStdString(), 0); }
     void setPreRollBars (int bars)              { engine::edits::setProperty (edit, edit.state, preRollProp, bars, false); }
 
     //==============================================================================
@@ -183,6 +202,13 @@ private:
     te::Edit& edit;
 
     te::TransportControl& transport() const    { return edit.getTransport(); }
+
+    const engine::Node& transportNode() const
+    {
+        static const engine::Node none ("TRANSPORT");
+        auto* t = engine::songOf (edit).firstChild ("TRANSPORT");
+        return t != nullptr ? *t : none;
+    }
     engine::SongTransport& song() const         { return engine::transportOf (edit); }
 
     static inline const juce::Identifier preRollProp { "elsewherePreRollBars" };

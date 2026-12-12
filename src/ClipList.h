@@ -15,7 +15,7 @@ inline constexpr const char* clipDragPrefix = "elsewhere-clip:";
     track to place a copy) and every marker (click to go there).
 */
 class ClipList : public juce::Component,
-                 private juce::ValueTree::Listener,
+                 private engine::OpenSong::Listener,
                  private juce::ChangeListener,
                  private juce::AsyncUpdater
 {
@@ -46,7 +46,7 @@ public:
         addAndMakeVisible (filter);
 
         addMarker.setTooltip ("Add a marker at the playhead (Return)");
-        addMarker.onClick = [this] { Markers::add (viewState.edit, Playback (viewState.edit).getPosition()); };
+        addMarker.onClick = [this] { Markers::add (viewState.song(), Playback (viewState.song()).getPosition()); };
         addChildComponent (addMarker);
 
         list.setModel (&model);
@@ -54,18 +54,29 @@ public:
         list.setColour (juce::ListBox::backgroundColourId, Colours::panel);
         addAndMakeVisible (list);
 
-        viewState.edit.state.addListener (this);
+        viewState.song().addListener (this);
         viewState.selectionManager.addChangeListener (this);
         setTab (Tab::clips);
     }
 
     ~ClipList() override
     {
-        viewState.edit.state.removeListener (this);
+        viewState.song().removeListener (this);
         viewState.selectionManager.removeChangeListener (this);
     }
 
     Tab getTab() const      { return tab; }
+
+    /** For tests: each row listed, as "name | detail | where". */
+    juce::StringArray describeRows() const
+    {
+        juce::StringArray out;
+
+        for (auto& r : model.rows)
+            out.add (r.name + " | " + r.detail + " | " + r.time);
+
+        return out;
+    }
 
     void setTab (Tab t)
     {
@@ -196,7 +207,7 @@ private:
                 return;
 
             if (const auto r = rows[(size_t) row]; r.marker)
-                Markers::rename (owner.viewState.edit, r.id);
+                Markers::rename (owner.viewState.song(), r.id);
             else
                 owner.renameClip (r.id);
         }
@@ -204,7 +215,7 @@ private:
         void deleteKeyPressed (int row) override
         {
             if (juce::isPositiveAndBelow (row, (int) rows.size()) && rows[(size_t) row].marker)
-                Markers::remove (owner.viewState.edit, rows[(size_t) row].id);
+                Markers::remove (owner.viewState.song(), rows[(size_t) row].id);
         }
 
         juce::var getDragSourceDescription (const juce::SparseSet<int>& selected) override
@@ -212,7 +223,7 @@ private:
             if (owner.tab != Tab::clips || selected.isEmpty() || ! juce::isPositiveAndBelow (selected[0], (int) rows.size()))
                 return {};
 
-            return juce::String (clipDragPrefix) + te::EditItemID::fromRawID (rows[(size_t) selected[0]].id).toString();
+            return juce::String (clipDragPrefix) + juce::String ((juce::int64) rows[(size_t) selected[0]].id);
         }
 
         ClipList& owner;
@@ -228,11 +239,10 @@ private:
 
     void rebuild()
     {
-        auto& edit = viewState.edit;
         auto needle = filter.getText().trim();
         model.rows.clear();
-        engine::EditSongWriter w (edit);
-        const auto& song = w.root();
+        const auto& song = viewState.song().root();
+        const auto tempo = viewState.song().tempo();
 
         auto text = [] (std::string_view t) { return juce::String::fromUTF8 (t.data(), (int) t.size()); };
 
@@ -244,7 +254,7 @@ private:
 
                 if (needle.isEmpty() || name.containsIgnoreCase (needle))
                     model.rows.push_back ({ Markers::idOf (*marker.node), true, name, juce::String (marker.number),
-                                            EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (marker.start)), Markers::colour() });
+                                            engine::barsBeatsText (*tempo, marker.start), Markers::colour() });
             }
         }
         else
@@ -267,7 +277,7 @@ private:
 
                     model.rows.push_back ({ clip.id(), false, name.isNotEmpty() ? name : juce::String ("(unnamed)"),
                                             trackName + juce::String::fromUTF8 ("  \xc2\xb7  ") + formatLength (clip.lengthSeconds()),
-                                            EngineHelpers::formatBarsBeats (edit, te::TimePosition::fromSeconds (clip.startSeconds())),
+                                            engine::barsBeatsText (*tempo, clip.startSeconds()),
                                             Theme::ofTrack (track.node) });
                 }
             }
@@ -289,30 +299,23 @@ private:
     /** Selects the clip and puts the playhead at its start, scrolling the arrangement to it. */
     void reveal (const Row& r)
     {
-        auto& edit = viewState.edit;
-        double startSeconds = 0.0;
+        auto& song = viewState.song();
+        auto* node = engine::song::clipWithId (song.root(), r.id);
 
+        if (node == nullptr)
+            return;
+
+        const auto start = te::TimePosition::fromSeconds (engine::song::Clip { *node }.startSeconds());
+
+        if (! r.marker)
         {
-            engine::EditSongWriter w (edit);
-            auto* node = engine::song::clipWithId (w.root(), r.id);
+            viewState.selectionManager.getSelection().selectOnly (engine::Selection::Item { engine::Selection::Kind::clip, r.id });
 
-            if (node == nullptr)
-                return;
-
-            startSeconds = engine::song::Clip { *node }.startSeconds();
+            if (auto* t = engine::OpenSong::trackOf (*node))
+                viewState.focusTrack (engine::OpenSong::idOf (*t));
         }
 
-        const auto start = te::TimePosition::fromSeconds (startSeconds);
-
-        // (what's selected is still Tracktion's clip)
-        if (! r.marker)
-            if (auto* c = te::findClipForID (edit, te::EditItemID::fromRawID (r.id)))
-            {
-                viewState.selectionManager.selectOnly (c);
-                viewState.focusTrack (c->getTrack());
-            }
-
-        Playback (edit).setPosition (start);
+        Playback (song).setPosition (start);
 
         if (viewState.revealTime)
             viewState.revealTime (start);
@@ -323,8 +326,7 @@ private:
         juce::String name;
 
         {
-            engine::EditSongWriter w (viewState.edit);
-            auto* node = engine::song::clipWithId (w.root(), id);
+            auto* node = engine::song::clipWithId (viewState.song().root(), id);
 
             if (node == nullptr)
                 return;
@@ -336,29 +338,31 @@ private:
         Theme::addTextField (*aw, "name", name);
         aw->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, id, ref = juce::WeakReference<te::Selectable> (&viewState.edit)] (int res)
+        juce::Component::SafePointer<ClipList> safe (this);
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([aw, id, safe] (int res)
         {
-            if (res == 1 && ref != nullptr)
+            if (res == 1 && safe != nullptr)
             {
-                auto& edit = *static_cast<te::Edit*> (ref.get());
-                edit.getUndoManager().beginNewTransaction ("Rename clip");
-                engine::edits::setClipName (edit, id, aw->getTextEditorContents ("name"));
+                // (renaming the clip's file too, if that's set, is Tracktion's until 15f-9c-5c)
+                auto& song = safe->viewState.song();
+                song.newStep ("Rename clip");
+                engine::edits::setClipName (song.tracktionEdit(), id, aw->getTextEditorContents ("name"));
             }
         }), true);
     }
 
     void showMenu (const Row& r)
     {
-        auto& edit = viewState.edit;
+        auto& song = viewState.song();
         const auto id = r.id;
         juce::PopupMenu m;
         m.addItem ("Go To", [this, r] { reveal (r); });
 
         if (r.marker)
         {
-            m.addItem ("Rename...", [&edit, id] { Markers::rename (edit, id); });
+            m.addItem ("Rename...", [&song, id] { Markers::rename (song, id); });
             m.addSeparator();
-            m.addItem ("Delete", [&edit, id] { Markers::remove (edit, id); });
+            m.addItem ("Delete", [&song, id] { Markers::remove (song, id); });
         }
         else
         {
@@ -374,10 +378,10 @@ private:
         if (b == &viewState.selectionManager)
         {
             // Keep the list's highlight on the selected clip
-            auto selected = viewState.getSelectedClip();
+            auto selected = viewState.selectionManager.getSelection().ofKind (engine::Selection::Kind::clip);
 
-            for (int i = 0; selected != nullptr && i < (int) model.rows.size(); ++i)
-                if (! model.rows[(size_t) i].marker && model.rows[(size_t) i].id == selected->itemID.getRawID())
+            for (int i = 0; ! selected.empty() && i < (int) model.rows.size(); ++i)
+                if (! model.rows[(size_t) i].marker && model.rows[(size_t) i].id == selected.front().id)
                     return list.selectRow (i, true, true);
 
             return;
@@ -386,19 +390,21 @@ private:
         triggerAsyncUpdate();
     }
 
-    static bool isRelevant (const juce::ValueTree& v)
+    // Clips and tracks coming and going, or renamed, moved, lengthened or recoloured (and the
+    // tempo, which the bars they're at are read by)
+    void songChanged (const engine::Op& op) override
     {
-        return te::Clip::isClipState (v) || te::TrackList::isTrack (v);
-    }
+        using Kind = engine::Op::Kind;
 
-    void valueTreeChildAdded (juce::ValueTree&, juce::ValueTree& c) override         { if (isRelevant (c)) triggerAsyncUpdate(); }
-    void valueTreeChildRemoved (juce::ValueTree&, juce::ValueTree& c, int) override  { if (isRelevant (c)) triggerAsyncUpdate(); }
+        if (op.kind != Kind::set && op.kind != Kind::remove)
+            return triggerAsyncUpdate();
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
-    {
-        if (isRelevant (v) && (id == te::IDs::name || id == te::IDs::start || id == te::IDs::length || id == te::IDs::colour))
+        if (op.name == "name" || op.name == "start" || op.name == "length" || op.name == "colour" || op.name == "bpm"
+             || op.name == "numerator" || op.name == "denominator")
             triggerAsyncUpdate();
     }
+
+    void songReset() override   { triggerAsyncUpdate(); }
 };
 
 } // namespace elsewhere

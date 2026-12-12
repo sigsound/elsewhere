@@ -47,6 +47,9 @@ inline te::TimePosition toTime (const te::Edit& e, double beats)          { retu
 inline BarsAndBeats toBarsAndBeats (const te::Edit& e, te::TimePosition t) { return tempoOf (e)->toBarsAndBeats (t.inSeconds()); }
 inline te::TimePosition toTime (const te::Edit& e, BarsAndBeats b)        { return te::TimePosition::fromSeconds (tempoOf (e)->toSeconds (b)); }
 
+/** "bar.beat.sixteenth", counted from 1, by a tempo map. */
+juce::String barsBeatsText (const TempoMap&, double seconds);
+
 /** The song's first tempo, and its first time signature ("3/4"), set as steps that undo. */
 void setSongBpm (te::Edit&, double bpm);
 void setSongTimeSignature (te::Edit&, int numerator, int denominator);
