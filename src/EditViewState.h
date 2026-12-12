@@ -145,7 +145,7 @@ public:
     juce::String followingUserId;
 
     /** Adds a comment on a stretch of a clip or track (set by MainComponent when comments are available). */
-    std::function<void (te::EditItemID target, te::TimeRange range, const juce::String& targetName)> addComment;
+    std::function<void (uint64_t target, te::TimeRange range, const juce::String& targetName)> addComment;     // a track or clip, by id
 
     /** Comments: marking out a new one's region in the arrangement, the one open in the notes
         book, and whether resolved ones show (in the book and on the tracks). */
@@ -154,8 +154,8 @@ public:
     bool showResolvedComments = false;
 
     /** Number of open comments on an item (set by MainComponent). */
-    std::function<int (te::EditItemID)> getCommentCount;
-    std::function<juce::String (te::EditItemID)> getCommentText;
+    std::function<int (uint64_t)> getCommentCount;
+    std::function<juce::String (uint64_t)> getCommentText;
     DetailMode detailMode = DetailMode::devices;
 
     /** Scrolls the arrangement so a time is in view (set by the arrangement). */

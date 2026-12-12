@@ -48,21 +48,21 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     if (collab->isActive())
         startCollaboration();
 
-    viewState->addComment = [this] (te::EditItemID target, te::TimeRange range, const juce::String& name)
+    viewState->addComment = [this] (uint64_t target, te::TimeRange range, const juce::String& name)
     {
         // Once it's written, open it in the notes book
-        Comments::promptAndAdd (viewState->song(), collab->getIdentity(), target.getRawID(), range, name, [this] (const juce::String& id)
+        Comments::promptAndAdd (viewState->song(), collab->getIdentity(), target, range, name, [this] (const juce::String& id)
         {
             viewState->openCommentId = id;
             viewState->detailMode = EditViewState::DetailMode::comments;
             viewState->sendChangeMessage();
         });
     };
-    viewState->getCommentCount = [this] (te::EditItemID id) { return (int) Comments::getFor (viewState->song(), id.getRawID()).size(); };
-    viewState->getCommentText = [this] (te::EditItemID id)
+    viewState->getCommentCount = [this] (uint64_t id) { return (int) Comments::getFor (viewState->song(), id).size(); };
+    viewState->getCommentText = [this] (uint64_t id)
     {
         juce::StringArray lines;
-        for (auto& c : Comments::getFor (viewState->song(), id.getRawID()))
+        for (auto& c : Comments::getFor (viewState->song(), id))
             lines.add (c.getAuthor() + ": " + c.getText());
         return lines.joinIntoString ("\n");
     };
@@ -1335,72 +1335,92 @@ void MainComponent::showNameDialog()
 //==============================================================================
 void MainComponent::deleteSelected()
 {
-    auto& edit = project->getEdit();
-    edit.getUndoManager().beginNewTransaction ("Delete");
+    auto& song = viewState->song();
+    auto& selection = selectionManager->getSelection();
+    song.newStep ("Delete");
 
-    auto clips = selectionManager->getItemsOfType<te::Clip>();
+    // The clips picked, by id (made, moved and deleted through the clips Tracktion plays until 15h)
+    juce::Array<te::Clip*> clips;
+
+    for (auto& item : selection.ofKind (engine::Selection::Kind::clip))
+        if (auto* c = song.tracktionClip (item.id))
+            clips.add (c);
 
     if (! clips.isEmpty())
     {
-        selectionManager->deselectAll();
+        selection.clear();
         EditModes::deleteClips (clips, viewState->editMode == EditViewState::EditMode::shuffle);
         return;
     }
 
-    if (auto t = selectionManager->getFirstItemOfType<te::Track>())
+    if (const auto tracks = selection.ofKind (engine::Selection::Kind::track); ! tracks.empty())
     {
-        if (! t->isMasterTrack())
-        {
-            selectionManager->deselectAll();
-            viewState->focusTrack (nullptr);
-            engine::edits::deleteTrack (t);
-        }
+        auto* n = song.track (tracks.front().id);
+
+        if (n != nullptr && ! engine::OpenSong::isMaster (*n))
+            if (auto* t = song.tracktionTrack (tracks.front().id))
+            {
+                selection.clear();
+                viewState->focusTrack ((te::Track*) nullptr);
+                engine::edits::deleteTrack (t);
+            }
     }
 }
 
 void MainComponent::duplicateSelected()
 {
-    auto& edit = project->getEdit();
-    edit.getUndoManager().beginNewTransaction ("Duplicate");
+    auto& song = viewState->song();
+    auto& selection = selectionManager->getSelection();
+    song.newStep ("Duplicate");
 
-    auto clips = selectionManager->getItemsOfType<te::Clip>();
-
-    if (! clips.isEmpty())
+    if (const auto picked = selection.ofKind (engine::Selection::Kind::clip); ! picked.empty())
     {
-        te::SelectableList newSelection;
+        std::vector<engine::Selection::Item> copies;
 
-        for (auto c : clips)
+        for (auto& item : picked)
         {
-            if (c->getClipSlot() != nullptr)
+            auto* c = song.tracktionClip (item.id);
+
+            // A clip in a Session slot isn't copied onto the track
+            if (c == nullptr || c->getClipSlot() != nullptr)
                 continue;
 
             if (auto dup = engine::edits::duplicateClip (*c))
             {
                 engine::edits::setClipStart (*dup, c->getPosition().getEnd(), false, true);
-                newSelection.add (dup.get());
+                copies.push_back ({ engine::Selection::Kind::clip, dup->itemID.getRawID() });
             }
         }
 
-        if (! newSelection.isEmpty())
-            selectionManager->select (newSelection);
+        if (! copies.empty())
+            selection.selectOnly (copies);
 
         return;
     }
 
-    if (auto t = dynamic_cast<te::AudioTrack*> (selectionManager->getFirstItemOfType<te::Track>()))
-        engine::edits::duplicateTrack (*t);
+    if (const auto tracks = selection.ofKind (engine::Selection::Kind::track); ! tracks.empty())
+        if (auto* n = song.track (tracks.front().id); n != nullptr && n->hasType ("TRACK"))
+            if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (tracks.front().id)))
+                engine::edits::duplicateTrack (*t);
 }
 
 void MainComponent::splitAtPlayhead()
 {
-    auto& edit = project->getEdit();
-    edit.getUndoManager().beginNewTransaction ("Split");
-    auto pos = Playback (edit).getPosition();
+    auto& song = viewState->song();
+    song.newStep ("Split");
+    auto pos = Playback (project->getEdit()).getPosition();
 
-    for (auto c : selectionManager->getItemsOfType<te::Clip>())
-        if (c->getEditTimeRange().containsInclusive (pos))
-            if (dynamic_cast<te::ClipTrack*> (c->getTrack()) != nullptr)
-                engine::edits::splitClip (*c, pos);
+    for (auto& item : selectionManager->getSelection().ofKind (engine::Selection::Kind::clip))
+        if (auto* n = song.clip (item.id))
+        {
+            const engine::song::Clip clip { *n };
+
+            // Only a clip right on a track (not in a Session slot or inside another clip)
+            if (clip.startSeconds() <= pos.inSeconds() && pos.inSeconds() <= clip.endSeconds()
+                 && n->parent() != nullptr && engine::song::Track::isTrack (*n->parent()))
+                if (auto* c = song.tracktionClip (item.id))
+                    engine::edits::splitClip (*c, pos);
+        }
 }
 
 //==============================================================================

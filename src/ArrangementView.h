@@ -339,7 +339,7 @@ public:
         // Comment badge
         if (viewState.getCommentCount)
         {
-            if (auto n = viewState.getCommentCount (te::EditItemID::fromRawID (clipId)); n > 0)
+            if (auto n = viewState.getCommentCount (clipId); n > 0)
             {
                 auto badge = juce::Rectangle<float> ((float) getWidth() - 22.0f, 1.0f, 20.0f, 13.0f);
                 g.setColour (Colours::text);
@@ -353,7 +353,7 @@ public:
 
     juce::String getTooltip() override
     {
-        return viewState.getCommentText ? viewState.getCommentText (te::EditItemID::fromRawID (clipId)) : juce::String();
+        return viewState.getCommentText ? viewState.getCommentText (clipId) : juce::String();
     }
 
     /** Drum sections: named and coloured like song sections, with their hits in three rows. */
@@ -722,7 +722,7 @@ private:
         if (viewState.addComment)
             m.addItem ("Add Comment...", [clipRef, evs]
             {
-                evs->addComment (clipRef->itemID, clipRef->getEditTimeRange(), clipRef->getName());
+                evs->addComment (clipRef->itemID.getRawID(), clipRef->getEditTimeRange(), clipRef->getName());
             });
 
         if (clip->canLoop())

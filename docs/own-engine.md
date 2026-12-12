@@ -3087,6 +3087,17 @@ nothing that plays sound depends on Tracktion's objects.
     Test: app, collab-network on both engines (pointers, pings, following), collab-sync, the
     collaboration pictures (presence on the tracks, pointers in the Arrangement and the piano
     roll).
+    15f-9c-5e-6 is a first part of the window: the Edit menu's Delete, Duplicate and Split
+    work on the clips and track picked by id, each a step; a duplicate's copies are picked by
+    id, a split cuts only a clip right on a track (not one in a Session slot or inside
+    another clip); and the views' comment hooks (`EditViewState::addComment`,
+    `getCommentCount`, `getCommentText`) take a track's or clip's id. The clips are still
+    copied, cut and taken out through the clips Tracktion plays (the engine's adapters write
+    the song as they do), and importing files, making tracks with devices and the window's
+    other commands stay on the edit, until 15h.
+    Test: app, the layout run's checks: a clip picked by id duplicated (the copy just after
+    it, picked), split at the playhead, the two deleted, and undo bringing them back; the
+    comments checks.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

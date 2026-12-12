@@ -240,7 +240,7 @@ public:
     void commentOnSelection()
     {
         if (auto* t = song.track (trackId); t != nullptr && hasSelection() && viewState.addComment)
-            viewState.addComment (te::EditItemID::fromRawID (trackId), *selection,
+            viewState.addComment (trackId, *selection,
                                   juce::String::fromUTF8 (std::string (engine::song::Track { *t }.name()).c_str()));
     }
 

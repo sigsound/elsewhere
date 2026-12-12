@@ -720,7 +720,7 @@ namespace Comments
             repaint();
 
             if (auto* t = viewState.song().track (track); t != nullptr && viewState.addComment)
-                viewState.addComment (te::EditItemID::fromRawID (track), range, juce::String::fromUTF8 (std::string (t->get ("name")).c_str()));
+                viewState.addComment (track, range, juce::String::fromUTF8 (std::string (t->get ("name")).c_str()));
         }
 
         bool keyPressed (const juce::KeyPress& k) override

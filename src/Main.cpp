@@ -1700,6 +1700,40 @@ private:
         check ("spot rejects junk", ! EditModes::parseSpotBars (edit, "abc") && ! EditModes::parseSpotTime ("x1"));
         check ("spot round trip", EditModes::parseSpotBars (edit, EditModes::formatSpotBars (edit, bar2)) == bar2);
 
+        // The Edit menu's commands on the clips picked, by id: duplicate puts a copy just after
+        // each and picks the copies, split cuts the picked clip at the playhead, delete takes
+        // the picked clips out
+        {
+            auto& vs = mainComponent->getViewState();
+            auto& selection = vs.selectionManager.getSelection();
+            auto& s = vs.song();
+            using K = engine::Selection::Kind;
+            auto clipsOn = [&] { return engine::song::Track { *s.track (track->itemID.getRawID()) }.clips(); };
+
+            const auto c0id = c0->itemID.getRawID();
+            selection.selectOnly ({ K::clip, c0id });
+            commandManager.invokeDirectly (cmdDuplicate, false);
+            auto picked = selection.ofKind (K::clip);
+            auto* copy = picked.size() == 1 ? s.clip (picked.front().id) : nullptr;
+            check ("duplicate puts a copy just after the clip and picks it",
+                   clipsOn().size() == 2 && copy != nullptr && picked.front().id != c0id
+                     && std::abs (engine::song::Clip { *copy }.startSeconds() - 4.0) < 1.0e-6);
+
+            const auto copyId = picked.front().id;
+            Playback (edit).setPosition (te::TimePosition::fromSeconds (5.0));
+            commandManager.invokeDirectly (cmdSplit, false);
+            check ("split cuts the picked clip at the playhead",
+                   clipsOn().size() == 3 && s.clip (copyId) != nullptr && std::abs (engine::song::Clip { *s.clip (copyId) }.endSeconds() - 5.0) < 1.0e-6);
+
+            selection.selectOnly ({ { K::clip, c0id }, { K::clip, copyId } });
+            commandManager.invokeDirectly (cmdDelete, false);
+            check ("delete takes the picked clips out", clipsOn().size() == 1 && s.clip (c0id) == nullptr && s.clip (copyId) == nullptr);
+
+            edit.getUndoManager().undo();
+            check ("and undo brings them back", clipsOn().size() == 3 && s.clip (c0id) != nullptr && s.clip (copyId) != nullptr);
+            Playback (edit).setPosition (te::TimePosition());
+        }
+
         edit.deleteTrack (track.get());
 
         // Markers

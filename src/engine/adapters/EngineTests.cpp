@@ -16299,10 +16299,10 @@ namespace
             juce::int64 nextTime = 0;
 
             // The app's way of adding one, with the id and time the test gives it
-            viewB.addComment = [&] (te::EditItemID target, te::TimeRange range, const juce::String&)
+            viewB.addComment = [&] (uint64_t target, te::TimeRange range, const juce::String&)
             {
                 viewB.song().newStep ("Add comment");
-                viewB.openCommentId = Comments::add (viewB.song(), who, target.getRawID(), range, "note " + nextId, nextId, nextTime);
+                viewB.openCommentId = Comments::add (viewB.song(), who, target, range, "note " + nextId, nextId, nextTime);
             };
 
             const int width = 1200, laneH = 80;
