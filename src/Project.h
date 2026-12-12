@@ -162,8 +162,11 @@ public:
     static juce::File getRecoveryFile (te::Engine& engine, const juce::File& editFile)
     {
         auto id = juce::String::toHexString (editFile.getFullPathName().hashCode64());
-        juce::ignoreUnused (engine);
-        return Settings::folder().getChildFile ("Recovery")
+        // In the app's settings folder; a test's own engine (made with no app around it) keeps
+        // them in its own
+        const auto folder = Settings::current() != nullptr ? Settings::folder()
+                                                           : engine.getPropertyStorage().getAppPrefsFolder();
+        return folder.getChildFile ("Recovery")
                  .getChildFile (editFile.getFileNameWithoutExtension() + " " + id + fileExtension);
     }
 

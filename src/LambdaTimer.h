@@ -52,11 +52,18 @@ namespace Settings
 {
     inline juce::PropertiesFile*& current() noexcept    { static juce::PropertiesFile* file = nullptr; return file; }
 
-    /** The settings file (set as the app starts). */
+    /** The settings file (set as the app starts). Code run with no app around it, as some
+        tests are, gets a scratch file in the temporary folder instead, never the user's. */
     inline juce::PropertiesFile& file()
     {
-        jassert (current() != nullptr);
-        return *current();
+        if (current() != nullptr)
+            return *current();
+
+        static juce::PropertiesFile scratch (juce::File::getSpecialLocation (juce::File::tempDirectory)
+                                               .getChildFile ("Elsewhere Scratch Settings.xml"),
+                                             [] { juce::PropertiesFile::Options o; o.storageFormat = juce::PropertiesFile::storeAsXML;
+                                                  o.millisecondsBeforeSaving = -1; return o; }());
+        return scratch;
     }
 
     /** Where the app keeps what's its own beside the settings (recovery files, logs). */
