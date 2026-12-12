@@ -6045,12 +6045,14 @@ int run (te::Engine& engine, const juce::File& outDir)
                 parts.push_back (Normalise::wholeClip (*c));
             return parts;
         };
-        auto run = [] (const std::vector<Normalise::Part>& parts, const Normalise::Settings& s)
+        engine::EditSelection normSelection (*normEdit);
+        EditViewState normView (*normEdit, normSelection);
+        auto run = [&normView] (const std::vector<Normalise::Part>& parts, const Normalise::Settings& s)
         {
             std::vector<Normalise::Measurement> ms;
             for (auto& p : parts)
                 ms.push_back (Normalise::measure (p));
-            Normalise::applyToClips (parts, Normalise::plan (parts, ms, s));
+            Normalise::applyToClips (normView.song(), parts, Normalise::plan (parts, ms, s));
         };
 
         Normalise::Settings peak;
@@ -6124,37 +6126,40 @@ int run (te::Engine& engine, const juce::File& outDir)
             track->insertWaveClip ("Take", takeFile, { { 0_tp, te::TimeDuration::fromSeconds (4.0) } }, false);
         };
         te::TimeRange middle (1s, te::TimePosition (2s));
+        engine::EditSelection editSelection (*selEdit);
+        EditViewState editView (*selEdit, editSelection);
+        auto& song = editView.song();
+        const auto trackId = track->itemID.getRawID();
 
         fresh();
-        auto pieces = AudioEdits::isolate (*track, middle);
+        auto pieces = AudioEdits::isolate (song, trackId, middle);
         check (r, pieces.size() == 1 && layout() == "0.0-1.0 1.0-2.0 2.0-4.0", "splitting off a selection (" + layout() + ")");
 
-        std::vector<Normalise::Part> parts { Normalise::wholeClip (*pieces[0]) };
+        auto* piece = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (pieces.empty() ? 0 : pieces[0]));
+        std::vector<Normalise::Part> parts { Normalise::wholeClip (*piece) };
         Normalise::Settings peak;
-        Normalise::applyToClips (parts, Normalise::plan (parts, { Normalise::measure (parts[0]) }, peak));
+        Normalise::applyToClips (song, parts, Normalise::plan (parts, { Normalise::measure (parts[0]) }, peak));
         check (r, layout() == "0.0-1.0 1.0-2.0g 2.0-4.0", "normalizing the selection changes only that piece (" + layout() + ")");
 
         fresh();
-        AudioEdits::reverse (*track, middle);
+        AudioEdits::reverse (song, trackId, middle);
         check (r, layout() == "0.0-1.0 1.0-2.0R 2.0-4.0", "reversing the selection reverses only that piece (" + layout() + ")");
 
         fresh();
-        AudioEdits::remove (*track, middle, false);
+        AudioEdits::remove (song, trackId, middle, false);
         check (r, layout() == "0.0-1.0 2.0-4.0", "deleting the selection leaves a gap (" + layout() + ")");
 
         fresh();
-        AudioEdits::remove (*track, middle, true);
+        AudioEdits::remove (song, trackId, middle, true);
         check (r, layout() == "0.0-1.0 1.0-3.0", "in Shuffle mode the rest closes up (" + layout() + ")");
 
         fresh();
-        AudioEdits::trim (*track, { 0s, te::TimePosition (4s) }, { te::TimePosition (0.5s), te::TimePosition (3s) });
+        AudioEdits::trim (song, trackId, { 0s, te::TimePosition (4s) }, { te::TimePosition (0.5s), te::TimePosition (3s) });
         check (r, layout() == "0.5-3.0", "trimming to the selection keeps just that (" + layout() + ")");
 
         // A picture of the clip editor, with part of a fresh take selected
         fresh();
-        engine::EditSelection selection (*selEdit);
-        EditViewState vs (*selEdit, selection);
-        AudioSelectionEditor editor (vs, track->getClips()[0]->itemID.getRawID());
+        AudioSelectionEditor editor (editView, track->getClips()[0]->itemID.getRawID());
         editor.setSize (1000, 180);
         editor.setSelection (te::TimeRange (te::TimePosition (1.2s), te::TimePosition (2.6s)));
         editor.createComponentSnapshot (editor.getLocalBounds());   // starts its waveform loading

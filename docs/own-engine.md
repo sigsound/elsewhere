@@ -2936,6 +2936,23 @@ nothing that plays sound depends on Tracktion's objects.
     and redo (70). At every step each strip shows what Tracktion has (its output, level, pan,
     sends, inserts and their keys) and the songs are the same (`EngineTests.cpp`); the
     routing suite (output names read from the song); the devices suite; the layout run.
+    15f-9c-5c, the audio clip work, is done in parts: 15f-9c-5c-1 normalizing and the clip
+    editor's selection; 15f-9c-5c-2 warp markers and transients; 15f-9c-5c-3 comping and
+    takes; 15f-9c-5c-4 drum sections and renaming a clip's file.
+    15f-9c-5c-1 is done: normalizing and the selection editor work on the song, by id. The
+    Normalize dialog is given clips by id (from a clip's menu, the clip editor or a track's
+    menu) and puts its changes on each clip's gain on the song, one step to undo. The
+    selection editor's edits (`AudioEdits`: split, reverse, delete, close up, trim, normalize)
+    find the track's audio clips on the song, split them at the selection's edges by id and
+    change what's inside, each a step named for what it did. The audio each part is measured
+    from, and the splitting itself, still go through the clips Tracktion plays (15h).
+    Test: app, 300 random steps on two copies of a song with five audio clips, one edited
+    Tracktion's way and one through the selection editor, made again now and then for
+    another clip: splits (45), reverses (34), deletes (31, and 24 closing up), trims (7),
+    normalizing (35), undo and redo (59). At every step the editor draws the clips Tracktion's
+    track has and the songs are the same (`EngineTests.cpp`); the devices suite's selection
+    and normalize checks; the layout run.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

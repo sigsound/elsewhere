@@ -1833,8 +1833,8 @@ public:
         {
             if (selectionEditor.isVisible() && selectionEditor.hasSelection())
                 selectionEditor.normalizeSelection();
-            else if (auto* c = tracktionClip())
-                Normalise::showForClips ({ c });
+            else if (song.clip (clipId) != nullptr)
+                Normalise::showForClips (song, { clipId });
         };
         addAndMakeVisible (normalize);
 

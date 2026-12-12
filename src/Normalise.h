@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "Theme.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -40,8 +41,11 @@ namespace Normalise
     /** Some of a clip, in edit time. */
     struct Part
     {
-        te::AudioClipBase::Ptr clip;
+        te::AudioClipBase::Ptr clip;    // (its audio read through the clip Tracktion plays, until 15h)
         te::TimeRange range;
+
+        /** The clip's id in the song. */
+        uint64_t id() const     { return clip != nullptr ? clip->itemID.getRawID() : 0; }
     };
 
     inline Part wholeClip (te::AudioClipBase& c)    { return { &c, c.getEditTimeRange() }; }
@@ -266,17 +270,19 @@ namespace Normalise
         return changes;
     }
 
-    /** Adds the changes to the clips' gain, as one undoable step. */
-    inline void applyToClips (const std::vector<Part>& parts, const std::vector<float>& changes)
+    /** Adds the changes to the clips' gain on the song, as one step to undo. */
+    inline void applyToClips (engine::OpenSong& song, const std::vector<Part>& parts, const std::vector<float>& changes)
     {
         if (parts.empty())
             return;
 
-        parts.front().clip->edit.getUndoManager().beginNewTransaction ("Normalize");
-
-        for (size_t i = 0; i < parts.size(); ++i)
-            if (changes[i] != 0.0f)
-                engine::edits::setClipGain (*parts[i].clip, parts[i].clip->getGainDB() + changes[i]);
+        song.change ("Normalize", [&] (engine::song::Writer& w)
+        {
+            for (size_t i = 0; i < parts.size(); ++i)
+                if (changes[i] != 0.0f)
+                    if (auto* n = song.clip (parts[i].id()))
+                        engine::song::setClipGain (w, *n, (float) engine::song::AudioClip { *n }.gainDb() + changes[i]);
+        });
     }
 
     //==============================================================================
@@ -417,7 +423,7 @@ namespace Normalise
 
     /** The Normalize dialog. `apply` is given the change for each part in dB; without one, the
         changes go on the clips' gain. `what` names what's being normalized ("ac2_01", "3 clips"). */
-    inline void showDialog (std::vector<Part> parts, const juce::String& what,
+    inline void showDialog (engine::OpenSong& song, std::vector<Part> parts, const juce::String& what,
                             std::function<void (const std::vector<Part>&, const std::vector<float>&)> apply = {},
                             std::optional<Process> process = {})
     {
@@ -434,7 +440,7 @@ namespace Normalise
         aw->addButton ("Apply", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([content, parts, apply] (int result)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([content, parts, apply, songRef = &song] (int result)
         {
             if (result == 1)
             {
@@ -444,32 +450,39 @@ namespace Normalise
                 if (apply)
                     apply (parts, changes);
                 else
-                    applyToClips (parts, changes);
+                    applyToClips (*songRef, parts, changes);
             }
         }), true);
     }
 
-    /** Normalize for whole clips, as from the clip and track menus. */
-    inline void showForClips (const juce::Array<te::AudioClipBase*>& clips, std::optional<Process> process = {})
+    /** Normalize for whole clips of the song, by id, as from the clip and track menus. */
+    inline void showForClips (engine::OpenSong& song, const std::vector<uint64_t>& clips, std::optional<Process> process = {})
     {
         std::vector<Part> parts;
-        for (auto c : clips)
-            parts.push_back (wholeClip (*c));
+        for (auto id : clips)
+            if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
+                parts.push_back (wholeClip (*ac));
 
         if (parts.empty())
             return;
 
-        showDialog (parts, parts.size() == 1 ? parts.front().clip->getName() : juce::String ((int) parts.size()) + " clips", {}, process);
+        juce::String what ((int) parts.size());
+        if (parts.size() == 1)
+            if (auto* n = song.clip (parts.front().id()))
+                what = juce::String::fromUTF8 (n->get ("name").data(), (int) n->get ("name").size());
+
+        showDialog (song, parts, parts.size() == 1 ? what : what + " clips", {}, process);
     }
 
-    /** A track's audio clips. */
-    inline juce::Array<te::AudioClipBase*> audioClipsOf (te::ClipTrack& track)
+    /** A track's audio clips, by id. */
+    inline std::vector<uint64_t> audioClipsOf (engine::OpenSong& song, uint64_t track)
     {
-        juce::Array<te::AudioClipBase*> result;
+        std::vector<uint64_t> result;
 
-        for (auto c : track.getClips())
-            if (auto ac = dynamic_cast<te::AudioClipBase*> (c))
-                result.add (ac);
+        if (auto* t = song.track (track))
+            for (auto* node : engine::song::Track { *t }.clips())
+                if (engine::song::Clip::Kind kind; engine::song::Clip::kindOf (*node, kind) && kind == engine::song::Clip::Kind::audio)
+                    result.push_back (engine::song::Clip { *node }.id());
 
         return result;
     }

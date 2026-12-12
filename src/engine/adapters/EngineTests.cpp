@@ -14513,6 +14513,260 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** The clip editor's selection editor, on the song by id, against its edits made on
+        Tracktion's track: selections split off, reversed, deleted (leaving a gap or closing it
+        up), trimmed to and normalized, with undo and redo between, and the editor made again
+        for another clip now and then. */
+    void audioSelectionAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("audio selection");
+        folder.createDirectory();
+        auto sine = folder.getChildFile ("sine.wav");
+        writeSine (sine, 12.0);
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("audio selection.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            auto add = [&] (te::AudioTrack& t, double from, double to)
+            {
+                t.insertWaveClip ("audio", sine, { { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, te::TimeDuration() }, false);
+            };
+
+            add (*tracks[0], 0.0, 4.0);
+            add (*tracks[0], 4.0, 7.0);
+            add (*tracks[0], 9.0, 11.0);
+            add (*tracks[0], 11.5, 16.0);
+            add (*tracks[1], 1.0, 3.0);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[9] = {};
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& song = viewB.song();
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            const auto trackId = te::getAudioTracks (*editA)[0]->itemID.getRawID();
+            auto trackA = [&] { return dynamic_cast<te::ClipTrack*> (te::findTrackForID (*editA, te::EditItemID::fromRawID (trackId))); };
+
+            std::unique_ptr<AudioSelectionEditor> editor;
+            te::TimeRange spanA;
+
+            // The editor made again for one of the track's clips (the same on both)
+            auto makeEditor = [&] (int which)
+            {
+                auto* ct = trackA();
+                if (ct == nullptr || ct->getClips().isEmpty())
+                    return false;
+
+                auto* clip = ct->getClips()[which % ct->getClips().size()];
+                spanA = clip->getEditTimeRange();
+                editor = std::make_unique<AudioSelectionEditor> (viewB, clip->itemID.getRawID());
+                editor->setSize (800, 200);
+                return true;
+            };
+
+            // Tracktion's way: what the selection editor did on Tracktion's track
+            auto isolateA = [&] (te::TimeRange range)
+            {
+                juce::Array<te::AudioClipBase*> inside;
+                juce::Array<te::Clip*> overlapping;
+
+                for (auto* cl : trackA()->getClips())
+                    if (dynamic_cast<te::AudioClipBase*> (cl) != nullptr && cl->getEditTimeRange().overlaps (range))
+                        overlapping.add (cl);
+
+                for (auto* cl : overlapping)
+                {
+                    te::Clip* piece = cl;
+
+                    if (range.getStart() > piece->getPosition().getStart())
+                        if (auto right = engine::edits::splitClip (*piece, range.getStart()))
+                            piece = right;
+
+                    if (range.getEnd() < piece->getPosition().getEnd())
+                        engine::edits::splitClip (*piece, range.getEnd());
+
+                    auto r = piece->getEditTimeRange();
+
+                    if (r.getStart() >= range.getStart() - 0.002s && r.getEnd() <= range.getEnd() + 0.002s)
+                        if (auto ac = dynamic_cast<te::AudioClipBase*> (piece))
+                            inside.add (ac);
+                }
+
+                return inside;
+            };
+            auto removeA = [&] (te::TimeRange range, bool shuffle)
+            {
+                juce::Array<te::Clip*> clips;
+                for (auto* ac : isolateA (range))
+                    clips.add (ac);
+                EditModes::deleteClips (clips, shuffle);
+            };
+
+            auto drawnA = [&]
+            {
+                juce::StringArray drawn;
+                if (auto* ct = trackA())
+                    for (auto* cl : ct->getClips())
+                        if (dynamic_cast<te::AudioClipBase*> (cl) != nullptr && cl->getEditTimeRange().overlaps (spanA))
+                            drawn.add (juce::String ((juce::int64) cl->itemID.getRawID()));
+                return juce::String (spanA.getStart().inSeconds(), 3) + "-" + juce::String (spanA.getEnd().inSeconds(), 3) + ": " + drawn.joinIntoString (" ");
+            };
+            auto drawnB = [&]
+            {
+                editor->createComponentSnapshot (editor->getLocalBounds());
+                juce::StringArray drawn;
+                for (auto id : editor->getDrawnClips())
+                    drawn.add (juce::String ((juce::int64) id));
+                const auto span = editor->getSpan();
+                return juce::String (span.getStart().inSeconds(), 3) + "-" + juce::String (span.getEnd().inSeconds(), 3) + ": " + drawn.joinIntoString (" ");
+            };
+
+            const char* kinds[] = { "split", "reversed", "deleted", "deleted, closing up", "trimmed", "normalized", "undone", "redone", "editor made again" };
+            juce::Random random (5031);
+            makeEditor (0);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 4, 3, 2, 2, 1, 3, 3, 2, 2 };
+                int kind = 0, pick = random.nextInt (22);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                // A selection within the editor's stretch, to a hundredth of a second
+                const auto len = spanA.getLength().inSeconds();
+                auto a = std::round ((spanA.getStart().inSeconds() + random.nextDouble() * len) * 100.0) / 100.0;
+                auto b = std::round ((spanA.getStart().inSeconds() + random.nextDouble() * len) * 100.0) / 100.0;
+
+                if (random.nextInt (5) == 0)
+                    a = spanA.getStart().inSeconds();
+
+                const te::TimeRange range (te::TimePosition::fromSeconds (std::min (a, b)), te::TimePosition::fromSeconds (std::max (a, b)));
+
+                if (kind <= 5 && range.getLength() <= 0.001s)
+                    continue;
+
+                editor->setSelection (range);
+
+                switch (kind)
+                {
+                    case 0:
+                        editA->getUndoManager().beginNewTransaction ("Split at selection");
+                        isolateA (range);
+                        editor->splitSelection();
+                        break;
+                    case 1:
+                        editA->getUndoManager().beginNewTransaction ("Reverse selection");
+                        for (auto* ac : isolateA (range))
+                            engine::edits::setReversed (*ac, ! ac->getIsReversed());
+                        editor->reverseSelection();
+                        break;
+                    case 2:
+                    case 3:
+                        editA->getUndoManager().beginNewTransaction ("Delete selection");
+                        removeA (range, kind == 3);
+                        viewB.editMode = kind == 3 ? EditViewState::EditMode::shuffle : EditViewState::EditMode::grid;
+                        editor->deleteSelection();
+                        break;
+                    case 4:
+                        editA->getUndoManager().beginNewTransaction ("Trim to selection");
+                        for (auto outside : { te::TimeRange (spanA.getStart(), range.getStart()), te::TimeRange (range.getEnd(), spanA.getEnd()) })
+                            if (outside.getLength() > 0.001s)
+                                removeA (outside, false);
+                        spanA = range;
+                        editor->trimToSelection();
+                        break;
+                    case 5:
+                    {
+                        // Each part's change as the dialog would work it out, the same on both
+                        std::vector<Normalise::Part> partsA, partsB;
+                        std::vector<float> changes;
+
+                        for (auto* cl : trackA()->getClips())
+                            if (auto* ac = dynamic_cast<te::AudioClipBase*> (cl); ac != nullptr && ! cl->disabled && cl->getEditTimeRange().overlaps (range))
+                            {
+                                partsA.push_back ({ ac, range.getIntersectionWith (cl->getEditTimeRange()) });
+                                partsB.push_back ({ dynamic_cast<te::AudioClipBase*> (song.tracktionClip (cl->itemID.getRawID())), partsA.back().range });
+                                changes.push_back ((float) std::round (-12.0 + random.nextDouble() * 24.0));
+                            }
+
+                        editA->getUndoManager().beginNewTransaction ("Normalize selection");
+                        for (auto* piece : isolateA (range))
+                        {
+                            auto middle = piece->getEditTimeRange().getCentre();
+                            for (size_t i = 0; i < partsA.size(); ++i)
+                                if (partsA[i].range.contains (middle) && changes[i] != 0.0f)
+                                    engine::edits::setClipGain (*piece, piece->getGainDB() + changes[i]);
+                        }
+
+                        editor->normalizeSelection (range, partsB, changes);
+                        break;
+                    }
+                    case 6: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 7: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    case 8:
+                        if (! makeEditor (random.nextInt (100)))
+                            continue;
+                        break;
+                    default: break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = drawnA(), got = drawnB(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's " + want + ", the editor's " + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+
+                // Nothing left to select: the editor goes to a clip that's there
+                if (trackA()->getClips().isEmpty())
+                {
+                    editA->getUndoManager().undo();
+                    editB->getUndoManager().undo();
+                    settle();
+                }
+
+                if (editor->getSpan().getLength() <= 0.01s)
+                    makeEditor (0);
+            }
+
+            editor.reset();
+
+            for (int k = 0; k < 9; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("audio selection: the editor draws the clips Tracktion's track has through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("audio selection: its edits change the song by id just as they changed Tracktion's track (" + done + ")",
+                 songsDiffer == 0 && counts[0] > 10 && counts[2] + counts[3] > 10 && counts[5] > 10 && counts[4] > 3, firstSong);
+    }
+
     /** The automation lane and take lanes, on the song by id, against what they showed and did
         on Tracktion's track: points added, dragged, deleted and cleared from the lane, takes
         used whole, comped in part and deleted from their lanes, with undo and redo between. */
@@ -21229,6 +21483,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("audio editors").contains (only))
             audioEditorsAgainstTracktion (c, engine, outDir);
+    audioSelectionAgainstTracktion (c, engine, outDir);
+        if (juce::String ("audio selection").contains (only))
+            audioSelectionAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);

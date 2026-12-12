@@ -748,12 +748,13 @@ private:
                     if (other != ac)
                         toNormalise.add (other);
 
-            m.addItem (toNormalise.size() > 1 ? "Normalize " + juce::String (toNormalise.size()) + " Clips..." : "Normalize...", [toNormalise]
+            std::vector<uint64_t> ids;
+            for (auto& c : toNormalise)
+                ids.push_back (c->itemID.getRawID());
+
+            m.addItem (toNormalise.size() > 1 ? "Normalize " + juce::String (toNormalise.size()) + " Clips..." : "Normalize...", [&song = viewState.song(), ids]
             {
-                juce::Array<te::AudioClipBase*> clips;
-                for (auto& c : toNormalise)
-                    clips.add (c.get());
-                Normalise::showForClips (clips);
+                Normalise::showForClips (song, ids);
             });
         }
 

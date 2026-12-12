@@ -317,9 +317,11 @@ inline void showTrackMenu (te::Track& track, EditViewState& evs, std::function<v
         m.addItem ("Bounce to New Audio Track", [atRef, &edit, &evs] { bounceTrack (*atRef, edit, evs); });
 
         // All its clips together by default, so the balance between them stays
-        m.addItem ("Normalize Track...", ! Normalise::audioClipsOf (*at).isEmpty(), false, [atRef]
+        auto& song = evs.song();
+        const auto trackId = at->itemID.getRawID();
+        m.addItem ("Normalize Track...", ! Normalise::audioClipsOf (song, trackId).empty(), false, [&song, trackId]
         {
-            Normalise::showForClips (Normalise::audioClipsOf (*atRef), Normalise::Process::together);
+            Normalise::showForClips (song, Normalise::audioClipsOf (song, trackId), Normalise::Process::together);
         });
     }
 

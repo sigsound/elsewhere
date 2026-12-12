@@ -17,65 +17,128 @@ namespace elsewhere
     deleted or kept, leaving the rest as it was. */
 namespace AudioEdits
 {
-    /** Splits the track's audio clips at the range's edges; returns the clips now inside it. */
-    inline juce::Array<te::AudioClipBase*> isolate (te::ClipTrack& track, te::TimeRange range)
+    /** Where a clip of the song is, in seconds, if it's there. */
+    inline std::optional<std::pair<double, double>> placeOf (engine::OpenSong& song, uint64_t clip)
     {
-        juce::Array<te::Clip*> overlapping;
-
-        for (auto c : track.getClips())
-            if (dynamic_cast<te::AudioClipBase*> (c) != nullptr && c->getEditTimeRange().overlaps (range))
-                overlapping.add (c);
-
-        juce::Array<te::AudioClipBase*> inside;
-
-        for (auto c : overlapping)
+        if (auto* n = song.clip (clip))
         {
-            te::Clip* piece = c;
+            const engine::song::Clip c { *n };
+            return std::pair { c.startSeconds(), c.endSeconds() };
+        }
 
-            if (range.getStart() > piece->getPosition().getStart())
-                if (auto right = engine::edits::splitClip (*piece, range.getStart()))
+        return {};
+    }
+
+    /** A track's audio clips (playing ones only, if asked) that overlap a range, by id, in the
+        song's order. */
+    inline std::vector<uint64_t> audioClipsOver (engine::OpenSong& song, uint64_t track, te::TimeRange range, bool playingOnly = false)
+    {
+        std::vector<uint64_t> ids;
+
+        if (auto* t = song.track (track))
+            for (auto* node : engine::song::Track { *t }.clips())
+            {
+                engine::song::Clip::Kind kind;
+
+                if (! engine::song::Clip::kindOf (*node, kind) || kind != engine::song::Clip::Kind::audio)
+                    continue;
+
+                const engine::song::Clip c { *node };
+
+                if (playingOnly && c.disabled())
+                    continue;
+
+                if (c.startSeconds() < range.getEnd().inSeconds() && range.getStart().inSeconds() < c.endSeconds())
+                    ids.push_back (c.id());
+            }
+
+        return ids;
+    }
+
+    /** Splits a clip of the song at a time (the engine splitting it, through the clip Tracktion
+        still plays until 15h); the second half's id, or 0 if it wasn't split. */
+    inline uint64_t split (engine::OpenSong& song, uint64_t clip, te::TimePosition time)
+    {
+        if (auto* tc = song.tracktionClip (clip))
+            if (auto* second = engine::edits::splitClip (*tc, time))
+                return second->itemID.getRawID();
+
+        return 0;
+    }
+
+    /** Splits the track's audio clips at the range's edges; returns the clips now inside it, by id. */
+    inline std::vector<uint64_t> isolate (engine::OpenSong& song, uint64_t track, te::TimeRange range)
+    {
+        const auto from = range.getStart().inSeconds(), to = range.getEnd().inSeconds();
+        std::vector<uint64_t> inside;
+
+        for (auto piece : audioClipsOver (song, track, range))
+        {
+            if (auto p = placeOf (song, piece); p && from > p->first)
+                if (auto right = split (song, piece, range.getStart()))
                     piece = right;
 
-            if (range.getEnd() < piece->getPosition().getEnd())
-                engine::edits::splitClip (*piece, range.getEnd());
+            if (auto p = placeOf (song, piece); p && to < p->second)
+                split (song, piece, range.getEnd());
 
             // A split within a millisecond of a clip's edge doesn't happen; that clip counts as inside
-            auto r = piece->getEditTimeRange();
-
-            if (r.getStart() >= range.getStart() - 0.002s && r.getEnd() <= range.getEnd() + 0.002s)
-                if (auto ac = dynamic_cast<te::AudioClipBase*> (piece))
-                    inside.add (ac);
+            if (auto p = placeOf (song, piece); p && p->first >= from - 0.002 && p->second <= to + 0.002)
+                inside.push_back (piece);
         }
 
         return inside;
     }
 
-    inline juce::Array<te::Clip*> asClips (const juce::Array<te::AudioClipBase*>& clips)
+    inline void reverse (engine::OpenSong& song, uint64_t track, te::TimeRange range)
     {
-        juce::Array<te::Clip*> result;
-        for (auto c : clips)
-            result.add (c);
-        return result;
-    }
-
-    inline void reverse (te::ClipTrack& track, te::TimeRange range)
-    {
-        for (auto c : isolate (track, range))
-            engine::edits::setReversed (*c, ! c->getIsReversed());
+        for (auto id : isolate (song, track, range))
+            if (auto* n = song.clip (id))
+                if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
+                    engine::edits::setReversed (*ac, ! engine::song::AudioClip { *n }.reversed());
     }
 
     /** Removes the audio in the range, leaving a gap (or, in Shuffle mode, closing it up). */
-    inline void remove (te::ClipTrack& track, te::TimeRange range, bool shuffle)
+    inline void remove (engine::OpenSong& song, uint64_t track, te::TimeRange range, bool shuffle)
     {
-        EditModes::deleteClips (asClips (isolate (track, range)), shuffle);
+        juce::Array<te::Clip*> clips;
+
+        for (auto id : isolate (song, track, range))
+            if (auto* tc = song.tracktionClip (id))
+                clips.add (tc);
+
+        EditModes::deleteClips (clips, shuffle);
     }
 
     /** Keeps only the range of what's in `span`. */
-    inline void trim (te::ClipTrack& track, te::TimeRange span, te::TimeRange keep)
+    inline void trim (engine::OpenSong& song, uint64_t track, te::TimeRange span, te::TimeRange keep)
     {
         for (auto outside : { te::TimeRange (span.getStart(), keep.getStart()), te::TimeRange (keep.getEnd(), span.getEnd()) })
             if (outside.getLength() > 0.001s)
-                remove (track, outside, false);
+                remove (song, track, outside, false);
+    }
+
+    /** Adds to the gain of the pieces of a track now inside a range, each by the change for the
+        part it's the middle of; part of whatever step is under way. */
+    inline void addGain (engine::OpenSong& song, const std::vector<uint64_t>& pieces,
+                         const std::vector<Normalise::Part>& parts, const std::vector<float>& changes)
+    {
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            for (auto piece : pieces)
+            {
+                auto p = placeOf (song, piece);
+                auto* n = song.clip (piece);
+
+                if (! p || n == nullptr)
+                    continue;
+
+                const auto middle = te::TimePosition::fromSeconds ((p->first + p->second) * 0.5);
+
+                for (size_t i = 0; i < parts.size(); ++i)
+                    if (parts[i].range.contains (middle) && changes[i] != 0.0f)
+                        engine::song::setClipGain (w, *n, (float) engine::song::AudioClip { *n }.gainDb() + changes[i]);
+            }
+        });
     }
 }
 
@@ -119,72 +182,66 @@ public:
     //==============================================================================
     void normalizeSelection()
     {
-        auto ct = getTrack();
-        if (ct == nullptr || ! hasSelection())
+        if (! hasSelection())
             return;
 
         auto range = *selection;
         std::vector<Normalise::Part> parts;
 
-        for (auto c : ct->getClips())
-            if (auto ac = dynamic_cast<te::AudioClipBase*> (c); ac != nullptr && ! c->disabled && c->getEditTimeRange().overlaps (range))
-                parts.push_back ({ ac, range.getIntersectionWith (c->getEditTimeRange()) });
+        // (each part's audio read through the clip Tracktion plays, until 15h)
+        for (auto id : AudioEdits::audioClipsOver (song, trackId, range, true))
+            if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
+                if (auto p = AudioEdits::placeOf (song, id))
+                    parts.push_back ({ ac, range.getIntersectionWith ({ te::TimePosition::fromSeconds (p->first), te::TimePosition::fromSeconds (p->second) }) });
 
         if (parts.empty())
             return;
 
         auto what = range == span ? juce::String ("The whole clip") : "The selection, " + describe (range);
-        auto trackRef = te::Track::Ptr (ct);
         juce::Component::SafePointer<AudioSelectionEditor> sp (this);
 
-        Normalise::showDialog (parts, what, [trackRef, range, sp] (const std::vector<Normalise::Part>& ps, const std::vector<float>& changes)
+        Normalise::showDialog (song, parts, what, [sp, range] (const std::vector<Normalise::Part>& ps, const std::vector<float>& changes)
         {
-            auto clipTrack = dynamic_cast<te::ClipTrack*> (trackRef.get());
-            if (clipTrack == nullptr)
-                return;
-
-            clipTrack->edit.getUndoManager().beginNewTransaction ("Normalize selection");
-
-            for (auto piece : AudioEdits::isolate (*clipTrack, range))
-            {
-                // The part this piece came from is the one around its middle
-                auto middle = piece->getEditTimeRange().getCentre();
-
-                for (size_t i = 0; i < ps.size(); ++i)
-                    if (ps[i].range.contains (middle) && changes[i] != 0.0f)
-                        engine::edits::setClipGain (*piece, piece->getGainDB() + changes[i]);
-            }
-
             if (sp != nullptr)
-                sp->repaint();
+                sp->normalizeSelection (range, ps, changes);
         }, Normalise::Process::together);
     }
 
-    void reverseSelection()     { edit ("Reverse selection", [this] (te::ClipTrack& t) { AudioEdits::reverse (t, *selection); }); }
-    void splitSelection()       { edit ("Split at selection", [this] (te::ClipTrack& t) { AudioEdits::isolate (t, *selection); }); }
+    /** What the Normalize dialog does once it's applied: the range split off and each piece's
+        gain changed by its part's change, one step to undo. */
+    void normalizeSelection (te::TimeRange range, const std::vector<Normalise::Part>& parts, const std::vector<float>& changes)
+    {
+        song.newStep ("Normalize selection");
+        AudioEdits::addGain (song, AudioEdits::isolate (song, trackId, range), parts, changes);
+        repaint();
+    }
+
+    void reverseSelection()     { edit ("Reverse selection", [this] { AudioEdits::reverse (song, trackId, *selection); }); }
+    void splitSelection()       { edit ("Split at selection", [this] { AudioEdits::isolate (song, trackId, *selection); }); }
 
     void deleteSelection()
     {
-        edit ("Delete selection", [this] (te::ClipTrack& t)
+        edit ("Delete selection", [this]
         {
-            AudioEdits::remove (t, *selection, viewState.editMode == EditViewState::EditMode::shuffle);
+            AudioEdits::remove (song, trackId, *selection, viewState.editMode == EditViewState::EditMode::shuffle);
             selection.reset();
         });
     }
 
     void trimToSelection()
     {
-        edit ("Trim to selection", [this] (te::ClipTrack& t)
+        edit ("Trim to selection", [this]
         {
-            AudioEdits::trim (t, span, *selection);
+            AudioEdits::trim (song, trackId, span, *selection);
             span = *selection;
         });
     }
 
     void commentOnSelection()
     {
-        if (auto ct = getTrack(); ct != nullptr && hasSelection() && viewState.addComment)
-            viewState.addComment (ct->itemID, *selection, ct->getName());
+        if (auto* t = song.track (trackId); t != nullptr && hasSelection() && viewState.addComment)
+            viewState.addComment (te::EditItemID::fromRawID (trackId), *selection,
+                                  juce::String::fromUTF8 (std::string (engine::song::Track { *t }.name()).c_str()));
     }
 
     //==============================================================================
@@ -348,10 +405,6 @@ private:
     juce::Rectangle<float> laneArea;
     std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
 
-    /** The track as Tracktion has it, for the selection's edits, which split and remove its
-        clips Tracktion's way until 15f-9c-5. */
-    te::ClipTrack* getTrack() const     { return dynamic_cast<te::ClipTrack*> (song.tracktionTrack (trackId)); }
-
     float timeToX (te::TimePosition t) const
     {
         auto len = juce::jmax (0.001, span.getLength().inSeconds());
@@ -389,14 +442,13 @@ private:
 
     /** Runs an edit on the selection as one undoable step; if it removed the clip the details
         were showing, shows one of what's left. */
-    void edit (const juce::String& name, std::function<void (te::ClipTrack&)> fn)
+    void edit (const juce::String& name, std::function<void()> fn)
     {
-        auto ct = getTrack();
-        if (ct == nullptr || ! hasSelection())
+        if (song.track (trackId) == nullptr || ! hasSelection())
             return;
 
         song.newStep (name);
-        fn (*ct);
+        fn();
 
         // If the clip showing went, one of what's left shows, by id
         auto& selected = viewState.selectionManager.getSelection();
