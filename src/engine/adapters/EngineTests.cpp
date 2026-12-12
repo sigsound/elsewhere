@@ -983,6 +983,253 @@ namespace
     //==============================================================================
     /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
         lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    /** The device chain and devices' windows on the song, against Tracktion's way: devices
+        turned on and off, matching their level, moved along the chain (dragged and from the
+        menu), deleted, windows' places kept, the chain following the focused track, undo and
+        redo. */
+    void deviceChainAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("device chain");
+        folder.createDirectory();
+        const char* types[] = { EqDevice::xmlTypeName, CompressorDevice::xmlTypeName, "elsewhereReverb", "elsewhereEcho", "elsewhereChorus", "elsewhereFilter" };
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("chain.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+
+            for (int i = 0; i < 6; ++i)
+                tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[i]), i, nullptr);
+
+            for (int i = 0; i < 3; ++i)
+                tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[5 - i]), i, nullptr);
+
+            edit->getMasterPluginList().insertPlugin (DeviceRegistry::create (*edit, types[0]), 0, nullptr);
+            edit->getMasterPluginList().insertPlugin (DeviceRegistry::create (*edit, types[1]), 1, nullptr);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, switched = 0, matched = 0, dragged = 0, moved = 0, deleted = 0, placed = 0, steps = 300;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& songB = viewB.song();
+            DeviceChainView chain (viewB);
+            chain.setSize (900, 200);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (30); };
+
+            auto tracksOf = [] (te::Edit& e)
+            {
+                auto t = te::getAudioTracks (e);
+                return std::vector<te::Track*> { t[0], t[1], e.getMasterTrack() };
+            };
+
+            // Tracktion's way of saying what the chain shows: the track's own devices, not its fader, meter, sends and returns
+            auto chainA = [&] (te::Track& t)
+            {
+                std::vector<te::Plugin*> out;
+                auto& list = t.isMasterTrack() ? editA->getMasterPluginList() : t.pluginList;
+
+                for (auto* p : list)
+                    if (p != (t.isMasterTrack() ? nullptr : (te::Plugin*) Mixing::findVolume (t))
+                         && dynamic_cast<te::LevelMeterPlugin*> (p) == nullptr && p->getPluginType() != "elsewhereLiveTap"
+                         && dynamic_cast<te::AuxSendPlugin*> (p) == nullptr && dynamic_cast<te::AuxReturnPlugin*> (p) == nullptr)
+                        out.push_back (p);
+
+                return out;
+            };
+
+            int focused = 0;
+
+            auto expected = [&]
+            {
+                juce::StringArray out;
+                out.add ("focused " + juce::String (focused));
+
+                for (auto* p : chainA (*tracksOf (*editA)[(size_t) focused]))
+                    out.add (juce::String ((juce::int64) p->itemID.getRawID()) + " " + p->getName() + (p->isEnabled() ? " on" : " off")
+                             + (p->isGainMatched() ? " matched" : "") + " window " + p->state["windowX"].toString() + "," + p->state["windowY"].toString());
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto shown = [&]
+            {
+                juce::StringArray out;
+                out.add ("focused " + juce::String (focused));
+
+                for (auto id : chain.getShownDevices())
+                {
+                    const SongDevice d (songB, id);
+                    auto* tp = d.tracktion();
+                    const auto pos = tp != nullptr ? PluginWindows::savedPosition (*tp) : std::nullopt;
+                    out.add (juce::String ((juce::int64) id) + " " + d.name() + (d.isOn() ? " on" : " off") + (d.matchesLevel() ? " matched" : "")
+                             + " window " + (pos ? juce::String (pos->x) + "," + juce::String (pos->y) : juce::String (",")));
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto songXml = [] (te::Edit& e)
+            {
+                auto copy = e.state.createCopy();
+                copy.removeProperty ("lastSignificantChange", nullptr);
+                return copy.toXmlString();
+            };
+
+            const char* kinds[] = { "turned on or off", "level matched", "dragged along the chain", "moved from the menu", "deleted",
+                                    "window moved", "focus moved", "undone", "redone" };
+            const int weights[] = { 4, 3, 4, 3, 1, 2, 2, 3, 3 };
+            juce::Random random (5022);
+            viewB.focusTrack (tracksOf (*editB)[0]);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (25), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int which = random.nextInt (1000), slot = random.nextInt (8);
+                auto devicesA = chainA (*tracksOf (*editA)[(size_t) focused]);
+                const auto shownB = chain.getShownDevices();
+
+                if ((kind <= 5 && (devicesA.empty() || shownB.size() != devicesA.size())) || (kind == 4 && devicesA.size() < 2))
+                    kind = 6;
+
+                auto* pA = kind <= 5 ? devicesA[(size_t) which % devicesA.size()] : nullptr;
+                const auto id = pA != nullptr ? pA->itemID.getRawID() : 0;
+                const SongDevice dB (songB, id);
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const bool on = ! pA->isEnabled();
+                        editA->getUndoManager().beginNewTransaction (on ? "Turn Device On" : "Turn Device Off");
+                        engine::edits::setDeviceEnabled (*pA, on);
+                        dB.setOn (on);
+                        ++switched;
+                        break;
+                    }
+                    case 1:
+                    {
+                        const bool match = ! pA->isGainMatched();
+                        editA->getUndoManager().beginNewTransaction (match ? "Match Level" : "Stop Matching Level");
+                        pA->setGainMatched (match);
+                        dB.setMatchesLevel (match);
+                        ++matched;
+                        break;
+                    }
+                    case 2:
+                    {
+                        // Tracktion's way, as the chain's drop was
+                        const int from = (int) (std::find (devicesA.begin(), devicesA.end(), pA) - devicesA.begin());
+                        const int gap = slot % ((int) devicesA.size() + 1);
+
+                        if (gap == from || gap == from + 1)
+                            break;
+
+                        auto* list = pA->getOwnerList();
+                        int index = gap < (int) devicesA.size() ? list->indexOf (devicesA[(size_t) gap]) : list->indexOf (devicesA.back()) + 1;
+                        if (list->indexOf (pA) < index)
+                            --index;
+
+                        te::Plugin::Ptr keep = pA;
+                        editA->getUndoManager().beginNewTransaction ("Move Device");
+                        engine::edits::removeDevice (*keep);
+                        engine::edits::insertDevice (*list, keep, index, nullptr);
+
+                        chain.moveInto (id, gap);
+                        ++dragged;
+                        break;
+                    }
+                    case 3:
+                    {
+                        auto* list = pA->getOwnerList();
+                        const int index = list->indexOf (pA) + (which % 2 == 0 ? 1 : -1);
+
+                        if (index < 0)
+                            break;
+
+                        te::Plugin::Ptr keep = pA;
+                        editA->getUndoManager().beginNewTransaction ("Move Device");
+                        engine::edits::removeDevice (*keep);
+                        engine::edits::insertDevice (*list, keep, index, nullptr);
+
+                        dB.moveTo (dB.index() + (which % 2 == 0 ? 1 : -1));
+                        ++moved;
+                        break;
+                    }
+                    case 4:
+                        editA->getUndoManager().beginNewTransaction ("Delete Device");
+                        engine::edits::deleteDevice (*pA);
+
+                        if (auto* tp = dB.tracktion())
+                        {
+                            songB.newStep ("Delete Device");
+                            engine::edits::deleteDevice (*tp);
+                        }
+
+                        ++deleted;
+                        break;
+                    case 5:
+                    {
+                        // A window left somewhere: the song keeps where (not a change to undo)
+                        const auto x = juce::String (100 + which), y = juce::String (80 + slot * 10);
+                        pA->state.setProperty ("windowX", x, nullptr);
+                        pA->state.setProperty ("windowY", y, nullptr);
+
+                        engine::EditSongWriter w (*editB);
+                        if (auto* tp = dB.tracktion())
+                            if (auto* n = w.nodeFor (tp->state))
+                            {
+                                engine::song::setProperty (w, *n, "windowX", x.toStdString(), engine::song::Writer::Undo::no);
+                                engine::song::setProperty (w, *n, "windowY", y.toStdString(), engine::song::Writer::Undo::no);
+                            }
+
+                        ++placed;
+                        break;
+                    }
+                    case 6:
+                        focused = which % 3;
+                        viewB.focusTrack (tracksOf (*editB)[(size_t) focused]);
+                        break;
+                    case 7: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
+                    case 8: editA->getUndoManager().redo(); editB->getUndoManager().redo(); break;
+                    default: break;
+                }
+
+                settle();
+                const auto want = expected(), got = shown();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe song's:\n" + got;
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("device chain: the chain shows the focused track's devices as Tracktion has them (on or off, matching their level, where their windows were left) through "
+                   + juce::String (steps) + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("device chain: changed on the song just as Tracktion's way changed it (" + juce::String (switched) + " turned on or off, " + juce::String (matched)
+                   + " matched, " + juce::String (dragged) + " dragged, " + juce::String (moved) + " moved, " + juce::String (deleted) + " deleted, "
+                   + juce::String (placed) + " windows placed)",
+                 songsDiffer == 0 && switched > 20 && dragged > 5 && moved > 10 && deleted > 2, firstSong);
+    }
+
     /** Devices' controls worked from their panels, on the song (SongControl), against
         Tracktion's way: knobs dragged, buttons clicked, presets loading several at once, a
         control modulated, undo and redo. */
@@ -20262,6 +20509,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("parameters").contains (only))
             parametersAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("device chain").contains (only))
+            deviceChainAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -20450,6 +20700,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     commentsAgainstTracktion (c, engine, outDir);
     transportAgainstTracktion (c, engine, outDir);
     deviceControlsAgainstTracktion (c, engine, outDir);
+    deviceChainAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

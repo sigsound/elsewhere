@@ -2867,6 +2867,29 @@ nothing that plays sound depends on Tracktion's objects.
     presets loaded (35), controls modulated (14), undo and redo (55). At every step every
     control reads from the song as Tracktion has it, each device plays what the song has, and
     the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
+    15f-9c-5b-2 is done: the device chain and the devices' windows work on the song. A device
+    is a `SongDevice` (engine/adapters/SongDevice.h): known by its id, read from the song
+    (whether it's on, whether it matches its level, where its window was left) and changed on
+    it. The chain (`DeviceChainView`) shows the focused track's devices as the song lists them
+    (the master's are the song's master devices; not a track's fader, meter, sends and
+    returns, which the mixer shows), each panel made from the device's id, and is rebuilt when
+    the song's devices on that track come, go or move (an undo, a collaborator). Turning a
+    device on or off, matching its level, moving it (dragged or from its menu) and deleting
+    it are each a step to undo, named for what it did; turning one on or off, moving one from
+    its menu and deleting one had gone into whatever step came before. Fixed: undoing a device
+    being turned off left its power button showing off. Windows open and close by the
+    device's id, and where one was left is kept on the song (not a change to undo), where
+    Tracktion's copy of the device's state had it. Still Tracktion's until 15h: the device
+    playing, made from what the song has, which gives the chain its name, its panel, a hosted
+    plug-in's own editor and its presets, and adding a device (the device menu); a device's
+    key input, until 15f-9c-5b-4; its modulators' panels, until 15f-9c-5b-3.
+    Test: app, 300 random steps on two copies of a song with two tracks of devices and the
+    master's, one changed Tracktion's way and one through the chain and its devices: turned
+    on and off (47), level matched (37), dragged along the chain (11) and moved from the menu
+    (21), deleted (8), windows left somewhere (29), the focus moved between the tracks and
+    the master, undo and redo. At every step the chain shows the focused track's devices as
+    Tracktion has them, in order, on or off, matching or not and with their windows' places,
+    and the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

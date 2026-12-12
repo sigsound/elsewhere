@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -37,6 +38,12 @@ namespace PluginWindows
 
     /** Where it opens next: where it was left, if it's been anywhere. */
     std::optional<juce::Point<int>> savedPosition (te::Plugin&);
+
+    /** The same for one of the song's devices, by its id (the device playing is Tracktion's
+        until 15h). */
+    void show (engine::OpenSong&, uint64_t device);
+    void close (engine::OpenSong&, uint64_t device);
+    bool isShowing (engine::OpenSong&, uint64_t device);
 }
 
 } // namespace elsewhere

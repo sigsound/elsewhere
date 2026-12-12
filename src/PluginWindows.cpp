@@ -5,6 +5,7 @@
 #include "Theme.h"
 #include "PluginWindow.h"
 #include "engine/WindowPlacement.h"
+#include "engine/adapters/EditSongWriter.h"
 
 namespace elsewhere
 {
@@ -43,14 +44,6 @@ namespace
                 return w::Point { peer->getBounds().getX(), peer->getBounds().getY() };
 
         return {};
-    }
-
-    std::optional<std::string> text (const juce::ValueTree& v, const juce::Identifier& id)
-    {
-        if (! v.hasProperty (id))
-            return {};
-
-        return v[id].toString().toStdString();
     }
 
     /** The open windows, one for each device that has one. */
@@ -177,15 +170,17 @@ void PluginWindow::savePosition()
     if (pluginGoing)
         return;
 
-    // Kept with the project, as it always has been, once it's settled (not every step of a
+    // Kept with the song, as it always has been, once it's settled (not every step of a
     // drag), and not as a change to undo
     const auto [x, y] = w::toSaved ({ getX(), getY() });
+    engine::EditSongWriter writer (plugin.edit);
 
-    if (plugin.state[te::IDs::windowX].toString() != juce::String (x) || plugin.state[te::IDs::windowY].toString() != juce::String (y))
-    {
-        plugin.state.setProperty (te::IDs::windowX, juce::String (x), nullptr);
-        plugin.state.setProperty (te::IDs::windowY, juce::String (y), nullptr);
-    }
+    if (auto* device = writer.nodeFor (plugin.state))
+        if (device->get ("windowX") != x || device->get ("windowY") != y)
+        {
+            engine::song::setProperty (writer, *device, "windowX", x, engine::song::Writer::Undo::no);
+            engine::song::setProperty (writer, *device, "windowY", y, engine::song::Writer::Undo::no);
+        }
 }
 
 void PluginWindow::keepInFront()
@@ -297,11 +292,37 @@ namespace PluginWindows
 
     std::optional<juce::Point<int>> savedPosition (te::Plugin& plugin)
     {
-        if (auto p = w::savedPosition (text (plugin.state, te::IDs::windowX), text (plugin.state, te::IDs::windowY)))
-            return juce::Point<int> { p->x, p->y };
+        // Where the song has it
+        engine::EditSongWriter writer (plugin.edit);
+
+        if (auto* device = writer.nodeFor (plugin.state))
+        {
+            auto text = [&] (std::string_view name) -> std::optional<std::string>
+            {
+                if (! device->has (name))
+                    return {};
+
+                return std::string (device->get (name));
+            };
+
+            if (auto p = w::savedPosition (text ("windowX"), text ("windowY")))
+                return juce::Point<int> { p->x, p->y };
+        }
 
         return {};
     }
+
+    namespace
+    {
+        te::Plugin::Ptr deviceFor (engine::OpenSong& song, uint64_t device)
+        {
+            return te::findPluginForID (song.tracktionEdit(), te::EditItemID::fromRawID (device));
+        }
+    }
+
+    void show (engine::OpenSong& song, uint64_t device)        { if (auto p = deviceFor (song, device)) show (*p); }
+    void close (engine::OpenSong& song, uint64_t device)       { if (auto p = deviceFor (song, device)) close (*p); }
+    bool isShowing (engine::OpenSong& song, uint64_t device)   { auto p = deviceFor (song, device); return p != nullptr && isShowing (*p); }
 }
 
 } // namespace elsewhere

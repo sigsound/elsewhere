@@ -9,6 +9,7 @@
 #include "AudioEditor.h"
 #include "Presets.h"
 #include "PluginWindows.h"
+#include "engine/adapters/SongDevice.h"
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
 #include "MidiLanes.h"
@@ -24,29 +25,33 @@ namespace elsewhere
 //==============================================================================
 /** One device in the chain: title bar with on/off, name and editor button (and the key it
     listens to, for devices with a sidechain), plus knobs. */
-class DevicePanel : public juce::Component, private juce::ValueTree::Listener
+class DevicePanel : public juce::Component, private engine::OpenSong::Listener
 {
 public:
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
     {
         return std::make_unique<A11y::Handler> (*this, juce::AccessibilityRole::group,
-            A11y::Handler::Info { [this] { return plugin != nullptr ? plugin->getName() : juce::String(); },
-                                  [this] { return plugin != nullptr && ! plugin->isEnabled() ? juce::String ("off") : juce::String(); }, {}, {} });
+            A11y::Handler::Info { [this] { return device.name(); },
+                                  [this] { return ! device.isOn() ? juce::String ("off") : juce::String(); }, {}, {} });
     }
 
-    DevicePanel (te::Plugin& p) : plugin (&p)
+    /** The panel for one of the song's devices, by its id. */
+    DevicePanel (engine::OpenSong& s, uint64_t id) : device (s, id), plugin (device.tracktion())
     {
+        jassert (plugin != nullptr);
+        auto& p = *plugin;
+        name = device.name();
         power.setClickingTogglesState (true);
-        power.setToggleState (p.isEnabled(), juce::dontSendNotification);
+        power.setToggleState (device.isOn(), juce::dontSendNotification);
         power.setColour (juce::TextButton::buttonOnColourId, Colours::accent);
-        power.onClick = [this] { engine::edits::setDeviceEnabled (*plugin, power.getToggleState()); repaint(); };
+        power.onClick = [this] { device.setOn (power.getToggleState()); repaint(); };
         power.setTitle ("Device On");
         addAndMakeVisible (power);
 
         // Screen readers see a group named after the device (its name is painted), holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
 
-        editButton.onClick = [this] { PluginWindows::show (*plugin); };
+        editButton.onClick = [this] { PluginWindows::show (device.getSong(), device.getId()); };
         editButton.setTitle ("Open Plug-in Window");
         editButton.setTooltip ("Open plugin window");
         addAndMakeVisible (editButton);
@@ -57,16 +62,16 @@ public:
 
         // Match level: the device's output follows the loudness of its input, so turning it on and
         // off compares its sound, not its volume. Instruments make their own sound, so they don't get it.
-        if (! p.isSynth())
+        if (! device.isInstrument())
         {
-            matchButton.setToggleState (p.isGainMatched(), juce::dontSendNotification);
-            matchButton.onClick = [this] { setGainMatched (! plugin->isGainMatched()); };
+            matchButton.setToggleState (device.matchesLevel(), juce::dontSendNotification);
+            matchButton.onClick = [this] { device.setMatchesLevel (! device.matchesLevel()); };
             matchButton.setTooltip ("Match level: keep this device's output as loud as its input, "
                                     "so turning it on and off compares the sound, not the volume");
             addAndMakeVisible (matchButton);
         }
 
-        plugin->state.addListener (this);
+        device.getSong().addListener (this);
 
         // A key input: which track this device listens to
         if (Routing::canSidechain (p))
@@ -90,15 +95,15 @@ public:
         auto isExternal = hosted::isHosted (p);
         int count = 0;
 
-        for (auto param : p.getAutomatableParameters())
+        for (auto& control : device.controls())
         {
             if (++count > (isExternal ? 8 : 16))
                 break;
 
-            auto* k = knobs.add (new ParameterSlider (*param, juce::Slider::RotaryHorizontalVerticalDrag));
+            auto* k = knobs.add (new ParameterSlider (control, juce::Slider::RotaryHorizontalVerticalDrag));
             addAndMakeVisible (k);
 
-            auto* l = labels.add (new juce::Label ({}, param->getParameterName()));
+            auto* l = labels.add (new juce::Label ({}, control.name()));
             l->setFont (juce::FontOptions (10.0f));
             l->setJustificationType (juce::Justification::centred);
             l->setColour (juce::Label::textColourId, Colours::textDim);
@@ -107,7 +112,7 @@ public:
         }
     }
 
-    ~DevicePanel() override     { plugin->state.removeListener (this); }
+    ~DevicePanel() override     { device.getSong().removeListener (this); }
 
     std::function<void()> onChanged;
 
@@ -127,12 +132,13 @@ public:
         g.fillRoundedRectangle (r, 3.0f);
 
         auto title = r.removeFromTop (22.0f);
-        g.setColour (plugin->isEnabled() ? Colours::panelLight : Colours::panelDark);
+        const bool on = device.isOn();
+        g.setColour (on ? Colours::panelLight : Colours::panelDark);
         g.fillRoundedRectangle (title, 3.0f);
 
-        g.setColour (plugin->isEnabled() ? Colours::text : Colours::textDim);
+        g.setColour (on ? Colours::text : Colours::textDim);
         g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.drawText (plugin->getName(), title.toNearestInt().withTrimmedLeft (26).withTrimmedRight (52 + (keyButton.isVisible() ? keyButton.getWidth() + 4 : 0)
+        g.drawText (name, title.toNearestInt().withTrimmedLeft (26).withTrimmedRight (52 + (keyButton.isVisible() ? keyButton.getWidth() + 4 : 0)
                                                                                                    + (matchButton.isVisible() ? matchButton.getWidth() + 4 : 0)),
                     juce::Justification::centredLeft, true);
 
@@ -222,12 +228,15 @@ public:
 
     std::function<void (DevicePanel&, const juce::MouseEvent&)> onDrag;
     std::function<void (DevicePanel&)> onDrop;
-    te::Plugin& getPlugin()     { return *plugin; }
+    uint64_t getDeviceId() const noexcept       { return device.getId(); }
+    const SongDevice& getDevice() const noexcept    { return device; }
 
 private:
     static constexpr int knobW = 58, titleH = 22;
     bool onTitle = false, dragging = false;
-    te::Plugin::Ptr plugin;
+    SongDevice device;
+    te::Plugin::Ptr plugin;     // the device playing, for its panel, presets and key (Tracktion's until 15h)
+    juce::String name;
     SmallToggle keyButton { "key", Colours::text };
     SmallToggle matchButton { "match", Colours::text, "Match Level" };
     juce::TextButton power, editButton { juce::String::fromUTF8 ("\xe2\xa7\x89") }, menuButton { juce::String::fromUTF8 ("\xe2\x8b\xaf") };
@@ -243,7 +252,7 @@ private:
         keyButton.setButtonText (source != nullptr ? juce::String::fromUTF8 ("key \xc2\xb7 ") + source->getName()
                                  : missing ? juce::String ("key missing") : juce::String ("key"));
         keyButton.setToggleState (source != nullptr || missing, juce::dontSendNotification);
-        keyButton.setTooltip (source != nullptr ? plugin->getName() + " listens to " + source->getName()
+        keyButton.setTooltip (source != nullptr ? name + " listens to " + source->getName()
                                                 : "Sidechain: let another track's sound drive this device");
         resized();
         repaint();
@@ -274,31 +283,39 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&keyButton));
     }
 
-    void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& id) override
+    // The device's key, level matching and on/off, changed from anywhere (an undo, a collaborator)
+    void songChanged (const engine::Op& op) override
     {
-        if (v == plugin->state && id == te::IDs::sidechainSourceID)
+        if (op.kind != engine::Op::Kind::set && op.kind != engine::Op::Kind::remove)
+            return;
+
+        auto* n = device.node();
+
+        if (n == nullptr || op.path != n->path())
+            return;
+
+        if (op.name == "sidechainSourceID")
             updateKey();
-
-        if (v == plugin->state && id == juce::Identifier ("gainMatch"))
-            matchButton.setToggleState (plugin->isGainMatched(), juce::dontSendNotification);
+        else if (op.name == "gainMatch")
+            matchButton.setToggleState (device.matchesLevel(), juce::dontSendNotification);
+        else if (op.name == "enabled")
+        {
+            power.setToggleState (device.isOn(), juce::dontSendNotification);
+            repaint();
+        }
     }
 
-    void setGainMatched (bool b)
-    {
-        plugin->edit.getUndoManager().beginNewTransaction (b ? "Match Level" : "Stop Matching Level");
-        plugin->setGainMatched (b);
-    }
+    void songReset() override {}
 
     void showMenu()
     {
         juce::PopupMenu m;
         auto p = plugin;
-        auto* list = p->getOwnerList();
 
-        m.addItem ("Open Editor", [p] { PluginWindows::show (*p); });
+        m.addItem ("Open Editor", [d = device] { PluginWindows::show (d.getSong(), d.getId()); });
 
-        if (! p->isSynth())
-            m.addItem ("Match Level", true, p->isGainMatched(), [this] { setGainMatched (! plugin->isGainMatched()); });
+        if (! device.isInstrument())
+            m.addItem ("Match Level", true, device.matchesLevel(), [d = device] { d.setMatchesLevel (! d.matchesLevel()); });
 
         m.addSeparator();
 
@@ -333,38 +350,42 @@ private:
         });
         m.addSeparator();
 
-        if (list != nullptr)
+        if (const auto index = device.index(); index >= 0)
         {
-            auto index = list->indexOf (p.get());
-            m.addItem ("Move Left", index > 0, false, [p, list, index, this]
+            m.addItem ("Move Left", index > 0, false, [d = device, index, this]
             {
-                engine::edits::removeDevice (*p);
-                engine::edits::insertDevice (*list, p, index - 1, nullptr);
+                d.moveTo (index - 1);
                 if (onChanged) onChanged();
             });
-            m.addItem ("Move Right", true, false, [p, list, index, this]
+            m.addItem ("Move Right", true, false, [d = device, index, this]
             {
-                engine::edits::removeDevice (*p);
-                engine::edits::insertDevice (*list, p, index + 1, nullptr);
+                d.moveTo (index + 1);
                 if (onChanged) onChanged();
             });
         }
 
         m.addSeparator();
-        m.addItem ("Delete", [p] { engine::edits::deleteDevice (*p); });
+        m.addItem ("Delete", [d = device]
+        {
+            if (auto* tp = d.tracktion())
+            {
+                d.getSong().newStep ("Delete Device");
+                engine::edits::deleteDevice (*tp);
+            }
+        });
         m.showMenuAsync ({});
     }
 };
 
 //==============================================================================
-/** The device chain for the focused track. */
+/** The device chain for the focused track, as the song has it. */
 class DeviceChainView : public juce::Component,
                         private juce::ChangeListener,
-                        private juce::ValueTree::Listener,
+                        private engine::OpenSong::Listener,
                         private juce::AsyncUpdater
 {
 public:
-    DeviceChainView (EditViewState& evs) : viewState (evs)
+    DeviceChainView (EditViewState& evs) : viewState (evs), song (evs.song())
     {
         addAndMakeVisible (viewport);
         viewport.setViewedComponent (&content, false);
@@ -373,31 +394,33 @@ public:
 
         addButton.onClick = [this]
         {
-            if (auto t = viewState.focusedTrack.get())
-                PluginMenu::showForTrack (*t, -1, &addButton, [] (te::Plugin& p)
+            // (devices are made by Tracktion until 15h)
+            if (auto* t = song.tracktionTrack (watchedTrack))
+                PluginMenu::showForTrack (*t, -1, &addButton, [&s = song] (te::Plugin& p)
                 {
                     // Elsewhere devices show inline in the chain; plug-ins open their window
                     if (deviceOf<ElsewhereDevice> (&p) == nullptr)
-                        PluginWindows::show (p);
+                        PluginWindows::show (s, p.itemID.getRawID());
                 });
         };
         content.addAndMakeVisible (addButton);
 
         viewState.addChangeListener (this);
+        song.addListener (this);
         rebuild();
     }
 
     ~DeviceChainView() override
     {
+        song.removeListener (this);
         viewState.removeChangeListener (this);
-        watch (nullptr);
     }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::panelDark);
 
-        if (watchedTrack == nullptr)
+        if (watchedTrack == 0)
         {
             g.setColour (Colours::textDim);
             g.drawText ("Select a track to see its devices", getLocalBounds(), juce::Justification::centred);
@@ -416,58 +439,78 @@ public:
         layout();
     }
 
+    /** For tests: the devices it shows, in order, by id. */
+    std::vector<uint64_t> getShownDevices() const
+    {
+        std::vector<uint64_t> ids;
+
+        for (auto* p : panels)
+            ids.push_back (p->getDeviceId());
+
+        return ids;
+    }
+
+    /** Moves a device in the chain into the gap `slot` (0 is before the first), as dropping it there does. */
+    void moveInto (uint64_t deviceId, int slot)
+    {
+        for (auto* p : panels)
+            if (p->getDeviceId() == deviceId)
+            {
+                dropSlot = slot;
+                drop (*p);
+                return;
+            }
+    }
+
 private:
     EditViewState& viewState;
+    engine::OpenSong& song;
     juce::Viewport viewport;
     juce::Component content;
     juce::OwnedArray<DevicePanel> panels;
     juce::OwnedArray<LfoPanel> lfoPanels;
     juce::TextButton addButton { "+" };
-    te::Track::Ptr watchedTrack;
-    juce::ValueTree watchedPlugins;    // where its devices live: the track itself, or the edit's master list for the master track
+    uint64_t watchedTrack = 0;
+    std::vector<size_t> watchedList, watchedTrackPath;     // where its devices live (the master's are the song's master devices)
 
-    void watch (te::Track* t)
-    {
-        if (watchedTrack != nullptr)
-            watchedTrack->state.removeListener (this);
-        watchedPlugins.removeListener (this);
-
-        watchedTrack = t;
-        watchedPlugins = t != nullptr ? t->pluginList.state : juce::ValueTree();
-
-        if (watchedTrack != nullptr)
-            watchedTrack->state.addListener (this);
-        if (watchedPlugins != (watchedTrack != nullptr ? watchedTrack->state : juce::ValueTree()))
-            watchedPlugins.addListener (this);
-    }
+    const engine::Node* trackNode() const       { return watchedTrack != 0 ? song.track (watchedTrack) : nullptr; }
 
     void rebuild()
     {
         panels.clear();
         lfoPanels.clear();
-        auto t = viewState.focusedTrack.get();
+        watchedTrack = viewState.focusedTrackId();
+        watchedList.clear();
+        watchedTrackPath.clear();
 
-        if (watchedTrack.get() != t)
-            watch (t);
-
-        if (t != nullptr)
+        if (auto* t = trackNode())
         {
-            for (auto p : EngineHelpers::getUserPlugins (*t))
+            watchedTrackPath = t->path();
+            watchedList = t->hasType ("MASTERTRACK") && song.root().firstChild ("MASTERPLUGINS") != nullptr
+                            ? song.root().firstChild ("MASTERPLUGINS")->path() : t->path();
+
+            for (auto* d : SongDevice::chainOf (song.root(), *t))
             {
-                auto* panel = panels.add (new DevicePanel (*p));
+                const auto id = (uint64_t) engine::Values::getInt (*d, "id", 0);
+
+                if (SongDevice (song, id).tracktion() == nullptr)
+                    continue;
+
+                auto* panel = panels.add (new DevicePanel (song, id));
                 panel->onChanged = [this] { triggerAsyncUpdate(); };
                 panel->onDrag = [this] (DevicePanel& dragged, const juce::MouseEvent& e) { dragOver (dragged, e); };
                 panel->onDrop = [this] (DevicePanel& dragged) { drop (dragged); };
                 content.addAndMakeVisible (panel);
             }
 
-            // Modulators come after the devices they move
-            if (auto ml = t->getModifierList())
-                for (auto lfo : te::getModifiersOfType<te::LFOModifier> (*ml))
-                    content.addAndMakeVisible (lfoPanels.add (new LfoPanel (*t, *lfo)));
+            // Modulators come after the devices they move (Tracktion's until 15f-9c-5b-3)
+            if (auto* tt = song.tracktionTrack (watchedTrack))
+                if (auto ml = tt->getModifierList())
+                    for (auto lfo : te::getModifiersOfType<te::LFOModifier> (*ml))
+                        content.addAndMakeVisible (lfoPanels.add (new LfoPanel (*tt, *lfo)));
         }
 
-        addButton.setVisible (t != nullptr);
+        addButton.setVisible (watchedTrack != 0);
         layout();
         repaint();
     }
@@ -540,46 +583,50 @@ private:
         if (from < 0 || slot < 0 || slot == from || slot == from + 1)
             return;
 
-        te::Plugin::Ptr p = &dragged.getPlugin();
-        auto* list = p->getOwnerList();
-        if (list == nullptr)
-            return;
-
-        // Where that gap is in the track's own list, which also holds its fader and meter
-        int index = slot < panels.size() ? list->indexOf (&panels[slot]->getPlugin())
-                                         : list->indexOf (&panels.getLast()->getPlugin()) + 1;
-        if (list->indexOf (p.get()) < index)
+        // Where that gap is among the list's devices, which also hold its fader and meter
+        int index = slot < panels.size() ? panels[slot]->getDevice().index()
+                                         : panels.getLast()->getDevice().index() + 1;
+        if (dragged.getDevice().index() < index)
             --index;    // taking it out first moves everything after it down one
 
-        p->edit.getUndoManager().beginNewTransaction ("Move Device");
-        engine::edits::removeDevice (*p);
-        engine::edits::insertDevice (*list, p, index, nullptr);
+        dragged.getDevice().moveTo (index);
         triggerAsyncUpdate();
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override
     {
-        if (viewState.focusedTrack.get() != watchedTrack.get())
+        if (viewState.focusedTrackId() != watchedTrack)
             triggerAsyncUpdate();
     }
 
-    static bool isPluginTree (const juce::ValueTree& v) { return v.hasType (te::IDs::PLUGIN); }
-    static bool isModifierTree (const juce::ValueTree& v) { return te::ModifierList::isModifier (v.getType()) || v.hasType (te::IDs::MODIFIERS); }
-
-    void valueTreeChildAdded (juce::ValueTree& p, juce::ValueTree& c) override
+    static bool startsWith (const std::vector<size_t>& path, const std::vector<size_t>& prefix)
     {
-        if ((isPluginTree (c) && p == watchedPlugins) || isModifierTree (c)) triggerAsyncUpdate();
+        return ! prefix.empty() && path.size() >= prefix.size() && std::equal (prefix.begin(), prefix.end(), path.begin());
     }
 
-    void valueTreeChildRemoved (juce::ValueTree& p, juce::ValueTree& c, int) override
+    // Devices or modulators coming, going or moving on the watched track (an undo, a collaborator)
+    void songChanged (const engine::Op& op) override
     {
-        if ((isPluginTree (c) && p == watchedPlugins) || isModifierTree (c)) triggerAsyncUpdate();
+        using Kind = engine::Op::Kind;
+
+        if (op.kind == Kind::set || op.kind == Kind::remove)
+        {
+            if (op.name == "id")
+                triggerAsyncUpdate();
+
+            return;
+        }
+
+        if (watchedTrack == 0)
+            return;
+
+        // (a change to the list itself, or to the track's modulators; not one deep inside a device)
+        if (op.path == watchedList || op.path == watchedTrackPath
+             || (startsWith (op.path, watchedTrackPath) && op.path.size() <= watchedTrackPath.size() + 1))
+            triggerAsyncUpdate();
     }
 
-    void valueTreeChildOrderChanged (juce::ValueTree& p, int, int) override
-    {
-        if (p == watchedPlugins) triggerAsyncUpdate();
-    }
+    void songReset() override   { triggerAsyncUpdate(); }
 };
 
 //==============================================================================

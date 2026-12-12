@@ -2236,7 +2236,7 @@ private:
                 {
                     engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
                     {
-                        DevicePanel panel (*p);
+                        DevicePanel panel (mainComponent->getViewState().song(), p->itemID.getRawID());
                         panel.setSize (panel.getIdealWidth(), height);
                         save (panel, "device_" + d.type + suffix);
                     }
@@ -2834,7 +2834,7 @@ private:
             if (auto first = te::getAudioTracks (mainComponent->getProject().getEdit()).getFirst())
                 if (auto comp = findDevice<CompressorDevice> (first->pluginList))
                 {
-                    DevicePanel panel (comp->plugin());
+                    DevicePanel panel (mainComponent->getViewState().song(), comp->plugin().itemID.getRawID());
                     panel.setSize (panel.getIdealWidth(), 230);
                     auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f);
                     juce::FileOutputStream out (dir.getChildFile ("routing_device.png"));

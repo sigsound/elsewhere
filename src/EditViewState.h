@@ -243,6 +243,7 @@ public:
     engine::OpenSong& song() noexcept                       { return openSong; }
 
     bool isFocused (uint64_t trackId) const                 { return focusedTrack != nullptr && focusedTrack->itemID.getRawID() == trackId; }
+    uint64_t focusedTrackId() const                         { return focusedTrack != nullptr ? focusedTrack->itemID.getRawID() : 0; }
     void focusTrack (uint64_t trackId)                      { focusTrack (openSong.tracktionTrack (trackId)); }
 
     void focusTrack (te::Track* t)
