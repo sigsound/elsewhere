@@ -162,7 +162,8 @@ public:
     static juce::File getRecoveryFile (te::Engine& engine, const juce::File& editFile)
     {
         auto id = juce::String::toHexString (editFile.getFullPathName().hashCode64());
-        return engine.getPropertyStorage().getAppPrefsFolder().getChildFile ("Recovery")
+        juce::ignoreUnused (engine);
+        return Settings::folder().getChildFile ("Recovery")
                  .getChildFile (editFile.getFileNameWithoutExtension() + " " + id + fileExtension);
     }
 

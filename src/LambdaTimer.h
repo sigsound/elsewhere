@@ -1,0 +1,65 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#pragma once
+
+#include <JuceHeader.h>
+
+namespace elsewhere
+{
+//==============================================================================
+/** A timer that calls a function: started with startTimer, startTimerHz or callAfterDelay
+    like any juce::Timer. The function can be set when it's made or later. */
+class LambdaTimer : public juce::Timer
+{
+public:
+    LambdaTimer() = default;
+    explicit LambdaTimer (std::function<void()> f) : callback (std::move (f)) {}
+    ~LambdaTimer() override     { stopTimer(); }
+
+    void setCallback (std::function<void()> f)     { callback = std::move (f); }
+
+    template <typename Rep, typename Period>
+    void startTimer (std::chrono::duration<Rep, Period> interval)
+    {
+        juce::Timer::startTimer ((int) std::chrono::duration_cast<std::chrono::milliseconds> (interval).count());
+    }
+
+    using juce::Timer::startTimer;
+
+    void timerCallback() override
+    {
+        if (callback)
+            callback();
+    }
+
+    std::function<void()> callback;
+};
+
+//==============================================================================
+/** The files Elsewhere opens as audio or MIDI, by extension (as in File::hasFileExtension). */
+namespace FileTypes
+{
+    inline constexpr const char* audio = "wav;aiff;aif;ogg;mp3;flac;au;voc;caf;w64;rx2;rcy;rex;wfaf";
+    inline constexpr const char* midi = "midi;mid";
+    inline constexpr const char* audioAndMidi = "wav;aiff;aif;ogg;mp3;flac;au;voc;caf;w64;rx2;rcy;rex;wfaf;midi;mid";
+}
+
+//==============================================================================
+/** The app's settings file. Until 15h it's the one Tracktion keeps its own settings in too, so
+    the two stay in one file; the app reaches it here, not through Tracktion's engine. */
+namespace Settings
+{
+    inline juce::PropertiesFile*& current() noexcept    { static juce::PropertiesFile* file = nullptr; return file; }
+
+    /** The settings file (set as the app starts). */
+    inline juce::PropertiesFile& file()
+    {
+        jassert (current() != nullptr);
+        return *current();
+    }
+
+    /** Where the app keeps what's its own beside the settings (recovery files, logs). */
+    inline juce::File folder()      { return file().getFile().getParentDirectory(); }
+}
+} // namespace elsewhere

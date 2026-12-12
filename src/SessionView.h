@@ -587,7 +587,7 @@ public:
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
         for (auto& f : files)
-            if (juce::File (f).hasFileExtension (te::soundFileAndMidiExtensions))
+            if (juce::File (f).hasFileExtension (FileTypes::audioAndMidi))
                 return true;
         return false;
     }

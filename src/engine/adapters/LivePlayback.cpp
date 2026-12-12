@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LivePlayback.h"
+#include "../../LambdaTimer.h"
 #include "../BeatClock.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
@@ -790,19 +791,19 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::map<te::AutomatableParameter*, KeptAutomation> automations;
         std::map<te::Modifier*, KeptModulator> modulators;
         std::map<te::AutomatableParameter::ModifierAssignment*, KeptAmount> amounts;
-        te::LambdaTimer curveTimer { [this] { curvesChanged(); } };
+        elsewhere::LambdaTimer curveTimer { [this] { curvesChanged(); } };
 
         // An input armed or disarmed for a track, which decides whether an input monitored
         // automatically is heard: Tracktion builds a new graph as one's armed, but not as one's
         // disarmed, so the engine builds its own anew either way, or has Tracktion build one
-        te::LambdaTimer armingTimer { [this]
+        elsewhere::LambdaTimer armingTimer { [this]
         {
             armingTimer.stopTimer();
 
             if (live && ! rebuildInputsAlone (edit))
                 edit.restartPlayback();
         } };
-        te::LambdaTimer viewTimer { [this] { followCurves(); } };
+        elsewhere::LambdaTimer viewTimer { [this] { followCurves(); } };
 
         // The audio device's work, which the workers join so the system schedules them with
         // the audio thread (by its deadline, on the fast cores); set before the player starts

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LiveMidiInputNode.h"
+#include "../../LambdaTimer.h"
 #include "../LiveMidiInput.h"
 #include "../Processor.h"
 
@@ -135,7 +136,7 @@ namespace
         std::shared_ptr<LiveMidiInput> input;
         MidiBuffer midi;
 
-        te::LambdaTimer loopOverdubsChecker { [this] { updateLoopOverdubs(); } };
+        elsewhere::LambdaTimer loopOverdubsChecker { [this] { updateLoopOverdubs(); } };
 
         void updateSettings()
         {
@@ -274,7 +275,7 @@ namespace
         const size_t nodeID;
         double sampleRate = 44100.0;
 
-        te::LambdaTimer loopOverdubsChecker { [this] { updateLoopOverdubs(); } };
+        elsewhere::LambdaTimer loopOverdubsChecker { [this] { updateLoopOverdubs(); } };
 
         void updateSettings()
         {

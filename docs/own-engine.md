@@ -3118,6 +3118,24 @@ nothing that plays sound depends on Tracktion's objects.
     the song.
     Test: app, the arrangement checks (clips dragged, trimmed, faded and moved between
     tracks), the shuffle checks, the layout run.
+    That finishes 15f: the views, importers, exporters and collaboration read the song and
+    write it through `song::Writer`. What they still do through Tracktion is what 15g and 15h
+    take: time values (15g), and playing Session clips, meters and devices, renders, media,
+    recording and the clips and tracks Tracktion makes (15h).
+
+    15g is in parts: 15g-1 timers, the file types and the settings; 15g-2 the crashes and
+    checks that fail now and then (as planned above); later parts the time values and
+    `te::Engine` itself.
+    15g-1 is done: the app's timers are its own (`LambdaTimer`, a plain `juce::Timer` calling
+    a function, in place of Tracktion's), the audio and MIDI file types it opens are its own
+    list (`FileTypes`, the same extensions as before), and the app reaches its settings
+    through `Settings` rather than through Tracktion's engine. Until 15h that's the one file
+    Tracktion keeps its own settings in too (where the plug-ins found and the audio device
+    are), so the two never write over each other; recovery files go in the same folder as
+    before.
+    Test: app, the layout run's check that the app's settings are the file and folder
+    Tracktion keeps; the devices suite; the full suites (every view's timers, the file
+    browser and drops, and the settings read and written as they ran).
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

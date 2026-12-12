@@ -1210,7 +1210,7 @@ public:
             return false;
 
         for (auto& f : files)
-            if (juce::File (f).hasFileExtension (te::soundFileAndMidiExtensions) || isSomewhereBeat (f))
+            if (juce::File (f).hasFileExtension (FileTypes::audioAndMidi) || isSomewhereBeat (f))
                 return true;
 
         return false;
@@ -1835,7 +1835,7 @@ private:
         bool isInterestedInFileDrag (const juce::StringArray& files) override
         {
             for (auto& f : files)
-                if (juce::File (f).hasFileExtension (te::soundFileAndMidiExtensions) || isSomewhereBeat (f))
+                if (juce::File (f).hasFileExtension (FileTypes::audioAndMidi) || isSomewhereBeat (f))
                     return true;
             return false;
         }

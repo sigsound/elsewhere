@@ -4,6 +4,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include "LambdaTimer.h"
 
 namespace te = tracktion;
 using namespace tracktion::literals;

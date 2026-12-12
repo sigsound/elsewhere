@@ -333,7 +333,7 @@ namespace SynthPanel
         std::vector<SynthCore::Wave> waves;
         juce::Colour colour;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     //==============================================================================
@@ -373,7 +373,7 @@ namespace SynthPanel
         juce::String label;
         juce::Colour colour;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     //==============================================================================

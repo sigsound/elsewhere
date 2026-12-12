@@ -537,7 +537,7 @@ namespace AmpUI
         SongControl param;
         juce::String label;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     /** One of a few positions (Normal / Vibrato, the mid frequency, the chorus), as a segmented switch. */
@@ -585,7 +585,7 @@ namespace AmpUI
         SongControl param;
         juce::StringArray names;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     /** A small knob with its name and value beside it (the cabinet row in the device chain). */
@@ -618,7 +618,7 @@ namespace AmpUI
         ParameterSlider slider;
         SongControl param;
         juce::String label, last;
-        te::LambdaTimer timer { [this] { auto v = param.currentText(); if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { auto v = param.currentText(); if (v != last) { last = v; repaint(); } } };
     };
 
     /** A model in the model menu: its name, and a few words on how it sounds. */

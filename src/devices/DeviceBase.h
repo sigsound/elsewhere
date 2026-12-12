@@ -347,7 +347,7 @@ namespace DeviceUI
         ParameterSlider slider;
         SongControl control;
         juce::Label name, value;
-        te::LambdaTimer timer { [this] { updateValue(); } };
+        elsewhere::LambdaTimer timer { [this] { updateValue(); } };
 
         void updateValue()  { value.setText (control.text (control.value()), juce::dontSendNotification); }
     };
@@ -395,7 +395,7 @@ namespace DeviceUI
         juce::StringArray names;
         juce::Colour accent;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (control.current()); if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { auto v = juce::roundToInt (control.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     /** On/off toggle bound to a 0/1 parameter. */
@@ -430,7 +430,7 @@ namespace DeviceUI
         juce::String label;
         juce::Colour accent;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = control.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        elsewhere::LambdaTimer timer { [this] { bool v = control.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     /** Simple vertical meter fed with a level in dB. */
@@ -456,7 +456,7 @@ namespace DeviceUI
 
     private:
         float shown = -100.0f;
-        te::LambdaTimer timer { [this]
+        elsewhere::LambdaTimer timer { [this]
         {
             if (! getDb) return;
             auto v = getDb();

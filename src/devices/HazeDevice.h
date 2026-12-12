@@ -313,7 +313,7 @@ private:
     juce::String savedWear;          // what the state holds, as last written or read
     int ticksSinceSave = 0;
 
-    te::LambdaTimer wearTimer { [this]
+    elsewhere::LambdaTimer wearTimer { [this]
     {
         takePlaying();
 

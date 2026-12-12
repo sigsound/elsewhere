@@ -66,7 +66,7 @@ struct GenericParameterEditor : public te::Plugin::EditorComponent
     juce::OwnedArray<juce::Label> labels;
     juce::Array<te::AutomatableParameter*> params;
 
-    te::LambdaTimer refreshTimer { [this]
+    elsewhere::LambdaTimer refreshTimer { [this]
     {
         // Keep knobs in sync with automation / other editors
         for (int i = 0; i < params.size(); ++i)
@@ -113,8 +113,8 @@ private:
     std::function<void (te::Plugin&)> onClosed;
     std::unique_ptr<te::Plugin::EditorComponent> editor;
     bool updateStoredBounds = false, pluginGoing = false;
-    te::LambdaTimer floatTimer { [this] { keepInFront(); } };
-    te::LambdaTimer savePositionSoon { [this] { savePosition(); } };
+    elsewhere::LambdaTimer floatTimer { [this] { keepInFront(); } };
+    elsewhere::LambdaTimer savePositionSoon { [this] { savePosition(); } };
 };
 
 //==============================================================================

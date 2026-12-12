@@ -261,7 +261,7 @@ private:
     void splitAtPlayhead();
     void updateViewVisibility();
 
-    juce::PropertiesFile& props()   { return engine.getPropertyStorage().getPropertiesFile(); }
+    juce::PropertiesFile& props()   { return Settings::file(); }
     void setMainView (ViewLayout::MainView);
     void togglePanel (bool& shown)  { shown = ! shown; saveLayout(); updateViewVisibility(); }
     void saveLayout()               { ViewLayout::save (props(), layout); }

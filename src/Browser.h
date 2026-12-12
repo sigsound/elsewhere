@@ -112,7 +112,7 @@ private:
     static constexpr int chooseInboxId = 1000;
     std::unique_ptr<juce::FileChooser> inboxChooser;
 
-    juce::PropertiesFile& props()   { return engine.getPropertyStorage().getPropertiesFile(); }
+    juce::PropertiesFile& props()   { return Settings::file(); }
 
     void rebuildPlaceBox()
     {
@@ -236,7 +236,7 @@ private:
     struct AudioAndMidiFilter : public juce::FileFilter
     {
         AudioAndMidiFilter() : juce::FileFilter ("Audio & MIDI") {}
-        bool isFileSuitable (const juce::File& f) const override        { return f.hasFileExtension (te::soundFileAndMidiExtensions) || f.hasFileExtension ("elsewhere;tandem"); }
+        bool isFileSuitable (const juce::File& f) const override        { return f.hasFileExtension (FileTypes::audioAndMidi) || f.hasFileExtension ("elsewhere;tandem"); }
         bool isDirectorySuitable (const juce::File& d) const override   { return ! d.isHidden() && ! d.getFileName().startsWithChar ('.'); }
     };
 
@@ -290,7 +290,7 @@ private:
 
     void fileClicked (const juce::File& f, const juce::MouseEvent&) override
     {
-        if (previewToggle.getToggleState() && f.existsAsFile() && f.hasFileExtension (te::soundFileExtensions))
+        if (previewToggle.getToggleState() && f.existsAsFile() && f.hasFileExtension (FileTypes::audio))
             startPreview (f);
         else
             stopPreview();

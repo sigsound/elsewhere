@@ -258,7 +258,7 @@ private:
     juce::Rectangle<int> stagesLabel;
 
     // (Stages only matters in Phase mode)
-    te::LambdaTimer stagesTimer { [this]
+    elsewhere::LambdaTimer stagesTimer { [this]
     {
         const bool phase = juce::roundToInt (dev.mode.get()) == PhaserEngine::phase;
         if (stagesChoice.getAlpha() != (phase ? 1.0f : 0.35f)) stagesChoice.setAlpha (phase ? 1.0f : 0.35f);

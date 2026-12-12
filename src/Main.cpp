@@ -304,6 +304,7 @@ public:
 
         appLog = std::make_unique<AppLog> (isTestRun ? "Elsewhere Test" : "Elsewhere");
         engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
+        Settings::current() = &engine->getPropertyStorage().getPropertiesFile();    // (Tracktion's file until 15h, see Settings)
         Export::registerMp3Encoder (*engine);
         KnownPlugins::load (*engine);                           // the plug-ins found, as Elsewhere keeps them
         elsewhere::engine::StretchedClips::install (*engine);   // stretched clips' sound made by the engine
@@ -315,7 +316,7 @@ public:
         // (the snapshot steps were written for that)
         if (isTestRun)
         {
-            auto& props = engine->getPropertyStorage().getPropertiesFile();
+            auto& props = Settings::file();
 
             auto keys = props.getAllProperties().getAllKeys();   // a copy: removing changes the original
 
@@ -770,14 +771,14 @@ public:
         }
 
         // First launch: help the user pick their interface
-        if (! isTestRun && ! engine->getPropertyStorage().getPropertiesFile().containsKey ("hasShownAudioSetup"))
+        if (! isTestRun && ! Settings::file().containsKey ("hasShownAudioSetup"))
         {
-            engine->getPropertyStorage().getPropertiesFile().setValue ("hasShownAudioSetup", true);
+            Settings::file().setValue ("hasShownAudioSetup", true);
             juce::MessageManager::callAsync ([this] { showAudioSettings(); });
         }
 
         // A newer Elsewhere: looked for a little after starting, at most once a day
-        auto& settings = engine->getPropertyStorage().getPropertiesFile();
+        auto& settings = Settings::file();
 
         if (! isTestRun && settings.getBoolValue ("updatesAutomatic", true)
              && juce::Time::currentTimeMillis() - (juce::int64) settings.getValue ("updatesLastCheck", "0").getLargeIntValue() > 24 * 3600 * 1000LL)
@@ -789,7 +790,7 @@ public:
     std::shared_ptr<std::atomic<bool>> appAlive = std::make_shared<std::atomic<bool>> (true);
     bool checkingForUpdates = false;
 
-    juce::PropertiesFile& settingsFile()    { return engine->getPropertyStorage().getPropertiesFile(); }
+    juce::PropertiesFile& settingsFile()    { return Settings::file(); }
 
     /** Looks for a newer release. `userAsked`: from the menu, so say what was found either way. */
     void checkForUpdates (bool userAsked)
@@ -1007,6 +1008,7 @@ public:
 
         mainComponent = nullptr;
         window = nullptr;
+        Settings::current() = nullptr;      // (goes with Tracktion's engine)
         engine = nullptr;
         appLog = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
@@ -1493,7 +1495,7 @@ private:
     // Appearance: Auto follows macOS light / dark mode
     juce::String getAppearance()
     {
-        auto a = engine->getPropertyStorage().getPropertiesFile().getValue ("appearance", "auto");
+        auto a = Settings::file().getValue ("appearance", "auto");
         return a == "light" || a == "dark" ? a : juce::String ("auto");
     }
 
@@ -1507,7 +1509,7 @@ private:
         contrast theme on Windows) or when it's switched on in Options > Appearance. */
     bool wantsMoreContrast()
     {
-        return A11y::settings().moreContrast || engine->getPropertyStorage().getPropertiesFile().getBoolValue ("moreContrast", false);
+        return A11y::settings().moreContrast || Settings::file().getBoolValue ("moreContrast", false);
     }
 
     static juce::String systemSettingsName()
@@ -1670,6 +1672,11 @@ private:
         auto& edit = mainComponent->getProject().getEdit();
         auto check = [] (const juce::String& what, bool ok) { std::cout << "CHECK " << what << ": " << (ok ? "OK" : "FAIL") << std::endl; };
         auto near = [] (te::TimePosition a, double b) { return std::abs (a.inSeconds() - b) < 1.0e-3; };
+
+        // The app's settings are the one file Tracktion keeps its own in too (until 15h)
+        check ("settings: the app's are in the one file Tracktion keeps its own in",
+               &Settings::file() == &edit.engine.getPropertyStorage().getPropertiesFile()
+                 && Settings::folder() == edit.engine.getPropertyStorage().getAppPrefsFolder());
 
         auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr);
         engine::edits::setName (*track, "Shuffle test");
@@ -3925,7 +3932,7 @@ private:
 
     juce::File getRecentProject()
     {
-        auto recent = engine->getPropertyStorage().getPropertiesFile().getValue ("recentProjects");
+        auto recent = Settings::file().getValue ("recentProjects");
         juce::RecentlyOpenedFilesList list;
         list.restoreFromString (recent);
         list.removeNonExistentFiles();
@@ -3943,7 +3950,7 @@ private:
         if (isTestRun)
             return;
 
-        auto& props = engine->getPropertyStorage().getPropertiesFile();
+        auto& props = Settings::file();
         juce::RecentlyOpenedFilesList list;
         list.restoreFromString (props.getValue ("recentProjects"));
         list.addFile (f);
@@ -3992,12 +3999,12 @@ private:
 
             juce::PopupMenu recent;
             juce::RecentlyOpenedFilesList list;
-            list.restoreFromString (engine->getPropertyStorage().getPropertiesFile().getValue ("recentProjects"));
+            list.restoreFromString (Settings::file().getValue ("recentProjects"));
             list.createPopupMenuItems (recent, 5000, true, true);
             m.addSubMenu ("Open Recent", recent);
 
             // A song opened from an album
-            if (mainComponent != nullptr && Mastering::getReturn (engine->getPropertyStorage().getPropertiesFile(),
+            if (mainComponent != nullptr && Mastering::getReturn (Settings::file(),
                                                                   mainComponent->getProject().getEditFile()).existsAsFile())
                 m.addCommandItem (cm, cmdBackToAlbum);
 
@@ -4133,7 +4140,7 @@ private:
         if (itemID >= 5000 && itemID < 5100)
         {
             juce::RecentlyOpenedFilesList list;
-            list.restoreFromString (engine->getPropertyStorage().getPropertiesFile().getValue ("recentProjects"));
+            list.restoreFromString (Settings::file().getValue ("recentProjects"));
             openProject (list.getFile (itemID - 5000));
         }
         else if (itemID >= 7000 && itemID < 7500)
@@ -4142,12 +4149,12 @@ private:
         }
         else if (itemID >= 6100 && itemID <= 6102)
         {
-            engine->getPropertyStorage().getPropertiesFile().setValue ("appearance", juce::StringArray { "auto", "light", "dark" }[itemID - 6100]);
+            Settings::file().setValue ("appearance", juce::StringArray { "auto", "light", "dark" }[itemID - 6100]);
             applyAppearance (true);
         }
         else if (itemID == 6103)
         {
-            auto& file = engine->getPropertyStorage().getPropertiesFile();
+            auto& file = Settings::file();
             file.setValue ("moreContrast", ! file.getBoolValue ("moreContrast", false));
             applyAppearance (true);
         }

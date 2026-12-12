@@ -1203,7 +1203,7 @@ private:
     juce::String label;
     juce::StringArray options;
     int last = -1;
-    te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
+    elsewhere::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
 };
 
 //==============================================================================

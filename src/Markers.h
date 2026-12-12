@@ -39,10 +39,9 @@ namespace Markers
         const auto number = engine::song::nextMarkerNumber (song.root());
         const auto bar = engine::song::barFrom (*song.tempo(), at.inSeconds());
 
-        // A new marker keeps to bars and beats, or stays put in time, as the app's set (the
-        // settings are Tracktion's until 15g)
+        // A new marker keeps to bars and beats, or stays put in time, as the app's set
         auto& edit = song.tracktionEdit();
-        const int mode = edit.engine.getPropertyStorage().getProperty (te::SettingID::newMarker);
+        const int mode = Settings::file().getIntValue ("newMarker", 0);
         const bool followsBars = mode == 0 || (mode == 2 && edit.getTimecodeFormat().isBarsBeats());
 
         uint64_t id = 0;

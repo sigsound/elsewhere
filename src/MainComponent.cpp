@@ -38,7 +38,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     setupInputs();
 
     // Collaboration (only active if this project has sharing turned on)
-    collab = std::make_unique<Collab::Session> (*project, Collab::Identity::load (engine.getPropertyStorage().getPropertiesFile()));
+    collab = std::make_unique<Collab::Session> (*project, Collab::Identity::load (Settings::file()));
     drumWatcher = std::make_unique<DrumTrack::Watcher> (edit, [c = collab.get()] { return c->isApplyingRemote(); });
     project->beforeSave = [this] { collab->prepareForSave(); };
     project->afterSave = [this] { collab->writeSnapshot(); };
@@ -133,8 +133,8 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     if (collab->isActive())
         live->setLinked (true);
 
-    FaderScale::snap() = engine.getPropertyStorage().getPropertiesFile().getBoolValue ("faderSnap", true);
-    somewhereLink = std::make_unique<SomewhereLink> (*project, *viewState, engine.getPropertyStorage().getPropertiesFile());
+    FaderScale::snap() = Settings::file().getBoolValue ("faderSnap", true);
+    somewhereLink = std::make_unique<SomewhereLink> (*project, *viewState, Settings::file());
     somewhereLink->onSampleDropped = [this] (const juce::File& f)
     {
         auto target = viewState->focusedTrack.get();
@@ -223,7 +223,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         auto target = viewState->focusedTrack.get();
 
         if (target == nullptr || target->isMasterTrack())
-            target = addTrack (f.hasFileExtension (te::midiFileExtensions));
+            target = addTrack (f.hasFileExtension (FileTypes::midi));
 
         if (target != nullptr)
             importFile (f, *target, Playback (project->getEdit()).getPosition());
@@ -511,7 +511,7 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction ("Import " + f.getFileName());
 
-    if (f.hasFileExtension (te::soundFileExtensions))
+    if (f.hasFileExtension (FileTypes::audio))
     {
         auto local = project->importAudioFile (f);
         auto af = engine::FileInfo::of (engine, local);
@@ -524,7 +524,7 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
         if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { { time, len }, {} }))
             selectionManager->selectOnly (clip.get());
     }
-    else if (f.hasFileExtension (te::midiFileExtensions))
+    else if (f.hasFileExtension (FileTypes::midi))
     {
         if (auto clip = te::createClipFromFile (f, *at, te::MidiList::looksLikeMPEData (f)))
         {
@@ -550,7 +550,7 @@ namespace
                 setStatusMessage ("Copying " + files[i].getFileName() + " into the project");
                 setProgress ((double) i / files.size());
                 auto f = files[i];
-                results.add (f.hasFileExtension (te::soundFileExtensions) ? project.importAudioFile (f) : f);
+                results.add (f.hasFileExtension (FileTypes::audio) ? project.importAudioFile (f) : f);
             }
 
             setProgress (1.0);
@@ -574,7 +574,7 @@ void MainComponent::showImportDialog()
 {
     chooser = std::make_unique<juce::FileChooser> ("Import audio or MIDI (select several files to import stems)",
                                                    juce::File::getSpecialLocation (juce::File::userMusicDirectory),
-                                                   EngineHelpers::toWildcards (te::soundFileAndMidiExtensions));
+                                                   EngineHelpers::toWildcards (FileTypes::audioAndMidi));
 
     // Folders too: a beat folder from Somewhere imports in one go
     chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
@@ -601,7 +601,7 @@ void MainComponent::importAsNewTracks (juce::Array<juce::File> files, te::TimePo
     if (auto folder = SomewhereBeat::findBeatFolder (files); folder != juce::File())
         return importSomewhereBeat (folder, start);
 
-    files.removeIf ([] (const juce::File& f) { return ! f.hasFileExtension (te::soundFileAndMidiExtensions); });
+    files.removeIf ([] (const juce::File& f) { return ! f.hasFileExtension (FileTypes::audioAndMidi); });
 
     if (files.isEmpty())
         return;
@@ -723,7 +723,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
     for (int i = 0; i < local.size(); ++i)
     {
         auto f = local[i];
-        bool isMidi = f.hasFileExtension (te::midiFileExtensions);
+        bool isMidi = f.hasFileExtension (FileTypes::midi);
 
         // Build the track without the default input so importing 20 stems doesn't grab 20 inputs
         auto preceding = lastTrack != nullptr ? lastTrack : getLastNonReturnTrack();
@@ -819,7 +819,7 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
     if (auto existing = slot.getClip())
         engine::edits::removeClip (*existing);
 
-    if (f.hasFileExtension (te::soundFileExtensions))
+    if (f.hasFileExtension (FileTypes::audio))
     {
         auto local = project->importAudioFile (f);
         auto af = engine::FileInfo::of (engine, local);
@@ -835,7 +835,7 @@ void MainComponent::importFileToSlot (const juce::File& f, te::ClipSlot& slot)
             engine::edits::setLoopRangeBeats (*wc, { 0_bp, wc->getLengthInBeats() });
         }
     }
-    else if (f.hasFileExtension (te::midiFileExtensions))
+    else if (f.hasFileExtension (FileTypes::midi))
     {
         if (auto mc = te::createClipFromFile (f, slot, te::MidiList::looksLikeMPEData (f)))
             engine::edits::setLoopRangeBeats (*mc, mc->getEditBeatRange());
@@ -906,7 +906,7 @@ namespace
             auto name = nameEditor.getText().trim();
 
             if (name.isNotEmpty() && name != session.getIdentity().name)
-                main.getViewState().edit.engine.getPropertyStorage().getPropertiesFile().setValue ("collabName", name);
+                Settings::file().setValue ("collabName", name);
         }
 
         void refresh()
@@ -1325,7 +1325,7 @@ void MainComponent::showNameDialog()
 
         if (r == 1 && name.isNotEmpty())
         {
-            engine.getPropertyStorage().getPropertiesFile().setValue ("collabName", name);
+            Settings::file().setValue ("collabName", name);
             juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "Your Name",
                                                     "Saved. It's used from the next time you open a project.");
         }
@@ -2093,7 +2093,7 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdFollow:         arrangement->followPlayback = ! arrangement->followPlayback; break;
         case cmdFaderSnap:
             FaderScale::snap() = ! FaderScale::snap();
-            engine.getPropertyStorage().getPropertiesFile().setValue ("faderSnap", FaderScale::snap());
+            Settings::file().setValue ("faderSnap", FaderScale::snap());
             break;
         case cmdZoomIn:         viewState->setZoom (viewState->pixelsPerBeat * 1.5, 0.0f); break;
         case cmdZoomOut:        viewState->setZoom (viewState->pixelsPerBeat / 1.5, 0.0f); break;
