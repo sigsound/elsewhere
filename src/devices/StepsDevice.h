@@ -390,14 +390,14 @@ public:
             writeRow (r, row);
         }
 
-        engine::edits::setParameter (length.param(), (float) (len * 2));
+        length.song().set ((float) (len * 2));
     }
 
     /** Back to the pattern a new Step Sequencer starts with. */
     void loadDefaults()
     {
         for (size_t i = 0; i < getNumControls(); ++i)
-            engine::edits::setParameter (getTracktionControl (i), getTracktionControl (i).getDefaultValue().value_or (getTracktionControl (i).getCurrentBaseValue()));
+            songControl (i).set (getTracktionControl (i).getDefaultValue().value_or (getTracktionControl (i).getCurrentBaseValue()));
 
         for (int i = state.getNumChildren(); --i >= 0;)
             if (state.getChild (i).hasType (rowType()))
@@ -1294,10 +1294,10 @@ class StepsView : public juce::Component, private juce::Timer
 public:
     StepsView (StepsDevice& d, bool inWindow = false)
         : dev (d), window (inWindow), rows (d), bars (d, rows),
-          rateChoice (d.rateP.param(), MidiEffectDevice::rateNames(), Colours::solo),
-          directionChoice (d.direction.param(), StepsDevice::directionNames()),
-          length (d.length.param()), swing (d.swing.param()), gate (d.gate.param()), root (d.root.param()),
-          follow (d.follow.param(), "Follow Keys")
+          rateChoice (d.rateP.song(), MidiEffectDevice::rateNames(), Colours::solo),
+          directionChoice (d.direction.song(), StepsDevice::directionNames()),
+          length (d.length.song()), swing (d.swing.song()), gate (d.gate.song()), root (d.root.song()),
+          follow (d.follow.song(), "Follow Keys")
     {
         for (juce::Component* c : { (juce::Component*) &rows, (juce::Component*) &tabs, (juce::Component*) &rateChoice, (juce::Component*) &directionChoice,
                                     (juce::Component*) &length, (juce::Component*) &swing, (juce::Component*) &gate, (juce::Component*) &root,
@@ -1399,10 +1399,7 @@ private:
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&scaleButton), [safe = juce::Component::SafePointer<StepsView> (this)] (int result)
         {
             if (safe == nullptr || result <= 0) return;
-            auto& p = safe->dev.scale.param();
-            p.parameterChangeGestureBegin();
-            engine::edits::setParameter (p, (float) (result - 1));
-            p.parameterChangeGestureEnd();
+            safe->dev.scale.song().changeAsStep ((float) (result - 1));
         });
     }
 
@@ -1445,7 +1442,7 @@ private:
 
     void timerCallback() override
     {
-        scaleButton.setButtonText ("Scale: " + dev.scale.param().getCurrentValueAsString());
+        scaleButton.setButtonText ("Scale: " + dev.scale.song().currentText());
         tabs.current = rows.getLane();
     }
 };

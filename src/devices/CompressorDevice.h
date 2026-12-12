@@ -354,11 +354,11 @@ class CompressorView : public juce::Component, private juce::Timer
 public:
     CompressorView (CompressorDevice& d)
         : comp (d), curve (d),
-          modelChoice (d.model.param(), CompressorDevice::modelNames()),
-          threshold (d.threshold.param()), ratio (d.ratio.param()), attack (d.attack.param()), release (d.release.param()),
-          knee (d.knee.param()), makeup (d.makeup.param()), mix (d.mix.param()), scHpf (d.scHpf.param(), "SC HPF"),
-          drive (d.drive.param(), "Drive", Colours::record), output (d.output.param()),
-          autoGain (d.autoGain.param(), "Auto"), listen (d.listen.param(), "Listen")
+          modelChoice (d.model.song(), CompressorDevice::modelNames()),
+          threshold (d.threshold.song()), ratio (d.ratio.song()), attack (d.attack.song()), release (d.release.song()),
+          knee (d.knee.song()), makeup (d.makeup.song()), mix (d.mix.song()), scHpf (d.scHpf.song(), "SC HPF"),
+          drive (d.drive.song(), "Drive", Colours::record), output (d.output.song()),
+          autoGain (d.autoGain.song(), "Auto"), listen (d.listen.song(), "Listen")
     {
         for (juce::Component* c : { (juce::Component*) &curve, (juce::Component*) &modelChoice, (juce::Component*) &threshold,
                                     (juce::Component*) &ratio, (juce::Component*) &attack, (juce::Component*) &release,
@@ -522,11 +522,11 @@ class CompressorWindowView : public juce::Component, private juce::Timer
 public:
     CompressorWindowView (CompressorDevice& d)
         : comp (d), curve (d),
-          modelChoice (d.model.param(), CompressorDevice::modelNames()),
-          threshold (d.threshold.param()), ratio (d.ratio.param()), attack (d.attack.param()), release (d.release.param()),
-          knee (d.knee.param()), makeup (d.makeup.param()), mix (d.mix.param()), scHpf (d.scHpf.param(), "SC HPF"),
-          drive (d.drive.param(), "Drive", Colours::record), output (d.output.param()),
-          autoGain (d.autoGain.param(), "Auto"), listen (d.listen.param(), "Listen")
+          modelChoice (d.model.song(), CompressorDevice::modelNames()),
+          threshold (d.threshold.song()), ratio (d.ratio.song()), attack (d.attack.song()), release (d.release.song()),
+          knee (d.knee.song()), makeup (d.makeup.song()), mix (d.mix.song()), scHpf (d.scHpf.song(), "SC HPF"),
+          drive (d.drive.song(), "Drive", Colours::record), output (d.output.song()),
+          autoGain (d.autoGain.song(), "Auto"), listen (d.listen.song(), "Listen")
     {
         for (juce::Component* c : { (juce::Component*) &curve, (juce::Component*) &history, (juce::Component*) &modelChoice,
                                     (juce::Component*) &threshold, (juce::Component*) &ratio, (juce::Component*) &attack,

@@ -61,9 +61,9 @@ public:
 
     void setListeningToReference (bool b)
     {
-        listen.param().parameterChangeGestureBegin();
-        engine::edits::setParameter (listen.param(), b ? 1.0f : 0.0f);
-        listen.param().parameterChangeGestureEnd();
+        listen.song().beginStep();
+        listen.song().set (b ? 1.0f : 0.0f);
+        listen.song().end();
     }
 
     //==============================================================================
@@ -307,9 +307,9 @@ class ReferenceView : public juce::Component, private juce::Timer
 public:
     ReferenceView (ReferenceDevice& d)
         : device (d),
-          mode (d.listen.param(), { "Mix", "Reference" }),
-          matchToggle (d.match.param(), "Match loudness"),
-          trimKnob (d.trim.param(), "Trim")
+          mode (d.listen.song(), { "Mix", "Reference" }),
+          matchToggle (d.match.song(), "Match loudness"),
+          trimKnob (d.trim.song(), "Trim")
     {
         addAndMakeVisible (mode);
         addAndMakeVisible (matchToggle);

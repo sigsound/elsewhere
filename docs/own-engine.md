@@ -2840,6 +2840,33 @@ nothing that plays sound depends on Tracktion's objects.
     transport bar's settings, the clip list's markers and clips with their bars, the playhead)
     is what Tracktion had, and the songs are the same (`EngineTests.cpp`); the layout run (its
     marker checks).
+    15f-9c-5b, the devices, is done in parts as well, as the devices that play are still made
+    by Tracktion until 15h: 15f-9c-5b-1 their controls, 15f-9c-5b-2 the device chain and the
+    devices' windows, 15f-9c-5b-3 the modulators, 15f-9c-5b-4 the faders, sends and routing.
+    15f-9c-5b-1 is done: the devices' panels work their controls on the song. A control is a
+    `SongControl` (engine/adapters/SongControl.h): known by its device's id and its own, read
+    from the song (where it's set, as the song keeps it) and from the device playing (where it
+    is now, with automation and modulation), and changed on the song. Every knob, slider,
+    button and menu on the devices' panels (the shared knobs and the synths', the amp's, the
+    reverb's) and their drag handles (the EQ's bands, the filter's, the reverb's decay) take
+    one; each drag, click or typed value is now a step to undo of its own, named for the
+    control ("Change Cutoff"), where it went into whatever step came before; a preset loading
+    is still one step. A knob shows what the song has (an undo, a collaborator) from its own
+    timer rather than from Tracktion's parameter telling it. Fixed: undoing or redoing a
+    control's change put it back in the song but not in the device, which went on sounding
+    where it had been moved to (Tracktion's parameters don't take up a change to the value
+    they keep, on purpose, as automation and modulators write it too): the engine's history
+    has the control follow what it puts back (not one with automation, which plays its
+    automation; a value taken away by the undo, the control at its default, stays away, where
+    Tracktion would write the default back). Still Tracktion's: MIDI mapping and modulation
+    picking (15f-9c-5b-3, 15g), recording automation (15g), a hosted plug-in's own controls
+    in its window (15f-9c-5b-2), and the mixer's faders (15f-9c-5b-4, through the same slider).
+    Test: app, 300 random steps on two copies of a song with four devices (an EQ, a
+    compressor, a synth and a reverb, 537 controls), one changed Tracktion's way and one
+    through the panels' sliders and controls: knobs dragged (130), buttons clicked (66),
+    presets loaded (35), controls modulated (14), undo and redo (55). At every step every
+    control reads from the song as Tracktion has it, each device plays what the song has, and
+    the songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

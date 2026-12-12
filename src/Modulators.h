@@ -176,8 +176,8 @@ class LfoPanel : public juce::Component,
 public:
     LfoPanel (te::Track& t, te::LFOModifier& l)
         : track (&t), lfo (&l), display (l),
-          rate (*l.rateParam, "Hz", colour()), depth (*l.depthParam, "Depth", colour()), phase (*l.phaseParam, "Phase", colour()),
-          bipolar (*l.bipolarParam, "Bipolar", colour())
+          rate (SongControl (*l.rateParam), "Hz", colour()), depth (SongControl (*l.depthParam), "Depth", colour()), phase (SongControl (*l.phaseParam), "Phase", colour()),
+          bipolar (SongControl (*l.bipolarParam), "Bipolar", colour())
     {
         for (auto& [name, w] : Modulators::waves())
         {

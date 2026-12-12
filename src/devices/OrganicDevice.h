@@ -174,7 +174,7 @@ public:
         if (ownUndoStep)
             host().beginUndoStep ("Load Organic patch");
         for (size_t i = 0; i < getNumControls(); ++i)
-            engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
+            songControl (i).set (patchValue (index, getTracktionControl (i)));
 
         setSourceKey (0, patch.a);
         setSourceKey (1, patch.b);

@@ -155,7 +155,7 @@ public:
                 path = f.getRelativePathFrom (editFile.getParentDirectory());
 
         setSetting (customIrProp, path, undo());
-        engine::edits::setParameter (cab.param(), (float) cabCustom);
+        cab.song().set ((float) cabCustom);
         rebuildIrIfNeeded (false);
     }
 
@@ -269,10 +269,7 @@ private:
 
     void setValue (Param& prm, float v)
     {
-        auto& ap = prm.param();
-        ap.parameterChangeGestureBegin();
-        engine::edits::setParameter (ap, v);
-        ap.parameterChangeGestureEnd();
+        prm.song().change (v);
     }
 
     /** A model's home settings, then the preset's own, and the model's cabinet. um null: straight into the state. */
@@ -512,7 +509,7 @@ namespace AmpUI
     class Toggle : public juce::Component, public juce::SettableTooltipClient
     {
     public:
-        Toggle (te::AutomatableParameter& p, const juce::String& text) : param (&p), label (text)
+        Toggle (const SongControl& p, const juce::String& text) : param (p), label (text)
         {
             setTitle (text);
             setRepaintsOnMouseActivity (true);
@@ -521,7 +518,7 @@ namespace AmpUI
 
         void paint (juce::Graphics& g) override
         {
-            const bool on = param->getCurrentValue() > 0.5f;
+            const bool on = param.current() > 0.5f;
             auto r = getLocalBounds().toFloat();
             g.setColour (on ? Colours::text : Theme::lift (Colours::panelLight, isMouseOver() ? 0.07f : 0.0f));
             g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
@@ -532,26 +529,24 @@ namespace AmpUI
 
         void mouseDown (const juce::MouseEvent&) override
         {
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
-            param->parameterChangeGestureEnd();
+            param.changeAsStep (param.current() > 0.5f ? 0.0f : 1.0f);
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl param;
         juce::String label;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = param->getCurrentValue() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     /** One of a few positions (Normal / Vibrato, the mid frequency, the chorus), as a segmented switch. */
     class Segment : public juce::Component
     {
     public:
-        Segment (te::AutomatableParameter& p, juce::StringArray options) : param (&p), names (std::move (options))
+        Segment (const SongControl& p, juce::StringArray options) : param (p), names (std::move (options))
         {
-            setTitle (p.getParameterName());
+            setTitle (p.name());
             timer.startTimerHz (10);
         }
 
@@ -563,7 +558,7 @@ namespace AmpUI
             g.setColour (Colours::panelLight);
             g.fillRoundedRectangle (r, r.getHeight() * 0.5f);
             const auto w = (r.getWidth() - 4.0f) / (float) names.size();
-            const int current = juce::roundToInt (param->getCurrentValue());
+            const int current = juce::roundToInt (param.current());
 
             for (int i = 0; i < names.size(); ++i)
             {
@@ -582,24 +577,22 @@ namespace AmpUI
         void mouseDown (const juce::MouseEvent& e) override
         {
             const int i = juce::jlimit (0, names.size() - 1, (e.x - 2) * names.size() / juce::jmax (1, getWidth() - 4));
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, (float) i);
-            param->parameterChangeGestureEnd();
+            param.changeAsStep ((float) i);
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl param;
         juce::StringArray names;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param->getCurrentValue()); if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     /** A small knob with its name and value beside it (the cabinet row in the device chain). */
     class SmallKnob : public juce::Component
     {
     public:
-        SmallKnob (te::AutomatableParameter& p, const juce::String& text) : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), param (&p), label (text)
+        SmallKnob (const SongControl& p, const juce::String& text) : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), param (p), label (text)
         {
             slider.setColour (juce::Slider::rotarySliderFillColourId, Colours::text);
             slider.setPopupDisplayEnabled (false, false, nullptr);
@@ -618,14 +611,14 @@ namespace AmpUI
             g.drawText (label, r.removeFromTop (getHeight() / 2), juce::Justification::bottomLeft);
             g.setColour (Colours::text);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText (param->getCurrentValueAsString(), r, juce::Justification::topLeft);
+            g.drawText (param.currentText(), r, juce::Justification::topLeft);
         }
 
     private:
         ParameterSlider slider;
-        te::AutomatableParameter::Ptr param;
+        SongControl param;
         juce::String label, last;
-        te::LambdaTimer timer { [this] { auto v = param->getCurrentValueAsString(); if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { auto v = param.currentText(); if (v != last) { last = v; repaint(); } } };
     };
 
     /** A model in the model menu: its name, and a few words on how it sounds. */
@@ -769,7 +762,7 @@ public:
         if (! micHit (e.position))
             return;
         dragging = true;
-        amp.mic.param().parameterChangeGestureBegin();
+        amp.mic.song().beginStep();
         mouseDrag (e);
     }
 
@@ -778,14 +771,14 @@ public:
         if (! dragging || radius <= 0.0f)
             return;
         const float v = juce::jlimit (0.0f, 1.0f, std::abs (e.position.x - centre.x) / (radius * 0.88f));
-        engine::edits::setParameter (amp.mic.param(), v * 100.0f);
+        amp.mic.song().set (v * 100.0f);
         repaint();
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
         if (dragging)
-            amp.mic.param().parameterChangeGestureEnd();
+            amp.mic.song().end();
         dragging = false;
     }
 
@@ -942,7 +935,7 @@ class AmpView : public juce::Component,
 public:
     /** `inWindow`: the roomier layout for the device's own window. */
     AmpView (AmpDevice& d, bool inWindow = false)
-        : amp (d), large (inWindow), screen (d, inWindow), output (d.output.param(), "Output", Colours::text)
+        : amp (d), large (inWindow), screen (d, inWindow), output (d.output.song(), "Output", Colours::text)
     {
         modelPill.setTooltip ("Amp model");
         modelPill.onClick = [this] { showModelMenu(); };
@@ -968,12 +961,12 @@ public:
         if (large)
         {
             for (auto& [p, label] : { std::pair { &d.mic, "Mic" }, std::pair { &d.room, "Room" }, std::pair { &d.gate, "Gate" } })
-                addAndMakeVisible (cabKnobs.add (new DeviceUI::Knob (p->param(), label, Colours::text)));
+                addAndMakeVisible (cabKnobs.add (new DeviceUI::Knob (p->song(), label, Colours::text)));
         }
         else
         {
             for (auto& [p, label] : { std::pair { &d.mic, "Mic" }, std::pair { &d.room, "Room" }, std::pair { &d.gate, "Gate" } })
-                addAndMakeVisible (smallKnobs.add (new AmpUI::SmallKnob (p->param(), label)));
+                addAndMakeVisible (smallKnobs.add (new AmpUI::SmallKnob (p->song(), label)));
         }
 
         rebuildControls();
@@ -1031,7 +1024,7 @@ public:
     }
 
 private:
-    struct Watched { te::AutomatableParameter* param; juce::String label; juce::String last; };
+    struct Watched { SongControl param; juce::String label; juce::String last; };
 
     AmpDevice& amp;
     const bool large;
@@ -1079,8 +1072,8 @@ private:
             if (p == nullptr)
                 continue;
 
-            auto& ap = p->param();
-            watched.push_back ({ &ap, c.label, ap.getCurrentValueAsString() });
+            const auto ap = p->song();
+            watched.push_back ({ ap, c.label, ap.currentText() });
 
             if (c.kind == AmpCore::Control::knob)
             {
@@ -1120,7 +1113,7 @@ private:
 
         for (auto& [p, label] : { std::pair { &amp.cab, "Cabinet" }, std::pair { &amp.mic, "Mic" }, std::pair { &amp.room, "Room" },
                                   std::pair { &amp.gate, "Gate" }, std::pair { &amp.output, "Output" } })
-            watched.push_back ({ &p->param(), label, p->param().getCurrentValueAsString() });
+            watched.push_back ({ p->song(), label, p->song().currentText() });
 
         resized();
         repaint();
@@ -1343,10 +1336,7 @@ private:
 
         auto setCab = [this] (int c)
         {
-            auto& p = amp.cab.param();
-            p.parameterChangeGestureBegin();
-            engine::edits::setParameter (p, (float) c);
-            p.parameterChangeGestureEnd();
+            amp.cab.song().changeAsStep ((float) c);
         };
 
         // The model's own cabinet first, then the others
@@ -1403,7 +1393,7 @@ private:
         const auto now = juce::Time::getMillisecondCounterHiRes();
         for (auto& w : watched)
         {
-            auto v = w.param->getCurrentValueAsString();
+            auto v = w.param.currentText();
             if (v != w.last)
             {
                 w.last = v;

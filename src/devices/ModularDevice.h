@@ -229,7 +229,7 @@ public:
         if (ownUndoStep)
             host().beginUndoStep ("Load Modular patch");
         buildPatch (patches()[(size_t) index], getUndo());
-        engine::edits::setParameter (voices.param(), (float) patches()[(size_t) index].voices);
+        voices.song().set ((float) patches()[(size_t) index].voices);
         setSetting ("patch", index, getUndo());
     }
 
@@ -1091,7 +1091,7 @@ public:
         oled.getSamplesPerCycle = [this] { return dev.getSamplesPerCycle(); };
         oled.header = "MODULAR";
         addAndMakeVisible (oled);
-        onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
         rack.onTouch = [this] (const juce::String& n, const juce::String& v, float p) { oled.showValue (n, v, p); };
 
         for (auto* b : { &prevButton, &nextButton, &patchButton })

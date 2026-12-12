@@ -210,7 +210,7 @@ public:
             host().beginUndoStep ("Load Haze patch");
         for (size_t i = 0; i < getNumControls(); ++i)
             if (! isWearRate (getTracktionControl (i)))
-                engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
+                songControl (i).set (patchValue (index, getTracktionControl (i)));
         setSetting ("patch", index, undo());
     }
 

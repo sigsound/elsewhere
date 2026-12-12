@@ -170,7 +170,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dev.semitones.param().parameterChangeGestureBegin();
+        dev.semitones.song().beginStep();
         mouseDrag (e);
     }
 
@@ -178,10 +178,10 @@ public:
     {
         const auto ladder = ladderArea();
         const float s = juce::jmap (e.position.x, ladder.getX(), ladder.getRight(), -24.0f, 24.0f);
-        engine::edits::setParameter (dev.semitones.param(), (float) juce::jlimit (-24, 24, juce::roundToInt (s)));
+        dev.semitones.song().set ((float) juce::jlimit (-24, 24, juce::roundToInt (s)));
     }
 
-    void mouseUp (const juce::MouseEvent&) override     { dev.semitones.param().parameterChangeGestureEnd(); }
+    void mouseUp (const juce::MouseEvent&) override     { dev.semitones.song().end(); }
 
 private:
     PitchDevice& dev;
@@ -202,9 +202,9 @@ class PitchView : public juce::Component
 public:
     PitchView (PitchDevice& d)
         : screen (d),
-          characterChoice (d.character.param(), PitchDevice::characterNames(), Colours::clips[2]),
-          notesToggle (d.notes.param(), "Notes", Colours::solo),
-          semitones (d.semitones.param()), cents (d.cents.param()), mix (d.mix.param())
+          characterChoice (d.character.song(), PitchDevice::characterNames(), Colours::clips[2]),
+          notesToggle (d.notes.song(), "Notes", Colours::solo),
+          semitones (d.semitones.song()), cents (d.cents.song()), mix (d.mix.song())
     {
         addAndMakeVisible (screen);
         for (juce::Component* c : { (juce::Component*) &characterChoice, (juce::Component*) &notesToggle,

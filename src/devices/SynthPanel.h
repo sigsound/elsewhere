@@ -18,7 +18,7 @@ namespace elsewhere
 */
 namespace SynthPanel
 {
-    using TouchFn = std::function<void (te::AutomatableParameter&)>;
+    using TouchFn = std::function<void (const SongControl&)>;
 
     //==============================================================================
     /**
@@ -41,9 +41,9 @@ namespace SynthPanel
 
         Oled()                          { startTimerHz (30); }
 
-        void showParameter (te::AutomatableParameter& p)
+        void showParameter (const SongControl& p)
         {
-            touched = &p;
+            touched = p;
             customName = {};
             touchedUntil = juce::Time::getMillisecondCounterHiRes() + 1400.0;
         }
@@ -51,7 +51,7 @@ namespace SynthPanel
         /** The same readout for values that aren't automatable parameters (e.g. a module's knob). */
         void showValue (const juce::String& name, const juce::String& value, float proportion)
         {
-            touched = nullptr;
+            touched = {};
             customName = name; customValue = value; customNorm = proportion;
             touchedUntil = juce::Time::getMillisecondCounterHiRes() + 1400.0;
         }
@@ -73,13 +73,13 @@ namespace SynthPanel
             g.drawText (header, top, juce::Justification::centredLeft);
 
             const bool recent = juce::Time::getMillisecondCounterHiRes() < touchedUntil;
-            const bool showParam = recent && (touched != nullptr || customName.isNotEmpty());
+            const bool showParam = recent && (touched.exists() || customName.isNotEmpty());
 
             if (showParam)
             {
-                const float norm = touched != nullptr ? touched->valueRange.convertTo0to1 (touched->getCurrentBaseValue()) : customNorm;
-                const auto name = touched != nullptr ? touched->getParameterName() : customName;
-                const auto value = touched != nullptr ? touched->getCurrentValueAsString() : customValue;
+                const float norm = touched.exists() ? touched.range().convertTo0to1 (touched.value()) : customNorm;
+                const auto name = touched.exists() ? touched.name() : customName;
+                const auto value = touched.exists() ? touched.currentText() : customValue;
                 auto area = c.reduced (0.0f, 4.0f * s);
                 g.setColour (dim());
                 g.setFont (juce::FontOptions (10.5f * s, juce::Font::bold).withKerningFactor (0.08f));
@@ -137,7 +137,7 @@ namespace SynthPanel
         }
 
     private:
-        te::AutomatableParameter::Ptr touched;
+        SongControl touched;
         juce::String customName, customValue;
         float customNorm = 0.0f;
         double touchedUntil = 0.0;
@@ -154,9 +154,9 @@ namespace SynthPanel
     /** Reports touches on a ParameterSlider (mouse down, drag, wheel). */
     struct TouchListener : public juce::MouseListener
     {
-        te::AutomatableParameter& param;
+        SongControl param;
         TouchFn& onTouch;
-        TouchListener (te::AutomatableParameter& p, TouchFn& fn) : param (p), onTouch (fn) {}
+        TouchListener (const SongControl& p, TouchFn& fn) : param (p), onTouch (fn) {}
         void mouseDown (const juce::MouseEvent&) override                                  { if (onTouch) onTouch (param); }
         void mouseDrag (const juce::MouseEvent&) override                                  { if (onTouch) onTouch (param); }
         void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override { if (onTouch) onTouch (param); }
@@ -168,7 +168,7 @@ namespace SynthPanel
     public:
         TouchFn onTouch;
 
-        Knob (te::AutomatableParameter& p, juce::String labelText, juce::Colour colour)
+        Knob (const SongControl& p, juce::String labelText, juce::Colour colour)
             : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), label (std::move (labelText)), touch (p, onTouch)
         {
             slider.setColour (juce::Slider::rotarySliderFillColourId, colour);
@@ -215,7 +215,7 @@ namespace SynthPanel
         TouchFn onTouch;
         juce::Colour colour;
 
-        BarSlider (te::AutomatableParameter& p, juce::Colour c)
+        BarSlider (const SongControl& p, juce::Colour c)
             : ParameterSlider (p, juce::Slider::LinearBar), colour (c), touch (p, onTouch)
         {
             setPopupDisplayEnabled (false, false, nullptr);
@@ -281,14 +281,14 @@ namespace SynthPanel
     public:
         TouchFn onTouch;
 
-        Selector (te::AutomatableParameter& p, juce::StringArray labels, juce::Colour c)
-            : param (&p), names (std::move (labels)), colour (c)
+        Selector (const SongControl& p, juce::StringArray labels, juce::Colour c)
+            : param (p), names (std::move (labels)), colour (c)
         {
             timer.startTimerHz (10);
         }
 
-        Selector (te::AutomatableParameter& p, std::vector<SynthCore::Wave> waveGlyphs, juce::Colour c)
-            : param (&p), waves (std::move (waveGlyphs)), colour (c)
+        Selector (const SongControl& p, std::vector<SynthCore::Wave> waveGlyphs, juce::Colour c)
+            : param (p), waves (std::move (waveGlyphs)), colour (c)
         {
             timer.startTimerHz (10);
         }
@@ -299,7 +299,7 @@ namespace SynthPanel
         {
             auto r = getLocalBounds().toFloat();
             const float w = r.getWidth() / (float) count();
-            const int current = juce::roundToInt (param->getCurrentValue() - param->valueRange.start);
+            const int current = juce::roundToInt (param.current() - param.range().start);
 
             for (int i = 0; i < count(); ++i)
             {
@@ -322,20 +322,18 @@ namespace SynthPanel
         void mouseDown (const juce::MouseEvent& e) override
         {
             const int i = juce::jlimit (0, count() - 1, e.x * count() / juce::jmax (1, getWidth()));
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, param->valueRange.start + (float) i);
-            param->parameterChangeGestureEnd();
-            if (onTouch) onTouch (*param);
+            param.changeAsStep (param.range().start + (float) i);
+            if (onTouch) onTouch (param);
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl param;
         juce::StringArray names;
         std::vector<SynthCore::Wave> waves;
         juce::Colour colour;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param->getCurrentValue()); if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     //==============================================================================
@@ -345,15 +343,15 @@ namespace SynthPanel
     public:
         TouchFn onTouch;
 
-        Toggle (te::AutomatableParameter& p, juce::String text, juce::Colour c)
-            : param (&p), label (std::move (text)), colour (c)
+        Toggle (const SongControl& p, juce::String text, juce::Colour c)
+            : param (p), label (std::move (text)), colour (c)
         {
             timer.startTimerHz (10);
         }
 
         void paint (juce::Graphics& g) override
         {
-            const bool on = param->getCurrentValue() > 0.5f;
+            const bool on = param.current() > 0.5f;
             auto r = getLocalBounds().toFloat();
             auto dot = r.removeFromLeft (r.getHeight()).withSizeKeepingCentre (9.0f, 9.0f);
             g.setColour (on ? colour : Colours::panelDark);
@@ -365,19 +363,17 @@ namespace SynthPanel
 
         void mouseDown (const juce::MouseEvent&) override
         {
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
-            param->parameterChangeGestureEnd();
-            if (onTouch) onTouch (*param);
+            param.changeAsStep (param.current() > 0.5f ? 0.0f : 1.0f);
+            if (onTouch) onTouch (param);
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl param;
         juce::String label;
         juce::Colour colour;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = param->getCurrentValue() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { bool v = param.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     //==============================================================================
@@ -412,7 +408,7 @@ namespace SynthPanel
         T* make (Args&&... args)
         {
             auto c = std::make_unique<T> (std::forward<Args> (args)...);
-            c->onTouch = [this] (te::AutomatableParameter& p) { if (onTouch) onTouch (p); };
+            c->onTouch = [this] (const SongControl& p) { if (onTouch) onTouch (p); };
             if (auto* k = dynamic_cast<Knob*> (c.get()))
                 k->roomy = windowRows > 0;
             addAndMakeVisible (*c);
@@ -421,18 +417,18 @@ namespace SynthPanel
             return raw;
         }
 
-        Knob* knob (ElsewhereDevice::Param p, const char* name, juce::Colour c)       { return make<Knob> (p.param(), name, c); }
-        Toggle* toggle (ElsewhereDevice::Param p, const char* name, juce::Colour c)   { return make<Toggle> (p.param(), name, c); }
-        BarSlider* bar (ElsewhereDevice::Param p, juce::Colour c)                     { return make<BarSlider> (p.param(), c); }
+        Knob* knob (ElsewhereDevice::Param p, const char* name, juce::Colour c)       { return make<Knob> (p.song(), name, c); }
+        Toggle* toggle (ElsewhereDevice::Param p, const char* name, juce::Colour c)   { return make<Toggle> (p.song(), name, c); }
+        BarSlider* bar (ElsewhereDevice::Param p, juce::Colour c)                     { return make<BarSlider> (p.song(), c); }
 
         Selector* selector (ElsewhereDevice::Param p, juce::StringArray names, juce::Colour c)
         {
-            return make<Selector> (p.param(), std::move (names), c);
+            return make<Selector> (p.song(), std::move (names), c);
         }
 
         Selector* waves (ElsewhereDevice::Param p, std::vector<SynthCore::Wave> w, juce::Colour c)
         {
-            return make<Selector> (p.param(), std::move (w), c);
+            return make<Selector> (p.song(), std::move (w), c);
         }
 
         static juce::Rectangle<int> content (juce::Rectangle<int> a)    { a.removeFromTop (16); return a.reduced (6, 2).withTrimmedBottom (2); }

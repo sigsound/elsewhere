@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EditHistory.h"
+#include "EditSongWriter.h"
 
 #include <map>
 
@@ -86,10 +87,12 @@ void EditHistory::apply (const Op& op)
     {
         case Op::Kind::set:
             v.setProperty (juce::Identifier (op.name), juce::String::fromUTF8 (op.value.data(), (int) op.value.size()), nullptr);
+            controlsFollow (v, op.name);
             break;
 
         case Op::Kind::remove:
             v.removeProperty (juce::Identifier (op.name), nullptr);
+            controlsFollow (v, op.name);
             break;
 
         case Op::Kind::insert:
@@ -119,6 +122,51 @@ void EditHistory::apply (const Op& op)
 
     // Nothing heard back (setting a property to what it already holds, say)
     applying = nullptr;
+}
+
+// Tracktion's parameters don't take up a change to the value they keep (on purpose: it may be
+// automation or a modulator writing where the control is now), so a knob moved and undone
+// went back in the song but went on sounding where it was moved to. A control whose kept
+// value is put back is set to it.
+void EditHistory::controlsFollow (const juce::ValueTree& v, const std::string& property)
+{
+    auto follow = [&] (te::AutomatableParameter& p)
+    {
+        // (one with automation plays its automation, and setting it would move a lone point)
+        if (auto* stored = edits::storedValueOf (p))
+            if (stored->getValueTree() == v && stored->getPropertyID().toString().toStdString() == property
+                 && p.getCurve().getNumPoints() == 0)
+            {
+                const bool removed = ! v.hasProperty (stored->getPropertyID());
+                p.updateFromAttachedValue();
+
+                // Tracktion writes where a control is back to the value it keeps (as it's set, and
+                // again after): a value taken away (the control at its default) stays away
+                if (removed)
+                {
+                    auto takeAway = [tree = v, id = stored->getPropertyID(), def = stored->getDefault()]() mutable
+                    {
+                        if (tree.hasProperty (id) && juce::approximatelyEqual ((float) tree[id], def))
+                            tree.removeProperty (id, nullptr);
+                    };
+
+                    takeAway();
+                    juce::MessageManager::callAsync (takeAway);
+                }
+            }
+    };
+
+    if (v.hasType (te::IDs::PLUGIN))
+    {
+        if (auto plugin = edit.getPluginCache().getPluginFor (v))
+            for (auto* p : plugin->getAutomatableParameters())
+                follow (*p);
+    }
+    else if (te::ModifierList::isModifier (v.getType()))
+    {
+        for (auto* p : edit.getAllAutomatableParams (true))
+            follow (*p);
+    }
 }
 
 //==============================================================================

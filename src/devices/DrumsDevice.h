@@ -961,7 +961,7 @@ public:
 
         oled.drawBody = [this] (juce::Graphics& g, juce::Rectangle<float> r) { drawWaveform (g, r); };
         addAndMakeVisible (oled);
-        onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
 
         for (auto* b : { &prevKit, &nextKit, &kitMenu })
             addAndMakeVisible (b);
@@ -1526,9 +1526,9 @@ private:
         for (auto [param, name] : { std::pair { p.level, "Level" }, std::pair { p.pan, "Pan" }, std::pair { p.tune, "Tune" },
                                     std::pair { p.decay, "Decay" }, std::pair { p.tone, "Tone" }, std::pair { p.drive, "Drive" } })
         {
-            auto k = std::make_unique<SynthPanel::Knob> (param.param(), name, c);
+            auto k = std::make_unique<SynthPanel::Knob> (param.song(), name, c);
             k->roomy = window;
-            k->onTouch = [this] (te::AutomatableParameter& ap) { oled.showParameter (ap); };
+            k->onTouch = [this] (const SongControl& ap) { oled.showParameter (ap); };
             addAndMakeVisible (*k);
             padKnobs.push_back (k.get());
             padKnobOwners.push_back (std::move (k));

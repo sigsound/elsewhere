@@ -605,9 +605,9 @@ public:
         g.setColour (Colours::textDim);
         g.drawText (ReverbDevice::spaceNames()[sp].toUpperCase(), top, juce::Justification::centredLeft);
 
-        juce::String right = rev.freeze.get() > 0.5f ? juce::String ("FROZEN") : rev.decay.param().getCurrentValueAsString();
+        juce::String right = rev.freeze.get() > 0.5f ? juce::String ("FROZEN") : rev.decay.song().currentText();
         if (rev.shimmer.get() > 0.5f)
-            right = "SHIMMER " + rev.shimmerInterval.param().getCurrentValueAsString() + "   " + right;
+            right = "SHIMMER " + rev.shimmerInterval.song().currentText() + "   " + right;
         g.setColour (rev.freeze.get() > 0.5f ? Theme::readable (Colours::solo) : Colours::textDim);
         g.drawText (right, top, juce::Justification::centredRight);
 
@@ -636,8 +636,8 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragging = hitNode (e.position);
-        for (auto* p : paramsFor (dragging))
-            p->parameterChangeGestureBegin();
+        for (const auto& p : paramsFor (dragging))
+            p.beginStep ("Change Reverb Decay");
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -649,20 +649,20 @@ public:
         auto yToMult = [&] (float y) { return std::pow (2.0f, juce::jmap (y, curve.getBottom(), curve.getY(), -2.0f, 1.3f)); };
 
         if (dragging == 0)
-            engine::edits::setParameter (rev.lowDecay.param(), juce::jlimit (0.25f, 2.5f, yToMult (e.position.y)));
+            rev.lowDecay.song().set (juce::jlimit (0.25f, 2.5f, yToMult (e.position.y)));
         else if (dragging == 1)
-            engine::edits::setParameter (rev.decay.param(), juce::jlimit (0.2f, 30.0f, 2.2f * yToMult (e.position.y) * 1.5f));
+            rev.decay.song().set (juce::jlimit (0.2f, 30.0f, 2.2f * yToMult (e.position.y) * 1.5f));
         else if (dragging == 2)
         {
-            engine::edits::setParameter (rev.highDecay.param(), juce::jlimit (0.1f, 1.5f, yToMult (e.position.y)));
-            engine::edits::setParameter (rev.damping.param(), juce::jlimit (1000.0f, 20000.0f, xToFreq (e.position.x, curve)));
+            rev.highDecay.song().set (juce::jlimit (0.1f, 1.5f, yToMult (e.position.y)));
+            rev.damping.song().set (juce::jlimit (1000.0f, 20000.0f, xToFreq (e.position.x, curve)));
         }
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
-        for (auto* p : paramsFor (dragging))
-            p->parameterChangeGestureEnd();
+        for (const auto& p : paramsFor (dragging))
+            p.end();
         dragging = -1;
     }
 
@@ -704,11 +704,11 @@ private:
                  rev.width.get(), rev.lowDecay.get(), rev.highDecay.get(), rev.damping.get(), rev.shimmer.get(), rev.space.get() };
     }
 
-    std::vector<te::AutomatableParameter*> paramsFor (int node)
+    std::vector<SongControl> paramsFor (int node)
     {
-        if (node == 0) return { &rev.lowDecay.param() };
-        if (node == 1) return { &rev.decay.param() };
-        if (node == 2) return { &rev.highDecay.param(), &rev.damping.param() };
+        if (node == 0) return { rev.lowDecay.song() };
+        if (node == 1) return { rev.decay.song() };
+        if (node == 2) return { rev.highDecay.song(), rev.damping.song() };
         return {};
     }
 
@@ -1145,9 +1145,9 @@ private:
 
             if (active)
             {
-                juce::String text = i == 0 ? rev.lowDecay.param().getCurrentValueAsString()
-                                  : i == 1 ? rev.decay.param().getCurrentValueAsString()
-                                           : rev.damping.param().getCurrentValueAsString() + "  " + rev.highDecay.param().getCurrentValueAsString();
+                juce::String text = i == 0 ? rev.lowDecay.song().currentText()
+                                  : i == 1 ? rev.decay.song().currentText()
+                                           : rev.damping.song().currentText() + "  " + rev.highDecay.song().currentText();
                 g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
                 g.setColour (ink.withAlpha (0.8f));
                 auto lr = juce::Rectangle<float> (130.0f, 12.0f).withCentre (n[(size_t) i].translated (0.0f, -12.0f));
@@ -1162,8 +1162,8 @@ private:
 class ReverbMenuButton : public juce::Component
 {
 public:
-    ReverbMenuButton (te::AutomatableParameter& p, juce::String prefix, juce::StringArray choices)
-        : param (&p), label (std::move (prefix)), options (std::move (choices))
+    ReverbMenuButton (const SongControl& p, juce::String prefix, juce::StringArray choices)
+        : param (p), label (std::move (prefix)), options (std::move (choices))
     {
         timer.startTimerHz (10);
     }
@@ -1171,7 +1171,7 @@ public:
     void paint (juce::Graphics& g) override
     {
         auto r = getLocalBounds().toFloat().reduced (1.0f);
-        const int v = juce::jlimit (0, options.size() - 1, juce::roundToInt (param->getCurrentValue()));
+        const int v = juce::jlimit (0, options.size() - 1, juce::roundToInt (param.current()));
         const bool on = v > 0 || label == "Shimmer";
         g.setColour (Colours::panelDark);
         g.fillRoundedRectangle (r, 3.0f);
@@ -1187,25 +1187,23 @@ public:
     void mouseDown (const juce::MouseEvent&) override
     {
         juce::PopupMenu m;
-        const int v = juce::roundToInt (param->getCurrentValue());
+        const int v = juce::roundToInt (param.current());
         for (int i = 0; i < options.size(); ++i)
             m.addItem (i + 1, options[i], true, i == v);
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this), [p = param] (int result)
         {
             if (result <= 0) return;
-            p->parameterChangeGestureBegin();
-            engine::edits::setParameter (*p, (float) (result - 1));
-            p->parameterChangeGestureEnd();
+            p.changeAsStep ((float) (result - 1));
         });
     }
 
 private:
-    te::AutomatableParameter::Ptr param;
+    SongControl param;
     juce::String label;
     juce::StringArray options;
     int last = -1;
-    te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param->getCurrentValue()); if (v != last) { last = v; repaint(); } } };
+    te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param.current()); if (v != last) { last = v; repaint(); } } };
 };
 
 //==============================================================================
@@ -1214,16 +1212,16 @@ class ReverbView : public juce::Component
 public:
     ReverbView (ReverbDevice& d)
         : spaceView (d),
-          spaceChoice (d.space.param(), ReverbDevice::spaceNames(), Colours::clips[5]),
-          syncButton (d.sync.param(), "Sync", ReverbDevice::syncNames()),
-          shimmerButton (d.shimmerInterval.param(), "Shimmer", ReverbDevice::shimmerNames()),
-          freeze (d.freeze.param(), "Freeze", Colours::solo),
-          size (d.size.param()), decay (d.decay.param()), predelay (d.predelay.param()), diffusion (d.diffusion.param()),
-          early (d.early.param()), width (d.width.param()), mix (d.mix.param(), {}, Colours::solo),
-          lowDecay (d.lowDecay.param(), "Low Decay", Colours::accent), highDecay (d.highDecay.param(), "High Decay", Colours::solo),
-          damping (d.damping.param(), "High Freq", Colours::solo), lowCut (d.lowCut.param()), highCut (d.highCut.param()),
-          motion (d.modDepth.param(), {}, Colours::clips[5]), shimmer (d.shimmer.param(), {}, Colours::clips[6]),
-          duck (d.duck.param(), {}, Colours::accent)
+          spaceChoice (d.space.song(), ReverbDevice::spaceNames(), Colours::clips[5]),
+          syncButton (d.sync.song(), "Sync", ReverbDevice::syncNames()),
+          shimmerButton (d.shimmerInterval.song(), "Shimmer", ReverbDevice::shimmerNames()),
+          freeze (d.freeze.song(), "Freeze", Colours::solo),
+          size (d.size.song()), decay (d.decay.song()), predelay (d.predelay.song()), diffusion (d.diffusion.song()),
+          early (d.early.song()), width (d.width.song()), mix (d.mix.song(), {}, Colours::solo),
+          lowDecay (d.lowDecay.song(), "Low Decay", Colours::accent), highDecay (d.highDecay.song(), "High Decay", Colours::solo),
+          damping (d.damping.song(), "High Freq", Colours::solo), lowCut (d.lowCut.song()), highCut (d.highCut.song()),
+          motion (d.modDepth.song(), {}, Colours::clips[5]), shimmer (d.shimmer.song(), {}, Colours::clips[6]),
+          duck (d.duck.song(), {}, Colours::accent)
     {
         addAndMakeVisible (spaceView);
         for (auto* c : std::initializer_list<juce::Component*> { &spaceChoice, &syncButton, &shimmerButton, &freeze })
@@ -1280,16 +1278,16 @@ class ReverbWindowView : public juce::Component
 public:
     ReverbWindowView (ReverbDevice& d)
         : spaceView (d, true),
-          spaceChoice (d.space.param(), ReverbDevice::spaceNames(), Colours::clips[5]),
-          syncButton (d.sync.param(), "Sync", ReverbDevice::syncNames()),
-          shimmerButton (d.shimmerInterval.param(), "Shimmer", ReverbDevice::shimmerNames()),
-          freeze (d.freeze.param(), "Freeze", Colours::solo),
-          size (d.size.param()), decay (d.decay.param()), predelay (d.predelay.param()), diffusion (d.diffusion.param()),
-          early (d.early.param()), width (d.width.param()), mix (d.mix.param(), {}, Colours::solo),
-          lowDecay (d.lowDecay.param(), "Low Decay", Colours::accent), highDecay (d.highDecay.param(), "High Decay", Colours::solo),
-          damping (d.damping.param(), "High Freq", Colours::solo), lowCut (d.lowCut.param()), highCut (d.highCut.param()),
-          motion (d.modDepth.param(), {}, Colours::clips[5]), shimmer (d.shimmer.param(), {}, Colours::clips[6]),
-          duck (d.duck.param(), {}, Colours::accent)
+          spaceChoice (d.space.song(), ReverbDevice::spaceNames(), Colours::clips[5]),
+          syncButton (d.sync.song(), "Sync", ReverbDevice::syncNames()),
+          shimmerButton (d.shimmerInterval.song(), "Shimmer", ReverbDevice::shimmerNames()),
+          freeze (d.freeze.song(), "Freeze", Colours::solo),
+          size (d.size.song()), decay (d.decay.song()), predelay (d.predelay.song()), diffusion (d.diffusion.song()),
+          early (d.early.song()), width (d.width.song()), mix (d.mix.song(), {}, Colours::solo),
+          lowDecay (d.lowDecay.song(), "Low Decay", Colours::accent), highDecay (d.highDecay.song(), "High Decay", Colours::solo),
+          damping (d.damping.song(), "High Freq", Colours::solo), lowCut (d.lowCut.song()), highCut (d.highCut.song()),
+          motion (d.modDepth.song(), {}, Colours::clips[5]), shimmer (d.shimmer.song(), {}, Colours::clips[6]),
+          duck (d.duck.song(), {}, Colours::accent)
     {
         for (auto* c : std::initializer_list<juce::Component*> { &spaceView, &spaceChoice, &syncButton, &shimmerButton, &freeze,
                                                                  &size, &decay, &predelay, &diffusion, &early, &width, &mix,

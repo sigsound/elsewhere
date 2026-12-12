@@ -99,10 +99,7 @@ public:
 
         auto set = [] (Param& prm, float v)
         {
-            auto& ap = prm.param();
-            ap.parameterChangeGestureBegin();
-            engine::edits::setParameter (ap, v);
-            ap.parameterChangeGestureEnd();
+            prm.song().change (v);
         };
 
         for (int b = 0; b < numBands; ++b)
@@ -385,12 +382,12 @@ namespace EqLook
     inline juce::String bandValues (EqDevice& eq, int b)
     {
         auto& band = eq.bands[(size_t) b];
-        juce::String s = band.freq.param().getCurrentValueAsString();
+        juce::String s = band.freq.song().currentText();
 
         if (EqDevice::isFilter (b))
-            s << "   " << band.slope.param().getCurrentValueAsString();
+            s << "   " << band.slope.song().currentText();
         else
-            s << "   " << band.gain.param().getCurrentValueAsString() << "   Q " << juce::String (band.q.get(), 2);
+            s << "   " << band.gain.song().currentText() << "   Q " << juce::String (band.q.get(), 2);
 
         return s;
     }
@@ -558,12 +555,12 @@ public:
 
         selection.select (dragging);
         auto& band = eq.bands[(size_t) dragging];
-        band.freq.param().parameterChangeGestureBegin();
-        if (! EqDevice::isFilter (dragging)) band.gain.param().parameterChangeGestureBegin();
+        band.freq.song().beginStep();
+        if (! EqDevice::isFilter (dragging)) band.gain.song().beginStep();
 
         // Dragging a band that's off turns it on
         if (band.on.get() < 0.5f)
-            engine::edits::setParameter (band.on.param(), 1.0f);
+            band.on.song().set (1.0f);
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -572,10 +569,10 @@ public:
             return;
 
         auto& band = eq.bands[(size_t) dragging];
-        engine::edits::setParameter (band.freq.param(), (float) juce::jlimit (20.0, 20000.0, xToFreq (e.position.x)));
+        band.freq.song().set ((float) juce::jlimit (20.0, 20000.0, xToFreq (e.position.x)));
 
         if (! EqDevice::isFilter (dragging))
-            engine::edits::setParameter (band.gain.param(), juce::jlimit (-24.0f, 24.0f, yToDb (e.position.y)));
+            band.gain.song().set (juce::jlimit (-24.0f, 24.0f, yToDb (e.position.y)));
 
         repaint();
     }
@@ -585,8 +582,8 @@ public:
         if (dragging >= 0)
         {
             auto& band = eq.bands[(size_t) dragging];
-            band.freq.param().parameterChangeGestureEnd();
-            if (! EqDevice::isFilter (dragging)) band.gain.param().parameterChangeGestureEnd();
+            band.freq.song().end();
+            if (! EqDevice::isFilter (dragging)) band.gain.song().end();
         }
 
         dragging = -1;
@@ -596,8 +593,8 @@ public:
     {
         auto h = findHandle (e.position);
         if (h < 0) return;
-        auto& on = eq.bands[(size_t) h].on.param();
-        engine::edits::setParameter (on, on.getCurrentValue() > 0.5f ? 0.0f : 1.0f);
+        const auto on = eq.bands[(size_t) h].on.song();
+        on.changeAsStep (on.current() > 0.5f ? 0.0f : 1.0f);
         repaint();
     }
 
@@ -605,8 +602,8 @@ public:
     {
         auto h = hovered >= 0 ? hovered : findHandle (e.position);
         if (h < 0) return;
-        auto& q = eq.bands[(size_t) h].q.param();
-        engine::edits::setParameter (q, juce::jlimit (0.1f, 18.0f, q.getCurrentValue() * std::pow (1.25f, w.deltaY * 4.0f)));
+        const auto q = eq.bands[(size_t) h].q.song();
+        q.set (juce::jlimit (0.1f, 18.0f, q.current() * std::pow (1.25f, w.deltaY * 4.0f)));
         repaint();
     }
 
@@ -791,10 +788,7 @@ private:
 
     void setOn (bool on)
     {
-        auto& p = eq.bands[(size_t) band].on.param();
-        p.parameterChangeGestureBegin();
-        engine::edits::setParameter (p, on ? 1.0f : 0.0f);
-        p.parameterChangeGestureEnd();
+        eq.bands[(size_t) band].on.song().changeAsStep (on ? 1.0f : 0.0f);
     }
 
     void changeListenerCallback (juce::ChangeBroadcaster*) override     { repaint(); }
@@ -1034,7 +1028,7 @@ private:
 class EqView : public juce::Component
 {
 public:
-    EqView (EqDevice& d) : presets (d), graph (d, selection), output (d.outputGain.param(), "Output", Colours::text), spectrum (d)
+    EqView (EqDevice& d) : presets (d), graph (d, selection), output (d.outputGain.song(), "Output", Colours::text), spectrum (d)
     {
         addAndMakeVisible (presets);
         addAndMakeVisible (graph);
@@ -1093,7 +1087,7 @@ private:
 class EqWindowView : public juce::Component, private juce::ChangeListener
 {
 public:
-    EqWindowView (EqDevice& d) : presets (d), graph (d, selection), output (d.outputGain.param(), "Output", Colours::text), spectrum (d)
+    EqWindowView (EqDevice& d) : presets (d), graph (d, selection), output (d.outputGain.song(), "Output", Colours::text), spectrum (d)
     {
         graph.setLarge (true);
         addAndMakeVisible (presets);
@@ -1108,13 +1102,13 @@ public:
             auto* s = strips.add (new Strip());
 
             s->button = std::make_unique<EqBandButton> (d, selection, b);
-            s->freq = std::make_unique<DeviceUI::Knob> (band.freq.param(), "Frequency", Colours::text);
-            s->q = std::make_unique<DeviceUI::Knob> (band.q.param(), "Q", Colours::text);
+            s->freq = std::make_unique<DeviceUI::Knob> (band.freq.song(), "Frequency", Colours::text);
+            s->q = std::make_unique<DeviceUI::Knob> (band.q.song(), "Q", Colours::text);
 
             if (EqDevice::isFilter (b))
-                s->slope = std::make_unique<DeviceUI::Choice> (band.slope.param(), juce::StringArray { "12", "24", "48" }, Colours::text);
+                s->slope = std::make_unique<DeviceUI::Choice> (band.slope.song(), juce::StringArray { "12", "24", "48" }, Colours::text);
             else
-                s->gain = std::make_unique<DeviceUI::Knob> (band.gain.param(), "Gain", Colours::text);
+                s->gain = std::make_unique<DeviceUI::Knob> (band.gain.song(), "Gain", Colours::text);
 
             for (juce::Component* c : { (juce::Component*) s->button.get(), (juce::Component*) s->freq.get(), (juce::Component*) s->q.get(),
                                         (juce::Component*) s->slope.get(), (juce::Component*) s->gain.get() })

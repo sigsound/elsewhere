@@ -173,10 +173,10 @@ class ChorusView : public juce::Component
 public:
     ChorusView (ChorusDevice& d)
         : screen (d),
-          voices (d.voices.param(), { "1", "2", "3" }, Colours::clips[3]),
-          rate (d.rate.param()), depth (d.depth.param()), delay (d.delay.param()),
-          width (d.width.param(), {}, Colours::clips[3]), feedback (d.feedback.param(), {}, Colours::clips[4]),
-          tone (d.tone.param(), {}, Colours::clips[4]), mix (d.mix.param())
+          voices (d.voices.song(), { "1", "2", "3" }, Colours::clips[3]),
+          rate (d.rate.song()), depth (d.depth.song()), delay (d.delay.song()),
+          width (d.width.song(), {}, Colours::clips[3]), feedback (d.feedback.song(), {}, Colours::clips[4]),
+          tone (d.tone.song(), {}, Colours::clips[4]), mix (d.mix.song())
     {
         addAndMakeVisible (screen);
         addAndMakeVisible (voices);

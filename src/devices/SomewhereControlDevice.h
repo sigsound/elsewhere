@@ -252,11 +252,11 @@ public:
     {
         device.host().beginUndoStep ("Play Somewhere Control");
 
-        for (auto* p : { &device.x.param(), &device.y.param(), &device.on.param() })
-            p->parameterChangeGestureBegin();
+        for (const auto& p : { device.x.song(), device.y.song(), device.on.song() })
+            p.begin();
 
         dragging = true;
-        engine::edits::setParameter (device.on.param(), 1.0f);
+        device.on.song().set (1.0f);
         moveTo (e.position);
     }
 
@@ -271,18 +271,18 @@ private:
     void moveTo (juce::Point<float> p)
     {
         auto r = getLocalBounds().toFloat();
-        engine::edits::setParameter (device.x.param(), juce::jlimit (0.0f, 1.0f, (p.x - r.getX()) / r.getWidth()));
-        engine::edits::setParameter (device.y.param(), juce::jlimit (0.0f, 1.0f, (r.getBottom() - p.y) / r.getHeight()));
+        device.x.song().set (juce::jlimit (0.0f, 1.0f, (p.x - r.getX()) / r.getWidth()));
+        device.y.song().set (juce::jlimit (0.0f, 1.0f, (r.getBottom() - p.y) / r.getHeight()));
         repaint();
     }
 
     void finish()
     {
         dragging = false;
-        engine::edits::setParameter (device.on.param(), 0.0f);
+        device.on.song().set (0.0f);
 
-        for (auto* p : { &device.x.param(), &device.y.param(), &device.on.param() })
-            p->parameterChangeGestureEnd();
+        for (const auto& p : { device.x.song(), device.y.song(), device.on.song() })
+            p.end();
 
         repaint();
     }
@@ -301,8 +301,8 @@ class SomewhereControlView : public juce::Component, private juce::Timer
 public:
     SomewhereControlView (SomewhereControlDevice& d)
         : device (d),
-          effects (d.effect.param(), SomewhereControlDevice::effectNames()),
-          latchToggle (d.latch.param(), "Latch"),
+          effects (d.effect.song(), SomewhereControlDevice::effectNames()),
+          latchToggle (d.latch.song(), "Latch"),
           pad (d)
     {
         addAndMakeVisible (effects);

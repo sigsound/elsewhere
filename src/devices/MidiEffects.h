@@ -406,10 +406,10 @@ class ArpView : public juce::Component, private juce::Timer
 public:
     ArpView (ArpDevice& d)
         : arp (d),
-          modeChoice (d.mode.param(), ArpDevice::modeNames()),
-          rateChoice (d.rateP.param(), MidiEffectDevice::rateNames(), Colours::solo),
-          octaves (d.octaves.param()), gate (d.gate.param()), swing (d.swing.param()), velocity (d.velocity.param()),
-          latch (d.latch.param(), "Latch")
+          modeChoice (d.mode.song(), ArpDevice::modeNames()),
+          rateChoice (d.rateP.song(), MidiEffectDevice::rateNames(), Colours::solo),
+          octaves (d.octaves.song()), gate (d.gate.song()), swing (d.swing.song()), velocity (d.velocity.song()),
+          latch (d.latch.song(), "Latch")
     {
         for (juce::Component* c : { (juce::Component*) &modeChoice, (juce::Component*) &rateChoice, (juce::Component*) &octaves,
                                     (juce::Component*) &gate, (juce::Component*) &swing, (juce::Component*) &velocity, (juce::Component*) &latch })

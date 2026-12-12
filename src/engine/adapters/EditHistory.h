@@ -46,6 +46,7 @@ private:
 
     void changed (const Op& change, const Op& undo);
     void apply (const Op&);
+    void controlsFollow (const juce::ValueTree&, const std::string& property);
 
     void transactionBegun (const juce::String& name) override;
     void transactionNamed (const juce::String& name) override;

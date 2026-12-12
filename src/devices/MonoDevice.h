@@ -242,7 +242,7 @@ public:
         if (ownUndoStep)
             host().beginUndoStep ("Load Mono patch");
         for (size_t i = 0; i < getNumControls(); ++i)
-            engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
+            songControl (i).set (patchValue (index, getTracktionControl (i)));
 
         setSetting ("patch", index, undo());
     }
@@ -676,7 +676,7 @@ public:
         oled.readScope = [this] (float* dst, int n) { mono.scope.read (dst, n); };
         oled.getSamplesPerCycle = [this] { return mono.getSamplesPerCycle(); };
         addAndMakeVisible (oled);
-        onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
 
         for (auto* b : { &prevButton, &nextButton, &patchButton })
             addAndMakeVisible (b);
@@ -768,7 +768,7 @@ private:
             case MonoDevice::syncLead:  body = std::make_unique<SyncPanel> (mono); break;
             default:                    body = std::make_unique<SeventyPanel> (mono); break;
         }
-        body->onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        body->onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
         if (window) body->setWindowRows (2);
         addAndMakeVisible (*body);
         oled.header = MonoDevice::modelNames()[bodyModel].toUpperCase() + "  /  MONO";

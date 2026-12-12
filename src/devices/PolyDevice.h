@@ -290,7 +290,7 @@ public:
         if (ownUndoStep)
             host().beginUndoStep ("Load Poly patch");
         for (size_t i = 0; i < getNumControls(); ++i)
-            engine::edits::setParameter (getTracktionControl (i), patchValue (index, getTracktionControl (i)));
+            songControl (i).set (patchValue (index, getTracktionControl (i)));
 
         setSetting ("patch", index, undo());
     }
@@ -776,7 +776,7 @@ public:
         oled.readScope = [this] (float* dst, int n) { polyDev.scope.read (dst, n); };
         oled.getSamplesPerCycle = [this] { return polyDev.getSamplesPerCycle(); };
         addAndMakeVisible (oled);
-        onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
 
         for (auto* b : { &prevButton, &nextButton, &patchButton })
             addAndMakeVisible (b);
@@ -885,7 +885,7 @@ private:
             case PolyDevice::nova:      body = std::make_unique<NovaPanel> (polyDev); break;
             default:                    body = std::make_unique<PrismPanel> (polyDev); break;
         }
-        body->onTouch = [this] (te::AutomatableParameter& p) { oled.showParameter (p); };
+        body->onTouch = [this] (const SongControl& p) { oled.showParameter (p); };
         if (window) body->setWindowRows (2);
         addAndMakeVisible (*body);
         oled.header = PolyDevice::modelNames()[bodyModel].toUpperCase() + "  /  POLY";

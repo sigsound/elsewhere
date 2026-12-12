@@ -983,6 +983,245 @@ namespace
     //==============================================================================
     /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
         lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    /** Devices' controls worked from their panels, on the song (SongControl), against
+        Tracktion's way: knobs dragged, buttons clicked, presets loading several at once, a
+        control modulated, undo and redo. */
+    void deviceControlsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("device controls");
+        folder.createDirectory();
+        const char* types[] = { EqDevice::xmlTypeName, CompressorDevice::xmlTypeName, "elsewherePoly", "elsewhereReverb" };
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("controls.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[0]), 0, nullptr);
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[1]), 1, nullptr);
+            tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[2]), 0, nullptr);
+            tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[3]), 1, nullptr);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, playsDiffer = 0, dragged = 0, clicked = 0, loaded = 0, modulated = 0, undone = 0, steps = 300;
+        juce::String first, firstSong, firstPlays;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            auto settle = []
+            {
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (30);
+            };
+
+            auto devicesOf = [] (te::Edit& e)
+            {
+                std::vector<ElsewhereDevice*> out;
+                for (auto* t : te::getAudioTracks (e))
+                    for (auto* p : t->pluginList)
+                        if (auto* d = deviceOf<ElsewhereDevice> (p))
+                            out.push_back (d);
+                return out;
+            };
+
+            const auto devA = devicesOf (*editA), devB = devicesOf (*editB);
+
+            if (devA.size() != 4 || devB.size() != 4)
+            {
+                c.check ("device controls: the devices are made", false, juce::String ((int) devA.size()));
+                return;
+            }
+
+            // The song's way: each control with a slider, as its panel has it
+            std::vector<std::vector<std::unique_ptr<ParameterSlider>>> sliders (devB.size());
+
+            for (size_t d = 0; d < devB.size(); ++d)
+                for (size_t i = 0; i < devB[d]->getNumControls(); ++i)
+                    sliders[d].push_back (std::make_unique<ParameterSlider> (devB[d]->songControl (i), juce::Slider::RotaryHorizontalVerticalDrag));
+
+            auto describe = [] (const std::vector<ElsewhereDevice*>& devices, bool song)
+            {
+                juce::StringArray out;
+
+                for (auto* d : devices)
+                    for (size_t i = 0; i < d->getNumControls(); ++i)
+                    {
+                        if (song)
+                        {
+                            const auto sc = d->songControl (i);
+                            out.add (d->getName() + " " + sc.name() + " " + sc.text (sc.value()));
+                        }
+                        else
+                        {
+                            auto& ap = d->getTracktionControl (i);
+                            out.add (d->getName() + " " + ap.getParameterName() + " " + ap.valueToString (ap.getCurrentBaseValue()));
+                        }
+                    }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto songXml = [] (te::Edit& e)
+            {
+                auto copy = e.state.createCopy();
+                copy.removeProperty ("lastSignificantChange", nullptr);
+                return copy.toXmlString();
+            };
+
+            const char* kinds[] = { "knob dragged", "button clicked", "preset loaded", "control modulated", "undone", "redone" };
+            const int weights[] = { 8, 4, 2, 1, 2, 2 };
+            juce::Random random (5017);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (19), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const auto d = (size_t) random.nextInt ((int) devA.size());
+                const auto i = (size_t) random.nextInt ((int) devA[d]->getNumControls());
+                auto& ap = devA[d]->getTracktionControl (i);
+                const auto range = ap.valueRange;
+                auto legal = [&] (double n) { return range.snapToLegalValue (range.convertFrom0to1 ((float) n)); };
+                const auto v1 = legal (random.nextDouble()), v2 = legal (random.nextDouble());
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        // Tracktion's way, as the knobs were: a gesture round its changes, on a step named
+                        // for it, each a value the knob moved to (a knob turned to where it already is sets
+                        // nothing; Tracktion's way would otherwise keep a modulated control's base moved
+                        // by where the modulator had it)
+                        editA->getUndoManager().beginNewTransaction ("Change " + ap.getParameterName());
+                        ap.parameterChangeGestureBegin();
+                        auto shown = ap.getCurrentBaseValue();
+
+                        for (auto v : { v1, v2 })
+                            if (! juce::approximatelyEqual ((double) v, (double) shown))
+                            {
+                                engine::edits::setParameter (ap, v);
+                                shown = v;
+                            }
+
+                        ap.parameterChangeGestureEnd();
+
+                        auto& s = *sliders[d][i];
+                        s.refresh();    // (as its timer has, by the time it's dragged)
+                        s.startedDragging();
+                        s.setValue (v1, juce::sendNotificationSync);
+                        s.setValue (v2, juce::sendNotificationSync);
+                        s.stoppedDragging();
+                        ++dragged;
+                        break;
+                    }
+                    case 1:
+                        editA->getUndoManager().beginNewTransaction ("Change " + ap.getParameterName());
+                        ap.parameterChangeGestureBegin();
+                        engine::edits::setParameter (ap, v1);
+                        ap.parameterChangeGestureEnd();
+
+                        devB[d]->songControl (i).changeAsStep (v1);
+                        ++clicked;
+                        break;
+                    case 2:
+                    {
+                        // Several of a device's controls as a preset loads, one step
+                        for (auto* e : { editA.get(), editB.get() })
+                            e->getUndoManager().beginNewTransaction ("Load preset");
+
+                        for (size_t k = 0; k < devA[d]->getNumControls(); k += 3)
+                        {
+                            auto& a = devA[d]->getTracktionControl (k);
+                            const auto v = a.valueRange.snapToLegalValue (a.valueRange.convertFrom0to1 ((float) ((k * 37 + (size_t) step) % 100) / 100.0f));
+                            a.parameterChangeGestureBegin();
+                            engine::edits::setParameter (a, v);
+                            a.parameterChangeGestureEnd();
+                            devB[d]->songControl (k).change (v);
+                        }
+
+                        ++loaded;
+                        break;
+                    }
+                    case 3:
+                    {
+                        // An LFO on the device's track moving the control (on both alike)
+                        for (auto* e : { editA.get(), editB.get() })
+                        {
+                            e->getUndoManager().beginNewTransaction ("Modulate");
+                            auto devices = devicesOf (*e);
+                            auto& p = devices[d]->getTracktionControl (i);
+
+                            if (auto* track = p.getTrack())
+                                if (auto lfo = Modulators::addLFO (*track))
+                                    p.addModifier (*lfo, 0.3f);
+                        }
+
+                        ++modulated;
+                        break;
+                    }
+                    case 4: editA->getUndoManager().undo(); editB->getUndoManager().undo(); ++undone; break;
+                    case 5: editA->getUndoManager().redo(); editB->getUndoManager().redo(); ++undone; break;
+                    default: break;
+                }
+
+                settle();
+
+                for (auto* devs : { &devA, &devB })
+                    for (auto* dev : *devs)
+                        for (size_t k = 0; k < dev->getNumControls(); ++k)
+                            dev->getTracktionControl (k).updateToFollowCurve (te::TimePosition());
+
+                settle();
+                const auto want = describe (devA, false), got = describe (devB, true);
+
+                // What each device plays is what the song has (after an undo too)
+                if (describe (devB, false) != got && playsDiffer++ == 0)
+                    firstPlays = "step " + juce::String (step) + " (" + kinds[kind] + ")";
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                {
+                    auto w = juce::StringArray::fromLines (want), g = juce::StringArray::fromLines (got);
+                    juce::String diff;
+                    for (int k = 0; k < juce::jmin (w.size(), g.size()); ++k)
+                        if (w[k] != g[k])
+                            diff << "Tracktion's " << w[k] << ", the song's " << g[k] << "\n";
+                    // (where each copy has it, both ways: for looking into a difference)
+                    for (int k = 0, n = 0; k < (int) devA.size(); ++k)
+                        for (size_t q = 0; q < devA[(size_t) k]->getNumControls(); ++q, ++n)
+                            if (w[n] != g[n])
+                                diff << "  A: Tracktion's " << devA[(size_t) k]->getTracktionControl (q).getCurrentBaseValue()
+                                     << " the song's " << devA[(size_t) k]->songControl (q).value()
+                                     << "; B: Tracktion's " << devB[(size_t) k]->getTracktionControl (q).getCurrentBaseValue()
+                                     << " the song's " << devB[(size_t) k]->songControl (q).value()
+                                     << "; A's tree " << (engine::edits::storedValueOf (devA[(size_t) k]->getTracktionControl (q)) != nullptr
+                                                           ? engine::edits::storedValueOf (devA[(size_t) k]->getTracktionControl (q))->get() : -1.0f)
+                                     << " " << devA[(size_t) k]->state.toXmlString().upToFirstOccurrenceOf (">", true, false) << "\n";
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\n" + diff;
+                }
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("device controls: what the panels show is read from the song as Tracktion has it through " + juce::String (steps) + " steps ("
+                   + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("device controls: each device plays what the song has, through " + juce::String (undone) + " undos and redos (a control put back by an undo "
+                   "went on sounding where it had been moved to)", playsDiffer == 0 && undone > 20, firstPlays);
+        c.check ("device controls: changed on the song just as Tracktion's way changed them (" + juce::String (dragged) + " dragged, "
+                   + juce::String (clicked) + " clicked, " + juce::String (loaded) + " presets, " + juce::String (modulated) + " modulated)",
+                 songsDiffer == 0 && dragged > 60 && clicked > 30, firstSong);
+    }
+
     /** The engine's transport and Tracktion's play head, told the same things at random
         between blocks of random sizes, keep the same time. */
     void transportAgainstTracktion (Checks& c)
@@ -20017,6 +20256,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("transport and markers").contains (only))
             transportAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("device controls").contains (only))
+            deviceControlsAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("parameters").contains (only))
+            parametersAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -20204,6 +20449,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     automationAndTakeLanesAgainstTracktion (c, engine, outDir);
     commentsAgainstTracktion (c, engine, outDir);
     transportAgainstTracktion (c, engine, outDir);
+    deviceControlsAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

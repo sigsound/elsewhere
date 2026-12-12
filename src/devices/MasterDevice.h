@@ -242,7 +242,7 @@ public:
 
         // Loudness: gain to reach the target (+0.5 dB for what the glue/limiter take away)
         auto gainDb = juce::jlimit (-24.0, 24.0, target.get() - measured + 0.5);
-        engine::edits::setParameter (inputGain.param(), (float) gainDb);
+        inputGain.song().set ((float) gainDb);
 
         // Tonal balance: energy per octave in each region vs a typical finished-master curve
         static const double edges[numBands + 1] = { 20, 90, 250, 900, 3000, 9000, 20000 };
@@ -269,7 +269,7 @@ public:
         for (int b = 0; b < numBands; ++b)
         {
             lastBalance[(size_t) b] = (float) (measuredDb[(size_t) b] - meanM);
-            engine::edits::setParameter (eq[(size_t) b].param(), (float) juce::jlimit (-12.0, 12.0, correction[(size_t) b] - meanC));
+            eq[(size_t) b].song().set ((float) juce::jlimit (-12.0, 12.0, correction[(size_t) b] - meanC));
         }
 
         hasAnalysis = true;
@@ -288,7 +288,7 @@ public:
         if (std::abs (trim) < 0.01f)
             return false;
 
-        engine::edits::setParameter (inputGain.param(), juce::jlimit (-24.0f, 24.0f, inputGain.get() + trim));
+        inputGain.song().set (juce::jlimit (-24.0f, 24.0f, inputGain.get() + trim));
         resetOutputMeter();
         return true;
     }
@@ -550,7 +550,7 @@ public:
 
         g.setColour (Colours::textDim);
         g.setFont (juce::FontOptions (10.0f));
-        g.drawText (hovered >= 0 ? juce::String (MasterDevice::band (hovered).name) + "  " + dev.eq[(size_t) hovered].param().getCurrentValueAsString()
+        g.drawText (hovered >= 0 ? juce::String (MasterDevice::band (hovered).name) + "  " + dev.eq[(size_t) hovered].song().currentText()
                                  : juce::String ("TONAL BALANCE"),
                     getLocalBounds().reduced (6, 3), juce::Justification::topLeft);
 
@@ -571,7 +571,7 @@ public:
     void mouseDown (const juce::MouseEvent& e) override
     {
         dragging = find (e.position);
-        if (dragging >= 0) dev.eq[(size_t) dragging].param().parameterChangeGestureBegin();
+        if (dragging >= 0) dev.eq[(size_t) dragging].song().beginStep();
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -579,20 +579,20 @@ public:
         if (dragging < 0) return;
         // The handle shows the band's effective gain (after EQ Amount), so undo that scaling
         auto amount = juce::jmax (0.05f, dev.eqAmount.get() / 100.0f);
-        engine::edits::setParameter (dev.eq[(size_t) dragging].param(), juce::jlimit (-12.0f, 12.0f, yToDb (e.position.y) / amount));
+        dev.eq[(size_t) dragging].song().set (juce::jlimit (-12.0f, 12.0f, yToDb (e.position.y) / amount));
         repaint();
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
-        if (dragging >= 0) dev.eq[(size_t) dragging].param().parameterChangeGestureEnd();
+        if (dragging >= 0) dev.eq[(size_t) dragging].song().end();
         dragging = -1;
     }
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         if (auto h = find (e.position); h >= 0)
-            engine::edits::setParameter (dev.eq[(size_t) h].param(), 0.0f);
+            dev.eq[(size_t) h].song().set (0.0f);
     }
 
 private:
@@ -633,10 +633,10 @@ public:
     /** `inWindow`: the roomier layout for the device's own window. */
     MasterView (MasterDevice& d, bool inWindow = false)
         : dev (d), window (inWindow), graph (d),
-          characterChoice (d.character.param(), MasterDevice::characterNames(), Colours::solo),
-          gainKnob (d.inputGain.param(), "Gain", Colours::solo), targetKnob (d.target.param(), "Loudness", Colours::solo),
-          eqKnob (d.eqAmount.param(), "EQ Amount"), widthKnob (d.width.param()), ceilingKnob (d.ceiling.param()),
-          monoBass (d.monoBass.param(), "Mono Bass")
+          characterChoice (d.character.song(), MasterDevice::characterNames(), Colours::solo),
+          gainKnob (d.inputGain.song(), "Gain", Colours::solo), targetKnob (d.target.song(), "Loudness", Colours::solo),
+          eqKnob (d.eqAmount.song(), "EQ Amount"), widthKnob (d.width.song()), ceilingKnob (d.ceiling.song()),
+          monoBass (d.monoBass.song(), "Mono Bass")
     {
         analyzeButton.setColour (juce::TextButton::buttonColourId, Colours::solo.withAlpha (0.35f));
         analyzeButton.onClick = [this]

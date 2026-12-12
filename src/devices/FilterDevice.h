@@ -140,7 +140,7 @@ public:
 
         g.setColour (Colours::text);
         g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
-        g.drawText (dev.type.param().getCurrentValueAsString() + juce::String::fromUTF8 (" \xc2\xb7 ") + dev.frequency.param().getCurrentValueAsString(),
+        g.drawText (dev.type.song().currentText() + juce::String::fromUTF8 (" \xc2\xb7 ") + dev.frequency.song().currentText(),
                     getLocalBounds().reduced (10, 4).removeFromTop (14), juce::Justification::centredLeft);
 
         g.setColour (Colours::textDim);
@@ -151,8 +151,8 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dev.frequency.param().parameterChangeGestureBegin();
-        dev.resonance.param().parameterChangeGestureBegin();
+        dev.frequency.song().beginStep();
+        dev.resonance.song().beginStep();
         startQ = dev.resonance.get();
         mouseDrag (e);
     }
@@ -161,25 +161,25 @@ public:
     {
         const auto plot = plotArea();
         const double hz = 20.0 * std::pow (1000.0, juce::jlimit (0.0, 1.0, (double) (e.position.x - plot.getX()) / plot.getWidth()));
-        engine::edits::setParameter (dev.frequency.param(), (float) hz);
+        dev.frequency.song().set ((float) hz);
 
         if (e.getDistanceFromDragStartY() != 0)
         {
             // Up for more resonance, an octave of Q for every 40 pixels
             const float q = juce::jlimit (0.5f, 12.0f, startQ * std::pow (2.0f, (float) -e.getDistanceFromDragStartY() / 40.0f));
-            engine::edits::setParameter (dev.resonance.param(), q);
+            dev.resonance.song().set (q);
         }
     }
 
     void mouseUp (const juce::MouseEvent&) override
     {
-        dev.frequency.param().parameterChangeGestureEnd();
-        dev.resonance.param().parameterChangeGestureEnd();
+        dev.frequency.song().end();
+        dev.resonance.song().end();
     }
 
     void mouseDoubleClick (const juce::MouseEvent&) override
     {
-        engine::edits::setParameter (dev.resonance.param(), FilterEngine::defaultQ);
+        dev.resonance.song().set (FilterEngine::defaultQ);
     }
 
 private:
@@ -205,10 +205,10 @@ class FilterView : public juce::Component
 public:
     FilterView (FilterDevice& d)
         : curve (d),
-          typeChoice (d.type.param(), FilterDevice::typeNames()),
-          slopeChoice (d.slope.param(), FilterDevice::slopeNames(), Colours::clips[3]),
-          frequency (d.frequency.param()), resonance (d.resonance.param()),
-          drive (d.drive.param(), {}, Colours::record), mix (d.mix.param())
+          typeChoice (d.type.song(), FilterDevice::typeNames()),
+          slopeChoice (d.slope.song(), FilterDevice::slopeNames(), Colours::clips[3]),
+          frequency (d.frequency.song()), resonance (d.resonance.song()),
+          drive (d.drive.song(), {}, Colours::record), mix (d.mix.song())
     {
         addAndMakeVisible (curve);
         for (juce::Component* c : { (juce::Component*) &typeChoice, (juce::Component*) &slopeChoice,

@@ -8,6 +8,7 @@
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/MidiLearn.h"
+#include "engine/adapters/SongControl.h"
 
 namespace elsewhere
 {
@@ -280,25 +281,25 @@ namespace ModulationMap
     }
 }
 
-/** A slider bound to an AutomatableParameter, e.g. a track's volume or pan. */
-class ParameterSlider : public juce::Slider, private te::AutomatableParameter::Listener, private juce::Timer
+/** A slider for one of a device's controls (SongControl), e.g. a track's volume or pan: it
+    shows where the song has it, and each drag, click or typed value is one step to undo. */
+class ParameterSlider : public juce::Slider, private juce::Timer
 {
 public:
-    ParameterSlider (te::AutomatableParameter& p, SliderStyle style) : param (&p)
+    ParameterSlider (SongControl c, SliderStyle style) : control (std::move (c))
     {
         setSliderStyle (style);
         setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
-        // Keep the parameter's skew (e.g. logarithmic-feeling frequency knobs)
-        auto& vr = p.valueRange;
+        // Keep the control's skew (e.g. logarithmic-feeling frequency knobs)
+        const auto vr = control.range();
         setNormalisableRange ({ (double) vr.start, (double) vr.end, (double) vr.interval,
                                 (double) vr.skew, vr.symmetricSkew });
 
         // Option-click (Alt-click) puts it back to its default; a double-click types a value
-        if (auto def = p.getDefaultValue())
+        if (auto def = control.defaultValue())
             setDoubleClickReturnValue (true, *def, juce::ModifierKeys::altModifier);
 
-        setValue (p.getCurrentBaseValue(), juce::dontSendNotification);
-        param->addListener (this);
+        setValue (control.value(), juce::dontSendNotification);
         setPopupDisplayEnabled (true, true, nullptr);
         startTimerHz (20);   // MIDI-map / modulation-map highlighting, modulation display
 
@@ -308,18 +309,26 @@ public:
 
         // Reachable with Tab and adjustable with the arrow keys, but a click doesn't take the
         // keyboard away from the shortcuts
-        setTitle (p.getParameterName());
+        setTitle (control.name());
         setWantsKeyboardFocus (true);
         setMouseClickGrabsKeyboardFocus (false);
     }
 
-    ~ParameterSlider() override
+    /** For a control Tracktion's parameter is for (the mixer's, until 15f-9c-5b-4). */
+    ParameterSlider (te::AutomatableParameter& p, SliderStyle style) : ParameterSlider (SongControl (p), style) {}
+
+    const SongControl& getControl() const noexcept  { return control; }
+
+    /** Shows the value the song has (after an undo, a collaborator's change, automation
+        playing): its timer does, as long as it isn't being dragged. Modulation is drawn on top. */
+    void refresh()
     {
-        param->removeListener (this);
+        if (const auto v = control.value(); ! juce::approximatelyEqual ((double) v, getValue()))
+            setValue (v, juce::dontSendNotification);
     }
 
-    bool isPan() const      { return param->paramID == "pan" || param->paramID == "master pan"; }
-    bool isVolume() const   { return param->paramID == "volume" || param->paramID == "master volume"; }
+    bool isPan() const      { return control.id() == "pan" || control.id() == "master pan"; }
+    bool isVolume() const   { return control.id() == "volume" || control.id() == "master volume"; }
 
     /** Pan as "L 30", "C" or "R 30". */
     static juce::String panText (double v)
@@ -339,8 +348,8 @@ public:
             return db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e dB") : juce::String (db, 1) + " dB";
         }
 
-        auto s = param->valueToString ((float) v);
-        auto label = param->getLabel();
+        auto s = control.text ((float) v);
+        auto label = control.label();
         return label.isEmpty() || s.endsWithIgnoreCase (label) ? s : s + " " + label;
     }
 
@@ -460,16 +469,17 @@ public:
 
     te::Edit* getEdit() const
     {
-        if (auto p = param->getPlugin())
+        if (auto p = control.tracktion().getPlugin())
             return &p->edit;
 
         return nullptr;
     }
 
+    // (MIDI mapping and modulation are Tracktion's until 15f-9c-5b-3 and 15g)
     bool isMidiMapped() const
     {
         if (auto e = getEdit())
-            return engine::midiLearn::isMapped (*param);
+            return engine::midiLearn::isMapped (control.tracktion());
 
         return false;
     }
@@ -491,14 +501,14 @@ public:
         }
 
         // Modulated: show where a modulator is moving it right now
-        if (param->hasActiveModifierAssignments() && isRotary())
+        if (control.tracktion().hasActiveModifierAssignments() && isRotary())
         {
             auto rp = getRotaryParameters();
             auto bounds = getLocalBounds().toFloat().reduced (3.0f);
             auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) / 2.0f;
             auto centre = bounds.getCentre();
             auto angle = [&] (double v) { return rp.startAngleRadians + (float) valueToProportionOfLength (v) * (rp.endAngleRadians - rp.startAngleRadians); };
-            auto a0 = angle (param->getCurrentBaseValue()), a1 = angle (shownValue());
+            auto a0 = angle (control.value()), a1 = angle (shownValue());
             auto r = radius + 1.5f;
 
             juce::Path arc;
@@ -528,7 +538,7 @@ public:
         // Modulator "Map" mode: this knob becomes the target
         if (ModulationMap::isActive() && ! e.mods.isPopupMenu())
         {
-            ModulationMap::pick (*param);
+            ModulationMap::pick (control.tracktion());
             repaint();
             return;
         }
@@ -536,7 +546,7 @@ public:
         // In MIDI Map mode a click picks this control as the target, without changing it
         if (auto ed = getEdit(); ed != nullptr && engine::midiLearn::isActive (ed->engine) && ! e.mods.isPopupMenu())
         {
-            engine::midiLearn::pick (*param);
+            engine::midiLearn::pick (control.tracktion());
             return;
         }
 
@@ -548,7 +558,7 @@ public:
                 if (sp != nullptr)
                     if (sp->getEdit() != nullptr)
                     {
-                        engine::midiLearn::removeMapping (*sp->param);
+                        engine::midiLearn::removeMapping (sp->control.tracktion());
                         sp->repaint();
                     }
             });
@@ -607,12 +617,12 @@ public:
         return std::make_unique<AccessibilityHandler> (*this);
     }
 
-    void valueChanged() override                          { engine::edits::setParameter (*param, (float) getValue()); }
-    void startedDragging() override                       { param->parameterChangeGestureBegin(); }
-    void stoppedDragging() override                       { param->parameterChangeGestureEnd(); }
+    void valueChanged() override                          { control.set ((float) getValue()); }
+    void startedDragging() override                       { control.beginStep(); }
+    void stoppedDragging() override                       { control.end(); }
 
 private:
-    te::AutomatableParameter::Ptr param;
+    SongControl control;
 
     /** Screen readers see the value along the knob's travel (0 to 1) and hear the parameter's own
         text ("-6.0 dB", "1.2 kHz"). Their increment and decrement step as the arrow keys do. */
@@ -666,7 +676,10 @@ private:
         auto learning = getEdit() != nullptr && engine::midiLearn::isActive (getEdit()->engine);
         auto mapped = isMidiMapped();
         auto modMapping = ModulationMap::isActive();
-        auto modulated = param->hasActiveModifierAssignments();
+        auto modulated = control.tracktion().hasActiveModifierAssignments();
+
+        if (! isMouseButtonDown())
+            refresh();
 
         if (learning != lastLearnState || mapped != lastMapped || modMapping != lastModMapping || modulated != lastModulated)
         {
@@ -686,18 +699,7 @@ private:
     /** Where it is now: as the engine plays it, when the engine moves it. */
     float shownValue() const
     {
-        return engine::LivePlayback::shownValue (*param).value_or (param->getCurrentValue());
-    }
-
-    void curveHasChanged (te::AutomatableParameter&) override {}
-    void currentValueChanged (te::AutomatableParameter&) override
-    {
-        juce::MessageManager::callAsync ([sp = SafePointer<ParameterSlider> (this)]
-        {
-            // The knob shows the value you set; modulation is drawn on top of it
-            if (sp != nullptr && ! sp->isMouseButtonDown())
-                sp->setValue (sp->param->getCurrentBaseValue(), juce::dontSendNotification);
-        });
+        return engine::LivePlayback::shownValue (control.tracktion()).value_or (control.current());
     }
 };
 

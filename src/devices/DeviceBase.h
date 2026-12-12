@@ -51,6 +51,7 @@ public:
     size_t getNumControls() const noexcept                              { return controls.size(); }
     engine::Parameter& getEngineControl (size_t i) const                { return *controls[i]; }
     te::AutomatableParameter& getTracktionControl (size_t i) const;
+    SongControl songControl (size_t i) const                            { return SongControl (getTracktionControl (i)); }
 
     /** A saved state (a preset, or a project being opened) put back: after its controls are
         set from it, the rest of what the device keeps. */
@@ -199,6 +200,10 @@ public:
         engine::Parameter& control() const          { return device->getEngineControl (index); }
         te::AutomatableParameter& param() const     { return device->getTracktionControl (index); }
         operator float() const                      { return get(); }
+
+        /** As the views work it: on the song (SongControl.h). */
+        SongControl song() const                    { return SongControl (param()); }
+        operator SongControl() const                { return song(); }
     };
 
 protected:
@@ -296,15 +301,15 @@ namespace DeviceUI
     class Knob : public juce::Component
     {
     public:
-        Knob (te::AutomatableParameter& p, const juce::String& labelText = {}, juce::Colour colour = Colours::accent)
-            : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), param (&p)
+        Knob (SongControl p, const juce::String& labelText = {}, juce::Colour colour = Colours::accent)
+            : slider (p, juce::Slider::RotaryHorizontalVerticalDrag), control (p)
         {
             slider.setColour (juce::Slider::rotarySliderFillColourId, colour);
             slider.setPopupDisplayEnabled (false, false, nullptr);
             slider.onValueChange = [this] { updateValue(); };
             addAndMakeVisible (slider);
 
-            name.setText (labelText.isNotEmpty() ? labelText : p.getParameterName(), juce::dontSendNotification);
+            name.setText (labelText.isNotEmpty() ? labelText : p.name(), juce::dontSendNotification);
             name.setJustificationType (juce::Justification::centred);
             name.setFont (juce::FontOptions (11.0f));
             name.setColour (juce::Label::textColourId, Colours::textDim);
@@ -340,19 +345,19 @@ namespace DeviceUI
 
     private:
         ParameterSlider slider;
-        te::AutomatableParameter::Ptr param;
+        SongControl control;
         juce::Label name, value;
         te::LambdaTimer timer { [this] { updateValue(); } };
 
-        void updateValue()  { value.setText (param->valueToString (param->getCurrentBaseValue()), juce::dontSendNotification); }
+        void updateValue()  { value.setText (control.text (control.value()), juce::dontSendNotification); }
     };
 
     /** Row of buttons choosing one value of a stepped parameter (e.g. compressor model). */
     class Choice : public juce::Component
     {
     public:
-        Choice (te::AutomatableParameter& p, juce::StringArray options, juce::Colour colour = Colours::accent)
-            : param (&p), names (std::move (options)), accent (colour)
+        Choice (SongControl p, juce::StringArray options, juce::Colour colour = Colours::accent)
+            : control (p), names (std::move (options)), accent (colour)
         {
             timer.startTimerHz (10);
         }
@@ -364,7 +369,7 @@ namespace DeviceUI
         {
             auto r = getLocalBounds().toFloat();
             auto w = r.getWidth() / (float) names.size();
-            auto current = juce::roundToInt (param->getCurrentValue()) - firstValue;
+            auto current = juce::roundToInt (control.current()) - firstValue;
 
             for (int i = 0; i < names.size(); ++i)
             {
@@ -381,33 +386,31 @@ namespace DeviceUI
         void mouseDown (const juce::MouseEvent& e) override
         {
             auto i = juce::jlimit (0, names.size() - 1, e.x * names.size() / juce::jmax (1, getWidth()));
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, (float) (i + firstValue));
-            param->parameterChangeGestureEnd();
+            control.changeAsStep ((float) (i + firstValue));
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl control;
         juce::StringArray names;
         juce::Colour accent;
         int last = -1;
-        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (param->getCurrentValue()); if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { auto v = juce::roundToInt (control.current()); if (v != last) { last = v; repaint(); } } };
     };
 
     /** On/off toggle bound to a 0/1 parameter. */
     class Toggle : public juce::Component
     {
     public:
-        Toggle (te::AutomatableParameter& p, const juce::String& text, juce::Colour colour = Colours::accent)
-            : param (&p), label (text), accent (colour)
+        Toggle (SongControl p, const juce::String& text, juce::Colour colour = Colours::accent)
+            : control (p), label (text), accent (colour)
         {
             timer.startTimerHz (10);
         }
 
         void paint (juce::Graphics& g) override
         {
-            bool on = param->getCurrentValue() > 0.5f;
+            bool on = control.current() > 0.5f;
             auto r = getLocalBounds().toFloat().reduced (1.0f);
             g.setColour (on ? accent : Colours::panelDark);
             g.fillRoundedRectangle (r, 3.0f);
@@ -418,18 +421,16 @@ namespace DeviceUI
 
         void mouseDown (const juce::MouseEvent&) override
         {
-            param->parameterChangeGestureBegin();
-            engine::edits::setParameter (*param, param->getCurrentValue() > 0.5f ? 0.0f : 1.0f);
-            param->parameterChangeGestureEnd();
+            control.changeAsStep (control.current() > 0.5f ? 0.0f : 1.0f);
             repaint();
         }
 
     private:
-        te::AutomatableParameter::Ptr param;
+        SongControl control;
         juce::String label;
         juce::Colour accent;
         bool last = false;
-        te::LambdaTimer timer { [this] { bool v = param->getCurrentValue() > 0.5f; if (v != last) { last = v; repaint(); } } };
+        te::LambdaTimer timer { [this] { bool v = control.current() > 0.5f; if (v != last) { last = v; repaint(); } } };
     };
 
     /** Simple vertical meter fed with a level in dB. */

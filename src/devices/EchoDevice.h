@@ -129,7 +129,7 @@ public:
         const auto& patch = patches()[(size_t) index];
         host().beginUndoStep ("Load Tape Echo patch");
         for (size_t i = 0; i < getNumControls(); ++i)
-            engine::edits::setParameter (getTracktionControl (i), patchValue (patch, getTracktionControl (i)));
+            songControl (i).set (patchValue (patch, getTracktionControl (i)));
         setSetting ("patch", index, undo());
     }
 
@@ -795,14 +795,14 @@ public:
     /** `inWindow`: the roomier layout for the device's own window. */
     EchoView (EchoDevice& d, bool inWindow = false)
         : dev (d), window (inWindow), screen (d),
-          head1 (d.heads[0].param(), "Head 1"), head2 (d.heads[1].param(), "Head 2"), head3 (d.heads[2].param(), "Head 3"),
-          syncChoice (d.sync.param(), EchoDevice::syncNames(), Colours::solo),
-          dryToggle (d.dry.param(), "Dry"),
-          time (d.time.param()), intensity (d.intensity.param()), echo (d.echo.param()),
-          drive (d.drive.param(), {}, Colours::clips[4]), bass (d.bass.param(), {}, Colours::clips[4]), treble (d.treble.param(), {}, Colours::clips[4]),
-          wow (d.wow.param(), {}, Colours::clips[6]), flutter (d.flutter.param(), {}, Colours::clips[6]),
-          wear (d.wear.param(), {}, Colours::clips[6]), noise (d.noise.param(), {}, Colours::clips[6]),
-          spread (d.spread.param(), {}, Colours::clips[3])
+          head1 (d.heads[0].song(), "Head 1"), head2 (d.heads[1].song(), "Head 2"), head3 (d.heads[2].song(), "Head 3"),
+          syncChoice (d.sync.song(), EchoDevice::syncNames(), Colours::solo),
+          dryToggle (d.dry.song(), "Dry"),
+          time (d.time.song()), intensity (d.intensity.song()), echo (d.echo.song()),
+          drive (d.drive.song(), {}, Colours::clips[4]), bass (d.bass.song(), {}, Colours::clips[4]), treble (d.treble.song(), {}, Colours::clips[4]),
+          wow (d.wow.song(), {}, Colours::clips[6]), flutter (d.flutter.song(), {}, Colours::clips[6]),
+          wear (d.wear.song(), {}, Colours::clips[6]), noise (d.noise.song(), {}, Colours::clips[6]),
+          spread (d.spread.song(), {}, Colours::clips[3])
     {
         addAndMakeVisible (screen);
         for (juce::Component* c : { (juce::Component*) &head1, (juce::Component*) &head2, (juce::Component*) &head3,

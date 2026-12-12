@@ -175,7 +175,7 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        dev.manual.param().parameterChangeGestureBegin();
+        dev.manual.song().beginStep();
         mouseDrag (e);
     }
 
@@ -187,10 +187,10 @@ public:
         const double lowHz = m == PhaserEngine::flange ? PhaserEngine::flangeLowHz : PhaserEngine::phaseLowHz;
         const double octaves = m == PhaserEngine::flange ? PhaserEngine::flangeOctaves : PhaserEngine::phaseOctaves;
         const float manual = (float) juce::jlimit (0.0, 100.0, 100.0 * std::log2 (hz / lowHz) / octaves);
-        engine::edits::setParameter (dev.manual.param(), manual);
+        dev.manual.song().set (manual);
     }
 
-    void mouseUp (const juce::MouseEvent&) override     { dev.manual.param().parameterChangeGestureEnd(); }
+    void mouseUp (const juce::MouseEvent&) override     { dev.manual.song().end(); }
 
 private:
     PhaserDevice& dev;
@@ -204,12 +204,12 @@ class PhaserView : public juce::Component
 public:
     PhaserView (PhaserDevice& d)
         : dev (d), screen (d),
-          modeChoice (d.mode.param(), PhaserDevice::modeNames(), Colours::clips[5]),
-          stagesChoice (d.stages.param(), PhaserDevice::stageNames(), Colours::clips[5]),
-          holdToggle (d.hold.param(), "Hold", Colours::solo),
-          rate (d.rate.param()), range (d.range.param()), manual (d.manual.param(), {}, Colours::solo),
-          colour (d.colour.param(), {}, Colours::clips[5]), stereo (d.stereo.param(), {}, Colours::clips[3]),
-          mix (d.mix.param()), output (d.output.param())
+          modeChoice (d.mode.song(), PhaserDevice::modeNames(), Colours::clips[5]),
+          stagesChoice (d.stages.song(), PhaserDevice::stageNames(), Colours::clips[5]),
+          holdToggle (d.hold.song(), "Hold", Colours::solo),
+          rate (d.rate.song()), range (d.range.song()), manual (d.manual.song(), {}, Colours::solo),
+          colour (d.colour.song(), {}, Colours::clips[5]), stereo (d.stereo.song(), {}, Colours::clips[3]),
+          mix (d.mix.song()), output (d.output.song())
     {
         addAndMakeVisible (screen);
         for (juce::Component* c : { (juce::Component*) &modeChoice, (juce::Component*) &stagesChoice, (juce::Component*) &holdToggle })
