@@ -10,6 +10,7 @@
 #include "devices/DeviceBase.h"
 #include "devices/MasterDevice.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -372,6 +373,265 @@ namespace Mastering
     {
         engine::edits::setProperty (song.edit, song.state, gapId, juce::jlimit (-30.0, 120.0, seconds), true);
         arrange (song.edit);
+    }
+
+    //==============================================================================
+    // The same, on the song by id (see engine::OpenSong): the album as the song has it
+
+    using engine::Node;
+
+    inline bool isMastering (const engine::OpenSong& song)     { return engine::Values::getBool (song.root(), masteringId.toString().toRawUTF8(), false); }
+
+    inline bool isSong (const Node& t)
+    {
+        return t.has (songPathId.toString().toRawUTF8()) || t.has (songFileId.toString().toRawUTF8());
+    }
+
+    /** The songs, by id, in album order. */
+    inline std::vector<uint64_t> songsOf (const engine::OpenSong& song)
+    {
+        std::vector<uint64_t> songs;
+
+        for (auto& t : engine::song::tracksOf (song.root()))
+            if (t.kind() == engine::song::Track::Kind::audio && isSong (t.node))
+                songs.push_back (t.id());
+
+        return songs;
+    }
+
+    inline int indexOf (const engine::OpenSong& song, uint64_t id)
+    {
+        const auto songs = songsOf (song);
+        const auto it = std::find (songs.begin(), songs.end(), id);
+        return it == songs.end() ? -1 : (int) (it - songs.begin());
+    }
+
+    inline juce::String textOf (const Node& n, const juce::Identifier& id)
+    {
+        const auto v = n.get (id.toString().toRawUTF8());
+        return juce::String::fromUTF8 (v.data(), (int) v.size());
+    }
+
+    inline SongRef refOf (const Node& t)                       { return { textOf (t, songPathId), textOf (t, songFileId) }; }
+    inline double gapOf (const Node& t)                        { return engine::Values::getDouble (t, gapId.toString().toRawUTF8(), defaultGap); }
+    inline double targetOf (const engine::OpenSong& song)      { return engine::Values::getDouble (song.root(), targetId.toString().toRawUTF8(), defaultTarget); }
+
+    inline std::optional<double> getProperty (const Node& t, const juce::Identifier& id)
+    {
+        if (! t.has (id.toString().toRawUTF8()))
+            return std::nullopt;
+
+        return engine::Values::getDouble (t, id.toString().toRawUTF8(), 0.0);
+    }
+
+    /** Where a song's project is (the album's folder is where its file is). */
+    inline juce::File songFileOf (engine::OpenSong& song, uint64_t id)
+    {
+        auto* n = song.track (id);
+        return n != nullptr ? resolve (refOf (*n), folderOf (song.tracktionEdit())) : juce::File();
+    }
+
+    inline juce::String songNameOf (engine::OpenSong& song, uint64_t id)
+    {
+        auto* n = song.track (id);
+        auto name = n != nullptr ? juce::String::fromUTF8 (std::string (engine::song::Track { *n }.name()).c_str()).trim() : juce::String();
+        return name.isNotEmpty() ? name : songFileOf (song, id).getFileNameWithoutExtension();
+    }
+
+    /** A song's clip (its render, playing), by id, or 0 before it's been rendered. */
+    inline uint64_t clipOf (const engine::OpenSong& song, uint64_t id)
+    {
+        if (auto* n = song.track (id))
+            for (auto* c : engine::song::Track { *n }.clips())
+                if (c->hasType ("AUDIOCLIP"))
+                    return engine::OpenSong::idOf (*c);
+
+        return 0;
+    }
+
+    /** Where a song's clip is, in seconds (nothing before it's been rendered). */
+    inline std::pair<double, double> rangeOf (const engine::OpenSong& song, uint64_t id)
+    {
+        if (auto* c = song.clip (clipOf (song, id)))
+            return { engine::song::Clip { *c }.startSeconds(), engine::song::Clip { *c }.endSeconds() };
+
+        return { 0.0, 0.0 };
+    }
+
+    /** A song's length on the timeline: its clip's, or its last render's before there's a clip. */
+    inline double lengthOf (const engine::OpenSong& song, uint64_t id)
+    {
+        if (auto* c = song.clip (clipOf (song, id)))
+            return engine::song::Clip { *c }.lengthSeconds();
+
+        auto* n = song.track (id);
+        return n != nullptr ? engine::Values::getDouble (*n, lengthId.toString().toRawUTF8(), 0.0) : 0.0;
+    }
+
+    /** The end of the last song to finish. */
+    inline double albumEnd (const engine::OpenSong& song)
+    {
+        double end = 0.0;
+
+        for (auto id : songsOf (song))
+            end = std::max (end, rangeOf (song, id).second);
+
+        return end;
+    }
+
+    namespace detail
+    {
+        inline void setValue (engine::song::Writer& w, const std::vector<size_t>& path, const juce::Identifier& id, double v)
+        {
+            if (auto* n = w.root().at (path))
+                engine::song::setProperty (w, *n, id.toString().toRawUTF8(), engine::Values::fromDouble (v));
+        }
+
+        inline void setText (engine::song::Writer& w, const std::vector<size_t>& path, const juce::Identifier& id, const juce::String& v)
+        {
+            if (auto* n = w.root().at (path))
+                engine::song::setProperty (w, *n, id.toString().toRawUTF8(), v.toStdString());
+        }
+    }
+
+    /** Puts every song's clip where the order and the gaps say, joining the step being made. */
+    inline void arrange (engine::OpenSong& song)
+    {
+        const auto songs = songsOf (song);
+        std::vector<Slot> slots;
+
+        for (auto id : songs)
+            slots.push_back ({ gapOf (*song.track (id)), lengthOf (song, id) });
+
+        const auto starts = layout (slots);
+        std::vector<std::pair<std::vector<size_t>, double>> moves;
+
+        for (size_t i = 0; i < songs.size(); ++i)
+            if (auto* c = song.clip (clipOf (song, songs[i])))
+                if (std::abs (engine::song::Clip { *c }.startSeconds() - starts[i]) > 1.0e-6)
+                    moves.push_back ({ c->path(), starts[i] });
+
+        if (moves.empty())
+            return;
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            for (auto& [path, start] : moves)
+                if (auto* c = w.root().at (path))
+                    engine::song::setClipStart (w, *c, start, false, true);
+        });
+    }
+
+    /** The album's loudness, a step. */
+    inline void setTarget (engine::OpenSong& song, double lufs)
+    {
+        song.change ("Album Loudness", [&] (engine::song::Writer& w)
+        {
+            engine::song::setProperty (w, w.root(), targetId.toString().toRawUTF8(), engine::Values::fromDouble (juce::jlimit (-24.0, -6.0, lufs)));
+        });
+    }
+
+    /** The gap before a song, and the album arranged again, a step (or, with no name, part of
+        the step being made). */
+    inline void setGap (engine::OpenSong& song, uint64_t id, double seconds, const juce::String& stepName = "Gap")
+    {
+        auto* n = song.track (id);
+
+        if (n == nullptr)
+            return;
+
+        const auto path = n->path();
+        song.change (stepName, [&] (engine::song::Writer& w) { detail::setValue (w, path, gapId, juce::jlimit (-30.0, 120.0, seconds)); });
+        arrange (song);
+    }
+
+    /** Moves a song to a place in the order (0 = first), a step (or, with no name, part of the
+        step being made). The album's lead-in (the first song's gap) stays at the start. */
+    inline void moveSong (engine::OpenSong& song, uint64_t id, int newIndex, const juce::String& stepName = "Move Song")
+    {
+        auto songs = songsOf (song);
+        const auto from = indexOf (song, id);
+        newIndex = juce::jlimit (0, juce::jmax (0, (int) songs.size() - 1), newIndex);
+
+        if (from < 0 || from == newIndex)
+            return;
+
+        const auto oldFirst = songs.front();
+        songs.erase (songs.begin() + from);
+        const Node* preceding = newIndex > 0 ? song.track (songs[(size_t) newIndex - 1]) : nullptr;
+
+        // First: after whatever comes before the songs at the top of the album (nothing, normally)
+        if (preceding == nullptr)
+        {
+            const auto* first = song.track (songs.front());
+
+            for (auto& t : engine::song::tracksOf (song.root()))
+            {
+                if (&t.node == first)
+                    break;
+
+                if (t.node.parent() == &song.root() && (t.kind() == engine::song::Track::Kind::audio || t.kind() == engine::song::Track::Kind::folder))
+                    preceding = &t.node;
+            }
+        }
+
+        const auto trackPath = song.track (id)->path();
+        const auto precedingPath = preceding != nullptr ? preceding->path() : std::vector<size_t>();
+
+        song.change (stepName, [&] (engine::song::Writer& w)
+        {
+            if (auto* t = w.root().at (trackPath))
+                engine::song::moveTrack (w, *t, nullptr, precedingPath.empty() ? nullptr : w.root().at (precedingPath));
+        });
+
+        // The lead-in stays with whichever song is first now
+        if (const auto newFirst = songsOf (song).front(); newFirst != oldFirst)
+        {
+            const auto leadIn = gapOf (*song.track (oldFirst)), firstGap = gapOf (*song.track (newFirst));
+            const auto oldPath = song.track (oldFirst)->path(), newPath = song.track (newFirst)->path();
+
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                detail::setValue (w, oldPath, gapId, firstGap);
+                detail::setValue (w, newPath, gapId, leadIn);
+            });
+        }
+
+        arrange (song);
+    }
+
+    /** Points a song at its project somewhere else (after it moved), a step; it's rendered
+        again from there. */
+    inline void relink (engine::OpenSong& song, uint64_t id, const juce::File& file)
+    {
+        auto* n = song.track (id);
+
+        if (n == nullptr)
+            return;
+
+        const auto ref = makeRef (file, folderOf (song.tracktionEdit()));
+        const auto path = n->path();
+
+        song.change ("Find Song", [&] (engine::song::Writer& w)
+        {
+            detail::setText (w, path, songPathId, ref.relative);
+            detail::setText (w, path, songFileId, ref.absolute);
+
+            if (auto* t = w.root().at (path); t != nullptr && t->has (renderedFromId.toString().toRawUTF8()))
+                w.apply (engine::Op::remove (path, renderedFromId.toString().toStdString()));
+        });
+    }
+
+    /** Takes a song out of the album, a step, and closes the gap. (Through the engine's
+        adapters, which tidy what Tracktion holds for the track, until 15h.) */
+    inline void removeSong (engine::OpenSong& song, uint64_t id)
+    {
+        if (auto* t = song.tracktionTrack (id))
+        {
+            song.newStep ("Remove Song");
+            engine::edits::deleteTrack (t);
+            arrange (song);
+        }
     }
 
     //==============================================================================
@@ -760,6 +1020,24 @@ namespace Mastering
                 return Status::waiting;
 
             return clipOf (t) != nullptr ? Status::upToDate : Status::waiting;
+        }
+
+        Status getStatus (uint64_t id) const
+        {
+            auto* t = findSong (te::EditItemID::fromRawID (id));
+            return t != nullptr ? getStatus (*t) : Status::missing;
+        }
+
+        juce::String getError (uint64_t id) const
+        {
+            auto* t = findSong (te::EditItemID::fromRawID (id));
+            return t != nullptr ? getError (*t) : juce::String();
+        }
+
+        void renderAgain (uint64_t id)
+        {
+            if (auto* t = findSong (te::EditItemID::fromRawID (id)))
+                renderAgain (*t);
         }
 
         juce::String getError (te::AudioTrack& t) const

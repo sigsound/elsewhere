@@ -35,7 +35,7 @@ public:
 
         addSong.onClick = [this] { chooseSongs(); };
         addSong.setTooltip ("Add songs (Elsewhere projects) to the end of the album. You can also drag them in.");
-        albumChain.onClick = [this] { showChainOf (edit.getMasterTrack()); };
+        albumChain.onClick = [this] { showChainOf (masterId()); };
         albumChain.setTooltip ("Show the album's mastering chain, which comes after every song's own");
         measure.onClick = [this] { album.isMeasuring() ? album.cancelMeasure() : album.measure (false); };
         measure.setTooltip ("Render each song through its chain and the album's, and measure its loudness and true peak");
@@ -47,11 +47,10 @@ public:
         target.accessibleName = "Album loudness";
         target.unit = "LUFS";
         target.setTooltip ("The loudness every song is matched to, in LUFS");
-        target.setValue (Mastering::targetOf (edit), false);
+        target.setValue (Mastering::targetOf (song()), false);
         target.onValueChange = [this] (double v)
         {
-            edit.getUndoManager().beginNewTransaction ("Album Loudness");
-            Mastering::setTarget (edit, v);
+            Mastering::setTarget (song(), v);
             refresh();
         };
 
@@ -106,7 +105,7 @@ public:
     {
         juce::StringArray skipped;
         te::AudioTrack* last = nullptr;
-        edit.getUndoManager().beginNewTransaction ("Add Songs");
+        song().newStep ("Add Songs");
 
         for (auto& f : files)
         {
@@ -121,7 +120,7 @@ public:
         }
 
         if (last != nullptr)
-            select (*last);
+            select (last->itemID.getRawID());
 
         album.check();
 
@@ -160,7 +159,7 @@ public:
         for (auto& p : paths)
             files.add (juce::File (p));
 
-        addSongs (files, index >= Mastering::getSongs (edit).size() ? -1 : index);
+        addSongs (files, index >= (int) Mastering::songsOf (song()).size() ? -1 : index);
     }
 
     //==============================================================================
@@ -212,122 +211,123 @@ private:
     juce::Label targetLabel, status;
 
     //==============================================================================
-    te::AudioTrack* selected() const
+    engine::OpenSong& song() const    { return viewState.song(); }
+
+    uint64_t masterId() const
     {
-        auto t = dynamic_cast<te::AudioTrack*> (viewState.focusedTrack.get());
-        return t != nullptr && Mastering::isSong (*t) ? t : nullptr;
+        auto* m = song().master();
+        return m != nullptr ? engine::OpenSong::idOf (*m) : 0;
     }
 
-    void select (te::AudioTrack& t)
+    /** The song picked (by id), or 0. */
+    uint64_t selected() const
     {
-        viewState.selectionManager.deselectAll();
+        const auto id = viewState.focusedTrackId();
+        auto* n = song().track (id);
+        return n != nullptr && n->hasType ("TRACK") && Mastering::isSong (*n) ? id : 0;
+    }
 
-        if (auto c = Mastering::clipOf (t))
-            viewState.selectionManager.selectOnly (c);
+    void select (uint64_t id)
+    {
+        auto& selection = viewState.selectionManager.getSelection();
+
+        if (const auto clip = Mastering::clipOf (song(), id))
+            selection.selectOnly ({ engine::Selection::Kind::clip, clip });
+        else
+            selection.clear();
 
         viewState.detailMode = EditViewState::DetailMode::devices;
-        viewState.focusTrack (&t);
+        viewState.focusTrack (id);
         viewState.sendChangeMessage();
     }
 
-    void showChainOf (te::Track* t)
+    void showChainOf (uint64_t id)
     {
-        if (t == nullptr)
+        if (song().track (id) == nullptr)
             return;
 
         viewState.detailMode = EditViewState::DetailMode::devices;
-        viewState.focusTrack (t);
+        viewState.focusTrack (id);
         viewState.sendChangeMessage();
 
         if (onShowChain)
             onShowChain();
     }
 
-    void open (te::AudioTrack& t)
+    void open (uint64_t id)
     {
-        auto f = Mastering::songFileOf (t);
+        auto f = Mastering::songFileOf (song(), id);
 
         if (! f.existsAsFile())
-            return relink (t);
+            return relink (id);
 
         if (onOpenSong)
             juce::MessageManager::callAsync ([cb = onOpenSong, f] { cb (f); });
     }
 
-    void relink (te::AudioTrack& t)
+    void relink (uint64_t id)
     {
-        auto expected = Mastering::songFileOf (t);
-        chooser = std::make_unique<juce::FileChooser> ("Where is " + Mastering::songNameOf (t) + "?",
+        auto expected = Mastering::songFileOf (song(), id);
+        chooser = std::make_unique<juce::FileChooser> ("Where is " + Mastering::songNameOf (song(), id) + "?",
                                                        expected.getParentDirectory().exists() ? expected.getParentDirectory() : Mastering::folderOf (edit).getParentDirectory(),
                                                        juce::String ("*") + Project::fileExtension);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [this, track = te::Track::Ptr (&t)] (const juce::FileChooser& fc)
+                              [this, id] (const juce::FileChooser& fc)
         {
             auto f = fc.getResult();
 
-            if (! f.existsAsFile() || track == nullptr)
+            if (! f.existsAsFile() || song().track (id) == nullptr)
                 return;
 
-            edit.getUndoManager().beginNewTransaction ("Find Song");
-            Mastering::relink (*track, f);
+            Mastering::relink (song(), id, f);
             album.check();
         });
     }
 
-    void remove (te::AudioTrack& t)
+    void remove (uint64_t id)
     {
-        edit.getUndoManager().beginNewTransaction ("Remove Song");
-        engine::edits::deleteTrack (&t);
-        Mastering::arrange (edit);
+        Mastering::removeSong (song(), id);
     }
 
-    void hearTransition (te::AudioTrack& t)
+    void hearTransition (uint64_t id)
     {
-        auto start = Mastering::rangeOf (t).getStart();
+        auto start = Mastering::rangeOf (song(), id).first;
         Playback transport (edit);
         transport.stop();
-        transport.setPosition (std::max (te::TimePosition(), start - te::TimeDuration::fromSeconds (6.0)));
+        transport.setPosition (te::TimePosition::fromSeconds (std::max (0.0, start - 6.0)));
         transport.play();
     }
 
-    void showMenu (te::AudioTrack& t)
+    void showMenu (uint64_t id)
     {
-        auto songs = Mastering::getSongs (edit);
-        auto index = songs.indexOf (&t);
-        auto missing = ! Mastering::songFileOf (t).existsAsFile();
+        const auto songs = Mastering::songsOf (song());
+        const auto index = Mastering::indexOf (song(), id);
+        const auto missing = ! Mastering::songFileOf (song(), id).existsAsFile();
 
         juce::PopupMenu m;
-        m.addItem ("Open Song", ! missing, false, [this, &t] { open (t); });
-        m.addItem ("Hear the Transition", index > 0 && Mastering::clipOf (t) != nullptr, false, [this, &t] { hearTransition (t); });
-        m.addItem ("Show Its Chain", [this, &t] { select (t); showChainOf (&t); });
+        m.addItem ("Open Song", ! missing, false, [this, id] { open (id); });
+        m.addItem ("Hear the Transition", index > 0 && Mastering::clipOf (song(), id) != 0, false, [this, id] { hearTransition (id); });
+        m.addItem ("Show Its Chain", [this, id] { select (id); showChainOf (id); });
         m.addSeparator();
-        m.addItem ("Move Earlier", index > 0, false, [this, &t, index]
-        {
-            edit.getUndoManager().beginNewTransaction ("Move Song");
-            Mastering::moveSong (edit, t, index - 1);
-        });
-        m.addItem ("Move Later", index < songs.size() - 1, false, [this, &t, index]
-        {
-            edit.getUndoManager().beginNewTransaction ("Move Song");
-            Mastering::moveSong (edit, t, index + 1);
-        });
+        m.addItem ("Move Earlier", index > 0, false, [this, id, index] { Mastering::moveSong (song(), id, index - 1); });
+        m.addItem ("Move Later", index < (int) songs.size() - 1, false, [this, id, index] { Mastering::moveSong (song(), id, index + 1); });
         m.addSeparator();
-        m.addItem (missing ? "Find Song..." : "Point to Another Project...", [this, &t] { relink (t); });
-        m.addItem ("Render Again", ! missing, false, [this, &t] { album.renderAgain (t); });
-        m.addItem ("Show in " + fileManagerName(), ! missing, false, [&t] { Mastering::songFileOf (t).revealToUser(); });
+        m.addItem (missing ? "Find Song..." : "Point to Another Project...", [this, id] { relink (id); });
+        m.addItem ("Render Again", ! missing, false, [this, id] { album.renderAgain (id); });
+        m.addItem ("Show in " + fileManagerName(), ! missing, false, [this, id] { Mastering::songFileOf (song(), id).revealToUser(); });
         m.addSeparator();
-        m.addItem ("Remove from Album", [this, &t] { remove (t); });
+        m.addItem ("Remove from Album", [this, id] { remove (id); });
         m.showMenuAsync (juce::PopupMenu::Options());
     }
 
-    juce::String describeStatus (te::AudioTrack& t) const
+    juce::String describeStatus (uint64_t id) const
     {
-        switch (album.getStatus (t))
+        switch (album.getStatus (id))
         {
             case Mastering::Album::Status::missing:     return "Missing: right-click to find it";
             case Mastering::Album::Status::rendering:   return "Updating... " + juce::String (juce::roundToInt (album.getRenderProgress() * 100.0f)) + "%";
             case Mastering::Album::Status::waiting:     return "Waiting to update";
-            case Mastering::Album::Status::failed:      return "Couldn't render: " + album.getError (t);
+            case Mastering::Album::Status::failed:      return "Couldn't render: " + album.getError (id);
             case Mastering::Album::Status::upToDate:    break;
         }
 
@@ -339,9 +339,9 @@ private:
         auto activity = album.getActivity();
         int updating = 0, missing = 0;
 
-        for (auto t : Mastering::getSongs (edit))
+        for (auto id : Mastering::songsOf (song()))
         {
-            auto s = album.getStatus (*t);
+            auto s = album.getStatus (id);
             updating += (s == Mastering::Album::Status::rendering || s == Mastering::Album::Status::waiting) ? 1 : 0;
             missing += s == Mastering::Album::Status::missing ? 1 : 0;
         }
@@ -357,9 +357,9 @@ private:
         match.setEnabled (! album.isMeasuring());
 
         if (! target.isBeingEdited())
-            target.setValue (Mastering::targetOf (edit), false);
+            target.setValue (Mastering::targetOf (song()), false);
 
-        albumChain.setToggleState (viewState.focusedTrack.get() == edit.getMasterTrack(), juce::dontSendNotification);
+        albumChain.setToggleState (viewState.focusedTrackId() != 0 && viewState.focusedTrackId() == masterId(), juce::dontSendNotification);
         timeline.repaint();
         strip.update();
         list.repaint();
@@ -389,23 +389,23 @@ private:
         /** Where a song dropped at x would go in the order. */
         int indexAt (float x)
         {
-            auto songs = Mastering::getSongs (owner.edit);
+            auto songs = Mastering::songsOf (owner.song());
             auto t = xToTime (x);
 
-            for (int i = 0; i < songs.size(); ++i)
+            for (int i = 0; i < (int) songs.size(); ++i)
             {
-                auto r = displayRange (*songs[i]);
+                auto r = displayRange (songs[(size_t) i]);
                 if (t < (r.first + r.second) / 2.0)
                     return i;
             }
 
-            return songs.size();
+            return (int) songs.size();
         }
 
         void paint (juce::Graphics& g) override
         {
             g.fillAll (Colours::panelDark);
-            auto songs = Mastering::getSongs (owner.edit);
+            auto songs = Mastering::songsOf (owner.song());
             updateScale();
 
             // Ruler: minutes and seconds
@@ -425,7 +425,7 @@ private:
                 g.drawText (Mastering::formatTime (t), (int) x + 3, 0, 60, rulerH - 4, juce::Justification::centredLeft);
             }
 
-            if (songs.isEmpty())
+            if (songs.empty())
             {
                 g.setColour (Colours::textDim);
                 g.setFont (juce::FontOptions (14.0f));
@@ -434,15 +434,15 @@ private:
 
             auto selected = owner.selected();
 
-            for (int i = 0; i < songs.size(); ++i)
-                paintSong (g, *songs[i], i, songs[i] == selected);
+            for (int i = 0; i < (int) songs.size(); ++i)
+                paintSong (g, songs[(size_t) i], i, songs[(size_t) i] == selected);
 
             // Where a drop or a drag would put the song
-            auto insertAt = owner.dropIndex >= 0 ? owner.dropIndex : (dragging != nullptr && dragTarget >= 0 ? dragTarget : -1);
+            auto insertAt = owner.dropIndex >= 0 ? owner.dropIndex : (draggingSong() != 0 && dragTarget >= 0 ? dragTarget : -1);
 
             if (insertAt >= 0)
             {
-                double t = insertAt < songs.size() ? displayRange (*songs[insertAt]).first : Mastering::albumEnd (owner.edit).inSeconds();
+                double t = insertAt < (int) songs.size() ? displayRange (songs[(size_t) insertAt]).first : Mastering::albumEnd (owner.song());
                 g.setColour (Colours::accent);
                 g.fillRect (timeToX (t) - 1.5f, (float) rulerH, 3.0f, (float) getHeight() - rulerH);
             }
@@ -456,65 +456,77 @@ private:
         void mouseDown (const juce::MouseEvent& e) override
         {
             grabKeyboardFocus();
-            auto* song = songAt (e.position);
-            dragging = (te::AudioTrack*) nullptr;
+            const auto song = songAt (e.position);
+            dragging = 0;
             dragMode = DragMode::none;
             dragTarget = -1;
 
-            if (song == nullptr)
+            if (song == 0)
             {
                 // Click the ruler or an empty spot to move the playhead
                 Playback (owner.edit).setPosition (te::TimePosition::fromSeconds (std::max (0.0, xToTime (e.position.x))));
                 return;
             }
 
-            owner.select (*song);
+            owner.select (song);
 
             if (e.mods.isPopupMenu())
-                return owner.showMenu (*song);
+                return owner.showMenu (song);
 
             dragging = song;
-            dragMode = handleAt (*song, e.position);
-            dragStartGap = Mastering::gapOf (*song);
+            dragMode = handleAt (song, e.position);
+            dragStartGap = Mastering::gapOf (*owner.song().track (song));
 
-            if (auto c = Mastering::clipOf (*song))
+            if (auto* c = owner.song().clip (Mastering::clipOf (owner.song(), song)))
             {
-                dragStartFadeIn = c->getFadeIn().inSeconds();
-                dragStartFadeOut = c->getFadeOut().inSeconds();
+                dragStartFadeIn = engine::song::AudioClip { *c }.fadeInSeconds();
+                dragStartFadeOut = engine::song::AudioClip { *c }.fadeOutSeconds();
             }
 
             if (dragMode == DragMode::none)
                 dragMode = DragMode::move;
 
-            owner.edit.getUndoManager().beginNewTransaction (dragMode == DragMode::move ? "Move Song" : "Fade");
+            owner.song().newStep (dragMode == DragMode::move ? "Move Song" : "Fade");
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            if (dragging == nullptr)
+            const auto song = draggingSong();
+
+            if (song == 0)
                 return;
 
+            auto& s = owner.song();
             auto dt = e.getDistanceFromDragStartX() / pxPerSec;
-            auto clip = Mastering::clipOf (*dragging);
-            auto length = Mastering::lengthOf (*dragging);
+            auto* clip = s.clip (Mastering::clipOf (s, song));
+            auto length = Mastering::lengthOf (s, song);
 
-            if (dragMode == DragMode::fadeIn && clip != nullptr)
-                engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeOut().inSeconds(), dragStartFadeIn + dt)));
-            else if (dragMode == DragMode::fadeOut && clip != nullptr)
-                engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (juce::jlimit (0.0, length - clip->getFadeIn().inSeconds(), dragStartFadeOut - dt)));
+            if ((dragMode == DragMode::fadeIn || dragMode == DragMode::fadeOut) && clip != nullptr)
+            {
+                const engine::song::AudioClip c { *clip };
+                const auto path = clip->path();
+                const auto in = dragMode == DragMode::fadeIn;
+                const auto seconds = in ? juce::jlimit (0.0, length - c.fadeOutSeconds(), dragStartFadeIn + dt)
+                                        : juce::jlimit (0.0, length - c.fadeInSeconds(), dragStartFadeOut - dt);
+
+                s.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* n = w.root().at (path))
+                        in ? engine::song::setFadeIn (w, *n, seconds) : engine::song::setFadeOut (w, *n, seconds);
+                });
+            }
             else if (dragMode == DragMode::move && e.getDistanceFromDragStart() > 3)
             {
                 // Past the middle of another song: reorder. Otherwise the gap before it changes
-                auto songs = Mastering::getSongs (owner.edit);
-                auto from = songs.indexOf (dragging.get());
+                auto from = Mastering::indexOf (s, song);
                 auto to = indexAt (e.position.x);
                 auto newIndex = to > from ? to - 1 : to;
                 dragTarget = (newIndex != from && std::abs (e.getDistanceFromDragStartX()) > 12) ? to : -1;
 
                 if (dragTarget < 0)
-                    engine::edits::setProperty (dragging->edit, dragging->state, Mastering::gapId, juce::jlimit (-30.0, 120.0, dragStartGap + dt), true);
-
-                Mastering::arrange (owner.edit);
+                    Mastering::setGap (s, song, dragStartGap + dt, {});
+                else
+                    Mastering::arrange (s);
             }
 
             owner.strip.update();
@@ -523,15 +535,14 @@ private:
 
         void mouseUp (const juce::MouseEvent&) override
         {
-            if (dragging != nullptr && dragMode == DragMode::move && dragTarget >= 0)
+            if (const auto song = draggingSong(); song != 0 && dragMode == DragMode::move && dragTarget >= 0)
             {
-                auto songs = Mastering::getSongs (owner.edit);
-                auto from = songs.indexOf (dragging.get());
-                engine::edits::setProperty (dragging->edit, dragging->state, Mastering::gapId, dragStartGap, true);
-                Mastering::moveSong (owner.edit, *dragging, dragTarget > from ? dragTarget - 1 : dragTarget);
+                auto from = Mastering::indexOf (owner.song(), song);
+                Mastering::setGap (owner.song(), song, dragStartGap, {});
+                Mastering::moveSong (owner.song(), song, dragTarget > from ? dragTarget - 1 : dragTarget, {});
             }
 
-            dragging = (te::AudioTrack*) nullptr;
+            dragging = 0;
             dragTarget = -1;
             repaint();
             owner.refresh();
@@ -539,17 +550,17 @@ private:
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            if (auto* song = songAt (e.position))
-                owner.open (*song);
+            if (const auto song = songAt (e.position))
+                owner.open (song);
         }
 
         void mouseMove (const juce::MouseEvent& e) override
         {
-            auto* song = songAt (e.position);
-            auto mode = song != nullptr ? handleAt (*song, e.position) : DragMode::none;
+            const auto song = songAt (e.position);
+            auto mode = song != 0 ? handleAt (song, e.position) : DragMode::none;
             setMouseCursor (mode == DragMode::fadeIn || mode == DragMode::fadeOut ? juce::MouseCursor::LeftRightResizeCursor
                                                                                   : juce::MouseCursor::NormalCursor);
-            setTooltip (song == nullptr ? juce::String()
+            setTooltip (song == 0 ? juce::String()
                         : mode == DragMode::none ? "Drag to change the gap before it, or past another song to reorder. Double-click to open it."
                                                  : "Drag to set the fade");
         }
@@ -585,17 +596,17 @@ private:
 
         bool keyPressed (const juce::KeyPress& k) override
         {
-            auto* song = owner.selected();
-            auto songs = Mastering::getSongs (owner.edit);
-            auto i = songs.indexOf (song);
+            const auto song = owner.selected();
+            auto songs = Mastering::songsOf (owner.song());
+            auto i = Mastering::indexOf (owner.song(), song);
 
-            if (k.isKeyCode (juce::KeyPress::returnKey) && song != nullptr)
-                return owner.open (*song), true;
+            if (k.isKeyCode (juce::KeyPress::returnKey) && song != 0)
+                return owner.open (song), true;
 
-            if ((k.isKeyCode (juce::KeyPress::leftKey) || k.isKeyCode (juce::KeyPress::rightKey)) && ! songs.isEmpty())
+            if ((k.isKeyCode (juce::KeyPress::leftKey) || k.isKeyCode (juce::KeyPress::rightKey)) && ! songs.empty())
             {
-                auto next = juce::jlimit (0, songs.size() - 1, i + (k.isKeyCode (juce::KeyPress::leftKey) ? -1 : 1));
-                owner.select (*songs[next]);
+                auto next = juce::jlimit (0, (int) songs.size() - 1, i + (k.isKeyCode (juce::KeyPress::leftKey) ? -1 : 1));
+                owner.select (songs[(size_t) next]);
                 return true;
             }
 
@@ -609,21 +620,24 @@ private:
         MasteringView& owner;
         double pxPerSec = 10.0, scroll = 0.0;
         bool fit = true;
-        te::SafeSelectable<te::AudioTrack> dragging;
+        uint64_t dragging = 0;
         DragMode dragMode = DragMode::none;
         int dragTarget = -1;
         double dragStartGap = 0.0, dragStartFadeIn = 0.0, dragStartFadeOut = 0.0;
         std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
+
+        /** The song being dragged, while it's still in the album. */
+        uint64_t draggingSong() const     { return dragging != 0 && owner.song().track (dragging) != nullptr ? dragging : 0; }
 
         void updateScale()
         {
             if (! fit)
                 return;
 
-            auto end = std::max (30.0, Mastering::albumEnd (owner.edit).inSeconds() + 4.0);
+            auto end = std::max (30.0, Mastering::albumEnd (owner.song()) + 4.0);
 
-            for (auto t : Mastering::getSongs (owner.edit))
-                end = std::max (end, displayRange (*t).second + 4.0);
+            for (auto id : Mastering::songsOf (owner.song()))
+                end = std::max (end, displayRange (id).second + 4.0);
 
             pxPerSec = std::max (0.2, (getWidth() - 16) / end);
             scroll = 0.0;
@@ -642,59 +656,59 @@ private:
         }
 
         /** A song's place, and a width to show before it has been rendered. */
-        std::pair<double, double> displayRange (te::AudioTrack& t) const
+        std::pair<double, double> displayRange (uint64_t id) const
         {
-            if (Mastering::clipOf (t) != nullptr)
-            {
-                auto r = Mastering::rangeOf (t);
-                return { r.getStart().inSeconds(), r.getEnd().inSeconds() };
-            }
+            auto& song = owner.song();
+
+            if (Mastering::clipOf (song, id) != 0)
+                return Mastering::rangeOf (song, id);
 
             // Not rendered yet: after the song before it, as wide as its last render or a placeholder
-            auto songs = Mastering::getSongs (owner.edit);
+            auto songs = Mastering::songsOf (song);
             double start = 0.0;
-            auto i = songs.indexOf (&t);
+            auto i = Mastering::indexOf (song, id);
 
             if (i > 0)
-                start = displayRange (*songs[i - 1]).second + std::max (0.0, Mastering::gapOf (t));
+                start = displayRange (songs[(size_t) i - 1]).second + std::max (0.0, Mastering::gapOf (*song.track (id)));
 
-            auto length = Mastering::lengthOf (t);
+            auto length = Mastering::lengthOf (song, id);
             return { start, start + (length > 0.0 ? length : 40.0 / std::max (0.2, pxPerSec) + 1.0) };
         }
 
-        juce::Rectangle<float> blockOf (te::AudioTrack& t) const
+        juce::Rectangle<float> blockOf (uint64_t id) const
         {
-            auto [a, b] = displayRange (t);
+            auto [a, b] = displayRange (id);
             auto x1 = timeToX (a), x2 = std::max (x1 + 6.0f, timeToX (b));
             return { x1, (float) rulerH + 8.0f, x2 - x1, (float) getHeight() - rulerH - 16.0f };
         }
 
-        te::AudioTrack* songAt (juce::Point<float> p)
+        uint64_t songAt (juce::Point<float> p)
         {
-            auto songs = Mastering::getSongs (owner.edit);
+            auto songs = Mastering::songsOf (owner.song());
 
             // Later songs are drawn on top where they overlap
-            for (int i = songs.size(); --i >= 0;)
-                if (blockOf (*songs[i]).contains (p))
-                    return songs[i];
+            for (int i = (int) songs.size(); --i >= 0;)
+                if (blockOf (songs[(size_t) i]).contains (p))
+                    return songs[(size_t) i];
 
-            return nullptr;
+            return 0;
         }
 
-        DragMode handleAt (te::AudioTrack& t, juce::Point<float> p) const
+        DragMode handleAt (uint64_t id, juce::Point<float> p) const
         {
-            auto clip = Mastering::clipOf (t);
+            auto* clip = owner.song().clip (Mastering::clipOf (owner.song(), id));
 
             if (clip == nullptr)
                 return DragMode::none;
 
-            auto b = blockOf (t);
+            auto b = blockOf (id);
 
             if (p.y > b.getY() + 16.0f)
                 return DragMode::none;
 
-            auto inX = b.getX() + (float) (clip->getFadeIn().inSeconds() * pxPerSec);
-            auto outX = b.getRight() - (float) (clip->getFadeOut().inSeconds() * pxPerSec);
+            const engine::song::AudioClip c { *clip };
+            auto inX = b.getX() + (float) (c.fadeInSeconds() * pxPerSec);
+            auto outX = b.getRight() - (float) (c.fadeOutSeconds() * pxPerSec);
 
             if (std::abs (p.x - inX) < 7.0f)
                 return DragMode::fadeIn;
@@ -705,40 +719,51 @@ private:
             return DragMode::none;
         }
 
-        engine::Waveform* thumbnailFor (te::WaveAudioClip& clip)
+        /** The waveform of the render a song's clip plays (read through the clip Tracktion
+            plays, until 15h). */
+        engine::Waveform* thumbnailFor (uint64_t clipId)
         {
-            auto file = clip.getSourceFileReference().getFile();
+            auto* clip = dynamic_cast<te::WaveAudioClip*> (owner.song().tracktionClip (clipId));
+
+            if (clip == nullptr)
+                return nullptr;
+
+            auto file = clip->getSourceFileReference().getFile();
             auto key = file.getFullPathName();
             auto& t = thumbnails[key];
 
             if (t == nullptr && file.existsAsFile())
-                t = std::make_unique<engine::Waveform> (clip.edit.engine, te::AudioFile (clip.edit.engine, file), *this, &clip.edit);
+                t = std::make_unique<engine::Waveform> (clip->edit.engine, te::AudioFile (clip->edit.engine, file), *this, &clip->edit);
 
             return t.get();
         }
 
-        void paintSong (juce::Graphics& g, te::AudioTrack& t, int index, bool isSelected)
+        void paintSong (juce::Graphics& g, uint64_t id, int index, bool isSelected)
         {
-            auto b = blockOf (t);
-            auto colour = Theme::ofTrack (t);
-            auto clip = Mastering::clipOf (t);
-            auto state = owner.album.getStatus (t);
+            auto& song = owner.song();
+            auto b = blockOf (id);
+            auto colour = Theme::ofTrack (*song.track (id));
+            const auto clipId = Mastering::clipOf (song, id);
+            auto* clip = song.clip (clipId);
+            auto state = owner.album.getStatus (id);
 
             g.setColour (colour.withAlpha (clip != nullptr ? 0.22f : 0.10f));
             g.fillRoundedRectangle (b, 4.0f);
 
             if (clip != nullptr)
             {
-                if (auto* thumb = thumbnailFor (*clip))
+                const engine::song::AudioClip c { *clip };
+
+                if (auto* thumb = thumbnailFor (clipId))
                 {
                     g.setColour (colour);
                     auto r = b.reduced (2.0f, 16.0f).toNearestInt();
-                    thumb->drawChannels (g, r, { te::TimePosition(), clip->getPosition().getLength() }, juce::Decibels::decibelsToGain (clip->getGainDB()));
+                    thumb->drawChannels (g, r, { te::TimePosition(), te::TimePosition::fromSeconds (c.lengthSeconds()) }, juce::Decibels::decibelsToGain ((float) c.gainDb()));
                 }
 
                 // Fades: a line from the corner, with a handle to drag
-                auto inX = b.getX() + (float) (clip->getFadeIn().inSeconds() * pxPerSec);
-                auto outX = b.getRight() - (float) (clip->getFadeOut().inSeconds() * pxPerSec);
+                auto inX = b.getX() + (float) (c.fadeInSeconds() * pxPerSec);
+                auto outX = b.getRight() - (float) (c.fadeOutSeconds() * pxPerSec);
                 g.setColour (Colours::text.withAlpha (0.7f));
                 g.drawLine (b.getX(), b.getBottom(), inX, b.getY() + 6.0f, 1.2f);
                 g.drawLine (outX, b.getY() + 6.0f, b.getRight(), b.getBottom(), 1.2f);
@@ -753,13 +778,13 @@ private:
             g.setColour (Colours::text);
             g.setFont (juce::FontOptions (12.5f, juce::Font::bold));
             auto label = b.reduced (8.0f, 2.0f).toNearestInt();
-            g.drawText (juce::String (index + 1) + "  " + Mastering::songNameOf (t), label.removeFromBottom (16), juce::Justification::bottomLeft, true);
+            g.drawText (juce::String (index + 1) + "  " + Mastering::songNameOf (song, id), label.removeFromBottom (16), juce::Justification::bottomLeft, true);
 
             if (state != Mastering::Album::Status::upToDate)
             {
                 g.setFont (juce::FontOptions (11.5f));
                 g.setColour (state == Mastering::Album::Status::missing || state == Mastering::Album::Status::failed ? Colours::record : Colours::textDim);
-                g.drawText (owner.describeStatus (t), label.withTrimmedTop (14), juce::Justification::topLeft, true);
+                g.drawText (owner.describeStatus (id), label.withTrimmedTop (14), juce::Justification::topLeft, true);
             }
         }
     };
@@ -781,27 +806,14 @@ private:
 
             gap.onValueChange = [this] (double v)
             {
-                if (auto* t = owner.selected())
-                {
-                    owner.edit.getUndoManager().beginNewTransaction ("Gap");
-                    Mastering::setGap (*t, v);
-                }
+                if (const auto t = owner.selected())
+                    Mastering::setGap (owner.song(), t, v);
             };
-            fadeIn.onValueChange = [this] (double v)
-            {
-                if (auto* t = owner.selected())
-                    if (auto c = Mastering::clipOf (*t))
-                        engine::edits::setFadeIn (*c, te::TimeDuration::fromSeconds (v));
-            };
-            fadeOut.onValueChange = [this] (double v)
-            {
-                if (auto* t = owner.selected())
-                    if (auto c = Mastering::clipOf (*t))
-                        engine::edits::setFadeOut (*c, te::TimeDuration::fromSeconds (v));
-            };
+            fadeIn.onValueChange = [this] (double v)    { setFade (true, v); };
+            fadeOut.onValueChange = [this] (double v)   { setFade (false, v); };
 
-            openButton.onClick = [this] { if (auto* t = owner.selected()) owner.open (*t); };
-            transition.onClick = [this] { if (auto* t = owner.selected()) owner.hearTransition (*t); };
+            openButton.onClick = [this] { if (const auto t = owner.selected()) owner.open (t); };
+            transition.onClick = [this] { if (const auto t = owner.selected()) owner.hearTransition (t); };
             transition.setTooltip ("Play from a few seconds before this song starts");
 
             for (auto* l : { &gapLabel, &inLabel, &outLabel, &name })
@@ -824,32 +836,50 @@ private:
 
         void update()
         {
-            auto* t = owner.selected();
-            auto clip = t != nullptr ? Mastering::clipOf (*t) : nullptr;
+            auto& song = owner.song();
+            const auto t = owner.selected();
+            auto* clip = t != 0 ? song.clip (Mastering::clipOf (song, t)) : nullptr;
 
             for (auto* c : std::initializer_list<juce::Component*> { &gap, &fadeIn, &fadeOut, &openButton, &transition, &gapLabel, &inLabel, &outLabel })
-                c->setVisible (t != nullptr);
+                c->setVisible (t != 0);
 
-            name.setText (t != nullptr ? Mastering::songNameOf (*t) : juce::String ("Pick a song to set its gap and fades"), juce::dontSendNotification);
+            name.setText (t != 0 ? Mastering::songNameOf (song, t) : juce::String ("Pick a song to set its gap and fades"), juce::dontSendNotification);
 
-            if (t == nullptr)
+            if (t == 0)
                 return;
 
             if (! gap.isBeingEdited())
-                gap.setValue (Mastering::gapOf (*t), false);
+                gap.setValue (Mastering::gapOf (*song.track (t)), false);
 
             fadeIn.setEnabled (clip != nullptr);
             fadeOut.setEnabled (clip != nullptr);
-            transition.setEnabled (clip != nullptr && Mastering::getSongs (owner.edit).indexOf (t) > 0);
+            transition.setEnabled (clip != nullptr && Mastering::indexOf (song, t) > 0);
 
             if (clip != nullptr)
             {
                 if (! fadeIn.isBeingEdited())
-                    fadeIn.setValue (clip->getFadeIn().inSeconds(), false);
+                    fadeIn.setValue (engine::song::AudioClip { *clip }.fadeInSeconds(), false);
 
                 if (! fadeOut.isBeingEdited())
-                    fadeOut.setValue (clip->getFadeOut().inSeconds(), false);
+                    fadeOut.setValue (engine::song::AudioClip { *clip }.fadeOutSeconds(), false);
             }
+        }
+
+        /** A fade typed or dragged in its box, joining the step being made as before. */
+        void setFade (bool in, double seconds)
+        {
+            auto& song = owner.song();
+            auto* clip = song.clip (Mastering::clipOf (song, owner.selected()));
+
+            if (clip == nullptr)
+                return;
+
+            const auto path = clip->path();
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                if (auto* n = w.root().at (path))
+                    in ? engine::song::setFadeIn (w, *n, seconds) : engine::song::setFadeOut (w, *n, seconds);
+            });
         }
 
         void paint (juce::Graphics& g) override
@@ -894,7 +924,8 @@ private:
         void paint (juce::Graphics& g) override
         {
             g.fillAll (Colours::background);
-            auto songs = Mastering::getSongs (owner.edit);
+            auto& song = owner.song();
+            auto songs = Mastering::songsOf (song);
             auto selected = owner.selected();
             auto r = getLocalBounds().reduced (8, 4);
 
@@ -905,12 +936,13 @@ private:
 
             g.setFont (juce::FontOptions (13.0f));
 
-            for (int i = 0; i < songs.size(); ++i)
+            for (int i = 0; i < (int) songs.size(); ++i)
             {
-                auto& t = *songs[i];
+                const auto id = songs[(size_t) i];
+                auto& t = *song.track (id);
                 auto row = r.removeFromTop (rowH);
 
-                if (&t == selected)
+                if (id == selected)
                 {
                     g.setColour (Colours::panelLight);
                     g.fillRoundedRectangle (row.toFloat(), 3.0f);
@@ -920,19 +952,19 @@ private:
                 g.fillRoundedRectangle ((float) row.getX() + 2.0f, (float) row.getCentreY() - 5.0f, 3.0f, 10.0f, 1.5f);
 
                 auto peak = Mastering::getProperty (t, Mastering::masterPeakId);
-                auto state = owner.album.getStatus (t);
-                drawRow (g, row, { juce::String (i + 1), Mastering::songNameOf (t),
-                                   Mastering::clipOf (t) != nullptr ? Mastering::formatTime (Mastering::lengthOf (t)) : juce::String(),
+                auto state = owner.album.getStatus (id);
+                drawRow (g, row, { juce::String (i + 1), Mastering::songNameOf (song, id),
+                                   Mastering::clipOf (song, id) != 0 ? Mastering::formatTime (Mastering::lengthOf (song, id)) : juce::String(),
                                    juce::String (Mastering::gapOf (t), 1) + " s",
                                    Mastering::formatDb (Mastering::getProperty (t, Mastering::mixLufsId)),
                                    Mastering::formatDb (Mastering::getProperty (t, Mastering::masterLufsId)),
                                    Mastering::formatDb (peak),
-                                   owner.describeStatus (t) },
+                                   owner.describeStatus (id) },
                          state == Mastering::Album::Status::missing ? Colours::record : Colours::text,
                          peak.has_value() && *peak > -1.0 ? Colours::meterRed : juce::Colour());
             }
 
-            if (songs.isEmpty())
+            if (songs.empty())
             {
                 g.setColour (Colours::textDim);
                 g.drawText ("No songs yet", r, juce::Justification::centredTop);
@@ -943,45 +975,40 @@ private:
         {
             grabKeyboardFocus();
 
-            if (auto* t = songAt (e.y))
+            if (const auto t = songAt (e.y))
             {
-                owner.select (*t);
+                owner.select (t);
 
                 if (e.mods.isPopupMenu())
-                    owner.showMenu (*t);
+                    owner.showMenu (t);
                 else if (! Playback (owner.edit).isPlaying())
-                    Playback (owner.edit).setPosition (Mastering::rangeOf (*t).getStart());
+                    Playback (owner.edit).setPosition (te::TimePosition::fromSeconds (Mastering::rangeOf (owner.song(), t).first));
             }
         }
 
         void mouseDoubleClick (const juce::MouseEvent& e) override
         {
-            if (auto* t = songAt (e.y))
-                owner.open (*t);
+            if (const auto t = songAt (e.y))
+                owner.open (t);
         }
 
         bool keyPressed (const juce::KeyPress& k) override
         {
-            auto songs = Mastering::getSongs (owner.edit);
-            auto i = songs.indexOf (owner.selected());
+            auto songs = Mastering::songsOf (owner.song());
+            auto i = Mastering::indexOf (owner.song(), owner.selected());
 
             if (k.isKeyCode (juce::KeyPress::returnKey) && i >= 0)
-                return owner.open (*songs[i]), true;
+                return owner.open (songs[(size_t) i]), true;
 
-            if ((k.isKeyCode (juce::KeyPress::upKey) || k.isKeyCode (juce::KeyPress::downKey)) && ! songs.isEmpty())
+            if ((k.isKeyCode (juce::KeyPress::upKey) || k.isKeyCode (juce::KeyPress::downKey)) && ! songs.empty())
             {
                 auto delta = k.isKeyCode (juce::KeyPress::upKey) ? -1 : 1;
 
                 // Alt moves the song itself
                 if (k.getModifiers().isAltDown() && i >= 0)
-                {
-                    owner.edit.getUndoManager().beginNewTransaction ("Move Song");
-                    Mastering::moveSong (owner.edit, *songs[i], i + delta);
-                }
+                    Mastering::moveSong (owner.song(), songs[(size_t) i], i + delta);
                 else
-                {
-                    owner.select (*songs[juce::jlimit (0, songs.size() - 1, i + delta)]);
-                }
+                    owner.select (songs[(size_t) juce::jlimit (0, (int) songs.size() - 1, i + delta)]);
 
                 return true;
             }
@@ -993,11 +1020,11 @@ private:
         static constexpr int rowH = 24;
         MasteringView& owner;
 
-        te::AudioTrack* songAt (int y)
+        uint64_t songAt (int y)
         {
             auto i = (y - 4 - rowH) / rowH;
-            auto songs = Mastering::getSongs (owner.edit);
-            return y > 4 + rowH && i >= 0 && i < songs.size() ? songs[i] : nullptr;
+            auto songs = Mastering::songsOf (owner.song());
+            return y > 4 + rowH && i >= 0 && i < (int) songs.size() ? songs[(size_t) i] : 0;
         }
 
         void drawRow (juce::Graphics& g, juce::Rectangle<int> row, const juce::StringArray& cells, juce::Colour base, juce::Colour peakColour = {})
@@ -1039,7 +1066,8 @@ private:
             g.fillAll (Colours::panelDark);
             auto r = getLocalBounds().reduced (12, 8);
             auto title = r.removeFromTop (18);
-            auto targetLufs = Mastering::targetOf (owner.edit);
+            auto& song = owner.song();
+            auto targetLufs = Mastering::targetOf (song);
 
             g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
             g.setColour (Colours::textDim);
@@ -1047,7 +1075,7 @@ private:
             g.setFont (juce::FontOptions (11.5f));
             g.drawText ("Target " + juce::String (targetLufs, 1) + " LUFS", title, juce::Justification::centredRight);
 
-            auto songs = Mastering::getSongs (owner.edit);
+            auto songs = Mastering::songsOf (song);
             r.removeFromTop (6);
             auto labels = r.removeFromBottom (34);
             auto scaleArea = r.removeFromLeft (30);
@@ -1064,14 +1092,14 @@ private:
                 g.drawText (juce::String ((int) v), scaleArea.withY ((int) yOf (v) - 7).withHeight (14), juce::Justification::centredRight);
             }
 
-            if (! songs.isEmpty())
+            if (! songs.empty())
             {
                 auto slot = (float) r.getWidth() / (float) songs.size();
                 auto barW = juce::jlimit (6.0f, 40.0f, slot * 0.55f);
 
-                for (int i = 0; i < songs.size(); ++i)
+                for (int i = 0; i < (int) songs.size(); ++i)
                 {
-                    auto& t = *songs[i];
+                    auto& t = *song.track (songs[(size_t) i]);
                     auto mastered = Mastering::getProperty (t, Mastering::masterLufsId);
                     auto value = mastered.has_value() ? mastered : Mastering::getProperty (t, Mastering::mixLufsId);
                     auto cx = (float) r.getX() + slot * ((float) i + 0.5f);

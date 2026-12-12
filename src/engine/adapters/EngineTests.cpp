@@ -17,6 +17,7 @@
 #include "../../Markers.h"
 #include "../../MidiCapture.h"
 #include "../../Mixing.h"
+#include "../../Mastering.h"
 #include "../../TrackList.h"
 #include "../../MixerView.h"
 #include "../../ArrangementView.h"
@@ -14516,6 +14517,235 @@ namespace
         c.check ("audio editors: the panel's settings change the song just as Tracktion's clip did", songsDiffer == 0, firstSong);
     }
 
+    /** XML with every decimal number rounded to nine places: for songs whose times may differ
+        in the last bit of a double where Tracktion works a length out from its end. */
+    juce::String withNumbersRounded (const juce::String& xml)
+    {
+        juce::String out;
+        auto* p = xml.toRawUTF8();
+
+        while (*p != 0)
+        {
+            if (std::isdigit ((unsigned char) *p) || (*p == '-' && std::isdigit ((unsigned char) p[1])))
+            {
+                char* end = nullptr;
+                const auto v = std::strtod (p, &end);
+                const juce::String token (p, (size_t) (end - p));
+                out << (token.containsChar ('.') ? juce::String (std::round (v * 1.0e9) / 1.0e9, 9) : token);
+                p = end;
+            }
+            else if (std::isspace ((unsigned char) *p))
+            {
+                while (std::isspace ((unsigned char) *p))
+                    ++p;
+
+                out << " ";     // the lines wrap where the numbers' lengths put them
+            }
+            else
+            {
+                out << juce::String::charToString ((juce::juce_wchar) (unsigned char) *p++);
+            }
+        }
+
+        return out;
+    }
+
+    /** A mastering project's songs by id on the song, against Tracktion's tracks: the album's
+        loudness, the gap before a song, the order, a song pointed at another project, its fades
+        and a song taken out, with undo and redo between; and each song as the album shows it
+        (its place, length, gap and fades) read from the song as from Tracktion's. */
+    void albumAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("album");
+        folder.createDirectory();
+        auto render = folder.getChildFile ("render.wav");
+        writeSine (render, 6.0);
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("Album.tracktionedit"));
+            edit->state.setProperty (Mastering::masteringId, true, nullptr);
+
+            for (int i = 0; i < 6; ++i)
+                if (auto* t = Mastering::addSong (*edit, folder.getChildFile ("Song " + juce::String (i + 1) + "/Song.elsewhere")))
+                    if (auto clip = engine::edits::insertWaveClip (*t, "Song " + juce::String (i + 1), render,
+                                                                   { { te::TimePosition(), te::TimeDuration::fromSeconds (2.0 + i * 0.5) }, {} }))
+                        engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (0.25));
+
+            Mastering::arrange (*edit);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int counts[7] = {};
+        const char* kinds[] = { "loudness set", "gaps set", "moved", "pointed elsewhere", "faded", "taken out", "undone or redone" };
+        juce::String first, firstSong, done;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            engine::OpenSong song (*editB, selB);
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
+            auto r2 = [] (double v) { return juce::String (v, 3); };
+
+            auto expected = [&]
+            {
+                juce::String d;
+                d << "target " << r2 (Mastering::targetOf (*editA)) << "\n";
+                for (auto* t : Mastering::getSongs (*editA))
+                {
+                    auto [a, b] = Mastering::secondsOf (Mastering::rangeOf (*t));
+                    auto* clip = Mastering::clipOf (*t);
+                    d << Mastering::songNameOf (*t) << " " << Mastering::refOf (*t).relative << " gap " << r2 (Mastering::gapOf (*t))
+                      << " at " << r2 (a) << "-" << r2 (b) << " length " << r2 (Mastering::lengthOf (*t))
+                      << " fades " << (clip != nullptr ? r2 (clip->getFadeIn().inSeconds()) + "/" + r2 (clip->getFadeOut().inSeconds()) : juce::String ("-")) << "\n";
+                }
+                d << "end " << r2 (Mastering::albumEnd (*editA).inSeconds()) << "\n";
+                return d;
+            };
+            auto shown = [&]
+            {
+                juce::String d;
+                d << "target " << r2 (Mastering::targetOf (song)) << "\n";
+                for (auto id : Mastering::songsOf (song))
+                {
+                    auto [a, b] = Mastering::rangeOf (song, id);
+                    auto* clip = song.clip (Mastering::clipOf (song, id));
+                    d << Mastering::songNameOf (song, id) << " " << Mastering::refOf (*song.track (id)).relative << " gap " << r2 (Mastering::gapOf (*song.track (id)))
+                      << " at " << r2 (a) << "-" << r2 (b) << " length " << r2 (Mastering::lengthOf (song, id))
+                      << " fades " << (clip != nullptr ? r2 (engine::song::AudioClip { *clip }.fadeInSeconds()) + "/" + r2 (engine::song::AudioClip { *clip }.fadeOutSeconds()) : juce::String ("-")) << "\n";
+                }
+                d << "end " << r2 (Mastering::albumEnd (song)) << "\n";
+                return d;
+            };
+
+            juce::Random random (6152);
+            settle();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                const int weights[] = { 1, 4, 4, 1, 3, 1, 6 };
+                int kind = 0, pick = random.nextInt (20);
+                while (pick >= weights[kind])
+                    pick -= weights[kind++];
+
+                auto songsA = Mastering::getSongs (*editA);
+
+                if (songsA.isEmpty() || (kind == 5 && songsA.size() < 3))
+                    kind = 6;
+
+                auto* t = songsA.isEmpty() ? nullptr : songsA[random.nextInt (songsA.size())];
+                const auto id = t != nullptr ? t->itemID.getRawID() : 0;
+
+                switch (kind)
+                {
+                    case 0:
+                    {
+                        const auto lufs = -20.0 + random.nextInt (120) / 10.0;
+                        editA->getUndoManager().beginNewTransaction ("Album Loudness");
+                        Mastering::setTarget (*editA, lufs);
+                        Mastering::setTarget (song, lufs);
+                        break;
+                    }
+                    case 1:
+                    {
+                        const auto gap = -3.0 + random.nextInt (90) / 10.0;
+                        editA->getUndoManager().beginNewTransaction ("Gap");
+                        Mastering::setGap (*t, gap);
+                        Mastering::setGap (song, id, gap);
+                        break;
+                    }
+                    case 2:
+                    {
+                        const auto to = random.nextInt (songsA.size());
+                        editA->getUndoManager().beginNewTransaction ("Move Song");
+                        Mastering::moveSong (*editA, *t, to);
+                        Mastering::moveSong (song, id, to);
+                        break;
+                    }
+                    case 3:
+                    {
+                        const auto f = folder.getChildFile ("Elsewhere " + juce::String (random.nextInt (9)) + "/Song.elsewhere");
+                        editA->getUndoManager().beginNewTransaction ("Find Song");
+                        Mastering::relink (*t, f);
+                        Mastering::relink (song, id, f);
+                        break;
+                    }
+                    case 4:
+                    {
+                        const auto in = random.nextBool();
+                        const auto seconds = random.nextInt (30) / 10.0;
+                        auto* clipA = Mastering::clipOf (*t);
+                        auto* clipB = song.clip (Mastering::clipOf (song, id));
+
+                        if (clipA == nullptr || clipB == nullptr)
+                        {
+                            kind = 6;
+                            break;
+                        }
+
+                        editA->getUndoManager().beginNewTransaction ("Fade");
+                        in ? engine::edits::setFadeIn (*clipA, te::TimeDuration::fromSeconds (seconds))
+                           : engine::edits::setFadeOut (*clipA, te::TimeDuration::fromSeconds (seconds));
+                        const auto path = clipB->path();
+                        song.newStep ("Fade");
+                        song.change ({}, [&] (engine::song::Writer& w)
+                        {
+                            if (auto* n = w.root().at (path))
+                                in ? engine::song::setFadeIn (w, *n, seconds) : engine::song::setFadeOut (w, *n, seconds);
+                        });
+                        break;
+                    }
+                    case 5:
+                    {
+                        editA->getUndoManager().beginNewTransaction ("Remove Song");
+                        engine::edits::deleteTrack (t);
+                        Mastering::arrange (*editA);
+                        Mastering::removeSong (song, id);
+                        break;
+                    }
+                    default:
+                        if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
+                        else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
+                        break;
+                }
+
+                ++counts[kind];
+                settle();
+
+                if (const auto want = expected(), got = shown(); want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "): Tracktion's\n" + want + "\nthe song's\n" + got;
+
+                auto songXml = [] (te::Edit& e)
+                {
+                    auto copy = e.state.createCopy();
+                    copy.removeProperty ("lastSignificantChange", nullptr);
+                    return copy.toXmlString();
+                };
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); withNumbersRounded (xa) != withNumbersRounded (xb) && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+
+            for (int k = 0; k < 7; ++k)
+                done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+        }
+
+        c.check ("album: each song is shown from the song as from Tracktion's through " + juce::String (steps)
+                   + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("album: the loudness, gaps, order, projects, fades and songs taken out, by id, change the song as Tracktion's way does, "
+                   "to a billionth of a second ("
+                   + done + ")", songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[5] > 3, firstSong);
+    }
+
     /** The track menu's actions by id on the song, against Tracktion's tracks: tracks grouped,
         ungrouped, moved into a group, deleted, coloured and muted, with undo and redo between;
         and each track described to screen readers from the song as from Tracktion's. */
@@ -22413,6 +22643,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             inputsAndArmingAgainstTracktion (c, engine, outDir);
         if (juce::String ("track menus").contains (only))
             trackMenusAgainstTracktion (c, engine, outDir);
+        if (juce::String ("album").contains (only))
+            albumAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("automation and take lanes").contains (only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
@@ -22635,6 +22867,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     sessionViewAgainstTracktion (c, engine, outDir);
     inputsAndArmingAgainstTracktion (c, engine, outDir);
     trackMenusAgainstTracktion (c, engine, outDir);
+    albumAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

@@ -3053,6 +3053,23 @@ nothing that plays sound depends on Tracktion's objects.
     track is described from the song as from Tracktion's, its group included, and the songs
     are the same (`EngineTests.cpp`); the track list, headers and mixer, Session view and
     inputs checks; the devices suite; the layout run.
+    15f-9c-5e-2 is done: the album of a mastering project is read and changed on the song by
+    id. Its songs (`Mastering::songsOf`), each one's project, gap, clip, place, length and
+    fades, and the album's loudness, are read from the song; setting the loudness or a gap,
+    moving a song, pointing it at another project, its fades and taking it out are changes
+    to the song, each a step, and the songs are arranged again on the song
+    (`Mastering::arrange`). Dragging a song to change its gap or its place in the order is
+    one step, as before. Adding a song (which makes its mastering chain), rendering each
+    song's mix and measuring and exporting the album stay with Tracktion's edit until 15h,
+    when the render and the devices are the engine's.
+    Test: app, 300 random steps on two copies of an album of six songs, one changed
+    Tracktion's way and one by id: the loudness set, gaps set, songs moved, pointed at
+    another project, faded and taken out, undo and redo. At every step each song as the
+    album shows it (its name, project, gap, place, length and fades, and where the album
+    ends) is the same from the song as from Tracktion's, and the songs are the same to a
+    billionth of a second (`EngineTests.cpp`): Tracktion reads a clip's length back as its
+    end less its start, which can be a bit off in the last place, where the song reads the
+    length it keeps; the mastering suite; the album as the release pictures show it.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

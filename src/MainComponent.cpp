@@ -254,7 +254,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         addAndMakeVisible (c);
 
     // A mastering project: the album in place of the arrangement and session
-    if (Mastering::isMastering (edit))
+    if (Mastering::isMastering (viewState->song()))
     {
         mastering = std::make_unique<MasteringView> (*viewState);
         mastering->setFocusContainerType (juce::Component::FocusContainerType::keyboardFocusContainer);
