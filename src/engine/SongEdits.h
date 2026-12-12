@@ -617,6 +617,32 @@ namespace song
     void setOutputToTrack (Writer&, const Node& edit, const Node& track, const Node* destination);
 
     //==============================================================================
+    /** The tracks whose sound a track takes in directly: tracks playing into it, a submix
+        folder's own tracks, the tracks keying its devices and those sending to a return it
+        carries. */
+    std::vector<const Node*> inputsOf (const Node& song, const Node& track);
+
+    /** Whether any of b's sound reaches a, by any of those ways. */
+    bool dependsOn (const Node& song, const Node& a, const Node& b);
+
+    /** Whether a track that plays clips gathers others: made as a bus ("elsewhereBus"), or
+        something plays into it. */
+    bool isBus (const Node& song, const Node& track);
+
+    /** Whether a track can play into another: not itself, not from inside a submix (it plays
+        through the folder), and not one that already reaches it. */
+    bool canOutputTo (const Node& song, const Node& track, const Node& destination);
+
+    /** Whether a device can be keyed from a track: one other than its own that doesn't
+        already hear the device's track. */
+    bool canKeyFrom (const Node& song, const Node& device, const Node& source);
+
+    /** The track a device is on (not the master's devices), or null. */
+    const Node* trackOfDevice (const Node& device) noexcept;
+
+    /** A track's fader (its last volume device), or the song's (in MASTERVOLUME) for the master. */
+    const Node* faderOf (const Node& song, const Node& track);
+
     /** The track a device's sidechain comes from: its id, or "0" for none. */
     void setSidechainSource (Writer&, const Node& device, std::string_view trackId);
 

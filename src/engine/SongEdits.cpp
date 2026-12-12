@@ -2018,6 +2018,126 @@ void setOutputToTrack (Writer& w, const Node& edit, const Node& track, const Nod
 }
 
 //==============================================================================
+namespace
+{
+    const Node* trackById (const Node& song, std::string_view id)
+    {
+        for (auto& t : tracksOf (song))
+            if (t.node.get ("id") == id)
+                return &t.node;
+
+        return nullptr;
+    }
+}
+
+const Node* trackOfDevice (const Node& device) noexcept
+{
+    auto* p = device.parent();
+    return p != nullptr && Track::isTrack (*p) && ! p->hasType ("MASTERTRACK") ? p : nullptr;
+}
+
+std::vector<const Node*> inputsOf (const Node& song, const Node& track)
+{
+    std::vector<const Node*> inputs;
+    auto add = [&inputs] (const Node* n) { if (n != nullptr && std::find (inputs.begin(), inputs.end(), n) == inputs.end()) inputs.push_back (n); };
+    const Routing routing (song);
+
+    // Tracks playing into it, and a submix folder's own tracks
+    for (auto& t : routing.tracks())
+    {
+        if (&t.node == &track)
+            continue;
+
+        if (t.node.hasType ("TRACK") && track.hasType ("TRACK") && routing.destination (t.node) == &track)
+            add (&t.node);
+
+        if (t.node.parent() == &track && routing.isPartOfSubmix (t.node))
+            add (&t.node);
+    }
+
+    // Keys and sends to the returns it carries
+    for (auto* d : devicesOf (track))
+    {
+        if (const auto key = d->get ("sidechainSourceID"); ! key.empty() && key != "0")
+            add (trackById (song, key));
+
+        if (d->get ("type") == "auxreturn")
+            for (auto& t : routing.tracks())
+                if (&t.node != &track && sendFor (t.node, Values::getInt (*d, "busNum", 0)) != nullptr)
+                    add (&t.node);
+    }
+
+    return inputs;
+}
+
+bool dependsOn (const Node& song, const Node& a, const Node& b)
+{
+    std::vector<const Node*> seen, todo { &a };
+
+    while (! todo.empty())
+    {
+        auto* t = todo.back();
+        todo.pop_back();
+
+        for (auto* in : inputsOf (song, *t))
+        {
+            if (in == &b)
+                return true;
+
+            if (std::find (seen.begin(), seen.end(), in) == seen.end())
+            {
+                seen.push_back (in);
+                todo.push_back (in);
+            }
+        }
+    }
+
+    return false;
+}
+
+bool isBus (const Node& song, const Node& track)
+{
+    if (Values::getBool (track, "elsewhereBus", false))
+        return true;
+
+    const Routing routing (song);
+
+    for (auto& t : routing.tracks())
+        if (&t.node != &track && t.node.hasType ("TRACK") && routing.destination (t.node) == &track)
+            return true;
+
+    return false;
+}
+
+bool canOutputTo (const Node& song, const Node& track, const Node& destination)
+{
+    return &track != &destination && ! Routing (song).isPartOfSubmix (track) && ! dependsOn (song, track, destination);
+}
+
+bool canKeyFrom (const Node& song, const Node& device, const Node& source)
+{
+    auto* owner = trackOfDevice (device);
+    return owner != nullptr && owner != &source && ! dependsOn (song, source, *owner);
+}
+
+const Node* faderOf (const Node& song, const Node& track)
+{
+    if (track.hasType ("MASTERTRACK"))
+    {
+        auto* mv = song.firstChild ("MASTERVOLUME");
+        return mv != nullptr ? mv->firstChild ("PLUGIN") : nullptr;
+    }
+
+    const Node* fader = nullptr;
+
+    for (auto* d : devicesOf (track))
+        if (d->get ("type") == "volume")
+            fader = d;
+
+    return fader;
+}
+
+//==============================================================================
 void setSidechainSource (Writer& w, const Node& device, std::string_view trackId)
 {
     setProperty (w, device, "sidechainSourceID", trackId);

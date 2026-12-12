@@ -8,6 +8,8 @@
 #include "devices/EqDevice.h"
 #include "PluginWindows.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/SongMixer.h"
+#include "engine/adapters/SongDevice.h"
 
 namespace elsewhere
 {
@@ -236,9 +238,17 @@ public:
 
         if (vp != nullptr)
         {
+            // The fader and pan as the song has them, by the fader device's id
+            const auto fader = SongMixer::faderOf (song, trackId);
+            auto controlOf = [&] (te::AutomatableParameter& p)
+            {
+                SongControl c (song.tracktionEdit(), fader, p.paramID.toStdString());
+                return c.exists() ? c : SongControl (p);
+            };
+
             volumePlugin = vp;
-            volume = std::make_unique<MixerFader> (*vp->volParam, juce::Slider::LinearVertical);
-            pan = std::make_unique<ParameterSlider> (*vp->panParam, juce::Slider::RotaryHorizontalVerticalDrag);
+            volume = std::make_unique<MixerFader> (controlOf (*vp->volParam), juce::Slider::LinearVertical);
+            pan = std::make_unique<ParameterSlider> (controlOf (*vp->panParam), juce::Slider::RotaryHorizontalVerticalDrag);
             volume->setTooltip ("Volume. Double-click to type a level, Option-click for 0 dB");
             pan->setTooltip ("Pan. Double-click to type, Option-click to centre");
             volume->setPopupDisplayEnabled (false, false, nullptr);   // the level under the fader shows it
@@ -282,7 +292,7 @@ public:
             addAndMakeVisible (armButton);
         }
 
-        outputButton.onClick = [this] { showOutputMenu (*track, &outputButton); };
+        outputButton.onClick = [this] { showOutputMenu (song, trackId, &outputButton); };
         outputButton.setTooltip ("Output");
         outputButton.setDescription ("Output");
         styleRoutingButton (outputButton);
@@ -310,32 +320,36 @@ public:
 
         // Inserts: everything in the chain but the EQ, which has its own screen below
         auto* firstEq = MixerEqThumb::findEq (t);
+        const auto eqId = firstEq != nullptr ? firstEq->plugin().itemID.getRawID() : 0;
 
-        for (auto p : EngineHelpers::getUserPlugins (t))
-        {
-            if (firstEq != nullptr && p == &firstEq->plugin())
-                continue;
-
-            auto* b = insertButtons.add (new juce::TextButton (p->getName()));
-            b->setColour (juce::TextButton::buttonColourId, Colours::panelLight);
-            b->setTooltip ("Click to open, right-click for more");
-            b->onClick = [this, ref = te::Plugin::Ptr (p)]
+        if (auto* n = node())
+            for (auto* d : SongDevice::chainOf (song.root(), *n))
             {
-                if (juce::ModifierKeys::currentModifiers.isPopupMenu())
-                    return;
+                const SongDevice device (song, (uint64_t) engine::Values::getInt (*d, "id", 0));
 
-                openPlugin (*ref);
-            };
-            b->addMouseListener (this, false);
-            plugins.add (p);
-            addAndMakeVisible (b);
-        }
+                if (device.getId() == eqId || device.tracktion() == nullptr)
+                    continue;
+
+                auto* b = insertButtons.add (new juce::TextButton (device.name()));
+                b->setColour (juce::TextButton::buttonColourId, Colours::panelLight);
+                b->setTooltip ("Click to open, right-click for more");
+                b->onClick = [this, id = device.getId()]
+                {
+                    if (juce::ModifierKeys::currentModifiers.isPopupMenu())
+                        return;
+
+                    openDevice (id);
+                };
+                b->addMouseListener (this, false);
+                inserts.push_back (device.getId());
+                addAndMakeVisible (b);
+            }
 
         addInsert.setTooltip ("Add a device or plug-in");
         addInsert.setTitle ("Add Device");
         addInsert.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
         addInsert.setColour (juce::TextButton::textColourOffId, Colours::textDim);
-        addInsert.onClick = [this] { PluginMenu::showForTrack (*track, -1, &addInsert, [this] (te::Plugin& p) { openPlugin (p); }); };
+        addInsert.onClick = [this] { PluginMenu::showForTrack (*track, -1, &addInsert, [this] (te::Plugin& p) { openDevice (p.itemID.getRawID()); }); };
         addAndMakeVisible (addInsert);
 
         moreInserts.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
@@ -343,12 +357,13 @@ public:
         moreInserts.onClick = [this] { showDevices(); };
         addChildComponent (moreInserts);
 
-        eqThumb.onMenu = [this] (te::Plugin& p) { showInsertMenu (p); };
+        eqThumb.onMenu = [this] (te::Plugin& p) { showInsertMenu (p.itemID.getRawID()); };
         addAndMakeVisible (eqThumb);
 
         // Sends, one knob per return
-        for (auto s : Mixing::getSends (t))
-            addAndMakeVisible (sendKnobs.add (new SendKnob (t, *s)));
+        for (auto s : SongMixer::sendsOf (song, trackId))
+            if (SendKnob::canShow (song, s))
+                addAndMakeVisible (sendKnobs.add (new SendKnob (song, trackId, s)));
 
         refresh();
         startTimerHz (5);
@@ -365,7 +380,33 @@ public:
         return getDisplayName() + (muteButton.getToggleState() ? " muted" : "") + (soloButton.getToggleState() ? " soloed" : "")
                + (isReturn ? " return" : "");
     }
-    int getNumInserts() const               { return plugins.size(); }
+    int getNumInserts() const               { return (int) inserts.size(); }
+
+    /** What it shows of its routing, for tests: output, level, pan, sends, inserts. */
+    juce::String describeMix() const
+    {
+        juce::StringArray out;
+        out.add ("out " + outputButton.getButtonText() + ", level " + level.getText()
+                 + (pan != nullptr ? ", pan " + juce::String (pan->getValue(), 2) : juce::String()));
+
+        for (auto* k : sendKnobs)
+            out.add ("send " + juce::String (k->getKnob().getValue(), 3) + (k->isPre() ? " pre" : " post"));
+
+        for (int i = 0; i < insertButtons.size(); ++i)
+            out.add ("insert " + insertButtons[i]->getButtonText() + ((bool) insertButtons[i]->getProperties()["struckThrough"] ? " bypassed" : ""));
+
+        return out.joinIntoString ("; ");
+    }
+
+    MixerFader* getFader() const noexcept               { return volume.get(); }
+    ParameterSlider* getPan() const noexcept            { return pan.get(); }
+    SendKnob* getSend (int i) const noexcept            { return sendKnobs[i]; }
+    const std::vector<uint64_t>& getInserts() const     { return inserts; }
+
+    /** What an insert's menu does (for tests). */
+    void bypassInsert (uint64_t id)                     { const SongDevice d (song, id); d.setOn (! d.isOn()); refresh(); }
+    void matchInsert (uint64_t id)                      { const SongDevice d (song, id); d.setMatchesLevel (! d.matchesLevel()); }
+    void removeInsert (uint64_t id)                     { const SongDevice d (song, id); d.remove ("Remove " + d.name()); }
 
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
     {
@@ -456,8 +497,9 @@ public:
         insertWell = r.removeFromTop (insertRows * insertRowH + 8).expanded (4, 0);
         row ("inserts", insertWell);
         auto well = insertWell.reduced (5, 4);
-        auto shown = juce::jmin (plugins.size(), insertRows - 1);
-        bool overflow = plugins.size() > insertRows - 1;
+        const int numInserts = (int) inserts.size();
+        auto shown = juce::jmin (numInserts, insertRows - 1);
+        bool overflow = numInserts > insertRows - 1;
 
         if (overflow)
             shown = insertRows - 2;
@@ -474,7 +516,7 @@ public:
 
         if (overflow)
         {
-            moreInserts.setButtonText ("+" + juce::String (plugins.size() - shown) + " more");
+            moreInserts.setButtonText ("+" + juce::String (numInserts - shown) + " more");
             moreInserts.setBounds (well.removeFromTop (insertRowH).reduced (0, 1));
         }
 
@@ -542,7 +584,7 @@ public:
         // Right-click on an insert: its menu
         for (int i = 0; i < insertButtons.size(); ++i)
             if (e.eventComponent == insertButtons[i] && e.mods.isPopupMenu())
-                return showInsertMenu (*plugins[i]);
+                return showInsertMenu (inserts[(size_t) i]);
 
         if (e.eventComponent != this)
             return;
@@ -580,7 +622,7 @@ private:
 
     juce::TextButton inputButton, outputButton, addInsert { "+" }, moreInserts;
     juce::OwnedArray<juce::TextButton> insertButtons;
-    juce::Array<te::Plugin*> plugins;
+    std::vector<uint64_t> inserts;      // its devices, by id, but the EQ
     MixerEqThumb eqThumb;
     juce::OwnedArray<SendKnob> sendKnobs;
     std::unique_ptr<MixerFader> volume;
@@ -605,7 +647,7 @@ private:
 
         const auto top = volume->getY();
         const auto right = (float) volume->getX() + 2.0f;
-        const auto current = volumePlugin != nullptr ? FaderScale::markAt (volumePlugin->getVolumeDb()) : std::nullopt;
+        const auto current = FaderScale::markAt (te::volumeFaderPositionToDB (volume->getControl().value()));
         auto yOf = [&] (float db) { return (float) top + (float) volume->getPositionOfValue (te::decibelsToVolumeFaderPosition (db)); };
 
         g.setColour (Colours::textDim.withAlpha (0.5f));
@@ -647,13 +689,13 @@ private:
         return n != nullptr ? TrackSpeech::name (*n) : juce::String();
     }
 
-    void openPlugin (te::Plugin& p)
+    void openDevice (uint64_t id)
     {
         // Elsewhere's own devices show in the panel below; plug-ins open their window
-        if (deviceOf<ElsewhereDevice> (&p) != nullptr)
+        if (deviceOf<ElsewhereDevice> (SongDevice (song, id).tracktion()) != nullptr)
             showDevices();
         else
-            PluginWindows::show (p);
+            PluginWindows::show (song, id);
     }
 
     void showDevices()
@@ -668,25 +710,28 @@ private:
             onShowDevices();
     }
 
-    void showInsertMenu (te::Plugin& p)
+    void showInsertMenu (uint64_t id)
     {
-        auto ref = te::Plugin::Ptr (&p);
-        juce::PopupMenu m;
-        m.addItem ("Open", [this, ref] { if (deviceOf<EqDevice> (ref.get()) != nullptr) PluginWindows::show (*ref); else openPlugin (*ref); });
-        m.addItem (p.isEnabled() ? "Bypass" : "Turn On", [ref] { engine::edits::setDeviceEnabled (*ref, ! ref->isEnabled()); });
+        const SongDevice d (song, id);
 
-        if (! p.isSynth())
-            m.addItem ("Match Level", true, p.isGainMatched(), [ref]
-            {
-                ref->edit.getUndoManager().beginNewTransaction ("Match Level");
-                ref->setGainMatched (! ref->isGainMatched());
-            });
-        m.addSeparator();
-        m.addItem ("Remove", [ref, &edit = track->edit]
+        if (! d.exists())
+            return;
+
+        juce::PopupMenu m;
+        m.addItem ("Open", [this, id]
         {
-            edit.getUndoManager().beginNewTransaction ("Remove " + ref->getName());
-            engine::edits::deleteDevice (*ref);
+            if (deviceOf<EqDevice> (SongDevice (song, id).tracktion()) != nullptr)
+                PluginWindows::show (song, id);
+            else
+                openDevice (id);
         });
+        m.addItem (d.isOn() ? "Bypass" : "Turn On", [this, id] { bypassInsert (id); });
+
+        if (! d.isInstrument())
+            m.addItem ("Match Level", true, d.matchesLevel(), [this, id] { matchInsert (id); });
+
+        m.addSeparator();
+        m.addItem ("Remove", [this, id] { removeInsert (id); });
         m.showMenuAsync ({});
     }
 
@@ -739,13 +784,13 @@ private:
             inputButton.setButtonText (getInputName (*audioTrack));
         }
 
-        outputButton.setButtonText (getOutputName (*track));
+        outputButton.setButtonText (SongMixer::outputName (song, trackId));
 
         // A bypassed insert is dimmed (still readable) and struck through
         for (int i = 0; i < insertButtons.size(); ++i)
         {
             auto* b = insertButtons[i];
-            const bool on = plugins[i]->isEnabled();
+            const bool on = SongDevice (song, inserts[(size_t) i]).isOn();
             b->setColour (juce::TextButton::textColourOffId, on ? Colours::text : Colours::textDim);
 
             if ((bool) b->getProperties()["struckThrough"] == on)
@@ -756,9 +801,10 @@ private:
             }
         }
 
-        if (volumePlugin != nullptr)
+        if (volume != nullptr)
         {
-            auto db = volumePlugin->getVolumeDb();
+            // (the level the song has it set to)
+            auto db = te::volumeFaderPositionToDB (volume->getControl().value());
             const auto shown = std::abs (db) < 0.05f ? 0.0f : db;   // never "-0.0"
             level.setText (db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e") : juce::String (shown, 1) + " dB", juce::dontSendNotification);
 

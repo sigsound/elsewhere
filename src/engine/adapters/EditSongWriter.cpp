@@ -1454,6 +1454,9 @@ namespace edits
         if (auto* v = dynamic_cast<te::VolumeAndPanPlugin*> (owner))
             return &p == v->volParam.get() ? &v->volume : &p == v->panParam.get() ? &v->pan : nullptr;
 
+        if (auto* send = dynamic_cast<te::AuxSendPlugin*> (owner))
+            return &p == send->gain.get() ? &send->gainLevel : nullptr;
+
         if (auto* lfo = dynamic_cast<te::LFOModifier*> (owner))
         {
             const std::pair<te::AutomatableParameter*, juce::CachedValue<float>*> stored[] =

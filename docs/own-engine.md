@@ -2914,6 +2914,28 @@ nothing that plays sound depends on Tracktion's objects.
     deleted (13), depths moved (19), undo and redo (51). At every step each panel shows what
     Tracktion has (wave, rate, sync, on, depth, centre, what it moves and how far), and the
     songs are the same (`EngineTests.cpp`); the devices suite; the layout run.
+    15f-9c-5b-4 is done: the mixer's faders, sends and routing work on the song, by id. A
+    strip's fader and pan are SongControls on its fader device (found on the song: a track's
+    last volume device, the song's master volume), its level read from the song; its inserts
+    are its devices by id (SongDevice), bypassed, level matched and removed on the song; its
+    sends are knobs on each send's level (now kept on the song as the send's own value, so
+    one follows an undo like any control) and switched before or after the fader on it.
+    Where a track plays to, what keys a device and whether a route would loop are worked out
+    from the song (SongEdits: `inputsOf`, `dependsOn`, `isBus`, `canOutputTo`, `canKeyFrom`,
+    `faderOf`), and changed through `SongMixer` (engine/adapters/SongMixer.h): to main, into
+    another track, to a hardware output or to nothing, and a device keyed from a track (fresh
+    wires each time) or from nothing. Each is a step to undo named for what it did; a bypass
+    from the mixer, a hardware output chosen and a send's level had gone into whatever step
+    came before. Still Tracktion's: the running devices (15h), making a new bus or return
+    track (the track menus, 15f-9c-5e) and a track's input and arming (15f-9c-5d).
+    Test: app, 300 random steps on two copies of a song with four tracks (devices on each,
+    two keyable compressors), two returns and a bus, one changed Tracktion's way and one
+    through the mixer's strips and the device chain's key menu: faders (34), pans (23), sends
+    (9) and pre or post (15), outputs (10, and 13 that would loop or go to a return refused),
+    keys (20, and 12 refused), bypasses (11), level matching (10), inserts removed (3), undo
+    and redo (70). At every step each strip shows what Tracktion has (its output, level, pan,
+    sends, inserts and their keys) and the songs are the same (`EngineTests.cpp`); the
+    routing suite (output names read from the song); the devices suite; the layout run.
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -92,6 +92,16 @@ public:
             song->change ("Move Device", [&] (engine::song::Writer& w) { engine::song::moveDevice (w, *n, *n->parent(), index); });
     }
 
+    /** Takes it out of the song (its window closed), a step to undo named as given. */
+    void remove (const juce::String& undoName) const
+    {
+        if (auto* p = tracktion())
+        {
+            song->newStep (undoName);
+            engine::edits::deleteDevice (*p);
+        }
+    }
+
     /** Where it is among its list's devices (the fader and meter included), or -1. */
     int index() const
     {

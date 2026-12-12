@@ -983,6 +983,409 @@ namespace
     //==============================================================================
     /** The engine's MIDI sorted into time order, against Tracktion's sort of the same messages:
         lots at the same time, note-ons, note-offs, note-ons with no velocity and the rest. */
+    /** The mixer's faders, sends and routing on the song, against Tracktion's way: faders,
+        pans and sends dragged, sends switched before and after the fader, tracks played into
+        others (loops refused), to main and to nothing, devices keyed from tracks (loops
+        refused), inserts bypassed, level matched and removed, undo and redo. */
+    void mixerAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("mixer");
+        folder.createDirectory();
+
+        juce::String xml;
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("mixer.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (4);
+            auto tracks = te::getAudioTracks (*edit);
+            const char* names[] = { "Kick", "Bass", "Pad", "Lead" };
+            for (int i = 0; i < 4; ++i)
+                tracks[i]->setName (names[i]);
+
+            tracks[0]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 0, nullptr);
+            tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, CompressorDevice::xmlTypeName), 0, nullptr);
+            tracks[1]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereChorus"), 1, nullptr);
+            tracks[2]->pluginList.insertPlugin (DeviceRegistry::create (*edit, EqDevice::xmlTypeName), 0, nullptr);
+            tracks[2]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 1, nullptr);
+            tracks[2]->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereEcho"), 2, nullptr);
+            tracks[3]->pluginList.insertPlugin (DeviceRegistry::create (*edit, CompressorDevice::xmlTypeName), 0, nullptr);
+            Mixing::createReturnTrack (*edit);
+            Mixing::createReturnTrack (*edit);
+            Routing::createBus (*edit);
+            Mixing::ensureSendsOnAllTracks (*edit);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        int same = 0, differing = 0, songsDiffer = 0, steps = 300;
+        int faders = 0, pans = 0, sendsMoved = 0, switched = 0, routed = 0, routeRefused = 0, keyed = 0, keyRefused = 0, bypassed = 0, matched = 0, removed = 0, undone = 0;
+        juce::String first, firstSong;
+        {
+            engine::EditHistory historyA (*editA), historyB (*editB);
+            engine::EditSelection selB (*editB);
+            EditViewState viewB (*editB, selB);
+            auto& songB = viewB.song();
+            juce::OwnedArray<MixerStrip> strips;
+            auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (20); };
+
+            // Every track, as the mixer has them: those that play clips, then the master
+            auto tracksOf = [] (te::Edit& e)
+            {
+                std::vector<te::Track*> out;
+                for (auto t : te::getAudioTracks (e))
+                    out.push_back (t);
+                out.push_back (e.getMasterTrack());
+                return out;
+            };
+
+            auto rebuild = [&]
+            {
+                strips.clear();
+                for (auto* t : tracksOf (*editB))
+                {
+                    auto* s = strips.add (new MixerStrip (viewB, t->itemID.getRawID()));
+                    s->setSize (MixerStrip::width, 600);
+                    s->refreshNow();
+                }
+            };
+
+            // Tracktion's way of saying where a track plays to, as the strips always did
+            auto outputNameA = [] (te::Track& track) -> juce::String
+            {
+                if (track.isMasterTrack())
+                {
+                    if (auto name = engine::AudioDevices::getMainOutputName (track.edit.engine); name.isNotEmpty())
+                        return name;
+                    return "Output";
+                }
+
+                if (auto at = dynamic_cast<te::AudioTrack*> (&track))
+                {
+                    if (auto routed = Routing::describeOutput (*at); routed.isNotEmpty())
+                        return routed;
+
+                    if (! at->getOutput().usesDefaultAudioOut())
+                        return at->getOutput().getOutputName();
+                }
+
+                return "Main";
+            };
+
+            auto describeA = [&]
+            {
+                juce::StringArray out;
+
+                for (auto* t : tracksOf (*editA))
+                {
+                    auto* vp = t->isMasterTrack() ? editA->getMasterVolumePlugin().get() : Mixing::findVolume (*t);
+                    juce::String line;
+                    {
+                        auto db = vp->getVolumeDb();
+                        const auto shown = std::abs (db) < 0.05f ? 0.0f : db;
+                        line = "out " + outputNameA (*t) + ", level " + (db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e") : juce::String (shown, 1) + " dB")
+                               + ", pan " + juce::String (vp->panParam->getCurrentBaseValue(), 2);
+                    }
+
+                    juce::StringArray parts { line };
+
+                    if (! t->isMasterTrack() && ! Mixing::isReturnTrack (*t))
+                        for (auto s : Mixing::getSends (*t))
+                            parts.add ("send " + juce::String (s->gain->getCurrentBaseValue(), 3) + (Mixing::isPreFader (*t, *s) ? " pre" : " post"));
+
+                    auto* eq = MixerEqThumb::findEq (*t);
+                    for (auto p : EngineHelpers::getUserPlugins (*t))
+                        if (eq == nullptr || p != &eq->plugin())
+                        {
+                            parts.add ("insert " + p->getName() + (p->isEnabled() ? "" : " bypassed"));
+
+                            if (Routing::canSidechain (*p))
+                                parts.add ("key " + (Routing::getSidechainSource (*p) != nullptr ? Routing::getSidechainSource (*p)->getName() : juce::String ("none"))
+                                           + (p->isGainMatched() ? " matched" : ""));
+                            else if (p->isGainMatched())
+                                parts.add ("matched");
+                        }
+
+                    out.add (t->getName() + ": " + parts.joinIntoString ("; "));
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto describeB = [&]
+            {
+                juce::StringArray out;
+
+                for (auto* s : strips)
+                {
+                    juce::StringArray parts { s->describeMix() };
+                    juce::String line = parts[0];
+                    juce::StringArray pieces;
+                    pieces.addTokens (line, ";", {});
+                    pieces.trim();
+                    juce::StringArray withKeys;
+
+                    for (auto& piece : pieces)
+                    {
+                        withKeys.add (piece);
+
+                        if (piece.startsWith ("insert "))
+                        {
+                            const auto ids = s->getInserts();
+                            const auto index = withKeys.size();
+                            juce::ignoreUnused (index);
+                        }
+                    }
+
+                    // The inserts' keys and level matching, as the device chain shows them
+                    juce::StringArray full;
+                    size_t insert = 0;
+
+                    for (auto& piece : withKeys)
+                    {
+                        full.add (piece);
+
+                        if (piece.startsWith ("insert ") && insert < s->getInserts().size())
+                        {
+                            const SongDevice d (songB, s->getInserts()[insert++]);
+
+                            if (SongMixer::canKey (d))
+                            {
+                                const auto key = SongMixer::keyOf (d);
+                                auto* src = key != 0 ? songB.track (key) : nullptr;
+                                full.add ("key " + (src != nullptr ? SongMixer::nameOf (*src) : juce::String ("none")) + (d.matchesLevel() ? " matched" : ""));
+                            }
+                            else if (d.matchesLevel())
+                                full.add ("matched");
+                        }
+                    }
+
+                    auto* n = songB.track (s->getTrackId());
+                    out.add ((n != nullptr ? SongMixer::nameOf (*n) : juce::String()) + ": " + full.joinIntoString ("; "));
+                }
+
+                return out.joinIntoString ("\n");
+            };
+
+            auto songXml = [] (te::Edit& e)
+            {
+                auto copy = e.state.createCopy();
+                copy.removeProperty ("lastSignificantChange", nullptr);
+                return copy.toXmlString();
+            };
+
+            // A drag of a slider on the song's side; Tracktion's way writes only a real move
+            auto dragA = [&] (te::AutomatableParameter& ap, float v)
+            {
+                editA->getUndoManager().beginNewTransaction ("Change " + ap.getParameterName());
+                ap.parameterChangeGestureBegin();
+                if (v != ap.getCurrentBaseValue())
+                    engine::edits::setParameter (ap, v);
+                ap.parameterChangeGestureEnd();
+            };
+
+            auto dragB = [] (ParameterSlider& s, float v)
+            {
+                s.refresh();
+                s.startedDragging();
+                s.setValue (v, juce::sendNotificationSync);
+                s.stoppedDragging();
+            };
+
+            const char* kinds[] = { "fader", "pan", "send", "pre or post", "output", "key", "bypass", "match level", "remove", "undo", "redo" };
+            const int weights[] = { 4, 3, 3, 2, 4, 3, 2, 2, 1, 3, 3 };
+            juce::Random random (5024);
+            rebuild();
+
+            for (int step = 0; step < steps; ++step)
+            {
+                int pick = random.nextInt (30), kind = 0;
+                while (pick >= weights[kind]) pick -= weights[kind++];
+
+                const int which = random.nextInt (1000), value = random.nextInt (1001);
+                auto tracksA = tracksOf (*editA);
+                const size_t ti = (size_t) which % tracksA.size();
+                auto* tA = tracksA[ti];
+                auto* sB = strips[(int) ti];
+                auto* vp = tA->isMasterTrack() ? editA->getMasterVolumePlugin().get() : Mixing::findVolume (*tA);
+                auto* atA = dynamic_cast<te::AudioTrack*> (tA);
+                bool rebuildAfter = false;
+
+                switch (kind)
+                {
+                    case 0:
+                        if (vp == nullptr || sB->getFader() == nullptr) break;
+                        dragA (*vp->volParam, (float) value / 1000.0f);
+                        dragB (*sB->getFader(), (float) value / 1000.0f);
+                        ++faders;
+                        break;
+                    case 1:
+                    {
+                        if (vp == nullptr || sB->getPan() == nullptr) break;
+                        const float p = (float) value / 500.0f - 1.0f;
+                        dragA (*vp->panParam, p);
+                        dragB (*sB->getPan(), p);
+                        ++pans;
+                        break;
+                    }
+                    case 2:
+                    {
+                        auto sends = Mixing::getSends (*tA);
+                        if (sends.isEmpty() || Mixing::isReturnTrack (*tA)) break;
+                        const int si = value % sends.size();
+                        dragA (*sends[si]->gain, (float) (value % 997) / 996.0f);
+                        dragB (sB->getSend (si)->getKnob(), (float) (value % 997) / 996.0f);
+                        ++sendsMoved;
+                        break;
+                    }
+                    case 3:
+                    {
+                        auto sends = Mixing::getSends (*tA);
+                        if (sends.isEmpty() || Mixing::isReturnTrack (*tA)) break;
+                        const int si = value % sends.size();
+                        const bool pre = ! Mixing::isPreFader (*tA, *sends[si]);
+                        Mixing::setPreFader (*tA, *sends[si], pre);
+                        sB->getSend (si)->setPre (pre);
+                        ++switched;
+                        break;
+                    }
+                    case 4:
+                    {
+                        if (atA == nullptr) break;
+                        auto all = te::getAudioTracks (*editA);
+                        const int choice = value % (all.size() + 2);
+
+                        if (choice == all.size())
+                        {
+                            Routing::setOutput (*atA, nullptr);
+                            SongMixer::setOutput (songB, atA->itemID.getRawID(), 0);
+                        }
+                        else if (choice == all.size() + 1)
+                        {
+                            Routing::setNoOutput (*atA);
+                            SongMixer::setNoOutput (songB, atA->itemID.getRawID());
+                        }
+                        else
+                        {
+                            auto* dest = all[choice];
+                            if (Routing::canOutputTo (*atA, *dest) && ! Mixing::isReturnTrack (*dest)) ++routed; else ++routeRefused;
+
+                            if (Mixing::isReturnTrack (*dest))
+                                break;      // (the menu doesn't offer returns)
+
+                            Routing::setOutput (*atA, dest);
+                            SongMixer::setOutput (songB, atA->itemID.getRawID(), dest->itemID.getRawID());
+                        }
+                        break;
+                    }
+                    case 5:
+                    {
+                        te::Plugin* keyedA = nullptr;
+                        for (auto* t : te::getAudioTracks (*editA))
+                            for (auto p : EngineHelpers::getUserPlugins (*t))
+                                if (Routing::canSidechain (*p) && keyedA == nullptr && (which % 2 == 0 || t->getName() == "Lead"))
+                                    keyedA = p;
+
+                        if (keyedA == nullptr) break;
+                        auto all = te::getAudioTracks (*editA);
+                        const int choice = value % (all.size() + 1);
+                        auto* src = choice < all.size() ? all[choice] : nullptr;
+
+                        if (src != nullptr && (src == keyedA->getOwnerTrack() || ! Routing::canSidechainFrom (*keyedA, *src)))
+                            ++keyRefused;
+                        else
+                            ++keyed;
+
+                        if (src != nullptr && src == keyedA->getOwnerTrack())
+                            break;      // (the menu doesn't offer its own track)
+
+                        Routing::setSidechain (*keyedA, src);
+                        SongMixer::setKey (SongDevice (songB, keyedA->itemID.getRawID()), src != nullptr ? src->itemID.getRawID() : 0);
+                        break;
+                    }
+                    case 6: case 7: case 8:
+                    {
+                        if (sB->getInserts().empty()) break;
+                        const auto id = sB->getInserts()[(size_t) value % sB->getInserts().size()];
+                        auto pA = te::findPluginForID (*editA, te::EditItemID::fromRawID (id));
+                        if (pA == nullptr) break;
+
+                        if (kind == 6)
+                        {
+                            const bool on = ! pA->isEnabled();
+                            editA->getUndoManager().beginNewTransaction (on ? "Turn Device On" : "Turn Device Off");
+                            engine::edits::setDeviceEnabled (*pA, on);
+                            sB->bypassInsert (id);
+                            ++bypassed;
+                        }
+                        else if (kind == 7)
+                        {
+                            if (pA->isSynth()) break;
+                            const bool m = ! pA->isGainMatched();
+                            editA->getUndoManager().beginNewTransaction (m ? "Match Level" : "Stop Matching Level");
+                            pA->setGainMatched (m);
+                            sB->matchInsert (id);
+                            ++matched;
+                        }
+                        else
+                        {
+                            editA->getUndoManager().beginNewTransaction ("Remove " + pA->getName());
+                            engine::edits::deleteDevice (*pA);
+                            sB->removeInsert (id);
+                            rebuildAfter = true;
+                            ++removed;
+                        }
+                        break;
+                    }
+                    case 9:  editA->getUndoManager().undo(); editB->getUndoManager().undo(); rebuildAfter = true; ++undone; break;
+                    case 10: editA->getUndoManager().redo(); editB->getUndoManager().redo(); rebuildAfter = true; ++undone; break;
+                    default: break;
+                }
+
+                settle();
+
+                if (rebuildAfter)
+                    rebuild();
+                else
+                    for (auto* s : strips)
+                        s->refreshNow();
+
+                for (auto* s : strips)
+                    for (auto* sl : { (ParameterSlider*) s->getFader(), s->getPan() })
+                        if (sl != nullptr) sl->refresh();
+
+                for (auto* s : strips)
+                    for (int i = 0; s->getSend (i) != nullptr; ++i)
+                        s->getSend (i)->getKnob().refresh();
+
+                for (auto* s : strips)
+                    s->refreshNow();
+
+                const auto want = describeA(), got = describeB();
+
+                if (want == got)
+                    ++same;
+                else if (differing++ == 0)
+                    first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe song's:\n" + got;
+
+                if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
+                {
+                    firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+                    folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                    folder.getChildFile ("the engine's.xml").replaceWithText (xb);
+                }
+            }
+        }
+
+        c.check ("mixer: the strips show what Tracktion has (outputs, levels, pans, sends before or after the fader, inserts on or bypassed, keys, level matching) through "
+                   + juce::String (steps) + " steps (" + juce::String (same) + " the same)", differing == 0, first);
+        c.check ("mixer: changed on the song just as Tracktion's way changed it (" + juce::String (faders) + " faders, " + juce::String (pans) + " pans, "
+                   + juce::String (sendsMoved) + " sends, " + juce::String (switched) + " pre or post, " + juce::String (routed) + " routed, " + juce::String (routeRefused)
+                   + " routes refused, " + juce::String (keyed) + " keyed, " + juce::String (keyRefused) + " keys refused, " + juce::String (bypassed) + " bypassed, "
+                   + juce::String (matched) + " matched, " + juce::String (removed) + " removed, " + juce::String (undone) + " undone or redone)",
+                 songsDiffer == 0 && faders > 20 && sendsMoved > 5 && routed > 5 && routeRefused > 0 && keyed > 5, firstSong);
+    }
+
     /** The modulators on the song, against Tracktion's way: LFOs' waves, rates, syncs and
         power changed, controls mapped to them (and one on another track refused), how far
         they move them dragged, mappings removed, LFOs added and deleted, the depth moved (the
@@ -20848,6 +21251,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("modulators").contains (only))
             modulatorsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("mixer").contains (only))
+            mixerAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song tempo").contains (only))
             songTempoAgainstTracktion (c, engine, outDir);
 
@@ -21038,6 +21444,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceControlsAgainstTracktion (c, engine, outDir);
     deviceChainAgainstTracktion (c, engine, outDir);
     modulatorsAgainstTracktion (c, engine, outDir);
+    mixerAgainstTracktion (c, engine, outDir);
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;

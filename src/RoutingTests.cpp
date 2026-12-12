@@ -103,6 +103,9 @@ int run (te::Engine& engine, const juce::File& outDir)
     Project p (engine, editFile);
     auto& edit = p.getEdit();
     auto& um = edit.getUndoManager();
+    engine::EditSelection selection (edit);
+    engine::OpenSong song (edit, selection);
+    auto getOutputName = [&song] (te::Track& t) { return SongMixer::outputName (song, t.itemID.getRawID()); };
     auto renders = p.getFolder().getChildFile ("Renders");
 
     // Kick (the first second only), Bass and Pad (two seconds each)

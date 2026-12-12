@@ -10,6 +10,7 @@
 #include "Presets.h"
 #include "PluginWindows.h"
 #include "engine/adapters/SongDevice.h"
+#include "engine/adapters/SongMixer.h"
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
 #include "MidiLanes.h"
@@ -74,7 +75,7 @@ public:
         device.getSong().addListener (this);
 
         // A key input: which track this device listens to
-        if (Routing::canSidechain (p))
+        if (SongMixer::canKey (device))
         {
             keyButton.onClick = [this] { showKeyMenu(); };
             keyButton.setTitle ("Sidechain");
@@ -247,12 +248,14 @@ private:
 
     void updateKey()
     {
-        auto source = Routing::getSidechainSource (*plugin);
-        auto missing = Routing::hasMissingSidechain (*plugin);
-        keyButton.setButtonText (source != nullptr ? juce::String::fromUTF8 ("key \xc2\xb7 ") + source->getName()
+        auto& song = device.getSong();
+        const auto key = SongMixer::keyOf (device);
+        auto* source = key != 0 ? song.track (key) : nullptr;
+        const auto missing = SongMixer::keyIsMissing (device);
+        keyButton.setButtonText (source != nullptr ? juce::String::fromUTF8 ("key \xc2\xb7 ") + SongMixer::nameOf (*source)
                                  : missing ? juce::String ("key missing") : juce::String ("key"));
         keyButton.setToggleState (source != nullptr || missing, juce::dontSendNotification);
-        keyButton.setTooltip (source != nullptr ? name + " listens to " + source->getName()
+        keyButton.setTooltip (source != nullptr ? name + " listens to " + SongMixer::nameOf (*source)
                                                 : "Sidechain: let another track's sound drive this device");
         resized();
         repaint();
@@ -261,22 +264,24 @@ private:
     void showKeyMenu()
     {
         juce::PopupMenu m;
-        te::Plugin::Ptr p = plugin;
-        auto current = Routing::getSidechainSource (*p);
+        auto& song = device.getSong();
+        const auto current = SongMixer::keyOf (device);
+        auto* own = device.node() != nullptr ? engine::song::trackOfDevice (*device.node()) : nullptr;
 
-        m.addItem ("None", true, current == nullptr && ! Routing::hasMissingSidechain (*p), [p] { Routing::setSidechain (*p, nullptr); });
+        m.addItem ("None", true, current == 0, [d = device] { SongMixer::setKey (d, 0); });
         m.addSectionHeader ("Listen to");
 
-        for (auto t : te::getAudioTracks (p->edit))
+        for (auto& t : engine::song::tracksOf (song.root()))
         {
-            if (t == p->getOwnerTrack())
+            if (! t.node.hasType ("TRACK") || &t.node == own)
                 continue;
 
             // A track that already hears this one would make a loop
-            juce::PopupMenu::Item item (t->getName());
-            item.setEnabled (Routing::canSidechainFrom (*p, *t));
-            item.setTicked (t == current);
-            item.setAction ([p, ref = te::AudioTrack::Ptr (t)] { Routing::setSidechain (*p, ref.get()); });
+            const auto id = t.id();
+            juce::PopupMenu::Item item (SongMixer::nameOf (t.node));
+            item.setEnabled (SongMixer::canKeyFrom (device, id));
+            item.setTicked (id == current);
+            item.setAction ([d = device, id] { SongMixer::setKey (d, id); });
             m.addItem (std::move (item));
         }
 

@@ -15,6 +15,7 @@
 #include "engine/adapters/RenderQueue.h"
 #include "engine/adapters/FileInfo.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/SongMixer.h"
 
 namespace elsewhere
 {
@@ -75,95 +76,68 @@ inline juce::String getInputName (te::AudioTrack& track)
 /** Pops up where a track plays to: Main (the default output), a bus (any other track), a
     hardware output or nowhere (for a track that only keys a sidechain). Tracks in a group play
     through the group, so they don't have the choice; buses that would loop aren't offered. */
-inline void showOutputMenu (te::Track& track, juce::Component* target)
+inline void showOutputMenu (engine::OpenSong& song, uint64_t trackId, juce::Component* target)
 {
-    auto audioTrack = dynamic_cast<te::AudioTrack*> (&track);
+    auto* n = song.track (trackId);
 
-    if (audioTrack == nullptr || engine::isPartOfSubmix (track))
+    if (n == nullptr || ! n->hasType ("TRACK") || engine::song::Routing (song.root()).isPartOfSubmix (*n))
         return;
 
-    auto ref = te::AudioTrack::Ptr (audioTrack);
-    auto& out = audioTrack->getOutput();
-
+    auto* s = &song;
     juce::PopupMenu m;
-    m.addItem ("Main", true, out.usesDefaultAudioOut() && out.getDestinationTrack() == nullptr && ! out.outputsToNone(),
-               [ref] { Routing::setOutput (*ref, nullptr); });
-
+    m.addItem ("Main", true, SongMixer::playsToMain (song, trackId), [s, trackId] { SongMixer::setOutput (*s, trackId, 0); });
     m.addSectionHeader ("Buses");
 
-    for (auto t : te::getAudioTracks (track.edit))
-    {
-        if (t == audioTrack || Mixing::isReturnTrack (*t))
-            continue;
-
-        // Buses first-class; any other track can take one in too, from the submenu
-        if (! Routing::isBus (*t))
-            continue;
-
-        m.addItem (t->getName(), Routing::canOutputTo (*audioTrack, *t), out.outputsToDestTrack (*t),
-                   [ref, dest = te::AudioTrack::Ptr (t)] { Routing::setOutput (*ref, dest.get()); });
-    }
-
+    // Buses first-class; any other track can take one in too, from the submenu
     juce::PopupMenu others;
 
-    for (auto t : te::getAudioTracks (track.edit))
-        if (t != audioTrack && ! Mixing::isReturnTrack (*t) && ! Routing::isBus (*t))
-            others.addItem (t->getName(), Routing::canOutputTo (*audioTrack, *t), out.outputsToDestTrack (*t),
-                            [ref, dest = te::AudioTrack::Ptr (t)] { Routing::setOutput (*ref, dest.get()); });
+    for (auto& t : engine::song::tracksOf (song.root()))
+    {
+        const auto id = t.id();
+
+        if (! t.node.hasType ("TRACK") || id == trackId || engine::OpenSong::isReturn (t.node))
+            continue;
+
+        auto& menu = engine::song::isBus (song.root(), t.node) ? m : others;
+        menu.addItem (SongMixer::nameOf (t.node), SongMixer::canOutputTo (song, trackId, id), SongMixer::playsTo (song, trackId, id),
+                      [s, trackId, id] { SongMixer::setOutput (*s, trackId, id); });
+    }
 
     if (others.getNumItems() > 0)
         m.addSubMenu ("Other Tracks", others);
 
-    m.addItem ("New Bus", [ref]
+    m.addItem ("New Bus", [s, trackId]
     {
-        ref->edit.getUndoManager().beginNewTransaction ("New bus");
+        // One undo for the bus and the route into it (the new track is Tracktion's to make, until 15h)
+        s->newStep ("New bus");
 
-        // One undo for the bus and the route into it
-        if (auto bus = Routing::createBus (ref->edit))
-            engine::edits::setOutputToTrack (*ref, bus);
+        if (auto bus = Routing::createBus (s->tracktionEdit()))
+            if (auto* t = s->track (trackId); t != nullptr)
+                if (auto* b = s->track (bus->itemID.getRawID()))
+                    s->change ({}, [&] (engine::song::Writer& w) { engine::song::setOutputToTrack (w, s->root(), *t, b); });
     });
 
     m.addSectionHeader ("Audio Outputs");
+    const auto current = SongMixer::outputDeviceOf (*n);
 
-    for (auto* dev : engine::AudioDevices::getAudioOutputs (track.edit.engine))
+    for (auto* dev : engine::AudioDevices::getAudioOutputs (song.tracktionEdit().engine))
     {
         if (dev->isEnabled())
         {
             auto id = dev->getDeviceID();
-            m.addItem (dev->getName(), true, ! out.usesDefaultAudioOut() && out.getOutputDeviceID() == id,
-                       [ref, id] { engine::edits::setOutputToDeviceID (*ref, id); });
+            m.addItem (dev->getName(), true, ! SongMixer::playsToMain (song, trackId) && juce::String (current) == id,
+                       [s, trackId, id, name = dev->getName()]
+            {
+                if (auto* t = s->track (trackId))
+                    s->change ("Output to " + name, [&] (engine::song::Writer& w) { engine::song::setTrackOutput (w, *t, id.toStdString()); });
+            });
         }
     }
 
     m.addSeparator();
-    m.addItem ("No Output", true, out.outputsToNone(), [ref] { Routing::setNoOutput (*ref); });
+    m.addItem ("No Output", true, SongMixer::playsToNothing (song, trackId), [s, trackId] { SongMixer::setNoOutput (*s, trackId); });
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target));
-}
-
-inline juce::String getOutputName (te::Track& track)
-{
-    if (track.isMasterTrack())
-    {
-        if (auto name = engine::AudioDevices::getMainOutputName (track.edit.engine); name.isNotEmpty())
-            return name;
-
-        return "Output";
-    }
-
-    if (auto parent = dynamic_cast<te::FolderTrack*> (track.getParentTrack()); parent != nullptr && engine::isPartOfSubmix (track))
-        return juce::String::fromUTF8 ("\xe2\x86\x92 ") + parent->getName();
-
-    if (auto at = dynamic_cast<te::AudioTrack*> (&track))
-    {
-        if (auto routed = Routing::describeOutput (*at); routed.isNotEmpty())
-            return routed;
-
-        if (! at->getOutput().usesDefaultAudioOut())
-            return at->getOutput().getOutputName();
-    }
-
-    return "Main";
 }
 
 //==============================================================================
@@ -599,8 +573,9 @@ namespace TrackDrag
 class SendKnob : public juce::Component
 {
 public:
-    SendKnob (te::Track& t, te::AuxSendPlugin& s)
-        : track (&t), send (&s), knob (*s.gain, juce::Slider::RotaryHorizontalVerticalDrag)
+    /** The knob for one of a track's sends, by the track's id and the send's. */
+    SendKnob (engine::OpenSong& s, uint64_t track, uint64_t send)
+        : song (s), trackId (track), sendId (send), knob (SongControl (s.tracktionEdit(), send, "send level"), juce::Slider::RotaryHorizontalVerticalDrag)
     {
         knob.addMouseListener (this, false);
         addAndMakeVisible (knob);
@@ -608,29 +583,35 @@ public:
         update();
     }
 
+    /** Whether the send's device plays yet: one that has just come over a collaboration
+        connection, say, is on the song a moment before the device that plays it is made. */
+    static bool canShow (engine::OpenSong& s, uint64_t send)
+    {
+        return SongControl (s.tracktionEdit(), send, "send level").exists();
+    }
+
     void update()
     {
-        const bool pre = Mixing::isPreFader (*track, *send);
+        const bool pre = isPre();
         // One ink for every send: pre-fader is marked by the line under its letter
         knob.setColour (juce::Slider::rotarySliderFillColourId, Colours::text);
-        auto tip = "Send to Return " + Mixing::busLetter (send->getBusNumber()) + (pre ? " (pre-fader)" : " (post-fader)")
-                   + ". Right-click to switch.";
+        auto tip = "Send to Return " + letter() + (pre ? " (pre-fader)" : " (post-fader)") + ". Right-click to switch.";
         knob.setTooltip (tip);
-        knob.setTitle ("Send to Return " + Mixing::busLetter (send->getBusNumber()));
+        knob.setTitle ("Send to Return " + letter());
         knob.setDescription (pre ? "pre-fader" : "post-fader");
         repaint();
     }
 
     void paint (juce::Graphics& g) override
     {
-        auto letter = getLocalBounds().removeFromLeft (8);
+        auto area = getLocalBounds().removeFromLeft (8);
         g.setColour (Colours::textDim);
         g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
-        g.drawText (Mixing::busLetter (send->getBusNumber()), letter, juce::Justification::centred);
+        g.drawText (letter(), area, juce::Justification::centred);
 
         // Pre-fader sends underline their letter, so the difference isn't only the knob's colour
-        if (Mixing::isPreFader (*track, *send))
-            g.fillRect (juce::Rectangle<float> (6.0f, 1.0f).withCentre ({ (float) letter.getCentreX(), (float) letter.getCentreY() + 6.0f }));
+        if (isPre())
+            g.fillRect (juce::Rectangle<float> (6.0f, 1.0f).withCentre ({ (float) area.getCentreX(), (float) area.getCentreY() + 6.0f }));
     }
 
     void resized() override     { knob.setBounds (getLocalBounds().withTrimmedLeft (8).expanded (0, 2)); }
@@ -640,19 +621,26 @@ public:
         if (! e.mods.isPopupMenu())
             return;
 
-        const bool pre = Mixing::isPreFader (*track, *send);
+        const bool pre = isPre();
         juce::PopupMenu m;
-        m.addItem ("Post-fader (follows the track's fader)", true, ! pre, [this] { Mixing::setPreFader (*track, *send, false); });
-        m.addItem ("Pre-fader (independent of the fader)", true, pre, [this] { Mixing::setPreFader (*track, *send, true); });
+        m.addItem ("Post-fader (follows the track's fader)", true, ! pre, [this] { setPre (false); });
+        m.addItem ("Pre-fader (independent of the fader)", true, pre, [this] { setPre (true); });
         m.showMenuAsync ({});
     }
 
-    te::AuxSendPlugin* getSend() const  { return send.get(); }
+    /** Switches it before or after the fader, a step to undo (as its menu does). */
+    void setPre (bool pre)                  { SongMixer::setPreFader (song, trackId, sendId, pre); update(); }
+    bool isPre() const                      { return SongMixer::isPreFader (song, trackId, sendId); }
+
+    uint64_t getSendId() const noexcept     { return sendId; }
+    ParameterSlider& getKnob() noexcept     { return knob; }
 
 private:
-    te::Track::Ptr track;
-    juce::ReferenceCountedObjectPtr<te::AuxSendPlugin> send;
+    engine::OpenSong& song;
+    const uint64_t trackId, sendId;
     ParameterSlider knob;
+
+    juce::String letter() const             { return Mixing::busLetter (juce::jmax (0, SongMixer::busOf (song, sendId))); }
 };
 
 //==============================================================================
@@ -732,7 +720,7 @@ public:
         // The output shows in the wide headers (Record & Mix)
         if (audioTrack != nullptr || folderTrack != nullptr)
         {
-            outputButton.onClick = [this] { showOutputMenu (*track, &outputButton); };
+            outputButton.onClick = [this] { showOutputMenu (song, trackId, &outputButton); };
             outputButton.setColour (juce::TextButton::buttonColourId, Colours::panelDark);
             outputButton.setTooltip ("Output");
             addChildComponent (outputButton);
@@ -1155,12 +1143,28 @@ private:
             return;
 
         // Sends are listed right-to-left from the pan knob, so add them in reverse
-        auto list = Mixing::getSends (*track);
-        for (int i = list.size(); --i >= 0;)
-            addChildComponent (sends.add (new SendKnob (*track, *list[i])));
+        auto list = SongMixer::sendsOf (song, trackId);
+        bool waiting = false;
+        for (auto i = list.size(); i-- > 0;)
+        {
+            if (! SendKnob::canShow (song, list[i]))
+            {
+                waiting = true;     // shown once its device plays
+                continue;
+            }
+
+            addChildComponent (sends.add (new SendKnob (song, trackId, list[i])));
+        }
 
         resized();
+
+        if (waiting && sendRetries++ < 50)
+            juce::Timer::callAfterDelay (100, [sp = SafePointer<TrackHeader> (this)] { if (sp != nullptr) sp->scheduleSendRebuild(); });
+        else if (! waiting)
+            sendRetries = 0;
     }
+
+    int sendRetries = 0;
 
     void scheduleSendRebuild()
     {
@@ -1272,7 +1276,7 @@ private:
         }
 
         if (outputButton.isVisible())
-            outputButton.setButtonText ("Out: " + getOutputName (*track));
+            outputButton.setButtonText ("Out: " + SongMixer::outputName (song, trackId));
 
         if (folderTrack != nullptr)
         {
