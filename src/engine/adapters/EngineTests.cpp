@@ -6523,12 +6523,18 @@ namespace
             setup.useDefaultInputChannels = setup.useDefaultOutputChannels = true;
             error = dm.setAudioDeviceSetup (setup, true);
             engine.getDeviceManager().dispatchPendingUpdates();
+
+            // Checks of what's heard want every block: a block run late on a busy machine (the
+            // pretend device runs in real time) mustn't silence the next, as recording keeps
+            // them too. The check of that silencing turns it on for itself
+            engine::AudioDevices::muteWhenLate (engine, false);
             juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
         }
 
         ~DeviceRig()
         {
             devices().closeAudioDevice();
+            engine::AudioDevices::muteWhenLate (engine, true);
         }
 
         juce::AudioDeviceManager& devices()     { return engine.getDeviceManager().deviceManager; }

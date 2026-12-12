@@ -3158,6 +3158,11 @@ nothing that plays sound depends on Tracktion's objects.
       guard and the next block was never played, which the new message showed (none turned
       down, no graph failed). The rig now turns that guard off for its own engine; the app
       keeps it.
+    - The same in real time: the checks through the device layer play on the pretend device
+      in real time, so a block run late on a busy machine silenced the next (the engine's
+      own guard, as the app has it when not recording) and the input check heard a gap.
+      The device rig now keeps every block, as recording does; the check of that guard
+      turns it on for itself.
     - Collaboration over the network: a recording still on its way when Bob first looks
       (a busy machine takes longer) is looked for again every half second, for up to 13 s
       after it was made, rather than failed at 8 s.
