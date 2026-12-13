@@ -3385,6 +3385,22 @@ nothing that plays sound depends on Tracktion's objects.
     already prepared for the same rate and block size, and still held, only sets up its own part
     (adopt). Test: core (a device wrapped again isn't prepared again while held; is for another
     rate; is once nothing holds it), the benchmark run through where it crashed; the full suites.
+
+    The order from here: the engine is made faster than Tracktion before Tracktion is taken out,
+    so it can still be measured against it. The performance steps (16a on) come before the rest
+    of 15h; each is benchmarked against the first run (`--against docs/benchmarks/apple-m3.tsv`)
+    and the report remade, until the engine is ahead across the board. Then 15h, then the API.
+
+16a. **Renders on every thread.** A render's Player had no workers, so it played on one core.
+    Render::Options::workers (by default one fewer than the machine's threads; 0 for none)
+    sets them; a render's workers aren't real-time. Bit-exact as before (every node sums its
+    inputs in the same order however many workers). Against the starting point every render is
+    2.1 to 4.6 times as fast: 32 audio tracks now renders faster than Tracktion (0.80x its time),
+    64 instruments in the same time, a mix of 32 at 1.07x and 8 instruments at 1.31x. Live is
+    unchanged. Results: docs/benchmarks/apple-m3-16a.* (the report shows progress against the
+    first run: report.py --before). Next, 16b: the engine stops gaining from more threads at
+    about four, live and rendering, and a worker can wake up to a millisecond late for a block.
+    Test: the render groups, bit-exact; the benchmark against the first run; the full suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The

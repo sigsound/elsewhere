@@ -6,7 +6,10 @@ Turns a benchmark run (benchmark.tsv, written by Elsewhere --benchmark) into a P
 what was measured, the engine's times beside Tracktion's in charts and tables, where the
 engine is ahead, where it trails, and every measurement.
 
-    python3 scripts/benchmarks/report.py <benchmark.tsv> <report.pdf> [notes.md]
+    python3 scripts/benchmarks/report.py <benchmark.tsv> <report.pdf> [notes.md] [--before <earlier.tsv>]
+
+--before: an earlier run (the starting point, say): the engine's times then are set beside
+its times now and Tracktion's, under "Progress".
 
 notes.md, if given: what this run found, as paragraphs (one per blank-line-separated block,
 **bold** allowed), shown after the summary under "Found by this run".
@@ -212,6 +215,30 @@ def ratio_chart(live, field, title):
     return png(fig)
 
 
+def progress_chart(render_now, render_then):
+    """Render times: the engine then, the engine now, and Tracktion."""
+    then = {e["song"]: e for e, _ in render_then}
+    chosen = [(e, t) for e, t in render_now if e["song"] in then]
+    songs = [e["song"] for e, _ in chosen]
+    fig, ax = plt.subplots(figsize=(9.5, 3.2))
+    x = range(len(songs))
+    w = 0.27
+    ax.bar([i - w for i in x], [then[s]["render_ms"] / 1000 for s in songs], w, color="#9DB8EC", label="Elsewhere's engine, before")
+    ax.bar(list(x), [e["render_ms"] / 1000 for e, _ in chosen], w, color=ENGINE, label="Elsewhere's engine, now")
+    ax.bar([i + w for i in x], [t["render_ms"] / 1000 for _, t in chosen], w, color=TRACKTION, label="Tracktion")
+    for i, (e, _) in enumerate(chosen):
+        ax.text(i, e["render_ms"] / 1000, f"{then[e['song']]['render_ms'] / e['render_ms']:.1f}x\nfaster", ha="center",
+                va="bottom", fontsize=7, color=INK)
+    ax.set_xticks(list(x))
+    ax.set_xticklabels(songs)
+    ax.set_ylabel(f"seconds to render {chosen[0][0]['song_s']:.0f} s of song", color=MUTED, fontsize=8)
+    ax.set_title("Time to render, before and now (lower is better)", fontsize=10, color=INK, loc="left")
+    ax.legend(frameon=False, fontsize=8)
+    style_axes(ax)
+    fig.tight_layout()
+    return png(fig)
+
+
 # ---------------------------------------------------------------------------------------------
 def table(data, widths, header_rows=1, zebra=True):
     t = Table(data, colWidths=widths, repeatRows=header_rows)
@@ -237,7 +264,7 @@ def fmt_ratio(engine, tracktion):
     return f"{engine / tracktion:.2f}x" if tracktion > 0 else "-"
 
 
-def main(tsv, out, notes=None):
+def main(tsv, out, notes=None, before=None):
     machine, rows = read(tsv)
     live = pairs(rows, "live")
     render = pairs(rows, "render")
@@ -307,6 +334,22 @@ def main(tsv, out, notes=None):
                 text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
                 text = re.sub(r"`(.+?)`", r"<font face='Courier'>\1</font>", text)
                 story.append(Paragraph(text.replace("\n", " "), body))
+
+    if before:
+        then_machine, then_rows = read(before)
+        render_then = pairs(then_rows, "render")
+        live_then = {(e["song"], e["block"], e["cpus"]): e for e, _ in pairs(then_rows, "live")}
+        story.append(Paragraph("Progress", h2))
+        story.append(Paragraph(f"Against the earlier run <font face='Courier'>{before.split('/')[-1]}</font>: the engine's "
+                               "times then, its times now, and Tracktion's now.", body))
+        if render_then:
+            story.append(Image(progress_chart(render, render_then), width=W, height=W * 3.2 / 9.5))
+        moved = [(e, live_then[(e["song"], e["block"], e["cpus"])]) for e, _ in live
+                 if (e["song"], e["block"], e["cpus"]) in live_then]
+        faster = [p for p in moved if p[0]["mean_ms"] < p[1]["mean_ms"] * 0.95]
+        slower = [p for p in moved if p[0]["mean_ms"] > p[1]["mean_ms"] * 1.05]
+        story.append(Paragraph(f"Live, against then: {len(faster)} of {len(moved)} measurements more than 5% faster, "
+                               f"{len(slower)} more than 5% slower, the rest within 5%.", body))
 
     # --- Rendering ---------------------------------------------------------------------------
     story.append(Paragraph("Rendering to a file", h2))
@@ -429,8 +472,16 @@ def main(tsv, out, notes=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4):
+    args = sys.argv[1:]
+    before = None
+
+    if "--before" in args:
+        i = args.index("--before")
+        before = args[i + 1]
+        del args[i:i + 2]
+
+    if len(args) not in (2, 3):
         print(__doc__)
         sys.exit(1)
 
-    main(sys.argv[1], sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)
+    main(args[0], args[1], args[2] if len(args) == 3 else None, before)

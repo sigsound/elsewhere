@@ -1,0 +1,5 @@
+**Renders on every thread (step 16a).** The engine's render used to play the song on one thread. It now uses every thread the machine has, with the same workers that help when playing live. The result is the same to the bit, and the engine's render comparisons with Tracktion still match. Against the starting point, every render is 2.1 to 4.6 times as fast. The 32 audio tracks now render faster than on Tracktion, and 64 instruments renders in the same time as on Tracktion.
+
+**What's left, and the next step.** The 64 instruments song renders, and plays live, no faster on eight threads than on four. The engine stops gaining from more threads at about four, and that's where the rest of the gap is, live and rendering. Workers can also wake up to a millisecond late for a block, which matters most at small buffers. How the engine hands a block's work to its workers is the next step (16b).
+
+**Live is unchanged by this step,** as expected: it touched only renders. The live rows are within the run-to-run variation of the starting point, and none is more than 15% slower.

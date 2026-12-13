@@ -3,6 +3,8 @@
 
 #include "Render.h"
 
+#include <thread>
+
 #include <algorithm>
 #include <memory>
 #include <cmath>
@@ -50,7 +52,7 @@ struct Render::Session::Impl
     Song song;
     TempoMap tempo;
     Options options;
-    Player player;
+    std::unique_ptr<Player> player;
     std::unique_ptr<Graph> graph;
     int latency = 0;
 };
@@ -64,16 +66,24 @@ bool Render::Session::prepare (const Song& song, const TempoMap& tempo, const Op
     impl->tempo = tempo;
     impl->options = o;
 
-    const ProcessSpec spec { o.sampleRate, std::max (1, o.blockSize), o.startSeconds };
-    impl->graph = SongGraph::build (impl->song, spec, impl->player.getPrepared(), error);
+    // Every thread the machine has, unless asked otherwise (a render has no deadline: its
+    // workers aren't real-time)
+    if (impl->player == nullptr)
+    {
+        const auto threads = (int) std::max (1u, std::thread::hardware_concurrency());
+        impl->player = std::make_unique<Player> (o.workers >= 0 ? o.workers : threads - 1);
+    }
 
-    if (impl->graph == nullptr || ! impl->player.setGraph (*impl->graph, spec, error))
+    const ProcessSpec spec { o.sampleRate, std::max (1, o.blockSize), o.startSeconds };
+    impl->graph = SongGraph::build (impl->song, spec, impl->player->getPrepared(), error);
+
+    if (impl->graph == nullptr || ! impl->player->setGraph (*impl->graph, spec, error))
     {
         impl->graph.reset();
         return false;
     }
 
-    impl->latency = impl->player.getLatestPlan()->getLatencySamples();
+    impl->latency = impl->player->getLatestPlan()->getLatencySamples();
     return true;
 }
 
@@ -98,7 +108,7 @@ bool Render::Session::run (const Writer& write, std::string& error)
 
     const auto& o = impl->options;
     const auto& tempo = impl->tempo;
-    auto& player = impl->player;
+    auto& player = *impl->player;
     const auto rate = o.sampleRate;
     const auto blockSize = std::max (1, o.blockSize);
     const auto latency = impl->latency;
