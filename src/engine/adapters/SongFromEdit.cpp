@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "SongFromEdit.h"
+#include "../SongFromTree.h"
 #include "FileReader.h"
 #include "EditHistory.h"
 #include "Launching.h"
@@ -1889,36 +1890,37 @@ namespace
             if (edit.masterFadeIn > te::TimeDuration() || edit.masterFadeOut > te::TimeDuration())
                 return fail ("a fade on the song's output");
 
-            auto tracks = te::getAllTracks (edit);
+            // The tracks and how each is heard, from the engine's tree of the song (one made
+            // for the purpose for an edit that has none: one a test built directly)
+            std::unique_ptr<ValueTreeMirror> ownMirror;
+            const ValueTreeMirror* mirror = nullptr;
 
-            for (auto t : tracks)
-                if (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr)
-                    ids[t] = (int) ids.size() + 1;
+            if (auto* history = EditHistory::of (edit))
+                mirror = &history->getMirror();
+            else
+                mirror = (ownMirror = std::make_unique<ValueTreeMirror> (edit.state)).get();
+
+            const auto played = playedTracksOf (mirror->tree().root());
+
+            std::map<const Node*, te::Track*> trackFor;
+
+            for (auto t : te::getAllTracks (edit))
+                if (auto* n = mirror->nodeFor (t->state))
+                    trackFor[n] = t;
+
+            for (auto& p : played)
+            {
+                const auto i = trackFor.find (p.node);
+
+                if (i == trackFor.end())
+                    return fail ("a track Tracktion doesn't have");
+
+                ids[i->second] = p.track.id;
+            }
 
             if (choices.tracksById != nullptr)
                 for (auto& [t, id] : ids)
                     (*choices.tracksById)[id] = t;
-
-            // How the tracks are heard and where each one's sound goes, from the engine's tree
-            // of the song when it has one
-            const ValueTreeMirror* mirror = nullptr;
-            std::optional<song::Routing> routing;
-            std::map<const Node*, te::Track*> trackFor;
-
-            if (auto* history = EditHistory::of (edit))
-            {
-                mirror = &history->getMirror();
-                routing.emplace (mirror->tree().root());
-
-                for (auto t : tracks)
-                    if (auto* n = mirror->nodeFor (t->state))
-                        trackFor[n] = t;
-            }
-
-            auto nodeOf = [&] (te::Track* t) -> const Node*
-            {
-                return routing ? mirror->nodeFor (t->state) : nullptr;
-            };
 
             // Played live, a track sent to an audio output other than the main one goes there on its
             // own, and one sent to an output that's switched off isn't played at all, as Tracktion
@@ -1937,45 +1939,23 @@ namespace
                 }
             };
 
-            auto outputOf = [&] (const Node& n) -> int
+            for (auto& p : played)
             {
-                auto* dest = routing->destination (n);
-                auto i = dest != nullptr ? trackFor.find (dest) : trackFor.end();
-                return i != trackFor.end() ? idOf (i->second) : 0;
-            };
+                auto* t = trackFor.at (p.node);
+                Song::Track track = p.track;
+                track.keepsPlaying = track.keepsPlaying || choices.keepPlaying.contains (t->itemID);
 
-            for (auto t : tracks)
-            {
-                const auto id = idOf (t);
-
-                if (id == 0)
-                    continue;
-
-                Song::Track track;
-                track.id = id;
-                track.folder = idOf (t->getParentFolderTrack());
-                auto* node = nodeOf (t);
-                track.heard = node != nullptr ? routing->isHeard (*node) : t->shouldBePlayed();
-                track.plays = node != nullptr ? routing->isProcessing (*node) : t->isProcessing (true);
-                track.keepsPlaying = choices.keepPlaying.contains (t->itemID)
-                                       || t->processAudioNodesWhileMuted();     // (a track keying a device, say)
-
-                if (auto at = dynamic_cast<te::AudioTrack*> (t))
+                if (auto at = dynamic_cast<te::AudioTrack*> (t); at != nullptr && track.kind == Song::Track::Kind::audio)
                 {
                     // Frozen, it plays its frozen sound instead of its clips (live, not in a render)
-                    const bool playsFrozen = choices.frozen && at->isFrozen (te::Track::individualFreeze);
+                    const bool playsFrozen = choices.frozen && p.frozenAlone;
 
-                    if (choices.frozen && at->isFrozen (te::Track::groupFreeze))
+                    if (choices.frozen && p.frozenWithOthers)
                         return fail ("a track frozen with the others going to its output");
 
-                    if (! playsFrozen && at->getCompGroup() != -1)
+                    if (! playsFrozen && p.comped)
                         return fail ("a comped track");
 
-                    if (! at->createsOutput())
-                        return fail ("a track that goes nowhere");
-
-                    track.kind = Song::Track::Kind::audio;
-                    track.output = node != nullptr ? outputOf (*node) : idOf (at->getOutput().getDestinationTrack());
                     otherOutputFor (&at->getOutput(), track);
 
                     if (playsFrozen)
@@ -1994,23 +1974,13 @@ namespace
                             choices.liveInputs (*at, track, [this] (te::Track& other) { return idOf (&other); });
                     }
                 }
-                else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
+                else if (auto ft = dynamic_cast<te::FolderTrack*> (t); ft != nullptr && track.kind == Song::Track::Kind::folder)
                 {
-                    track.kind = Song::Track::Kind::folder;
-                    if (node != nullptr)
-                    {
-                        track.submix = routing->isSubmix (*node);
-                        track.output = outputOf (*node);
-                    }
-                    else
-                    {
-                        track.submix = ft->isSubmixFolder();
-
-                        if (auto* output = ft->getOutput())
-                            track.output = idOf (output->getDestinationTrack());
-                    }
-
                     otherOutputFor (ft->getOutput(), track);
+                }
+                else
+                {
+                    return fail ("a track Tracktion has as another kind");
                 }
 
                 // Its modulators before and after its devices, as Tracktion plays them

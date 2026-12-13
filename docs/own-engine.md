@@ -3313,6 +3313,23 @@ nothing that plays sound depends on Tracktion's objects.
       the submodule, the About window's credit and `docs/LICENSING.md`. Before it goes, the
       benchmarks against Tracktion (16) are run and kept, so step 16 has its comparison.
 
+    15h-1a: the tracks played from the song's tree. Which tracks the engine plays, in what
+    order and how each is numbered, its folder, where its sound goes, whether it's a submix,
+    heard, switched on, kept playing for a device keyed by it, comped or frozen: all read
+    from the song's tree (playedTracksOf, SongFromTree.h, plain C++), where songFromEdit
+    read Tracktion's tracks (or, for an edit with no tree, fell back on Tracktion's own
+    answers). An edit a test builds without one gets a tree made for the purpose, so there's
+    one way, not two. songFromEdit still takes each track's clips, devices, modulators, live
+    inputs and other outputs from Tracktion, found by the track's node; those follow in the
+    next parts. Two of Tracktion's checks are left out as they can't fail: every track that
+    plays clips has an output, and a track is kept playing only for a device keyed by it
+    (Tracktion's setting to keep muted tracks playing is never on in Elsewhere).
+    Test: the tracks from the song's tree checks (against Tracktion's own idea of each track,
+    on a song with nested folders, a submix, a track sent to another and one keying a
+    device, as tracks are muted, soloed, isolated, switched off, comped and frozen); the
+    full suites, whose comparisons of what the engine plays with what Tracktion plays now
+    go through it.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

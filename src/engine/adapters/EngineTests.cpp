@@ -41,6 +41,7 @@
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
 #include "AutomationWriting.h"
+#include "../SongFromTree.h"
 #include "HostedPlugin.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
@@ -1973,6 +1974,136 @@ namespace
         gesture written in as a pass, one step to undo with the move; nothing written with the
         song stopped or writing off; one moved without a gesture written once it's let go; the
         song looping back making a pass of its own; and a control held while written. */
+    /** The tracks the engine plays read from the song's tree (playedTracksOf) against
+        Tracktion's own idea of each, on a song with nested folders, a submix, tracks sent to
+        others, a device keyed by a track, and as tracks are muted, soloed, isolated, switched
+        off, comped and frozen: the same tracks in the same order, with the same folders,
+        outputs, hearing and playing, and the same tracks kept playing for what they key. */
+    void tracksFromTheTree (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("tracks from the tree");
+        folder.createDirectory();
+
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("tracks.tracktionedit"));
+        auto& e = *edit;
+        auto band = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+        auto bass = e.insertNewAudioTrack (te::TrackInsertPoint (band.get(), nullptr), nullptr);
+        auto inner = e.insertNewFolderTrack (te::TrackInsertPoint (band.get(), bass.get()), nullptr, false);
+        auto keys = e.insertNewAudioTrack (te::TrackInsertPoint (inner.get(), nullptr), nullptr);
+        auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, band.get()), nullptr, true);
+        auto pad = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), nullptr), nullptr);
+        auto kick = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, sub.get()), nullptr);
+        auto vox = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, kick.get()), nullptr);
+        auto bus = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, vox.get()), nullptr);
+
+        auto plugin = [&] (te::Track& t, const juce::String& type)
+        {
+            auto p = e.getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, -1, nullptr);
+            return p;
+        };
+
+        plugin (*sub, "elsewhereFilter");
+
+        if (auto comp = plugin (*bass, "elsewhereCompressor"))
+        {
+            comp->setSidechainSourceID (kick->itemID);
+            comp->guessSidechainRouting();
+        }
+
+        vox->getOutput().setOutputToTrack (bus.get());
+
+        engine::EditHistory history (e);
+
+        auto compare = [&] (const juce::String& what)
+        {
+            const auto played = engine::playedTracksOf (history.getMirror().tree().root());
+
+            std::vector<te::Track*> tracks;
+            for (auto t : te::getAllTracks (e))
+                if (dynamic_cast<te::AudioTrack*> (t) != nullptr || dynamic_cast<te::FolderTrack*> (t) != nullptr)
+                    tracks.push_back (t);
+
+            juce::StringArray wrong;
+
+            if (played.size() != tracks.size())
+                wrong.add (juce::String ((int) played.size()) + " tracks against " + juce::String ((int) tracks.size()));
+
+            auto numberOf = [&] (te::Track* t)
+            {
+                for (size_t i = 0; i < tracks.size(); ++i)
+                    if (tracks[i] == t)
+                        return (int) i + 1;
+
+                return 0;
+            };
+
+            for (size_t i = 0; i < std::min (played.size(), tracks.size()); ++i)
+            {
+                auto& p = played[i];
+                auto* t = tracks[i];
+                auto at = dynamic_cast<te::AudioTrack*> (t);
+                const auto name = t->getName() + " (" + juce::String ((int) i + 1) + ")";
+
+                auto same = [&] (const char* fact, auto ours, auto theirs)
+                {
+                    if (ours != theirs)
+                        wrong.add (name + " " + fact + ": " + juce::String ((int) ours) + " against " + juce::String ((int) theirs));
+                };
+
+                same ("is the same track", history.getMirror().nodeFor (t->state) == p.node, true);
+                same ("id", p.track.id, (int) i + 1);
+                same ("plays clips", p.track.kind == engine::Song::Track::Kind::audio, at != nullptr);
+                same ("folder", p.track.folder, numberOf (t->getParentFolderTrack()));
+                same ("heard", p.track.heard, t->shouldBePlayed());
+                same ("plays", p.track.plays, t->isProcessing (true));
+
+                if (at != nullptr)
+                {
+                    same ("output", p.track.output, numberOf (at->getOutput().getDestinationTrack()));
+                    same ("keeps playing", p.track.keepsPlaying, at->processAudioNodesWhileMuted());
+                    same ("frozen alone", p.frozenAlone, at->isFrozen (te::Track::individualFreeze));
+                    same ("frozen with others", p.frozenWithOthers, at->isFrozen (te::Track::groupFreeze));
+                    same ("comped", p.comped, at->getCompGroup() != -1);
+                }
+                else if (auto ft = dynamic_cast<te::FolderTrack*> (t))
+                {
+                    same ("submix", p.track.submix, ft->isSubmixFolder());
+                    same ("output", p.track.output, ft->getOutput() != nullptr ? numberOf (ft->getOutput()->getDestinationTrack()) : 0);
+                }
+            }
+
+            c.check ("tracks from the song's tree: " + what, wrong.isEmpty(), wrong.joinIntoString ("; "));
+        };
+
+        compare ("folders, a submix, a track sent to another, a track keying a device");
+
+        bass->setMute (true);
+        inner->setMute (true);
+        compare ("muted, and a folder muted");
+
+        keys->setSolo (true);
+        compare ("one soloed in a muted folder");
+
+        bass->setMute (false);
+        inner->setMute (false);
+        keys->setSolo (false);
+        vox->setSolo (true);
+        kick->setSoloIsolate (true);
+        compare ("soloed into the track it goes to, another isolated");
+
+        vox->setSolo (false);
+        kick->setSoloIsolate (false);
+        band->setProcessing (false);
+        compare ("a folder switched off");
+
+        band->setProcessing (true);
+        pad->setCompGroup (0);
+        keys->state.setProperty (te::IDs::frozenIndividually, true, nullptr);
+        kick->state.setProperty (te::IDs::frozen, true, nullptr);
+        compare ("comped, frozen alone, frozen with others");
+    }
+
     void automationWriting (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("automation writing");
@@ -23095,6 +23226,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("automation writing").contains (only))
             automationWriting (c, engine, outDir);
 
+        if (juce::String ("tracks from the song's tree").contains (only))
+            tracksFromTheTree (c, engine, outDir);
+
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);
 
@@ -23234,6 +23368,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiSendingAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
     automationWriting (c, engine, outDir);
+    tracksFromTheTree (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
     renderPlansAgainstTracktion (c, engine, outDir);
