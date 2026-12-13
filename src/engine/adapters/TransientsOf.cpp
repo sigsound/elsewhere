@@ -25,7 +25,7 @@ std::optional<std::vector<double>> transientsOf (te::Engine& engine, const juce:
     });
 }
 
-std::optional<juce::Array<te::TimePosition>> transientsOf (te::AudioClipBase& clip)
+std::optional<std::vector<double>> transientsOf (te::AudioClipBase& clip)
 {
     if (! isOwn())
     {
@@ -34,19 +34,14 @@ std::optional<juce::Array<te::TimePosition>> transientsOf (te::AudioClipBase& cl
         if (! ready)
             return {};
 
-        return times;
+        std::vector<double> seconds;
+
+        for (auto t : times)
+            seconds.push_back (t.inSeconds());
+
+        return seconds;
     }
 
-    auto times = transientsOf (clip.edit.engine, clip.getOriginalFile());
-
-    if (! times)
-        return {};
-
-    juce::Array<te::TimePosition> result;
-
-    for (auto t : *times)
-        result.add (te::TimePosition::fromSeconds (t));
-
-    return result;
+    return transientsOf (clip.edit.engine, clip.getOriginalFile());
 }
 }

@@ -1601,7 +1601,7 @@ public:
 
             for (auto t : *transients)
             {
-                auto x = timeToX (warping ? engine::song::warpedOf (markers, t.inSeconds()) : t.inSeconds());
+                auto x = timeToX (warping ? engine::song::warpedOf (markers, t) : t);
                 g.drawVerticalLine (juce::roundToInt (x), markersArea.getBottom(), markersArea.getBottom() + 6.0f);
             }
         }

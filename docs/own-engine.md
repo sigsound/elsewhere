@@ -3216,6 +3216,11 @@ nothing that plays sound depends on Tracktion's objects.
     out through the song's tempo.
     Test: app, the takes suite, the layout run, the automation and take lanes group; the
     full suites.
+    15g-6: a clip's transients are seconds: engine::transientsOf for a clip returns a
+    vector of doubles (Tracktion's, when the engine's off, converted where they're read),
+    and the app's tab-to-transient and the detail view's ticks work in the song's seconds.
+    Test: app, the transients in files group, the layout run, the devices suite; the
+    full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

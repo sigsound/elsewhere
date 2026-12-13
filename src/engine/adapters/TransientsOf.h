@@ -17,5 +17,5 @@ namespace elsewhere::engine
 
     /** A clip's file's transients (its own times, before it's warped or placed), or nothing yet:
         the engine's when it's on, Tracktion's otherwise. */
-    std::optional<juce::Array<te::TimePosition>> transientsOf (te::AudioClipBase&);
+    std::optional<std::vector<double>> transientsOf (te::AudioClipBase&);
 }

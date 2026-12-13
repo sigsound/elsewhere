@@ -9715,10 +9715,7 @@ namespace
 
             // And for the clip, as the app asks: the engine's when it's on
             auto forClip = engine::transientsOf (*clip);
-            bool clipSame = forClip.has_value() && (size_t) forClip->size() == ours.size();
-
-            for (size_t i = 0; clipSame && i < ours.size(); ++i)
-                clipSame = (*forClip)[(int) i].inSeconds() == ours[i];
+            const bool clipSame = forClip.has_value() && *forClip == ours;
 
             c.check ("transients: " + name + ": the same for its clip", clipSame);
         }

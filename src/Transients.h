@@ -16,12 +16,12 @@ namespace elsewhere
 */
 namespace Transients
 {
-    /** A clip's transients in edit time, or nothing yet if they're still being found. Clips that
-        follow the tempo (auto-tempo) aren't supported: their audio doesn't map simply. */
-    inline std::optional<juce::Array<te::TimePosition>> getTimes (te::AudioClipBase& clip)
+    /** A clip's transients in the song's seconds, or nothing yet if they're still being found.
+        Clips that follow the tempo (auto-tempo) aren't supported: their audio doesn't map simply. */
+    inline std::optional<std::vector<double>> getTimes (te::AudioClipBase& clip)
     {
         if (clip.getAutoTempo())
-            return juce::Array<te::TimePosition>();
+            return std::vector<double>();
 
         const auto found = engine::transientsOf (clip);
         auto* node = engine::nodeOf (clip);
@@ -33,17 +33,18 @@ namespace Transients
 
         const auto& sourceTimes = *found;
 
-        auto pos = clip.getPosition();
-        auto speed = clip.getSpeedRatio() > 0.0 ? clip.getSpeedRatio() : 1.0;
-        juce::Array<te::TimePosition> times;
+        const auto pos = clip.getPosition();
+        const auto start = pos.getStart().inSeconds(), end = pos.getEnd().inSeconds(), offset = pos.getOffset().inSeconds();
+        const auto speed = clip.getSpeedRatio() > 0.0 ? clip.getSpeedRatio() : 1.0;
+        std::vector<double> times;
 
         for (auto t : sourceTimes)
         {
-            auto local = warps ? te::TimePosition::fromSeconds (engine::song::warpedOf (markers, t.inSeconds())) : t;
-            auto editTime = pos.getStart() + te::TimeDuration::fromSeconds (local.inSeconds() / speed) - pos.getOffset();
+            const auto local = warps ? engine::song::warpedOf (markers, t) : t;
+            const auto songTime = start + local / speed - offset;
 
-            if (editTime >= pos.getStart() && editTime < pos.getEnd())
-                times.add (editTime);
+            if (songTime >= start && songTime < end)
+                times.push_back (songTime);
         }
 
         return times;
@@ -51,10 +52,10 @@ namespace Transients
 
     /** Finds the next transient on the track after `from` (or before it, going back). Returns
         nothing while detection is still running on a clip it needs. */
-    inline std::optional<std::optional<te::TimePosition>> find (te::ClipTrack& track, te::TimePosition from, bool forwards)
+    inline std::optional<std::optional<double>> find (te::ClipTrack& track, double from, bool forwards)
     {
-        const auto tolerance = te::TimeDuration::fromSeconds (0.002);
-        std::optional<te::TimePosition> best;
+        const auto tolerance = 0.002;
+        std::optional<double> best;
 
         for (auto c : track.getClips())
         {
@@ -63,16 +64,16 @@ namespace Transients
             if (ac == nullptr)
                 continue;
 
-            auto pos = ac->getPosition();
+            const auto pos = ac->getPosition();
 
             // Only clips that could hold the answer
-            if (forwards ? pos.getEnd() <= from : pos.getStart() >= from)
+            if (forwards ? pos.getEnd().inSeconds() <= from : pos.getStart().inSeconds() >= from)
                 continue;
 
             auto times = getTimes (*ac);
 
             if (! times)
-                return std::optional<std::optional<te::TimePosition>>();   // still detecting
+                return std::optional<std::optional<double>>();   // still detecting
 
             for (auto t : *times)
             {
@@ -95,13 +96,13 @@ namespace Transients
             return true;
 
         Playback transport (evs.edit);
-        auto result = find (*track, te::TimePosition::fromSeconds (transport.getPosition()), forwards);
+        auto result = find (*track, transport.getPosition(), forwards);
 
         if (! result)
             return false;
 
         if (*result)
-            transport.setPosition ((*result)->inSeconds());
+            transport.setPosition (**result);
 
         return true;
     }
