@@ -1400,6 +1400,7 @@ struct Session::Impl : private juce::Timer
     std::deque<OutgoingMedia> outgoingMedia;
     std::map<std::pair<juce::String, uint32_t>, IncomingMedia> incomingMedia;
     std::map<juce::String, juce::int64> mediaAskedAt;
+    std::vector<std::pair<juce::String, juce::String>> heldMedia;  // (peer, path) asked for while still being written
     uint32_t nextMediaId = 1;
     static constexpr size_t mediaPieceSize = 48 * 1024, mediaQueueLimit = 512 * 1024;
 
@@ -1457,10 +1458,22 @@ struct Session::Impl : private juce::Timer
 
             auto file = edit.filePathResolver ? edit.filePathResolver (path) : project.getFolder().getChildFile (path);
 
-            // Only a whole file: not one still being recorded or still arriving here too
-            if (queued || ! file.existsAsFile() || file.getSize() <= 0
-                 || juce::Time::getCurrentTime() - file.getLastModificationTime() < juce::RelativeTime::seconds (2.0))
+            // Only a whole file: not one still being recorded or still arriving here too. One
+            // asked for the moment it's made (a recording that's just finished: its clip
+            // reaches the others before it's two seconds old) is sent once it's settled, rather
+            // than waiting for them to ask again
+            if (queued || ! file.existsAsFile() || file.getSize() <= 0)
                 continue;
+
+            if (juce::Time::getCurrentTime() - file.getLastModificationTime() < juce::RelativeTime::seconds (2.0))
+            {
+                const std::pair<juce::String, juce::String> held { peer.userId, path };
+
+                if (std::find (heldMedia.begin(), heldMedia.end(), held) == heldMedia.end())
+                    heldMedia.push_back (held);
+
+                continue;
+            }
 
             auto in = std::make_unique<juce::FileInputStream> (file);
 
@@ -1475,6 +1488,21 @@ struct Session::Impl : private juce::Timer
             o.in = std::move (in);
             outgoingMedia.push_back (std::move (o));
         }
+    }
+
+    /** Files asked for while they were still being written, sent now they've settled (those
+        still settling are held again). */
+    void sendHeldMedia()
+    {
+        auto held = std::exchange (heldMedia, {});
+
+        for (auto& [peerId, path] : held)
+            if (auto it = peers.find (peerId); it != peers.end() && it->second->connected)
+            {
+                juce::DynamicObject::Ptr o = new juce::DynamicObject();
+                o->setProperty ("paths", juce::Array<juce::var> { path });
+                sendWantedMedia (*it->second, juce::var (o.get()));
+            }
     }
 
     /** Sends the next pieces, while the channel isn't holding much already. */
@@ -1624,7 +1652,10 @@ struct Session::Impl : private juce::Timer
         pumpMedia();
 
         if (tick % 40 == 0)     // every 2 seconds
+        {
             askForMedia();
+            sendHeldMedia();
+        }
 
         collectCaptures();
         shareRecording();

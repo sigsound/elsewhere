@@ -3180,8 +3180,13 @@ nothing that plays sound depends on Tracktion's objects.
     (the default project has no drums any more, so they had nothing to find). They still
     fail: the detector, as Tracktion's, only sees a hit whose level jumps within one
     sample, so a low hit (a kick, or these at 180 Hz) is missed. That's 15g-2b.
+    Collaboration: a file asked for the moment it's made (a recording just finished: its
+    clip reaches the others within two seconds of it) was turned down as maybe still being
+    written, and not asked for again for 20 s, so a fresh recording reached the others
+    late. Now it's held and sent once it's settled.
     Test: app, the layout run, the devices suite, the comments, markers, arrangement,
-    automation and live groups; the full suites.
+    automation and live groups; the full suites. collab-network on the engine three
+    times.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
