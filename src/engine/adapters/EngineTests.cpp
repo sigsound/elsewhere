@@ -9472,7 +9472,8 @@ namespace
     /** A test recording of hits: bursts of noise that die away, at uneven times, some too
         close together to keep, one just across where a chunk of 32768 samples ends, and
         quiet between. */
-    juce::File writeHits (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed)
+    juce::File writeHits (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed,
+                          std::vector<double>* hitTimes = nullptr)
     {
         f.getParentDirectory().createDirectory();
         f.deleteFile();
@@ -9487,6 +9488,9 @@ namespace
 
         for (double t = 2.7; t < seconds - 0.3; t += 0.13 + 0.2 * (double) (rng() % 100) / 100.0)
             at.push_back (t);
+
+        if (hitTimes != nullptr)
+            *hitTimes = at;
 
         for (auto t : at)
         {
@@ -9619,10 +9623,11 @@ namespace
         auto folder = outDir.getChildFile ("transients");
         folder.createDirectory();
 
+        std::map<juce::String, std::vector<double>> written;
         const juce::Array<juce::File> files {
-            writeHits (folder.getChildFile ("hits-stereo48.wav"), 48000.0, 2, 24, 6.0, 51),
-            writeHits (folder.getChildFile ("hits-mono44.wav"), 44100.0, 1, 16, 5.0, 52),
-            writeHits (folder.getChildFile ("hits-float96.wav"), 96000.0, 2, 32, 4.0, 53),
+            writeHits (folder.getChildFile ("hits-stereo48.wav"), 48000.0, 2, 24, 6.0, 51, &written["hits-stereo48"]),
+            writeHits (folder.getChildFile ("hits-mono44.wav"), 44100.0, 1, 16, 5.0, 52, &written["hits-mono44"]),
+            writeHits (folder.getChildFile ("hits-float96.wav"), 96000.0, 2, 32, 4.0, 53, &written["hits-float96"]),
             writeTone (folder.getChildFile ("tone48.wav"), 48000.0, 2, 24, 3.0, 54)
         };
 
@@ -9666,20 +9671,46 @@ namespace
             for (int i = 0; i < 400 && ! (found = engine::transientsOf (engine, file)); ++i)
                 engine::transientFinder().waitUntilDone();
 
-            bool same = ready && (size_t) theirs.size() == ours.size();
-            juce::String apart;
+            // Every hit written that's at least 100 ms from the ones either side found within
+            // 2 ms of where it starts, and nothing found that isn't a hit (Tracktion's own
+            // finding misses hits that rise over more than a sample, so it's no longer the
+            // measure: shown for comparison)
+            const auto near = [] (double a, double b) { return std::abs (a - b) < 0.002; };
+            juce::String problems;
 
-            for (size_t i = 0; same && i < ours.size(); ++i)
-                if (theirs[(int) i].inSeconds() != ours[i])
+            if (auto w = written.find (name); w != written.end())
+            {
+                const auto& hits = w->second;
+                int clear = 0;
+
+                for (size_t i = 0; i < hits.size(); ++i)
                 {
-                    same = false;
-                    apart = ", first apart: " + juce::String (theirs[(int) i].inSeconds(), 6) + " against " + juce::String (ours[i], 6);
+                    const bool alone = (i == 0 || hits[i] - hits[i - 1] >= 0.1) && (i + 1 == hits.size() || hits[i + 1] - hits[i] >= 0.1);
+
+                    if (! alone)
+                        continue;
+
+                    ++clear;
+
+                    if (std::none_of (ours.begin(), ours.end(), [&] (double t) { return near (t, hits[i]); }))
+                        problems << "missed " << juce::String (hits[i], 3) << "; ";
                 }
 
-            c.check ("transients: " + name + ": the same " + juce::String ((int) ours.size()) + " hits as Tracktion finds, to the sample",
-                     same && (name.startsWith ("tone") || ours.size() > 10),
-                     juce::String (ready ? "" : "Tracktion never finished; ") + juce::String (theirs.size()) + " against "
-                       + juce::String ((int) ours.size()) + apart);
+                for (auto t : ours)
+                    if (std::none_of (hits.begin(), hits.end(), [&] (double h) { return near (t, h); }))
+                        problems << "found " << juce::String (t, 4) << " where there's no hit; ";
+
+                c.check ("transients: " + name + ": every hit found where it starts (" + juce::String (clear) + " clear of the others), and nothing else",
+                         problems.isEmpty() && clear >= 8,
+                         problems + juce::String ((int) ours.size()) + " found; Tracktion finds " + juce::String (ready ? theirs.size() : -1));
+            }
+            else
+            {
+                // A sliding tone: only where it starts
+                c.check ("transients: " + name + ": a sliding tone has none past its start",
+                         ours.size() <= 1 && (ours.empty() || ours[0] < 0.002),
+                         juce::String ((int) ours.size()) + " found; Tracktion finds " + juce::String (ready ? theirs.size() : -1));
+            }
             c.check ("transients: " + name + ": the same found in the background", found.has_value() && *found == ours);
 
             // And for the clip, as the app asks: the engine's when it's on
@@ -22895,6 +22926,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("input through the device layer").contains (only))
             inputThroughDeviceLayer (c, outDir);
+
+        if (juce::String ("transients in files").contains (only))
+            transientsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("recording stopped playing on").contains (only))
             recordingStoppedPlayingOn (c, outDir);

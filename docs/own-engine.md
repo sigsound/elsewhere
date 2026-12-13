@@ -3187,6 +3187,22 @@ nothing that plays sound depends on Tracktion's objects.
     Test: app, the layout run, the devices suite, the comments, markers, arrangement,
     automation and live groups; the full suites. collab-network on the engine three
     times.
+    15g-2b is done: transients are found as they should be, not as Tracktion found them.
+    Tracktion's way (which the engine had kept) only saw a hit whose level jumps within
+    one sample, so a low hit, a kick or a floor tom whose first quarter cycle takes a few
+    milliseconds, was missed, and only the first channel was read. Now each sample's level
+    is the loudest of its channels, and a hit is wherever the loudest of the last 10 ms is
+    at least twice the loudest of the 10 ms before (above -25 dB of the file's loudest),
+    placed half a millisecond before the first sample louder than anything before; the 50
+    ms hold and the 100 ms trim are as they were. A steady sound, however low, gives none.
+    The checks are now of where the hits are, not against Tracktion's times: low hits at
+    55, 110 and 180 Hz, a hit on one side of a stereo file, a steady low tone, a hit over a
+    tone, and three files of written hits (every one clear of the others found within 2
+    ms of its start, nothing found that isn't a hit; Tracktion's count shown beside). The
+    layout run's tab-to-transient checks, which had always failed, pass. Markers already
+    placed stay where they are; tab-to-transient and the warp view's ticks use the new
+    times.
+    Test: core and app, the transient checks, the layout run; the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

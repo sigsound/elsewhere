@@ -1906,6 +1906,99 @@ namespace
         bool stopped = false;
         const auto none = Transients::find (bursts, [&stopped] { return stopped = true; });
         c.check ("transients: told to stop, it stops", stopped && none.empty());
+
+        // Sound held in memory, any number of channels, at 48 kHz
+        struct Held final : AudioReader
+        {
+            std::vector<std::vector<float>> channels;
+
+            explicit Held (int numChannels, double seconds)
+                : channels ((size_t) numChannels, std::vector<float> ((size_t) (48000.0 * seconds), 0.0f)) {}
+
+            int getNumChannels() const override         { return (int) channels.size(); }
+            double getSampleRate() const override       { return 48000.0; }
+            int64_t getLengthInSamples() const override { return (int64_t) channels[0].size(); }
+
+            bool read (const int* which, float* const* dest, int num, int64_t start, int numSamples) override
+            {
+                for (int d = 0; d < num; ++d)
+                    for (int i = 0; i < numSamples; ++i)
+                        dest[d][i] = channels[(size_t) which[d]][(size_t) (start + i)];
+
+                return true;
+            }
+
+            /** A low hit: a sine at `hz` from its zero crossing, dying away. */
+            void hit (int channel, double at, double hz, float level)
+            {
+                auto& ch = channels[(size_t) channel];
+
+                for (int i = 0; i < 9600 && (size_t) ((int) (at * 48000.0) + i) < ch.size(); ++i)
+                    ch[(size_t) ((int) (at * 48000.0) + i)] += level * std::exp (-(float) i / 2400.0f)
+                                                                * (float) std::sin (2.0 * 3.14159265358979 * hz * i / 48000.0);
+            }
+
+            void tone (double hz, float level)
+            {
+                for (auto& ch : channels)
+                    for (size_t i = 0; i < ch.size(); ++i)
+                        ch[i] += level * (float) std::sin (2.0 * 3.14159265358979 * hz * (double) i / 48000.0);
+            }
+        };
+
+        auto describe = [] (const std::vector<double>& ts)
+        {
+            std::string out;
+
+            for (auto t : ts)
+                out += std::to_string (t) + " ";
+
+            return out;
+        };
+
+        auto atEach = [&near] (const std::vector<double>& ts, std::initializer_list<double> want)
+        {
+            if (ts.size() != want.size())
+                return false;
+
+            size_t i = 0;
+
+            for (auto w : want)
+                if (! near (ts[i++], w))
+                    return false;
+
+            return true;
+        };
+
+        {
+            Held low (1, 3.0);
+            low.hit (0, 0.5, 55.0, 0.9f);       // a kick
+            low.hit (0, 1.2, 110.0, 0.5f);
+            low.hit (0, 2.0, 180.0, 0.3f);
+            const auto found = Transients::find (low);
+            c.check ("transients: low hits (55, 110 and 180 Hz, rising over milliseconds), each found where it starts",
+                     atEach (found, { 0.5, 1.2, 2.0 }), describe (found));
+        }
+
+        {
+            Held side (2, 2.0);
+            side.hit (1, 0.7, 2000.0, 0.6f);    // on the right alone
+            const auto found = Transients::find (side);
+            c.check ("transients: a hit on one side of a stereo file", atEach (found, { 0.7 }), describe (found));
+        }
+
+        {
+            Held steady (1, 3.0);
+            steady.tone (60.0, 0.5f);
+            const auto found = Transients::find (steady);
+            c.check ("transients: a steady low tone has none past its start", atEach (found, { 0.0 }), describe (found));
+
+            Held over (1, 3.0);
+            over.tone (80.0, 0.2f);
+            over.hit (0, 1.5, 3000.0, 0.9f);
+            const auto withHit = Transients::find (over);
+            c.check ("transients: a hit over a steady tone", atEach (withHit, { 0.0, 1.5 }), describe (withHit));
+        }
     }
 
     //==============================================================================

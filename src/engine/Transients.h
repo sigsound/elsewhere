@@ -24,13 +24,18 @@ namespace elsewhere::engine
     Where the hits are in an audio file: the times, in seconds into the file, where its
     sound jumps up.
 
-    Its first channel is read twice, a chunk at a time: once for its loudest sample, then
-    scaled so that's full level, followed by an envelope (twice), differentiated, followed
-    again, and wherever that goes over -25 dB with nothing found in the 50 ms before, a hit
-    is put half a millisecond earlier (but not before the start of the chunk it's in).
-    Hits closer than 100 ms to the next one kept are then dropped, working back from the
-    end, until none are (or ten times round). This is how transients have always been
-    found, so markers placed by them land where they did.
+    The file is read twice, a chunk at a time, each sample's level the loudest of its
+    channels: once for its loudest sample, then a millisecond at a time. A hit is wherever
+    the loudest of the last 10 ms is at least twice the loudest of the 10 ms before and
+    above -25 dB of the loudest sample, at least 50 ms after the last; it's put half a
+    millisecond before the first sample of those 10 ms louder than anything before (a
+    tenth louder, as what was there only falls away). Hits
+    closer than 100 ms to the next one kept are then dropped, working back from the end,
+    until none are (or ten times round).
+
+    It finds low hits (a kick, a floor tom) whose sound takes a few milliseconds to rise,
+    which a jump within one sample misses, and a hit on one side of a stereo file; a steady
+    sound, however low, gives none.
 */
 namespace Transients
 {
