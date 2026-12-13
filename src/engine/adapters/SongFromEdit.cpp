@@ -851,6 +851,13 @@ namespace
         std::set<int> frozenTracks;
         ModulationPlan modulation { edit, choices };
 
+        /** The engine's tree of the song: its history's, or one made for an edit that has none
+            (one a test built directly). */
+        std::unique_ptr<ValueTreeMirror> ownMirror;
+        const ValueTreeMirror* mirror = nullptr;
+
+        const Node* nodeOf (const juce::ValueTree& v) const     { return mirror != nullptr ? mirror->nodeFor (v) : nullptr; }
+
         /** The tracks a render picks, with everything in a submix folder it picks (unless it
             picks something else in or around that folder too), as renders always have. */
         juce::Array<te::Track*> pickedTracks() const
@@ -1259,8 +1266,7 @@ namespace
             (what it plays, its channel, loop, offset and quantising), if it can. */
         bool beatMidiFromTree (te::MidiClip& mc, Session::LoopingMidi::Clip& clip)
         {
-            auto* history = EditHistory::of (edit);
-            auto* node = history != nullptr ? history->getMirror().nodeFor (mc.state) : nullptr;
+            auto* node = nodeOf (mc.state);
 
             if (node == nullptr)
                 return false;
@@ -1277,7 +1283,7 @@ namespace
             for (auto& e : events)
                 clip.sequence.add (e.bytes.data(), e.bytes.size(), e.seconds);
 
-            const auto tempo = TempoMap::fromSong (history->getMirror().tree().root());
+            const auto tempo = TempoMap::fromSong (mirror->tree().root());
             clip.firstChannel = view.channel();
             clip.endChannel = view.channel() + 1;
             clip.loop = { view.loopStartBeats(), view.loopStartBeats() + view.loopLengthBeats() };
@@ -1490,7 +1496,7 @@ namespace
 
             // Its warp markers: each a place in the file and where it lands, warped, as the
             // song has them (Tracktion's own list of them can be left on a tree an undo took away)
-            if (auto* node = nodeOf (ac); node != nullptr && song::warps (*node))
+            if (auto* node = nodeOf (ac.state); node != nullptr && song::warps (*node))
                 for (auto m : song::warpMarkersOf (*node))
                     clip.warp.push_back ({ m.source, m.warped });
 
@@ -1627,9 +1633,8 @@ namespace
             can (see song::MidiClip::playback), and from Tracktion's clip otherwise. */
         void playbackOf (te::MidiClip& mc, const TempoMap& tempo, Clips::Midi& c)
         {
-            if (auto* history = EditHistory::of (edit))
             {
-                if (auto* node = history->getMirror().nodeFor (mc.state))
+                if (auto* node = nodeOf (mc.state))
                 {
                     std::vector<song::MidiEvent> events;
                     std::string notHere;
@@ -1654,10 +1659,15 @@ namespace
 
         bool midiClip (te::MidiClip& mc, Clips& clips, const TempoMap& tempo)
         {
-            const auto position = mc.getPosition();
+            auto* node = nodeOf (mc.state);
+
+            if (node == nullptr)
+                return fail ("a clip the song doesn't have");
+
+            const song::MidiClip clip { { *node } };
 
             // Played in beats as the song plays
-            if (! mc.canUseProxy())
+            if (! Values::getBool (*node, "proxyAllowed", true))
             {
                 std::unique_ptr<Session::LoopingMidi> player;
 
@@ -1665,28 +1675,24 @@ namespace
                     return false;
 
                 Clips::Midi c;
-                c.startSeconds = position.getStart().inSeconds();
-                c.endSeconds = position.getEnd().inSeconds();
-                c.headSeconds = mc.getHead().inSeconds();
-                c.tailSeconds = mc.getTail().inSeconds();
+                c.startSeconds = clip.startSeconds();
+                c.endSeconds = clip.endSeconds();
                 c.inBeats = std::move (player);
                 clips.add (std::move (c));
                 return true;
             }
 
-            const auto level = mc.getLiveClipLevel();
-            const auto channel = mc.getMidiChannel().getChannelNumber();
+            // (A MIDI clip has no head or tail: nothing before or after it to read)
+            const auto channel = clip.channel();
 
             Clips::Midi c;
-            c.startSeconds = position.getStart().inSeconds();
-            c.endSeconds = position.getEnd().inSeconds();
-            c.headSeconds = mc.getHead().inSeconds();
-            c.tailSeconds = mc.getTail().inSeconds();
+            c.startSeconds = clip.startSeconds();
+            c.endSeconds = clip.endSeconds();
             c.firstChannel = channel;
             c.endChannel = channel + 1;
-            c.gain = level.getGain();
-            c.mute = level.isMute();
-            c.mpe = mc.getMPEMode();
+            c.gain = std::pow (10.0f, (float) clip.gainDb() * (1.0f / 20.0f));
+            c.mute = clip.muted();
+            c.mpe = clip.mpe();
 
             playbackOf (mc, tempo, c);
             clips.add (std::move (c));
@@ -1734,9 +1740,8 @@ namespace
         {
             AudioTiming t;
 
-            if (auto* history = EditHistory::of (edit))
             {
-                if (auto* node = history->getMirror().nodeFor (ac.state))
+                if (auto* node = nodeOf (ac.state))
                 {
                     const song::AudioClip clip { { *node } };
 
@@ -1892,9 +1897,6 @@ namespace
 
             // The tracks and how each is heard, from the engine's tree of the song (one made
             // for the purpose for an edit that has none: one a test built directly)
-            std::unique_ptr<ValueTreeMirror> ownMirror;
-            const ValueTreeMirror* mirror = nullptr;
-
             if (auto* history = EditHistory::of (edit))
                 mirror = &history->getMirror();
             else

@@ -3330,6 +3330,21 @@ nothing that plays sound depends on Tracktion's objects.
     full suites, whose comparisons of what the engine plays with what Tracktion plays now
     go through it.
 
+    15h-1b: MIDI clips read from the song's tree. Where a MIDI clip is, its level, whether
+    it's muted, its channel, whether it plays with expression of its own (MPE) and whether
+    it's played in beats: all read from the clip's node, where they were read from
+    Tracktion's clip. The song's tree is there for every song now (15h-1a), so what was
+    read from it "when it can" (what a MIDI clip plays, in seconds and in beats, an audio
+    clip's timing and its warp markers) is read from it always, and Tracktion's clip is
+    asked only where the tree can't say yet: a clip played with a groove or comped, and an
+    audio clip whose fades come from the clips either side of it. A MIDI clip has no head
+    or tail, so none is read for it. Still Tracktion's for a MIDI clip: the bank a track
+    maps a program change's bank number to.
+    Test: the tracks from the song's tree checks, now with MIDI clips (where they are, a
+    level set, muted, on another channel, with MPE, played in beats) against Tracktion's
+    own; the renders, arrangement clips, Session view, song tempo, clip edits, modulators
+    and live groups; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

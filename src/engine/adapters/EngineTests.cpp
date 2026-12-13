@@ -2102,6 +2102,61 @@ namespace
         keys->state.setProperty (te::IDs::frozenIndividually, true, nullptr);
         kick->state.setProperty (te::IDs::frozen, true, nullptr);
         compare ("comped, frozen alone, frozen with others");
+
+        // MIDI clips as the engine reads them from the tree, against Tracktion's own clips
+        pad->setCompGroup (-1);
+        keys->state.setProperty (te::IDs::frozenIndividually, false, nullptr);
+        kick->state.setProperty (te::IDs::frozen, false, nullptr);
+
+        auto midi = [&] (te::AudioTrack& t, double start, double end)
+        {
+            return t.insertMIDIClip (te::TimeRange (te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end)), nullptr);
+        };
+
+        auto plain = midi (*pad, 0.25, 3.5);
+        auto quieter = midi (*pad, 4.0, 6.125);
+        quieter->state.setProperty (te::IDs::volDb, -7.3f, nullptr);
+        auto muted = midi (*keys, 1.0, 2.0);
+        muted->setMuted (true);
+        auto other = midi (*keys, 3.0, 5.0);
+        other->getSequence().setMidiChannel (te::MidiChannel (11));
+        other->setMPEMode (true);
+        auto inBeats = midi (*vox, 2.0, 4.0);
+        inBeats->setUsesProxy (false);
+
+        juce::StringArray wrong;
+
+        for (auto& mc : { plain, quieter, muted, other, inBeats })
+        {
+            auto* node = history.getMirror().nodeFor (mc->state);
+
+            if (node == nullptr)
+            {
+                wrong.add ("a clip not in the tree");
+                continue;
+            }
+
+            const engine::song::MidiClip clip { { *node } };
+            const auto level = mc->getLiveClipLevel();
+            const auto gain = std::pow (10.0f, (float) clip.gainDb() * (1.0f / 20.0f));
+            const auto name = juce::String (mc->getPosition().getStart().inSeconds());
+
+            if (clip.startSeconds() != mc->getPosition().getStart().inSeconds() || clip.endSeconds() != mc->getPosition().getEnd().inSeconds())
+                wrong.add (name + " where it is");
+            if (gain != level.getGain())
+                wrong.add (name + " level " + juce::String (gain) + " against " + juce::String (level.getGain()));
+            if (clip.muted() != level.isMute())
+                wrong.add (name + " muted");
+            if (clip.channel() != mc->getMidiChannel().getChannelNumber())
+                wrong.add (name + " channel " + juce::String (clip.channel()));
+            if (clip.mpe() != mc->getMPEMode())
+                wrong.add (name + " MPE");
+            if (engine::Values::getBool (*node, "proxyAllowed", true) != mc->canUseProxy())
+                wrong.add (name + " played in beats");
+        }
+
+        c.check ("tracks from the song's tree: MIDI clips where they are, their level, muted, channel, MPE, played in beats",
+                 wrong.isEmpty(), wrong.joinIntoString ("; "));
     }
 
     void automationWriting (Checks& c, te::Engine& engine, const juce::File& outDir)
