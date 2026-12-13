@@ -3340,6 +3340,15 @@ nothing that plays sound depends on Tracktion's objects.
     audio clip whose fades come from the clips either side of it. A MIDI clip has no head
     or tail, so none is read for it. Still Tracktion's for a MIDI clip: the bank a track
     maps a program change's bank number to.
+    Found on the way: the check that hosted plug-ins are told where the song is the same as
+    Tracktion would tell them compares with Tracktion's playhead, and Tracktion brings its
+    tempo up to date only later, or when something asks it to convert a time. Its old
+    export of a MIDI clip's notes did that, so with the notes read from the tree, songs
+    built with a tempo change had a reference still at the old tempo (the engine told the
+    plug-ins 150 bpm after the change, rightly; Tracktion's playhead still said 120). The
+    comparison tests now bring Tracktion's tempo up to date once a song is built. The songs
+    with hosted plug-ins can be run alone with that check on (ELSEWHERE_ENGINE_TEST_ONLY=
+    "a hosted effect").
     Test: the tracks from the song's tree checks, now with MIDI clips (where they are, a
     level set, muted, on another channel, with MPE, played in beats) against Tracktion's
     own; the renders, arrangement clips, Session view, song tempo, clip edits, modulators

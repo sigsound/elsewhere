@@ -6093,6 +6093,7 @@ namespace
             };
             HostedPlugin::setOnForTests (false);
             (k.asItShouldPlay != nullptr ? k.asItShouldPlay : k.make) (*edit);
+            edit->tempoSequence.updateTempoData();    // (Tracktion brings its tempo up to date later, or when something asks it to convert a time: as the reference, it's brought up to date now)
             HostedPlugin::setOnForTests (std::nullopt);
             makeCurvesReady (*edit);
 
@@ -6143,6 +6144,7 @@ namespace
             };
             HostedPlugin::setOnForTests (k.ownHostedType);
             k.make (*edit);
+            edit->tempoSequence.updateTempoData();
             HostedPlugin::setOnForTests (std::nullopt);
 
             if (k.ownHostedType)
@@ -6425,6 +6427,7 @@ namespace
                 {
                     HostedPlugin::setOnForTests (ownType);
                     k.make (e);
+                    e.tempoSequence.updateTempoData();
                     HostedPlugin::setOnForTests (std::nullopt);
                 };
             };
@@ -23150,6 +23153,19 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     // While working on one of them: only the songs whose names hold this
     if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"))
     {
+        // The songs with hosted plug-ins, each block they play checked for where they're told
+        // the song is (as the full run checks every block from its songs on)
+        if (juce::String ("a hosted effect").contains (only))
+        {
+            HostedTransport::setChecking (true);
+            songsAgainstTracktion (c, engine, outDir);
+            c.check ("hosted plug-ins: told where the song is by the engine, the same as Tracktion would have told them, "
+                       + juce::String (HostedTransport::getNumChecked()) + " blocks",
+                     HostedTransport::getNumChecked() > 0 && HostedTransport::getNumDiffering() == 0,
+                     juce::String (HostedTransport::getNumDiffering()) + " differ; " + HostedTransport::getFirstDifference());
+            HostedTransport::setChecking (false);
+        }
+
         if (juce::String ("hosted saved form").contains (only))
             hostedSavedFormAgainstTracktion (c, engine, outDir);
 
