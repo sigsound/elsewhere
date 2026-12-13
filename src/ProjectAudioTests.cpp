@@ -358,7 +358,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             juce::Array<juce::File> stems;
             for (auto& s : beat->stems) stems.add (p.importAudioFile (s.file));
-            return SomewhereBeat::build (p.getEdit(), *beat, stems, {}, nullptr, [&p] (const juce::File& f) { return p.importAudioFile (f); });
+            return SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p.importAudioFile (f); });
         };
 
         if (beat)
@@ -417,7 +417,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 auto p = std::make_unique<Project> (engine, file);
                 juce::Array<juce::File> stems;
                 for (auto& s : b->stems) stems.add (p->importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, {}, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
+                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
                 return std::make_pair (std::move (p), r);
             };
 
@@ -452,7 +452,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 auto p = std::make_unique<Project> (engine, file);
                 juce::Array<juce::File> stems;
                 for (auto& s : b->stems) stems.add (p->importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, {}, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
+                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
                 return std::make_pair (std::move (p), r);
             };
             auto hazeOn = [] (te::AudioTrack* t) { return t != nullptr ? findDevice<HazeDevice> (t->pluginList) : nullptr; };
@@ -557,7 +557,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 Project p (engine, f);
                 juce::Array<juce::File> stems;
                 for (auto& s : b2->stems) stems.add (p.importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p.getEdit(), *b2, stems, {}, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); });
+                auto r = SomewhereBeat::build (p.getEdit(), *b2, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); });
                 log.check (r.missing.isEmpty() && r.drumsPlay && ! r.keysPlay, "a beat's own Sounds folder is enough for its drums, with nothing else sent (its sampled keys play from their stem)");
             }
         }
@@ -611,7 +611,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         Project p (engine, f);
         juce::Array<juce::File> stems;
         if (beat) for (auto& st : beat->stems) stems.add (p.importAudioFile (st.file));
-        auto r = beat ? SomewhereBeat::build (p.getEdit(), *beat, stems, {}, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); })
+        auto r = beat ? SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); })
                       : SomewhereBeat::Result();
         log.check (r.drums != nullptr && r.drumsPlay && r.stems.size() == 2, "the rendered beat imports as MIDI");
 

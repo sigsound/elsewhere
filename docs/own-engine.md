@@ -3221,6 +3221,16 @@ nothing that plays sound depends on Tracktion's objects.
     and the app's tab-to-transient and the detail view's ticks work in the song's seconds.
     Test: app, the transients in files group, the layout run, the devices suite; the
     full suites.
+    15g-7: importing takes seconds: a file dropped on a track, files imported as new
+    tracks and a beat from the phone are placed at a time in seconds, Tracktion's types
+    made only where a clip is still put on Tracktion's track. The arrangement check of
+    drags by id, which once failed in a full run (after an undo the engine's side kept a
+    clip just added that Tracktion's way took back) and once crashed looking up a clip
+    the song didn't have, now reports a missing clip rather than crashing, and names the
+    last eight steps with what each side would undo next; it hasn't failed again in 27
+    runs of its own, some with every core busy.
+    Test: app, the layout run, the project audio and DAWproject suites, the arrangement
+    group; the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

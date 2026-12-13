@@ -143,13 +143,13 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (false);
 
         if (target != nullptr)
-            importFile (f, *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
+            importFile (f, *target, Playback (project->getEdit()).getPosition());
     };
 
     // A beat sent from the phone: it arrives at bar 1, as MIDI on the same sounds
     somewhereLink->onBeat = [this] (const juce::File& folder, const juce::String& songId)
     {
-        importSomewhereBeat (folder, te::TimePosition(), songId);
+        importSomewhereBeat (folder, 0.0, songId);
     };
 
     // A take recorded on the phone: onto that phone's own track, at the beat it started
@@ -201,14 +201,13 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     livePanel->onNeedsSharing = [this] { showShareDialog(); };
     detail->setLivePanel (std::move (livePanel));
 
-    arrangement->onFileDropped = [this] (const juce::File& f, te::Track& t, double seconds) { importFile (f, t, te::TimePosition::fromSeconds (seconds)); };
+    arrangement->onFileDropped = [this] (const juce::File& f, te::Track& t, double seconds) { importFile (f, t, seconds); };
     arrangement->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& paths, double seconds)
     {
-        const auto time = te::TimePosition::fromSeconds (seconds);
         juce::Array<juce::File> files;
         for (auto& p : paths)
             files.add (juce::File (p));
-        importAsNewTracks (files, time);
+        importAsNewTracks (files, seconds);
     };
     session->onFileDropped = [this] (const juce::File& f, uint64_t slotId)
     {
@@ -227,7 +226,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (f.hasFileExtension (FileTypes::midi));
 
         if (target != nullptr)
-            importFile (f, *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
+            importFile (f, *target, Playback (project->getEdit()).getPosition());
     };
 
     transportBar->onToggleView = [this] { perform (cmdToggleMixer); };
@@ -498,7 +497,7 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
 }
 
 //==============================================================================
-void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosition time)
+void MainComponent::importFile (const juce::File& f, te::Track& t, double time)
 {
     // A beat from Somewhere: all of it, on new tracks
     if (SomewhereBeat::isBeatFolder (f))
@@ -520,16 +519,16 @@ void MainComponent::importFile (const juce::File& f, te::Track& t, te::TimePosit
         if (! af->valid)
             return;
 
-        auto len = te::TimeDuration::fromSeconds (af->lengthInSeconds());
+        const te::TimeRange placed (te::TimePosition::fromSeconds (time), te::TimePosition::fromSeconds (time + af->lengthInSeconds()));
 
-        if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { { time, len }, {} }))
+        if (auto clip = engine::edits::insertWaveClip (*at, f.getFileNameWithoutExtension(), local, { placed, {} }))
             selectionManager->selectOnly (clip.get());
     }
     else if (f.hasFileExtension (FileTypes::midi))
     {
         if (auto clip = te::createClipFromFile (f, *at, te::MidiList::looksLikeMPEData (f)))
         {
-            engine::edits::setClipStart (*clip, time, false, true);
+            engine::edits::setClipStart (*clip, te::TimePosition::fromSeconds (time), false, true);
             selectionManager->selectOnly (clip.get());
         }
     }
@@ -591,13 +590,13 @@ void MainComponent::showImportDialog()
         auto target = viewState->focusedTrack.get();
 
         if (files.size() == 1 && ! files[0].isDirectory() && target != nullptr && ! target->isMasterTrack() && ! te::getAudioTracks (project->getEdit()).isEmpty())
-            importFile (files[0], *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
+            importFile (files[0], *target, Playback (project->getEdit()).getPosition());
         else
-            importAsNewTracks (files, 0s);
+            importAsNewTracks (files, 0.0);
     });
 }
 
-void MainComponent::importAsNewTracks (juce::Array<juce::File> files, te::TimePosition start)
+void MainComponent::importAsNewTracks (juce::Array<juce::File> files, double start)
 {
     if (auto folder = SomewhereBeat::findBeatFolder (files); folder != juce::File())
         return importSomewhereBeat (folder, start);
@@ -623,7 +622,7 @@ void MainComponent::importAsNewTracks (juce::Array<juce::File> files, te::TimePo
     job->launchThread();
 }
 
-void MainComponent::importSomewhereBeat (const juce::File& folder, te::TimePosition start, const juce::String& replacing)
+void MainComponent::importSomewhereBeat (const juce::File& folder, double start, const juce::String& replacing)
 {
     auto beat = SomewhereBeat::read (folder);
 
@@ -711,7 +710,7 @@ void MainComponent::importSomewhereBeat (const juce::File& folder, te::TimePosit
 }
 
 void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>& originals, const juce::Array<juce::File>& local,
-                                                   te::TimePosition start)
+                                                   double start)
 {
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction ("Import " + juce::String (local.size()) + " files");
@@ -745,7 +744,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
             EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
 
             if (auto clip = te::createClipFromFile (f, *track, te::MidiList::looksLikeMPEData (f)))
-                engine::edits::setClipStart (*clip, start, false, true);
+                engine::edits::setClipStart (*clip, te::TimePosition::fromSeconds (start), false, true);
 
             continue;
         }
@@ -766,7 +765,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
 
         // Stems play exactly as exported: no warping, no fades
         if (auto clip = engine::edits::insertWaveClip (*track, originals[i].getFileNameWithoutExtension(), f,
-                                                       { { start, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
+                                                       { { te::TimePosition::fromSeconds (start), te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
         {
             engine::edits::setAutoTempo (*clip, false);
             engine::edits::setFadeIn (*clip, {});

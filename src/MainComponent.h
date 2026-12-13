@@ -137,14 +137,14 @@ public:
     bool perform (const InvocationInfo&) override;
 
     /** Adds a file to a track at a time, copying it into the project first. */
-    void importFile (const juce::File&, te::Track&, te::TimePosition);
+    void importFile (const juce::File&, te::Track&, double seconds);
     void importFileToSlot (const juce::File&, te::ClipSlot&);
 
     /** Imports several files (e.g. stems) as one new track each, all starting at the same time.
         Audio is copied into the project on a background thread. */
-    void importAsNewTracks (juce::Array<juce::File>, te::TimePosition start);
+    void importAsNewTracks (juce::Array<juce::File>, double start);
     /** replacing: the id a beat sent over Somewhere Link carries; the tracks an earlier send of it made are replaced. */
-    void importSomewhereBeat (const juce::File& folder, te::TimePosition start, const juce::String& replacing = {});
+    void importSomewhereBeat (const juce::File& folder, double start, const juce::String& replacing = {});
     void showImportDialog();
 
     /** Switches to the arrangement, zoomed to show everything (after importing a project). */
@@ -288,7 +288,7 @@ private:
 
     te::SafeSelectable<te::Track> lastMidiTarget;
     std::unique_ptr<juce::FileChooser> chooser, referenceChooser;
-    void createTracksForImportedFiles (const juce::Array<juce::File>& originals, const juce::Array<juce::File>& local, te::TimePosition start);
+    void createTracksForImportedFiles (const juce::Array<juce::File>& originals, const juce::Array<juce::File>& local, double start);
 };
 
 } // namespace elsewhere

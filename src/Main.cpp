@@ -2175,7 +2175,7 @@ private:
         {
             juce::Array<juce::File> stems;
             for (auto& st : beat->stems) stems.add (p.importAudioFile (st.file));
-            auto r = SomewhereBeat::build (p.getEdit(), *beat, stems, {}, nullptr, [&p, sounds = beat->name + " Sounds"] (const juce::File& f) { return p.importAudioFile (f, sounds); });
+            auto r = SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p, sounds = beat->name + " Sounds"] (const juce::File& f) { return p.importAudioFile (f, sounds); });
             auto& vs = mc->getViewState();
             vs.selectionManager.deselectAll();
             if (r.drums != nullptr) vs.focusTrack (r.drums);
@@ -2761,7 +2761,7 @@ private:
         if (stemsDir.isNotEmpty())
         {
             auto files = juce::File (stemsDir).findChildFiles (juce::File::findFiles, false, "*.wav");
-            mainComponent->importAsNewTracks (files, 0s);
+            mainComponent->importAsNewTracks (files, 0.0);
 
             juce::Timer::callAfterDelay (3000, [this, save]
             {
@@ -3464,7 +3464,7 @@ private:
                 // New audio arriving mid-session (tests audio that syncs after the edit that uses it)
                 auto newAudio = juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NEW_AUDIO", {});
                 if (newAudio.isNotEmpty())
-                    mainComponent->importAsNewTracks ({ juce::File (newAudio) }, 0s);
+                    mainComponent->importAsNewTracks ({ juce::File (newAudio) }, 0.0);
             }
             else
             {

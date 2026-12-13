@@ -13686,6 +13686,7 @@ namespace
             const char* kinds[] = { "a clip dragged", "a clip moved to another track", "a clip added", "a clip removed", "undone", "redone",
                                     "a track hidden or shown", "the group closed or opened", "a clip looped", "a track added", "a track deleted" };
             juce::Random random (717);
+            std::deque<juce::String> recent;
             settle();
 
             for (int step = 0; step < steps; ++step)
@@ -13707,7 +13708,9 @@ namespace
                     case 0:
                     {
                         // Only a clip that's shown can be dragged
-                        auto* trackB = clipA != nullptr ? song.track (engine::OpenSong::idOf (*engine::OpenSong::trackOf (*song.clip (clipId)))) : nullptr;
+                        auto* clipNode = clipA != nullptr ? song.clip (clipId) : nullptr;
+                        auto* trackNode = clipNode != nullptr ? engine::OpenSong::trackOf (*clipNode) : nullptr;
+                        auto* trackB = trackNode != nullptr ? song.track (engine::OpenSong::idOf (*trackNode)) : nullptr;
                         auto* lane = trackB != nullptr ? view->getLane (engine::OpenSong::idOf (*trackB)) : nullptr;
                         auto* comp = lane != nullptr ? lane->getClipComponent (clipId) : nullptr;
 
@@ -13873,9 +13876,18 @@ namespace
                     return copy.toXmlString();
                 };
 
+                // The last few steps, and what each side would undo next, for when they part
+                recent.push_back ("step " + juce::String (step) + " " + kinds[kind] + ": next undo \"" + editA->getUndoManager().getUndoDescription()
+                                    + "\" / \"" + editB->getUndoManager().getUndoDescription() + "\"");
+                if (recent.size() > 8)
+                    recent.pop_front();
+
                 if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
                 {
                     firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
+
+                    for (auto& r : recent)
+                        firstSong << "\n  " << r;
                     folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
                     folder.getChildFile ("the engine's.xml").replaceWithText (xb);
                 }

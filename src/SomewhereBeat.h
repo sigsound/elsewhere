@@ -382,13 +382,13 @@ namespace SomewhereBeat
             return track.get();
         }
 
-        inline te::MidiClip* addMidi (te::AudioTrack& track, const juce::File& midi, te::TimePosition start)
+        inline te::MidiClip* addMidi (te::AudioTrack& track, const juce::File& midi, double start)
         {
             auto clip = te::createClipFromFile (midi, track, false);
             auto* mc = dynamic_cast<te::MidiClip*> (clip.get());
 
             if (mc != nullptr)
-                engine::edits::setClipStart (*mc, start, false, true);
+                engine::edits::setClipStart (*mc, te::TimePosition::fromSeconds (start), false, true);
 
             return mc;
         }
@@ -421,7 +421,7 @@ namespace SomewhereBeat
         (copied into the project), in the same order as beat.stems; `copy` copies a sound into
         the project. Sets the tempo too when the edit has no clips yet.
     */
-    inline Result build (te::Edit& edit, const Beat& beat, const juce::Array<juce::File>& stemFiles, te::TimePosition start,
+    inline Result build (te::Edit& edit, const Beat& beat, const juce::Array<juce::File>& stemFiles, double start,
                          te::Track* after, const std::function<juce::File (const juce::File&)>& copy)
     {
         Result r;
@@ -564,7 +564,7 @@ namespace SomewhereBeat
             r.stems.add (track);
 
             if (auto clip = engine::edits::insertWaveClip (*track, s.file.getFileNameWithoutExtension(), stemFiles[(int) i],
-                                                           { { start, te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
+                                                           { { te::TimePosition::fromSeconds (start), te::TimeDuration::fromSeconds (af->lengthInSeconds()) }, {} }))
             {
                 engine::edits::setAutoTempo (*clip, false);
                 engine::edits::setFadeIn (*clip, {});
