@@ -4,6 +4,7 @@
 #include "CoreTests.h"
 #include "Automation.h"
 #include "BeatAudio.h"
+#include "AutomationTake.h"
 #include "CountIn.h"
 #include "Clips.h"
 #include "FoldDown.h"
@@ -1862,6 +1863,85 @@ namespace
                      peak (out, 0, 48000) == 0.0f && peak (out, 3 * 48000) == 0.0f && off < 480 && peak (inside) > 0.5f,
                      std::to_string (peak (out, 0, 48000)) + " before, " + std::to_string (peak (out, 3 * 48000)) + " after, "
                        + std::to_string (off) + " samples out");
+        }
+    }
+
+    void automationTakeChecks (Checks& c)
+    {
+        auto near = [] (float a, float b) { return std::abs (a - b) < 1.0e-4f; };
+
+        // Passes: held, moved, let go; the song looping back starts another
+        {
+            AutomationRecorder r;
+            r.touch (1.0, 0.2f);
+            r.move (1.5, 0.4f);
+            r.move (2.0, 0.6f);
+            const bool held = r.isHeld();
+            r.release (2.25);
+            auto takes = r.takeFinished();
+            c.check ("automation writing: a pass from where it's taken to where it's let go",
+                     held && ! r.isHeld() && takes.size() == 1 && takes[0].start == 1.0 && takes[0].end == 2.25
+                       && takes[0].points.size() == 3 && takes[0].points[2].value == 0.6f && r.takeFinished().empty());
+
+            r.touch (3.0, 0.1f);
+            r.move (3.5, 0.2f);
+            r.move (1.0, 0.3f);     // looped back
+            r.move (1.4, 0.5f);
+            r.release (1.6);
+            takes = r.takeFinished();
+            c.check ("automation writing: the song looping back starts another pass",
+                     takes.size() == 2 && takes[0].start == 3.0 && takes[0].end == 3.5 && takes[1].start == 1.0 && takes[1].end == 1.6
+                       && takes[1].points.size() == 2);
+
+            r.move (5.0, 0.7f);     // moved without being taken first
+            r.release (4.0);        // let go before its last change: ends there
+            takes = r.takeFinished();
+            c.check ("automation writing: moved without being taken hold of, and let go no earlier than its last change",
+                     takes.size() == 1 && takes[0].start == 5.0 && takes[0].end == 5.0);
+        }
+
+        // Thinning: a straight run comes down to its ends; a bend stays
+        {
+            std::vector<AutomationPoint> straight;
+            for (int i = 0; i <= 20; ++i)
+                straight.push_back ({ i * 0.1, 0.05f * (float) i, 0.0f });
+
+            std::vector<AutomationPoint> bent { { 0.0, 0.0f, 0.0f }, { 1.0, 0.5f, 0.0f }, { 1.5, 0.252f, 0.0f }, { 2.0, 0.0f, 0.0f } };
+            const auto a = thinned (straight, 0.001f), b = thinned (bent, 0.01f);
+            c.check ("automation writing: a straight run thinned to its ends, a bend kept",
+                     a.size() == 2 && a[1].time == 2.0 && b.size() == 3 && b[1].time == 1.0);
+        }
+
+        // Into a curve: what was there kept outside, a glide back after
+        {
+            Automation existing;
+            existing.points = { { 0.0, 0.5f, 0.0f }, { 2.0, 0.5f, 0.0f }, { 3.0, 1.0f, 0.0f }, { 6.0, 1.0f, 0.0f } };
+            AutomationTake take { 1.0, 2.5, { { 1.0, 0.2f, 0.0f }, { 1.5, 0.1f, 0.0f }, { 2.0, 0.0f, 0.0f } } };
+            const auto out = withTake (existing, take, 0.9f, 0.5, 0.001f, false);
+
+            Automation result;
+            result.points = out;
+            AutomationReader reader;
+            const bool before = near (reader.valueAt (result, 0.5), 0.5f);
+            const bool start = near (out[1].value, 0.5f) && out[1].time == 1.0 && out[2].time == 1.0 && near (out[2].value, 0.2f);
+            const bool held = near (reader.valueAt (result, 2.25), 0.0f);
+            const bool glide = near (reader.valueAt (result, 3.0), 1.0f) && near (reader.valueAt (result, 2.75), 0.5f);
+            const bool after = near (reader.valueAt (result, 5.0), 1.0f) && result.points.back().time == 6.0;
+            const bool ordered = std::is_sorted (out.begin(), out.end(), [] (auto& x, auto& y) { return x.time < y.time; });
+            c.check ("automation writing: a pass written in, from the curve's own value at its start, held to where it's let go, "
+                     "gliding back, the rest as it was", before && start && held && glide && after && ordered);
+
+            Automation none;
+            const auto fresh = withTake (none, take, 0.9f, 0.5, 0.001f, false);
+            result.points = fresh;
+            c.check ("automation writing: a control with none yet returns to where it was set",
+                     near (reader.valueAt (result, 0.0), 0.9f) && near (reader.valueAt (result, 1.5), 0.1f)
+                       && near (reader.valueAt (result, 2.4), 0.0f) && near (reader.valueAt (result, 4.0), 0.9f));
+
+            AutomationTake steps { 1.0, 2.0, { { 1.0, 0.0f, 0.0f }, { 1.5, 1.0f, 0.0f } } };
+            result.points = withTake (none, steps, 0.0f, 0.0, 0.001f, true);
+            c.check ("automation writing: a control that steps holds each value to the next",
+                     near (reader.valueAt (result, 1.25), 0.0f) && near (reader.valueAt (result, 1.75), 1.0f));
         }
     }
 
@@ -7100,6 +7180,7 @@ int run (std::ostream& log)
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);
+    automationTakeChecks (c);
     countInChecks (c);
     transientChecks (c);
     summaryChecks (c);

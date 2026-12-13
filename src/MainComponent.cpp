@@ -1919,7 +1919,7 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmdShowAutomation: info.setInfo ("Show Automation", "Show or hide the selected track's automation lane", "View", 0); info.addDefaultKeypress ('a', 0); break;
         case cmdAutomationArm:
             info.setInfo ("Automation Arm", "Record knob and fader moves as automation while playing", "Transport", 0);
-            info.setTicked (edit.getAutomationRecordManager().isWritingAutomation());
+            info.setTicked (engine::AutomationWriting::isOn (edit));
             break;
         case cmdImportSession: info.setInfo ("Import Session (Pro Tools, Ableton, Cubase, AAF, DAWproject)...", "Make an Elsewhere project from another DAW's session: a Pro Tools session, an Ableton Live Set, a Cubase project, AAF from Pro Tools or Logic, or DAWproject from Bitwig, Studio One or Cubase", "File", 0); break;
         case cmdExportDawProject: info.setInfo ("Export DAWproject...", "Save the arrangement as a .dawproject file for Bitwig, Studio One or Cubase", "File", 0); break;
@@ -2215,8 +2215,7 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         case cmdAutomationArm:
         {
-            auto& arm = edit.getAutomationRecordManager();
-            arm.setWritingAutomation (! arm.isWritingAutomation());
+            engine::AutomationWriting::setOn (edit, ! engine::AutomationWriting::isOn (edit));
             break;
         }
         case cmdPluginManager:  appActions.showPluginManager(); break;

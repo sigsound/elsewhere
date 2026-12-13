@@ -40,6 +40,7 @@
 #include "../../OldEffects.h"
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
+#include "AutomationWriting.h"
 #include "HostedPlugin.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
@@ -1966,6 +1967,159 @@ namespace
                    + " matched, " + juce::String (dragged) + " dragged, " + juce::String (moved) + " moved, " + juce::String (deleted) + " deleted, "
                    + juce::String (placed) + " windows placed)",
                  songsDiffer == 0 && switched > 20 && dragged > 5 && moved > 10 && deleted > 2, firstSong);
+    }
+
+    /** Automation written as the song plays (AutomationWriter): a control moved in a
+        gesture written in as a pass, one step to undo with the move; nothing written with the
+        song stopped or writing off; one moved without a gesture written once it's let go; the
+        song looping back making a pass of its own; and a control held while written. */
+    void automationWriting (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("automation writing");
+        folder.createDirectory();
+
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("writing.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (*edit)[0];
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 0, nullptr);
+        auto* device = track->pluginList[0];
+
+        te::AutomatableParameter* param = nullptr;
+        for (auto* p : device->getAutomatableParameters())
+            if (param == nullptr && ! p->isDiscrete())
+                param = p;
+
+        if (param == nullptr)
+        {
+            c.check ("automation writing: a control to write", false);
+            return;
+        }
+
+        engine::EditHistory history (*edit);
+        engine::AutomationWriter writer (*edit);
+        std::optional<double> clock;
+        writer.clockForTests = [&clock] { return clock; };
+
+        const SongControl control (*param);
+        const auto range = param->getValueRange();
+        const auto at = [&] (float f) { return range.getStart() + f * (range.getEnd() - range.getStart()); };
+        const auto near = [&] (float a, float b) { return std::abs (a - b) < 0.003f * (range.getEnd() - range.getStart()); };
+
+        auto curveNow = [&]
+        {
+            engine::Automation a;
+
+            if (auto* n = engine::EditSongWriter (*edit).nodeFor (param->getCurve().state))
+                a = engine::song::automationOf (*n);
+
+            return a;
+        };
+
+        auto valueAt = [&] (double t)
+        {
+            engine::AutomationReader r;
+            return r.valueAt (curveNow(), t);
+        };
+
+        const auto before = control.value();
+        writer.setOn (true);
+        const bool tracktionOff = ! edit->getAutomationRecordManager().isWritingAutomation() && engine::AutomationWriting::isOn (*edit);
+
+        // A gesture as the song plays
+        clock = 1.0;
+        control.beginStep ("Change cutoff");
+        control.set (at (0.2f));
+        clock = 1.5;
+        control.set (at (0.5f));
+        clock = 2.0;
+        control.set (at (0.8f));
+        const bool held = engine::AutomationWriting::isHeld (*param);
+        clock = 2.2;
+        control.end();
+
+        const auto curve = curveNow();
+        c.check ("automation writing: Tracktion's own writing left off, the engine's on", tracktionOff);
+        c.check ("automation writing: a control moved as the song plays is held while it's moved, then let go",
+                 held && ! engine::AutomationWriting::isHeld (*param));
+        c.check ("automation writing: its moves written in, held to where it's let go, gliding back to where it was set",
+                 curve.points.size() >= 4 && curve.points.front().time == 1.0 && near (valueAt (0.5), before)
+                   && near (valueAt (1.5), at (0.5f)) && near (valueAt (2.1), at (0.8f)) && near (valueAt (2.2), at (0.8f))
+                   && near (valueAt (2.2 + engine::AutomationWriting::glideSeconds), before) && near (valueAt (9.0), before)
+                   && writer.getNumPassesWritten() == 1,
+                 juce::String ((int) curve.points.size()) + " points");
+
+        const auto undoName = edit->getUndoManager().getUndoDescription();
+        const bool heldBeforeUndo = engine::AutomationWriting::isHeld (*param);
+        clock.reset();
+        edit->getUndoManager().undo();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);     // (Tracktion's parameter follows its value later)
+        c.check ("automation writing: one step to undo takes the pass and the move back",
+                 curveNow().points.empty() && near (control.value(), before),
+                 "undid \"" + undoName + "\", held " + juce::String ((int) heldBeforeUndo) + ", " + juce::String ((int) curveNow().points.size()) + " points left, value "
+                   + juce::String (control.value()) + " against " + juce::String (before) + ", base " + juce::String (param->getCurrentBaseValue())
+                   + ", stored " + [&]
+                   {
+                       if (auto* stored = engine::edits::storedValueOf (*param))
+                           if (auto* node = engine::EditSongWriter (*edit).nodeFor (stored->getValueTree()))
+                           {
+                               const auto prop = stored->getPropertyID().toString().toStdString();
+                               return juce::String (node->has (prop) ? std::string (node->get (prop)) : std::string ("none")) + " on " + juce::String (std::string (node->type()));
+                           }
+                       return juce::String ("no node");
+                   }());
+
+        // Stopped, and writing off
+        clock.reset();
+        control.changeAsStep (at (0.3f));
+        const bool stoppedNone = curveNow().points.empty();
+        writer.setOn (false);
+        clock = 3.0;
+        control.changeAsStep (at (0.4f));
+        c.check ("automation writing: nothing written with the song stopped, or with writing off",
+                 stoppedNone && curveNow().points.empty() && writer.getNumPassesWritten() == 1);
+
+        // Moved without a gesture (a mapped controller): written once it's let go
+        writer.setOn (true);
+        const auto setBefore = control.value();
+        const auto baseBefore = param->getCurrentBaseValue();
+        clock = 3.0;
+        control.set (at (0.9f));
+        clock = 3.4;
+        control.set (at (0.7f));
+        const bool heldWithout = engine::AutomationWriting::isHeld (*param);
+        writer.finishAll();
+        c.check ("automation writing: a control moved without a gesture written once it's let go",
+                 heldWithout && ! engine::AutomationWriting::isHeld (*param) && writer.getNumPassesWritten() == 2
+                   && near (valueAt (2.9), setBefore) && near (valueAt (3.2), at (0.8f)) && near (valueAt (3.4), at (0.7f))
+                   && near (valueAt (3.4 + engine::AutomationWriting::glideSeconds), setBefore),
+                 juce::String ((int) heldWithout) + " " + juce::String (writer.getNumPassesWritten()) + " at 2.9 " + juce::String (valueAt (2.9))
+                   + " (set before " + juce::String (setBefore) + ", base " + juce::String (baseBefore) + "), 3.2 " + juce::String (valueAt (3.2)) + " (" + juce::String (at (0.8f))
+                   + "), 3.4 " + juce::String (valueAt (3.4)) + ", after " + juce::String (valueAt (3.5)) + "; points " + [&]
+                   {
+                       juce::String out;
+                       for (auto& pt : curveNow().points)
+                           out << juce::String (pt.time, 3) << "=" << juce::String (pt.value, 3) << " ";
+                       return out;
+                   }());
+
+        // The song looping back: each time round a pass of its own
+        clock = 5.0;
+        control.beginStep();
+        control.set (at (0.1f));
+        clock = 5.5;
+        control.set (at (0.3f));
+        clock = 4.0;            // looped back
+        control.set (at (0.6f));
+        const bool firstIn = writer.getNumPassesWritten() == 3;
+        clock = 4.2;
+        control.set (at (0.6f));
+        clock = 4.3;
+        control.end();
+        c.check ("automation writing: the song looping back writes the pass so far, and starts another",
+                 firstIn && writer.getNumPassesWritten() == 4 && near (valueAt (5.25), at (0.2f)) && near (valueAt (4.1), at (0.6f))
+                   && near (valueAt (3.2), at (0.8f)));
+
+        writer.setOn (false);
     }
 
     /** Devices' controls worked from their panels, on the song (SongControl), against
@@ -22938,6 +23092,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("input through the device layer").contains (only))
             inputThroughDeviceLayer (c, outDir);
 
+        if (juce::String ("automation writing").contains (only))
+            automationWriting (c, engine, outDir);
+
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);
 
@@ -23076,6 +23233,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     recordedMidiAgainstTracktion (c, engine, outDir);
     midiSendingAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
+    automationWriting (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);
     bounceAndFreezeAgainstTracktion (c, engine, outDir);
     renderPlansAgainstTracktion (c, engine, outDir);

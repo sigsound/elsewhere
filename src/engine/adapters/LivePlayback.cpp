@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LivePlayback.h"
+#include "AutomationWriting.h"
 #include "../../LambdaTimer.h"
 #include "../BeatClock.h"
 #include "EditSongWriter.h"
@@ -514,7 +515,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                     kept.device = p.getPlugin();
                     kept.modulator = dynamic_cast<te::Modifier*> (&p.automatableEditElement);
                     kept.param = &p;
-                    kept.automation->set (automationOf (p));
+                    kept.automation->set (playedAutomationOf (p));
                 }
 
                 return kept.automation;
@@ -1010,12 +1011,27 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 triggerAsyncUpdate();
         }
 
+        /** A control's automation as the engine plays it: none while it's held as automation's
+            written, so it plays where it's set. */
+        static std::shared_ptr<const Automation> playedAutomationOf (te::AutomatableParameter& p)
+        {
+            return AutomationWriting::isHeld (p) ? nullptr : automationOf (p);
+        }
+
+    public:
+        void controlHeldChanged (te::AutomatableParameter& p)
+        {
+            if (auto it = automations.find (&p); it != automations.end())
+                it->second.automation->set (playedAutomationOf (p));
+        }
+
+    private:
         void curvesChanged()
         {
             curveTimer.stopTimer();
 
             for (auto& [p, kept] : automations)
-                kept.automation->set (automationOf (*kept.param));
+                kept.automation->set (playedAutomationOf (*kept.param));
 
             // A control of one of Elsewhere's devices that's just been given automation is
             // played from it in a new graph
@@ -1052,7 +1068,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             const auto at = edit.getTransport().getPosition();
 
             for (auto& [p, kept] : automations)
-                if (kept.automation->get() != nullptr)
+                if (kept.automation->get() != nullptr && ! AutomationWriting::isHeld (*kept.param))
                     kept.param->updateToFollowCurve (at);
         }
 
@@ -2650,6 +2666,15 @@ bool LivePlayback::playsOnEngine (te::Edit& edit, juce::String* whyNot)
 std::optional<float> LivePlayback::shownValue (const te::AutomatableParameter& p)
 {
     return shownValueOf (p);
+}
+
+void LivePlayback::controlHeldChanged (te::AutomatableParameter& p)
+{
+    auto existing = liveSongs().find (&p.getEdit());
+
+    if (existing != liveSongs().end())
+        if (auto song = existing->second.lock())
+            song->controlHeldChanged (p);
 }
 
 std::optional<std::pair<float, float>> LivePlayback::shownModulator (const te::Modifier& m)

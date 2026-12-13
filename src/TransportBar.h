@@ -8,6 +8,7 @@
 #include "Mark.h"
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/AutomationWriting.h"
 #include "engine/adapters/ValueTreeMirror.h"
 #include "engine/Values.h"
 #include "io/adapters/DeviceLayer.h"
@@ -326,8 +327,7 @@ public:
         automationArm.setTitle ("Automation Arm");
         automationArm.onClick = [this]
         {
-            auto& arm = edit.getAutomationRecordManager();
-            arm.setWritingAutomation (! arm.isWritingAutomation());
+            engine::AutomationWriting::setOn (edit, ! engine::AutomationWriting::isOn (edit));
             refresh();
         };
         addAndMakeVisible (automationArm);
@@ -1079,7 +1079,7 @@ private:
         for (int i = 0; i < 8; ++i)
             if (std::abs (launchQuantisation() - launchQuantisations[i]) < 1.0e-9 && quantBox.getSelectedId() != i + 1)
                 quantBox.setSelectedId (i + 1, juce::dontSendNotification);
-        automationArm.setToggleState (edit.getAutomationRecordManager().isWritingAutomation(), juce::dontSendNotification);
+        automationArm.setToggleState (engine::AutomationWriting::isOn (edit), juce::dontSendNotification);
         const bool sessionClips = EngineHelpers::anyTrackPlayingSessionClips (edit);
         if (sessionClips != backToArrangement.isVisible())
         {

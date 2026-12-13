@@ -3241,6 +3241,37 @@ nothing that plays sound depends on Tracktion's objects.
     Test: core and app, the count-in checks, the layout run (the app's setting counted the
     same by Tracktion's transport), the record suite on both engines, the devices suite;
     the full suites.
+    15g-9: automation is written by the engine. While writing is on and the song plays, a
+    control that's moved (dragged in the app, a mapped controller, a hosted plug-in's own
+    window) is recorded a pass at a time (AutomationRecorder, AutomationTake.h, plain C++):
+    from where it's taken hold of to where it's let go (a gesture's end, or half a second
+    with no change for one moved without a gesture), the song stopping, or the song looping
+    back, which makes each time round a pass of its own. A pass is written into the song's
+    curve (withTake) as part of the step under way, so one undo takes back the move and its
+    automation: at its start a point at the curve's own value, the pass thinned to the
+    points that change its shape by more than 0.2% of the control's range (a control that
+    steps kept as set, each value held to the next), its last value held to where it was
+    let go, and a 50 ms glide back to what was there. While a control is held the engine
+    plays where it's set rather than its automation, and the views don't move it back to
+    its curve. An AutomationWriter is made with each project's edit when the engine plays
+    it; the arm button, the menu, the control surface and the phone's recording switch turn
+    it on and off. With --tracktion-engine, Tracktion's writing does it as before.
+    Product calls, on purpose not as Tracktion wrote it: a control with no automation yet
+    returns to where it was set after the pass, rather than staying where it was let go
+    for the rest of the song; it glides back over 50 ms rather than jumping (Tracktion's
+    glide was 0 unless set); a pass is written when it ends rather than while it's under
+    way; and thinning touches only the pass, never the automation around it.
+    Two things found on the way: the curve that was there is read from the song, since
+    Tracktion's copy of a curve an undo took out keeps its points; and a control the song
+    can keep a value for but has none for reads as its default (SongControl::value), where
+    it read whatever Tracktion's parameter last had, which after an undo of a move with
+    automation was the move.
+    Test: core and app, the automation writing checks (core: passes, looping back, thinning,
+    writing a pass in, a control with none yet, one that steps; app: a fader dragged as the
+    song plays, held then let go, written in and one step to undo; nothing written stopped
+    or with writing off; moved without a gesture; looping back), the headers and mixer,
+    automation and take lanes, device controls, device chain, modulators, mixer and live
+    groups, the devices suite, the layout run; the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

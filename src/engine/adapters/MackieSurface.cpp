@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "AutomationWriting.h"
 #include "MackieSurface.h"
 #include "EditSelection.h"
 #include "EditSongWriter.h"
@@ -706,7 +707,7 @@ private:
         s.playing = playback.isPlaying();
         s.recording = playback.isRecording();
         s.readingAutomation = automation.isReadingAutomation();
-        s.writingAutomation = automation.isWritingAutomation();
+        s.writingAutomation = AutomationWriting::isOn (*edit);
         s.snap = tc.snapToTimecode;
         s.loop = tc.looping;
         s.click = edit->clickTrackEnabled;
@@ -1116,7 +1117,7 @@ private:
 
             case Command::automationWrite:
                 if (ok && edit != nullptr)
-                    edit->getAutomationRecordManager().toggleWriteAutomationMode();
+                    AutomationWriting::setOn (*edit, ! AutomationWriting::isOn (*edit));
                 break;
 
             case Command::selectOther:

@@ -50,14 +50,21 @@ public:
     juce::String text (float v) const               { return param->valueToString (v); }
     juce::String currentText() const                { return param->getCurrentValueAsString(); }
 
-    /** Where it's set, as the song keeps it (automation included, modulation not); a control
-        the song doesn't keep a value for (a hosted plug-in's) as its device has it. */
+    /** Where it's set, as the song keeps it (automation included, modulation not): one the
+        song can keep but has no value for is at its default (whatever Tracktion's parameter
+        last had: after an undo takes away automation and a move together, it keeps the move);
+        a control the song doesn't keep a value for (a hosted plug-in's) as its device has it. */
     float value() const
     {
         if (auto* stored = engine::edits::storedValueOf (*param))
             if (auto* node = engine::EditSongWriter (param->getEdit()).nodeFor (stored->getValueTree()))
+            {
                 if (const auto property = stored->getPropertyID().toString().toStdString(); node->has (property))
                     return (float) engine::Values::getDouble (*node, property, param->getCurrentBaseValue());
+
+                if (const auto d = param->getDefaultValue())
+                    return *d;
+            }
 
         return param->getCurrentBaseValue();
     }

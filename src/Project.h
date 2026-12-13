@@ -9,6 +9,7 @@
 #include "ImportedFeatures.h"
 #include "History.h"
 #include "HiddenFiles.h"
+#include "engine/adapters/AutomationWriting.h"
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
 #include "engine/adapters/SongFile.h"
@@ -129,6 +130,7 @@ public:
         {
             history = std::make_unique<engine::EditHistory> (*edit);
             itemIds = std::make_unique<engine::EditItemIds> (*edit, history->tree());
+            automationWriter = std::make_unique<engine::AutomationWriter> (*edit);
         }
 
         acquireLock();
@@ -731,6 +733,7 @@ private:
     std::unique_ptr<te::Edit> edit;
     std::unique_ptr<engine::EditHistory> history;   // (goes before the edit)
     std::unique_ptr<engine::EditItemIds> itemIds;   // (goes before the history)
+    std::unique_ptr<engine::AutomationWriter> automationWriter;    // (goes before the edit, writing to it)
     juce::Time lastSaveTime;
     bool recoveryPending = false, openedFromRecovery = false, unreadable = false;
     juce::StringArray quietTracks, importedNotes;

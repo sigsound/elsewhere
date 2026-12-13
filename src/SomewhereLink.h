@@ -1077,19 +1077,18 @@ private:
     void setRecording (bool on)
     {
         auto& edit = project.getEdit();
-        auto& arm = edit.getAutomationRecordManager();
 
         if (on && ! Playback (edit).isRecording())
         {
-            automationWasWriting = arm.isWritingAutomation();
-            arm.setWritingAutomation (true);
+            automationWasWriting = engine::AutomationWriting::isOn (edit);
+            engine::AutomationWriting::setOn (edit, true);
         }
 
         if (Playback (edit).isRecording() != on)
             Playback (edit).toggleRecord();
 
         if (! on)
-            arm.setWritingAutomation (automationWasWriting);
+            engine::AutomationWriting::setOn (edit, automationWasWriting);
     }
 
     bool automationWasWriting = false;
