@@ -42,13 +42,17 @@ namespace Normalise
     struct Part
     {
         te::AudioClipBase::Ptr clip;    // (its audio read through the clip Tracktion plays, until 15h)
-        te::TimeRange range;
+        engine::TimeRange range;        // in the song's seconds
 
         /** The clip's id in the song. */
         uint64_t id() const     { return clip != nullptr ? clip->itemID.getRawID() : 0; }
     };
 
-    inline Part wholeClip (te::AudioClipBase& c)    { return { &c, c.getEditTimeRange() }; }
+    inline Part wholeClip (te::AudioClipBase& c)
+    {
+        const auto r = c.getEditTimeRange();
+        return { &c, { r.getStart().inSeconds(), r.getEnd().inSeconds() } };
+    }
 
     /** A part's audio before the clip's gain: its peak level (1.0 = 0 dBFS) and the K-weighted
         power of each 400 ms block (BS.1770's gating blocks, 100 ms apart), summed over channels. */
@@ -67,8 +71,8 @@ namespace Normalise
         auto& clip = *part.clip;
         auto file = clip.getPlaybackFile().getFile();
         auto offset = clip.getPosition().getOffset().inSeconds();
-        auto from = (part.range.getStart() - clip.getPosition().getStart()).inSeconds();
-        auto to = (part.range.getEnd() - clip.getPosition().getStart()).inSeconds();
+        auto from = part.range.start - clip.getPosition().getStart().inSeconds();
+        auto to = part.range.end - clip.getPosition().getStart().inSeconds();
         auto speed = (clip.usesTimeStretchedProxy() || clip.isLooping()) ? 1.0 : clip.getSpeedRatio();
         double s0 = (offset + from) * speed, s1 = (offset + to) * speed;
 

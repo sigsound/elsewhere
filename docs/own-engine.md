@@ -3203,6 +3203,12 @@ nothing that plays sound depends on Tracktion's objects.
     placed stay where they are; tab-to-transient and the warp view's ticks use the new
     times.
     Test: core and app, the transient checks, the layout run; the full suites.
+    15g-4: the clip editor's selection is in seconds. The audio editor's span, selection
+    and anchor, its edits (split, isolate, reverse, delete, trim, gain by part) and the
+    normalize dialog's parts are engine::TimeRange and doubles; the clip handles it still
+    reads audio through stay Tracktion's until 15h.
+    Test: app, the devices suite, the audio editors and audio selection groups; the full
+    suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

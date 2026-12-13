@@ -16000,7 +16000,7 @@ namespace
                 for (auto id : editor->getDrawnClips())
                     drawn.add (juce::String ((juce::int64) id));
                 const auto span = editor->getSpan();
-                return juce::String (span.getStart().inSeconds(), 3) + "-" + juce::String (span.getEnd().inSeconds(), 3) + ": " + drawn.joinIntoString (" ");
+                return juce::String (span.start, 3) + "-" + juce::String (span.end, 3) + ": " + drawn.joinIntoString (" ");
             };
 
             const char* kinds[] = { "split", "reversed", "deleted", "deleted, closing up", "trimmed", "normalized", "undone", "redone", "editor made again" };
@@ -16028,7 +16028,8 @@ namespace
                 if (kind <= 5 && range.getLength() <= 0.001s)
                     continue;
 
-                editor->setSelection (range);
+                const engine::TimeRange seconds { range.getStart().inSeconds(), range.getEnd().inSeconds() };
+                editor->setSelection (seconds);
 
                 switch (kind)
                 {
@@ -16067,7 +16068,8 @@ namespace
                         for (auto* cl : trackA()->getClips())
                             if (auto* ac = dynamic_cast<te::AudioClipBase*> (cl); ac != nullptr && ! cl->disabled && cl->getEditTimeRange().overlaps (range))
                             {
-                                partsA.push_back ({ ac, range.getIntersectionWith (cl->getEditTimeRange()) });
+                                const auto inside = range.getIntersectionWith (cl->getEditTimeRange());
+                                partsA.push_back ({ ac, { inside.getStart().inSeconds(), inside.getEnd().inSeconds() } });
                                 partsB.push_back ({ dynamic_cast<te::AudioClipBase*> (song.tracktionClip (cl->itemID.getRawID())), partsA.back().range });
                                 changes.push_back ((float) std::round (-12.0 + random.nextDouble() * 24.0));
                             }
@@ -16077,11 +16079,11 @@ namespace
                         {
                             auto middle = piece->getEditTimeRange().getCentre();
                             for (size_t i = 0; i < partsA.size(); ++i)
-                                if (partsA[i].range.contains (middle) && changes[i] != 0.0f)
+                                if (partsA[i].range.contains (middle.inSeconds()) && changes[i] != 0.0f)
                                     engine::edits::setClipGain (*piece, piece->getGainDB() + changes[i]);
                         }
 
-                        editor->normalizeSelection (range, partsB, changes);
+                        editor->normalizeSelection (seconds, partsB, changes);
                         break;
                     }
                     case 6: editA->getUndoManager().undo(); editB->getUndoManager().undo(); break;
@@ -16123,7 +16125,7 @@ namespace
                     settle();
                 }
 
-                if (editor->getSpan().getLength() <= 0.01s)
+                if (editor->getSpan().length() <= 0.01)
                     makeEditor (0);
             }
 

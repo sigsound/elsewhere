@@ -6127,7 +6127,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 c->removeFromParent();
             track->insertWaveClip ("Take", takeFile, { { 0_tp, te::TimeDuration::fromSeconds (4.0) } }, false);
         };
-        te::TimeRange middle (1s, te::TimePosition (2s));
+        const engine::TimeRange middle (1.0, 2.0);
         engine::EditSelection editSelection (*selEdit);
         EditViewState editView (*selEdit, editSelection);
         auto& song = editView.song();
@@ -6156,14 +6156,14 @@ int run (te::Engine& engine, const juce::File& outDir)
         check (r, layout() == "0.0-1.0 1.0-3.0", "in Shuffle mode the rest closes up (" + layout() + ")");
 
         fresh();
-        AudioEdits::trim (song, trackId, { 0s, te::TimePosition (4s) }, { te::TimePosition (0.5s), te::TimePosition (3s) });
+        AudioEdits::trim (song, trackId, { 0.0, 4.0 }, { 0.5, 3.0 });
         check (r, layout() == "0.5-3.0", "trimming to the selection keeps just that (" + layout() + ")");
 
         // A picture of the clip editor, with part of a fresh take selected
         fresh();
         AudioSelectionEditor editor (editView, track->getClips()[0]->itemID.getRawID());
         editor.setSize (1000, 180);
-        editor.setSelection (te::TimeRange (te::TimePosition (1.2s), te::TimePosition (2.6s)));
+        editor.setSelection (engine::TimeRange (1.2, 2.6));
         editor.createComponentSnapshot (editor.getLocalBounds());   // starts its waveform loading
         for (int i = 0; i < 40; ++i)
             juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
