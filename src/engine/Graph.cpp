@@ -758,6 +758,9 @@ Player::Player (Workers w) : options (std::move (w))
 
     for (int i = 0; i < numWorkers; ++i)
         workers.emplace_back ([this, i] { workerLoop (i); });
+
+    tuning.counts[0] = numWorkers;
+    tuning.counts[1] = std::min (numWorkers, std::max (0, numFastThreads() - 1));
 }
 
 Player::~Player()
@@ -984,6 +987,43 @@ void Plan::rankNodes() noexcept
     });
 }
 
+namespace
+{
+    constexpr int trialBlocks = 64, trialEvery = 2048;
+}
+
+void Player::tuneBefore (int& choice) noexcept
+{
+    choice = -1;
+
+    if (! options.tune || tuning.counts[0] == tuning.counts[1])
+        return;
+
+    if (tuning.blocks == 0)
+        tuning.seconds[0] = tuning.seconds[1] = 0.0;
+
+    if (tuning.blocks < trialBlocks)
+    {
+        choice = tuning.blocks % 2;
+        helping.store (tuning.counts[choice], std::memory_order_relaxed);
+    }
+}
+
+void Player::tuneAfter (int choice, double seconds) noexcept
+{
+    if (! options.tune || tuning.counts[0] == tuning.counts[1])
+        return;
+
+    if (choice >= 0)
+        tuning.seconds[choice] += seconds;
+
+    if (++tuning.blocks == trialBlocks)
+        helping.store (tuning.counts[tuning.seconds[1] < tuning.seconds[0] ? 1 : 0], std::memory_order_relaxed);
+
+    if (tuning.blocks >= trialEvery)
+        tuning.blocks = 0;
+}
+
 void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
 {
     const auto n = plan.getNumNodes();
@@ -1015,6 +1055,11 @@ void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
     for (auto i : plan.roots)
         plan.slots[(size_t) plan.writeIndex.fetch_add (1, std::memory_order_relaxed)].store ((uint64_t) i + 1, std::memory_order_relaxed);
 
+    // How many help with this one (before the workers see it)
+    int choice;
+    tuneBefore (choice);
+    const auto started = std::chrono::steady_clock::now();
+
     const auto number = block.load (std::memory_order_relaxed) + 1;
     pieceContext = piece;
     plan.readIndex.store ((number & 0xffffffffu) << 32, std::memory_order_release);
@@ -1025,6 +1070,8 @@ void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
     while (plan.done.load (std::memory_order_acquire) < n)
         if (helpOnce (plan, number) != Help::worked)
             pause();
+
+    tuneAfter (choice, std::chrono::duration<double> (std::chrono::steady_clock::now() - started).count());
 }
 
 Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
@@ -1135,6 +1182,10 @@ void Player::workerLoop (int index)
         }
 
         seen = number;
+
+        if (index >= helping.load (std::memory_order_relaxed))
+            continue;
+
         workerBlock[(size_t) index].store (number);
 
         if (options.beforeEachBlock)

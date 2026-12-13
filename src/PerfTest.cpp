@@ -656,16 +656,34 @@ int benchmark (const juce::StringArray& args)
         outDir.getChildFile ("benchmark.tsv").replaceWithText (tsv.joinIntoString ("\n") + "\n");
     };
 
+    // Both engines played briefly first and not counted, so the first measurement isn't also
+    // the one that pays for starting up (the system's clocks, caches and first allocations)
+    if (! songs.empty())
+    {
+        const auto file = benchSongFile (outDir, songs.front());
+        juce::String ignored;
+
+        for (auto own : { false, true })
+            measure (file, 1, blockSizes.front(), quick ? 1.0 : 3.0, own, ignored);
+    }
+
     for (auto& song : songs)
     {
         const auto file = benchSongFile (outDir, song);
         std::cout << "Benchmark: " << song.name << std::endl;
 
-        // Live: callbacks timed against their deadline, as a device would call them
+        // Live: callbacks timed against their deadline, as a device would call them. Which engine
+        // goes first alternates, so neither always plays straight after the other.
+        int measurement = 0;
+
         for (auto block : blockSizes)
             for (auto cpus : cpuCounts)
-                for (auto own : { false, true })
+            {
+                const bool engineFirst = measurement++ % 2 == 1;
+
+                for (auto second : { false, true })
                 {
+                    const bool own = engineFirst ? ! second : second;
                     juce::String ignored;
                     const auto r = measure (file, cpus, block, liveSeconds, own, ignored);
                     Row row;
@@ -679,9 +697,11 @@ int benchmark (const juce::StringArray& args)
 
                     rows.push_back (row);
                 }
+            }
 
-        // Rendered to a file, with every thread
-        for (auto own : { false, true })
+        // Rendered to a file, with every thread (the engine first, as Tracktion went first live
+        // at the start of the song)
+        for (auto own : { true, false })
         {
             const auto r = measureRender (file, renderSeconds, 512, own);
             Row row;

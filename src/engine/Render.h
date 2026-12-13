@@ -40,8 +40,9 @@ namespace Render
         int numChannels = 2;
 
         /** How many threads help the one rendering, on parts of each block that don't depend
-            on each other: -1 for one fewer than the machine has, 0 for none. The result is the
-            same to the bit however many there are. */
+            on each other: -1 for one fewer than the machine has, of which as many help as play
+            the song fastest (tried as it renders); 0 for none. The result is the same to the
+            bit however many there are. */
         int workers = -1;
 
         /** What the transport's set to do while it renders (its loop, which hosted plug-ins

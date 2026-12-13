@@ -49,7 +49,23 @@ Each is measured two ways:
 - **Rendered.** 60 seconds of the song are rendered to a file in blocks of 512, with every
   thread. The run checks the file is as long as asked and not silent.
 
+Which engine is measured first alternates from one measurement to the next, so neither always
+plays straight after the other.
+
+Without a device there's no audio workgroup, and macOS can then lower a core's speed or move
+work to a slower core between blocks. That shows in the worst callbacks more than the mean or
+the 99th percentile, so compare worst times with care. The worst time for a mix of 32 at 1024
+samples, for example, comes from blocks where every node took about twice as long.
+
 ## Results
 
-One file per machine, named after it: `<machine>.tsv` with its summary `<machine>.md`. Replace
-them when the engine gets faster on purpose, and say so in the change that does it.
+One file per machine for each step that changed the engine's speed: `<machine>.tsv` for the
+first run, then `<machine>-<step>.tsv`, each with its summary (`.md`), its notes (`-notes.md`:
+what that run found) and the report (`.pdf`). To make a report, with progress against the first
+run:
+
+```bash
+python3 scripts/benchmarks/report.py docs/benchmarks/<run>.tsv docs/benchmarks/<run>.pdf docs/benchmarks/<run>-notes.md --before docs/benchmarks/apple-m3.tsv
+```
+
+It needs matplotlib and reportlab.

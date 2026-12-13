@@ -67,11 +67,14 @@ bool Render::Session::prepare (const Song& song, const TempoMap& tempo, const Op
     impl->options = o;
 
     // Every thread the machine has, unless asked otherwise (a render has no deadline: its
-    // workers aren't real-time)
+    // workers aren't real-time), of which it uses however many play the song fastest
     if (impl->player == nullptr)
     {
         const auto threads = (int) std::max (1u, std::thread::hardware_concurrency());
-        impl->player = std::make_unique<Player> (o.workers >= 0 ? o.workers : threads - 1);
+        Player::Workers workers;
+        workers.count = o.workers >= 0 ? o.workers : threads - 1;
+        workers.tune = o.workers < 0;
+        impl->player = std::make_unique<Player> (std::move (workers));
     }
 
     const ProcessSpec spec { o.sampleRate, std::max (1, o.blockSize), o.startSeconds };

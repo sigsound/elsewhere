@@ -230,6 +230,12 @@ public:
         /** Called on each worker as it starts on a block, before it helps (to join the audio
             device's work, say); empty for nothing. */
         std::function<void()> beforeEachBlock;
+
+        /** Use however many of the workers play blocks fastest, tried as it goes (for a render,
+            which has no deadline). On a machine with fast and slower cores, a song of a few
+            heavy chains plays faster on the fast cores alone: a slow core that takes one holds
+            the block up. A song of many plays faster with every core. */
+        bool tune = false;
     };
 
     explicit Player (int numWorkers = 0);
@@ -298,6 +304,22 @@ private:
     // it. Notifying it doesn't wait for anything, and does nothing when no worker's waiting.
     alignas (64) std::atomic<uint32_t> wakeups { 0 };
     void wakeWorkers() noexcept;
+
+    // How many workers help with blocks (the rest sit them out), and, with tune, the trial
+    // that picks it (audio thread only): blocks alternate between every worker and as many as
+    // the fast cores hold, the faster kept until the next trial
+    std::atomic<int> helping { 1 << 30 };
+
+    struct Tuning
+    {
+        int counts[2] {};
+        double seconds[2] {};
+        int blocks = 0;             // since the trial started
+    };
+
+    Tuning tuning;
+    void tuneBefore (int& choice) noexcept;
+    void tuneAfter (int choice, double seconds) noexcept;
 
     enum class Help { worked, waiting, finished };
 

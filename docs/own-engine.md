@@ -3424,6 +3424,23 @@ nothing that plays sound depends on Tracktion's objects.
     (about 10%), the 99th percentile of a mix of 32 at 1024 samples, rendering 8 instruments
     (1.11x). Test: core, live and render groups; the benchmark against the first run; the full
     suites.
+
+16c. **Renders choose how many threads; fairer measurements.** Player::Workers::tune (renders
+    only): blocks alternate between every worker and as many as the fast cores hold, the
+    faster is kept, and it's tried again every 2048 blocks; workers left out sit blocks out.
+    A song of a few heavy chains renders faster on the fast cores alone (a slow core that takes
+    one holds the block up); a song of many gains from every core. 8 instruments now renders in
+    0.88x Tracktion's time (3.57 s to 2.83 s), 64 instruments 0.96x, 32 audio tracks 0.79x, a
+    mix of 32 1.07x (0.99x and 1.03x in other runs). The benchmark alternates which engine goes
+    first and plays both briefly before measuring: the first measurement of every run (8
+    instruments, 64 samples, one thread) had the engine at 1.1-1.2x, but level in processes of
+    their own. A mix of 32's 99th percentile at 1024 is level over alternating runs; its worst
+    block (22 ms against 14) is every node about twice as slow, the system slowing the cores,
+    to be settled by measuring through a device's workgroup. Late callbacks on four and eight
+    threads: 234 against Tracktion's 737. Results: docs/benchmarks/apple-m3-16c.*. Next: one
+    thread at 64 samples, 32 audio tracks cost about 9% more a callback. Test: graph (a tuning
+    player plays the same to the bit as one with no workers, through its trials); core, render
+    and live groups; the benchmark; the full suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The

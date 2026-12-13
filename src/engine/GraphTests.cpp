@@ -668,6 +668,41 @@ namespace
         c.check ("graph: 10 random graphs of 60 nodes play the same to the bit with no workers, one or four", same, detail);
     }
 
+    void tunedWorkerChecks (Checks& c)
+    {
+        // A player that tries how many of its workers play fastest (as a render's does) changes
+        // that as it goes, through two trials and the blocks between; what it plays mustn't
+        bool same = true;
+        std::string detail;
+
+        for (uint32_t seed = 200; seed < 203; ++seed)
+        {
+            std::atomic<float> sendGain { 0.7f };
+            Render results[2];
+
+            for (int k = 0; k < 2; ++k)
+            {
+                RandomGraph rg (seed, 60, false, true, &sendGain);
+                Player::Workers w;
+                w.count = k == 0 ? 0 : 4;
+                w.tune = k == 1;
+                Player p (std::move (w));
+                std::string error;
+                p.setGraph (rg.graph, spec (64), error);
+                results[k] = render (p, 2200, 64, 2, [&] (int b) { sendGain = 0.7f - 0.0003f * (float) b; });
+            }
+
+            if (! (results[0] == results[1]))
+            {
+                same = false;
+                detail = "seed " + std::to_string (seed);
+            }
+        }
+
+        c.check ("graph: a player trying how many workers play fastest plays the same to the bit as one with none, "
+                 "through its trials", same, detail);
+    }
+
     void swapChecks (Checks& c)
     {
         // Two graphs that sound the same but are built differently: one adds its nodes in another
@@ -756,6 +791,7 @@ int run (std::ostream& log)
     matchLevelChecks (c);
     fineTimingChecks (c);
     threadChecks (c);
+    tunedWorkerChecks (c);
     swapChecks (c);
     return c.failures;
 }
