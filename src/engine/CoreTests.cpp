@@ -4,6 +4,7 @@
 #include "CoreTests.h"
 #include "Automation.h"
 #include "BeatAudio.h"
+#include "CountIn.h"
 #include "Clips.h"
 #include "FoldDown.h"
 #include "Collaboration.h"
@@ -1862,6 +1863,19 @@ namespace
                      std::to_string (peak (out, 0, 48000)) + " before, " + std::to_string (peak (out, 3 * 48000)) + " after, "
                        + std::to_string (off) + " samples out");
         }
+    }
+
+    void countInChecks (Checks& c)
+    {
+        c.check ("count-in: its beats, a bar being the song's first bar",
+                 countInBeats (CountIn::none, 4) == 0 && countInBeats (CountIn::oneBeat, 4) == 1 && countInBeats (CountIn::twoBeats, 7) == 2
+                   && countInBeats (CountIn::oneBar, 3) == 3 && countInBeats (CountIn::twoBars, 6) == 12);
+        c.check ("count-in: read from its setting as saved, anything else none",
+                 countInFromSetting (1) == CountIn::oneBar && countInFromSetting (4) == CountIn::oneBeat
+                   && countInFromSetting (-1) == CountIn::none && countInFromSetting (9) == CountIn::none);
+        c.check ("count-in: named as the menu lists them",
+                 countInName (CountIn::none) == "Off" && countInName (CountIn::twoBeats) == "2 Beats" && countInName (CountIn::twoBars) == "2 Bars"
+                   && countIns.front() == CountIn::none && countIns.back() == CountIn::twoBars);
     }
 
     void transientChecks (Checks& c)
@@ -7086,6 +7100,7 @@ int run (std::ostream& log)
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);
+    countInChecks (c);
     transientChecks (c);
     summaryChecks (c);
     stretchKeyChecks (c);

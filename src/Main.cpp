@@ -1682,6 +1682,19 @@ private:
                &Settings::file() == &edit.engine.getPropertyStorage().getPropertiesFile()
                  && Settings::folder() == edit.engine.getPropertyStorage().getAppPrefsFolder());
 
+        // The count-in is the app's setting, and Tracktion's transport counts the same (until 15h)
+        {
+            const auto before = Settings::countIn();
+            Settings::setCountIn (engine::CountIn::oneBar);
+            const bool bar = edit.getNumCountInBeats() == edit.tempoSequence.getTimeSig (0)->numerator;
+            Settings::setCountIn (engine::CountIn::twoBeats);
+            const bool beats = edit.getNumCountInBeats() == 2;
+            Settings::setCountIn (engine::CountIn::none);
+            const bool none = edit.getNumCountInBeats() == 0;
+            Settings::setCountIn (before);
+            check ("count-in: set as the app's, counted the same by Tracktion's transport", bar && beats && none);
+        }
+
         auto track = edit.insertNewAudioTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (edit).getLast()), nullptr);
         engine::edits::setName (*track, "Shuffle test");
         juce::Array<te::Clip*> clips;

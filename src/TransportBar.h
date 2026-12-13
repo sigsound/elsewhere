@@ -957,27 +957,21 @@ private:
 
     juce::String countInName() const
     {
-        using C = te::Edit::CountIn;
-
-        switch (edit.getCountInMode())
-        {
-            case C::oneBeat:    return "1 Beat";
-            case C::twoBeat:    return "2 Beats";
-            case C::oneBar:     return "1 Bar";
-            case C::twoBar:     return "2 Bars";
-            default:            return "Off";
-        }
+        const auto name = engine::countInName (Settings::countIn());
+        return juce::String (name.data(), name.size());
     }
 
     void showCountInMenu()
     {
-        using C = te::Edit::CountIn;
         juce::PopupMenu m;
         m.addSectionHeader ("Count-in");
 
-        for (auto [mode, name] : { std::pair { C::none, "Off" }, { C::oneBeat, "1 Beat" }, { C::twoBeat, "2 Beats" },
-                                   { C::oneBar, "1 Bar" }, { C::twoBar, "2 Bars" } })
-            m.addItem (name, true, edit.getCountInMode() == mode, [this, mode] { edit.setCountInMode (mode); refresh(); });
+        for (auto mode : engine::countIns)
+        {
+            const auto name = engine::countInName (mode);
+            m.addItem (juce::String (name.data(), name.size()), true, Settings::countIn() == mode,
+                       [this, mode] { Settings::setCountIn (mode); refresh(); });
+        }
 
         m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (metronome.getChevronArea() + metronome.getScreenPosition()));
     }
@@ -997,10 +991,11 @@ private:
     /** During the count-in: the beats left before recording starts, otherwise 0. */
     int getCountInBeatsLeft() const
     {
-        if (! transport.isRecording() || edit.getNumCountInBeats() == 0)
+        const auto& tempo = *engine::tempoOf (edit);
+
+        if (! transport.isRecording() || engine::countInBeats (Settings::countIn(), tempo.timeSignatureAt (0.0).numerator) == 0)
             return 0;
 
-        const auto& tempo = *engine::tempoOf (edit);
         auto left = tempo.toBeats (transport.getRecordStartTime()) - tempo.toBeats (transport.getPosition());
         return left > 0.0 ? (int) std::ceil (left) : 0;
     }
@@ -1078,7 +1073,7 @@ private:
         punchButton.setToggleState (Playback (viewState.song()).isPunching(), juce::dontSendNotification);
 
         editModeBox.setSelectedId ((int) viewState.editMode + 1, juce::dontSendNotification);
-        metronome.setState (clickOn(), edit.getCountInMode() != te::Edit::CountIn::none, countInName());
+        metronome.setState (clickOn(), Settings::countIn() != engine::CountIn::none, countInName());
 
         // The launch quantisation the song has (opening a song, an undo, a collaborator)
         for (int i = 0; i < 8; ++i)

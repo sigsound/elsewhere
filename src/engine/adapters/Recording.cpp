@@ -19,12 +19,20 @@
 #include "OwnEngine.h"
 #include "Launching.h"
 #include "../Launcher.h"
+#include "../CountIn.h"
 #include "../../Playback.h"
 
 namespace elsewhere::engine::Recording
 {
 namespace
 {
+    // Whether recording counts in: the app's setting, in the settings file the engine keeps
+    bool countsIn (te::Edit& edit)
+    {
+        const auto value = edit.engine.getPropertyStorage().getPropertiesFile().getIntValue ("countInMode", 0);
+        return countInFromSetting (value) != CountIn::none;
+    }
+
     Recorder& recorder()
     {
         static Recorder r;
@@ -76,7 +84,7 @@ namespace
         song.loop = rangeOfTime (context.transport.getLoopRange());
         song.looping = context.isLooping();
         song.playLoopStart = context.getLoopTimes().getStart().inSeconds();
-        song.countIn = context.edit.getNumCountInBeats() > 0;
+        song.countIn = countsIn (context.edit);
         song.songEnd = te::Edit::getMaximumEditEnd().inSeconds();
         return song;
     }
@@ -1618,7 +1626,7 @@ namespace
             f.loop = params.markedRange;
             f.looping = slot == nullptr && params.isLooping;
             f.punching = slot == nullptr && edit.recordingPunchInOut;
-            f.countIn = edit.getNumCountInBeats() > 0;
+            f.countIn = countsIn (edit);
             f.keep = createTakes ? MidiTakeFacts::Keep::takes
                                  : (device.replaceExistingClips ? MidiTakeFacts::Keep::replace
                                                                 : MidiTakeFacts::Keep::merge);

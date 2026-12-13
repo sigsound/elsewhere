@@ -3231,6 +3231,16 @@ nothing that plays sound depends on Tracktion's objects.
     runs of its own, some with every core busy.
     Test: app, the layout run, the project audio and DAWproject suites, the arrangement
     group; the full suites.
+    15g-8: the count-in is the app's setting. engine::CountIn (CountIn.h, plain C++) has
+    the five count-ins, their beats (a bar being the song's first) and names; the app keeps
+    it in its settings file (Settings::countIn) under the name Tracktion's transport reads
+    it by, so both count the same until 15h; the transport bar's menu, its display and the
+    beats left are the app's, and recording reads whether it counts in from the same
+    setting. The setting for whether a new marker keeps to bars was already the app's
+    (15g-1).
+    Test: core and app, the count-in checks, the layout run (the app's setting counted the
+    same by Tracktion's transport), the record suite on both engines, the devices suite;
+    the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

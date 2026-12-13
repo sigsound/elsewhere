@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "engine/CountIn.h"
 #include <JuceHeader.h>
 
 namespace elsewhere
@@ -68,5 +69,10 @@ namespace Settings
 
     /** Where the app keeps what's its own beside the settings (recovery files, logs). */
     inline juce::File folder()      { return file().getFile().getParentDirectory(); }
+
+    /** How long recording counts in (kept under the name Tracktion's transport reads it by,
+        until 15h, so both count the same). */
+    inline engine::CountIn countIn()                { return engine::countInFromSetting (file().getIntValue ("countInMode", 0)); }
+    inline void setCountIn (engine::CountIn c)      { file().setValue ("countInMode", static_cast<int> (c)); }
 }
 } // namespace elsewhere
