@@ -3457,6 +3457,22 @@ nothing that plays sound depends on Tracktion's objects.
     reading (WAVs of 16, 24 and 32 bits mapped, and read the same to the bit as a stream from
     anywhere in them); graph (a tuning player through two trials); the benchmark; the full
     suites.
+16e. **Real songs.** --song-check renders a real song on both engines and compares them, and
+    times it live. On three real songs (13 to 17 tracks, recordings, Elsewhere's devices, sends,
+    folders, a hosted reverb) the engine plays every one, renders each the same as Tracktion
+    (the difference 117 to 131 dB below the music) and was never late live; but two rendered
+    slower (1.18x and 1.10x). Two causes: shared among every thread, a dozen tracks spend more
+    time waiting on each other than working, and the loudness measured for a WAV's broadcast
+    chunk took a fifth of the render thread, a sample at a time. A render's thread trial now
+    also tries one worker and none (straight through, waking no one), dropping any half as
+    slow again as the best after eight blocks each; the loudness is measured a channel at a
+    time over a chunk, adding up in the same order (the same readings); and it and the file's
+    writing run on a thread of their own a few blocks behind. The three songs render in 0.71x
+    to 0.83x Tracktion's time; the benchmark's renders 0.60x to 1.05x (64 instruments and the
+    mix level within noise, as several runs of each showed). Late callbacks on four and eight
+    threads: 245 against 613. Results: docs/benchmarks/apple-m3-16e.*. Test: loudness (the
+    readings unchanged); graph (the tuning player); three real songs' renders the same to the
+    byte as before; the benchmark; the full suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The

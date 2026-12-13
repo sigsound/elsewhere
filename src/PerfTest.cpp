@@ -753,8 +753,12 @@ int songCheck (const juce::StringArray& args)
     const auto renderSeconds = args.indexOf ("--render-seconds") >= 0 ? args[args.indexOf ("--render-seconds") + 1].getDoubleValue() : length;
     log << "\n## Render, " << juce::String (renderSeconds, 1) << " s\n";
 
-    for (auto own : { true, false })
+    // --renders <n>: render that many times, the engines taking turns to go first
+    const int renders = args.indexOf ("--renders") >= 0 ? std::max (1, args[args.indexOf ("--renders") + 1].getIntValue()) : 1;
+
+    for (int pass = 0; pass < renders * 2; ++pass)
     {
+        const bool own = (pass % 2 == 0) == ((pass / 2) % 2 == 0);
         const auto r = measureRender (editFile, renderSeconds, 512, own);
         log << (own ? "engine:    " : "Tracktion: ") << juce::String (r.ms / 1000.0, 2) << " s"
             << (own && ! r.onEngine ? " (Tracktion rendered it)" : "") << ", " << juce::String (r.seconds, 1) << " s long, peak " << juce::String (r.peak, 3)
@@ -764,6 +768,13 @@ int songCheck (const juce::StringArray& args)
     }
 
     log << compare (readWav (outDir.getChildFile ("render-engine.wav")), readWav (outDir.getChildFile ("render-tracktion.wav")));
+
+    if (args.contains ("--no-live"))
+    {
+        outDir.getChildFile ("song-check.md").replaceWithText (log);
+        std::cout << log;
+        return 0;
+    }
 
     // Played live, from the start
     log << "\n## Live, " << liveSeconds << " s from the start\n";

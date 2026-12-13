@@ -118,10 +118,11 @@ void Loudness::prepare (double rate, std::vector<double> weights)
         channels[c].shelf = shelf;
         channels[c].highpass = highpass;
         channels[c].weight = weights[c];
-        channels[c].history.assign ((size_t) tapsPerPhase, 0.0f);
-        channels[c].historyPos = 0;
+        channels[c].line.assign ((size_t) (tapsPerPhase - 1 + chunk), 0.0f);
     }
 
+    power.assign ((size_t) chunk, 0.0);
+    filtered.assign ((size_t) chunk, 0.0);
     hopSamples = std::max (1, (int) std::lround (rate * 0.1));
     intoHop = 0;
     hopEnergy = 0.0;
@@ -131,49 +132,65 @@ void Loudness::prepare (double rate, std::vector<double> weights)
 
 void Loudness::process (const float* const* data, int numSamples)
 {
-    const auto numChannels = channels.size();
+    // A channel at a time over a chunk, so each loop runs straight through memory; every sum
+    // is added up in the same order as one sample at a time would
+    const auto past = (size_t) tapsPerPhase - 1;
 
-    for (int i = 0; i < numSamples; ++i)
+    for (int start = 0; start < numSamples; start += chunk)
     {
-        double weighted = 0.0;
+        const auto n = (size_t) std::min (chunk, numSamples - start);
+        std::fill (power.begin(), power.begin() + (ptrdiff_t) n, 0.0);
 
-        for (size_t c = 0; c < numChannels; ++c)
+        for (auto& ch : channels)
         {
-            auto& ch = channels[c];
-            const auto x = data[c][i];
-            peak = std::max (peak, (double) std::abs (x));
+            const auto* x = data[&ch - channels.data()] + start;
+            auto* line = ch.line.data();
+            std::copy (x, x + n, line + past);
 
-            // True peak: each of the four points between this sample and the next
-            ch.history[ch.historyPos] = x;
+            for (size_t i = 0; i < n; ++i)
+                peak = std::max (peak, (double) std::abs (x[i]));
 
+            // True peak: each of the four points between one sample and the next, a phase at a
+            // time (output i's taps reach back from line[past + i])
             for (int p = 0; p < oversampling; ++p)
             {
-                double y = 0.0;
-                auto pos = ch.historyPos;
                 const auto* h = taps.data() + p * tapsPerPhase;
+                auto* y = filtered.data();
+                std::fill (y, y + n, 0.0);
 
                 for (int k = 0; k < tapsPerPhase; ++k)
                 {
-                    y += h[k] * ch.history[pos];
-                    pos = pos == 0 ? ch.history.size() - 1 : pos - 1;
+                    const auto hk = h[k];
+                    const auto* in = line + past - (size_t) k;
+
+                    for (size_t i = 0; i < n; ++i)
+                        y[i] += hk * in[i];
                 }
 
-                truePeak = std::max (truePeak, std::abs (y));
+                for (size_t i = 0; i < n; ++i)
+                    truePeak = std::max (truePeak, std::abs (y[i]));
             }
 
-            ch.historyPos = (ch.historyPos + 1) % ch.history.size();
+            // Keep the last few for the next chunk
+            std::copy (line + n, line + n + past, line);
 
-            const auto filtered = ch.highpass.process (ch.shelf.process ((double) x));
-            weighted += ch.weight * filtered * filtered;
+            for (size_t i = 0; i < n; ++i)
+            {
+                const auto f = ch.highpass.process (ch.shelf.process ((double) x[i]));
+                power[i] += ch.weight * f * f;
+            }
         }
 
-        hopEnergy += weighted;
-
-        if (++intoHop >= hopSamples)
+        for (size_t i = 0; i < n; ++i)
         {
-            hops.push_back (hopEnergy / hopSamples);
-            hopEnergy = 0.0;
-            intoHop = 0;
+            hopEnergy += power[i];
+
+            if (++intoHop >= hopSamples)
+            {
+                hops.push_back (hopEnergy / hopSamples);
+                hopEnergy = 0.0;
+                intoHop = 0;
+            }
         }
     }
 }

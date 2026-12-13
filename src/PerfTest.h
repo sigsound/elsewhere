@@ -36,6 +36,6 @@ namespace elsewhere::PerfTest
         by second), and how long its audio callbacks take live. Writes song-check.md and both
         renders to the folder. Use it on a copy: it loads the song as a normal project does.
 
-        --song-check <song> <outDir> [--render-seconds <s>] [--live-seconds <s>] */
+        --song-check <song> <outDir> [--render-seconds <s>] [--renders <n>] [--live-seconds <s> | --no-live] */
     int songCheck (const juce::StringArray& args);
 }

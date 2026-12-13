@@ -63,9 +63,11 @@ private:
     {
         Biquad shelf, highpass;
         double weight = 1.0;
-        std::vector<float> history;         // the last few samples, for oversampling
-        size_t historyPos = 0;
+        std::vector<float> line;            // the last few samples, then a chunk's, for oversampling
     };
+
+    static constexpr int chunk = 512;       // measured a channel at a time, this much at once
+    std::vector<double> power, filtered;    // a chunk's weighted power, and one phase's points
 
     double sampleRate = 48000.0;
     std::vector<Channel> channels;

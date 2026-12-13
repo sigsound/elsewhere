@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Graph.h"
-#include <cstdlib>
 #include <unordered_map>
 #include "NoDenormals.h"
 #include "RealtimeThread.h"
@@ -760,7 +759,10 @@ Player::Player (Workers w) : options (std::move (w))
         workers.emplace_back ([this, i] { workerLoop (i); });
 
     tuning.counts[0] = numWorkers;
-    tuning.counts[1] = std::min (numWorkers, std::max (0, numFastThreads() - 1));
+
+    for (auto c : { std::min (numWorkers, std::max (0, numFastThreads() - 1)), std::min (numWorkers, 1), 0 })
+        if (c < tuning.counts[tuning.numCounts - 1])
+            tuning.counts[tuning.numCounts++] = c;
 }
 
 Player::~Player()
@@ -990,41 +992,92 @@ void Plan::rankNodes() noexcept
 namespace
 {
     // Long enough a trial that what's played in it doesn't decide it; fewer workers kept only
-    // if they're clearly faster, as every worker is the better bet when it's close
-    constexpr int trialBlocks = 256, trialEvery = 4096;
-    constexpr double fewerMustBeFaster = 0.97;
+    // if they're clearly faster, as more workers are the better bet when it's close. A few
+    // blocks each first: any half as slow again as the best is dropped, so a heavy song
+    // doesn't spend long on one thread
+    constexpr int trialBlocksEach = 128, firstLook = 8, trialEvery = 4096;
+    constexpr double fewerMustBeFaster = 0.97, clearlySlower = 1.5;
 }
 
 void Player::tuneBefore (int& choice) noexcept
 {
     choice = -1;
+    auto& t = tuning;
 
-    if (! options.tune || tuning.counts[0] == tuning.counts[1])
+    if (! options.tune || t.numCounts < 2)
         return;
 
-    if (tuning.blocks == 0)
-        tuning.seconds[0] = tuning.seconds[1] = 0.0;
-
-    if (tuning.blocks < trialBlocks)
+    if (t.blocks == 0)
     {
-        choice = tuning.blocks % 2;
-        helping.store (tuning.counts[choice], std::memory_order_relaxed);
+        for (int c = 0; c < t.numCounts; ++c)
+            t.seconds[c] = 0.0, t.tried[c] = 0, t.dropped[c] = false;
+
+        t.trying = true;
+        t.next = 0;
     }
+
+    if (! t.trying)
+        return;
+
+    // The next still in it (taking turns, so whatever's played affects them alike)
+    for (int k = 0; k < t.numCounts; ++k, t.next = (t.next + 1) % t.numCounts)
+        if (! t.dropped[t.next] && t.tried[t.next] < trialBlocksEach)
+            break;
+
+    choice = t.next;
+    t.next = (t.next + 1) % t.numCounts;
+    helping.store (t.counts[choice], std::memory_order_relaxed);
 }
 
 void Player::tuneAfter (int choice, double seconds) noexcept
 {
-    if (! options.tune || tuning.counts[0] == tuning.counts[1])
+    auto& t = tuning;
+
+    if (! options.tune || t.numCounts < 2)
         return;
 
+    ++t.blocks;
+
     if (choice >= 0)
-        tuning.seconds[choice] += seconds;
+    {
+        t.seconds[choice] += seconds;
+        ++t.tried[choice];
 
-    if (++tuning.blocks == trialBlocks)
-        helping.store (tuning.counts[tuning.seconds[1] < tuning.seconds[0] * fewerMustBeFaster ? 1 : 0], std::memory_order_relaxed);
+        auto mean = [&t] (int c) { return t.seconds[c] / std::max (1, t.tried[c]); };
+        int best = -1;
+        bool allLooked = true, allDone = true;
 
-    if (tuning.blocks >= trialEvery)
-        tuning.blocks = 0;
+        for (int c = 0; c < t.numCounts; ++c)
+            if (! t.dropped[c])
+            {
+                allLooked = allLooked && t.tried[c] >= firstLook;
+                allDone = allDone && t.tried[c] >= trialBlocksEach;
+
+                if (best < 0 || mean (c) < mean (best))
+                    best = c;
+            }
+
+        if (allLooked && ! allDone)
+            for (int c = 0; c < t.numCounts; ++c)
+                if (! t.dropped[c] && t.tried[c] < trialBlocksEach && mean (c) > mean (best) * clearlySlower)
+                    t.dropped[c] = true;
+
+        if (allDone)
+        {
+            // Most workers unless fewer are clearly faster
+            int keep = -1;
+
+            for (int c = 0; c < t.numCounts; ++c)
+                if (! t.dropped[c] && (keep < 0 || mean (c) < mean (keep) * fewerMustBeFaster))
+                    keep = c;
+
+            helping.store (t.counts[keep], std::memory_order_relaxed);
+            t.trying = false;
+        }
+    }
+
+    if (t.blocks >= trialEvery)
+        t.blocks = 0;
 }
 
 void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
@@ -1062,6 +1115,16 @@ void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
     int choice;
     tuneBefore (choice);
     const auto started = std::chrono::steady_clock::now();
+
+    // None: straight through on this thread, in order, waking no one
+    if (helping.load (std::memory_order_relaxed) == 0)
+    {
+        for (int i = 0; i < n; ++i)
+            plan.processNode (i, piece);
+
+        tuneAfter (choice, std::chrono::duration<double> (std::chrono::steady_clock::now() - started).count());
+        return;
+    }
 
     const auto number = block.load (std::memory_order_relaxed) + 1;
     pieceContext = piece;

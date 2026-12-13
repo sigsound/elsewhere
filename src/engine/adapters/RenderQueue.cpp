@@ -11,12 +11,109 @@
 #include "FileWriting.h"
 #include "RenderPlanning.h"
 
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 namespace elsewhere::engine
 {
 namespace
 {
+    /** Measures and writes what's rendered on a thread of its own, a few blocks behind, so the
+        render goes on with the next block meanwhile. */
+    class Outlet
+    {
+    public:
+        Outlet (int numChannels, int blockSize, Loudness* m, AudioWriter* w) : meter (m), writer (w)
+        {
+            for (auto& b : buffers)
+                b.setSize (numChannels, blockSize);
+
+            thread = std::thread ([this] { run(); });
+        }
+
+        ~Outlet()      { finish(); }
+
+        /** Takes a copy (waiting for room): false once a write has failed. */
+        bool push (const float* const* data, int num)
+        {
+            std::unique_lock<std::mutex> l (lock);
+            changed.wait (l, [this] { return count < numSlots; });
+            auto& b = buffers[(size_t) tail];
+            l.unlock();
+
+            if (b.getNumSamples() < num)
+                b.setSize (b.getNumChannels(), num, false, false, true);
+
+            for (int c = 0; c < b.getNumChannels(); ++c)
+                b.copyFrom (c, 0, data[c], num);
+
+            l.lock();
+            sizes[(size_t) tail] = num;
+            tail = (tail + 1) % numSlots;
+            ++count;
+            changed.notify_all();
+            return ! failed;
+        }
+
+        /** Waits for everything to be measured and written: false if a write failed. */
+        bool finish()
+        {
+            if (thread.joinable())
+            {
+                {
+                    std::lock_guard<std::mutex> l (lock);
+                    closing = true;
+                }
+
+                changed.notify_all();
+                thread.join();
+            }
+
+            return ! failed;
+        }
+
+    private:
+        static constexpr int numSlots = 8;
+        std::array<juce::AudioBuffer<float>, numSlots> buffers;
+        std::array<int, numSlots> sizes {};
+        int head = 0, tail = 0, count = 0;
+        bool closing = false;
+        std::atomic<bool> failed { false };
+        std::mutex lock;
+        std::condition_variable changed;
+        Loudness* meter;
+        AudioWriter* writer;
+        std::thread thread;
+
+        void run()
+        {
+            for (;;)
+            {
+                std::unique_lock<std::mutex> l (lock);
+                changed.wait (l, [this] { return count > 0 || closing; });
+
+                if (count == 0)
+                    return;
+
+                auto& b = buffers[(size_t) head];
+                const auto num = sizes[(size_t) head];
+                l.unlock();
+
+                if (meter != nullptr)
+                    meter->process (b.getArrayOfReadPointers(), num);
+
+                if (num > 0 && writer != nullptr && ! failed && ! writer->write (b.getArrayOfReadPointers(), num))
+                    failed = true;
+
+                l.lock();
+                head = (head + 1) % numSlots;
+                --count;
+                changed.notify_all();
+            }
+        }
+    };
+
     /** One ditherer a channel, as renders have always dithered. */
     /** Why the engine can't play a render like this yet, or nothing if it can. */
     juce::String whyNotForRender (const te::Renderer::Parameters& p)
@@ -343,6 +440,10 @@ private:
         std::string error;
         juce::AudioBuffer<float> out (numOut, std::max (r.blockSizeForAudio, 512) + 256);
         const auto started = juce::Time::getMillisecondCounterHiRes();
+        std::unique_ptr<Outlet> outlet;
+
+        if (meter != nullptr || writer != nullptr)
+            outlet = std::make_unique<Outlet> (numOut, out.getNumSamples(), meter.get(), writer.get());
 
         const bool ok = session.run ([&] (float* const* channels, int numChannels, int num)
         {
@@ -379,10 +480,7 @@ private:
                 ++rmsNum;
             }
 
-            if (meter != nullptr)
-                meter->process (out.getArrayOfReadPointers(), num);
-
-            if (num > 0 && writer != nullptr && ! writer->write (out.getArrayOfReadPointers(), num))
+            if (outlet != nullptr && ! outlet->push (out.getArrayOfReadPointers(), num))
             {
                 writeFailed = true;
                 return false;
@@ -403,6 +501,11 @@ private:
 
             return true;
         }, error);
+
+        if (outlet != nullptr && ! outlet->finish())
+            writeFailed = true;
+
+        outlet.reset();
 
         if (writer != nullptr)
         {

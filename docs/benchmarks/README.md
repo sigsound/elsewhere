@@ -28,6 +28,21 @@ shows the engine's times then and now. The run returns 2 if any is more than 15%
 Use a machine that's otherwise idle, plugged in, and the same one each time: the numbers only
 mean something against others from the same machine.
 
+## Checking a real song
+
+The benchmark's songs are made up. To check a real one, use a copy of it (it's loaded as a
+normal project is):
+
+```
+Elsewhere --song-check <copy of the song> <outDir> [--render-seconds <s>] [--renders <n>] [--live-seconds <s> | --no-live]
+```
+
+It lists the song's tracks and devices and says whether the engine plays it, renders the whole
+song on each engine and compares the two (lined up, then the difference second by second), and
+plays it live from the start at 256 and 128 samples on one, four and every thread. It writes
+`song-check.md` and both renders to the folder. `--renders <n>` renders that many times on each,
+taking turns to go first.
+
 ## What it measures
 
 The songs are made the same every time:

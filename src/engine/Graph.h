@@ -306,15 +306,21 @@ private:
     void wakeWorkers() noexcept;
 
     // How many workers help with blocks (the rest sit them out), and, with tune, the trial
-    // that picks it (audio thread only): blocks alternate between every worker and as many as
-    // the fast cores hold, the faster kept until the next trial
+    // that picks it (audio thread only): blocks take turns between every worker, as many as the
+    // fast cores hold, one, and none (a small song can be quicker on one thread than shared),
+    // any clearly slower dropped early, and the fastest kept until the next trial
     std::atomic<int> helping { 1 << 30 };
 
     struct Tuning
     {
-        int counts[2] {};
-        double seconds[2] {};
-        int blocks = 0;             // since the trial started
+        static constexpr int most = 4;
+        int counts[most] {};        // most workers first
+        double seconds[most] {};
+        int tried[most] {};         // blocks each has played in this trial
+        bool dropped[most] {};      // clearly slower early on, so not tried again this time
+        int numCounts = 1;
+        int blocks = 0, next = 0;   // since the trial started, and whose turn it is
+        bool trying = false;
     };
 
     Tuning tuning;
