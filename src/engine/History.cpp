@@ -14,6 +14,13 @@ namespace
         return path.size() >= prefix.size() && std::equal (prefix.begin(), prefix.end(), path.begin());
     }
 
+    /** Roughly the room a step takes, to keep the history to a size. */
+    size_t unitsOf (const Op& change) noexcept
+    {
+        return change.kind == Op::Kind::insert || change.kind == Op::Kind::erase ? 32
+             : change.kind == Op::Kind::move ? 24 : 72;
+    }
+
     /** Where, within what an insert added, a change is made, if it's made in it. */
     std::optional<std::vector<size_t>> within (const Op& insert, const Op& change)
     {
@@ -332,19 +339,29 @@ void History::record (Op change, Op undo)
         // which has to be as it was. Nor something put in that a step took out, a track moved
         // into a new group: taking it back out of the group is what frees it to go back where
         // it was, as the very one.)
+        // (Only something added higher up than the change can hold it: carrying a change back
+        // through the steps keeps its path as long, so when nothing was, there's no need to look)
         auto o = change;
-        const bool movedIn = change.kind == Op::Kind::insert && takenOutBefore (change.source);
+        std::optional<bool> movedIn;
 
-        for (size_t s = t->steps.size(); s-- > 0;)
+        for (size_t s = o.path.size() > t->shallowestInsert ? t->steps.size() : 0; s-- > 0;)
         {
             auto& step = t->steps[s];
 
             if (step.gone)
                 break;
 
-            if (! movedIn && step.change.kind == Op::Kind::insert && step.change.node != nullptr && ! takenOutBefore (step.change.source))
+            if (step.change.kind == Op::Kind::insert && step.change.node != nullptr)
             {
-                if (auto path = within (step.change, o))
+                auto path = within (step.change, o);
+
+                if (path && ! movedIn)
+                    movedIn = change.kind == Op::Kind::insert && takenOutBefore (change.source);
+
+                if (path && (*movedIn || takenOutBefore (step.change.source)))
+                    path.reset();
+
+                if (path)
                 {
                     Tree added (step.change.node->clone());
                     auto inside = o;
@@ -396,6 +413,10 @@ void History::record (Op change, Op undo)
         t = current();
     }
 
+    if (change.kind == Op::Kind::insert && change.node != nullptr)
+        t->shallowestInsert = std::min (t->shallowestInsert, change.path.size());
+
+    t->units += unitsOf (change);
     t->steps.push_back ({ std::move (change), std::move (undo) });
     newTransaction = false;
 
@@ -620,25 +641,14 @@ void History::restoreStashed()
 
 void History::dropOldest()
 {
-    auto unitsOf = [] (const Transaction& t)
-    {
-        size_t units = 0;
-
-        for (auto& s : t.steps)
-            units += s.change.kind == Op::Kind::insert || s.change.kind == Op::Kind::erase ? 32
-                   : s.change.kind == Op::Kind::move ? 24 : 72;
-
-        return units;
-    };
-
     size_t total = 0;
 
     for (auto& t : transactions)
-        total += unitsOf (t);
+        total += t.units;
 
     while (next > 0 && total > maxUnits && transactions.size() > minTransactions)
     {
-        total -= unitsOf (transactions.front());
+        total -= transactions.front().units;
         transactions.erase (transactions.begin());
         --next;
     }

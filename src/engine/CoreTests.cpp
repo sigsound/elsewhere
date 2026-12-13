@@ -30,6 +30,8 @@
 #include "MidiFile.h"
 #include "AudioWriter.h"
 #include "Loudness.h"
+
+#include <chrono>
 #include <fstream>
 #include "MidiSending.h"
 #include "MidiRecorder.h"
@@ -2219,6 +2221,44 @@ namespace
 
             op = Op::set ({ 1 }, "x", "1");
             c.check ("rebase: a property change elsewhere leaves it", rebase (op, Op::set ({ 0 }, "y", "2")) && op.path == std::vector<size_t> { 1 });
+        }
+
+        // A clip's notes made again and again in one transaction (a drag on the drums' pad
+        // while it plays): quick, however many there are, and undone back to how it was
+        {
+            auto root = historyNode ("ROOT", "root");
+            root->insert (historyNode ("CLIP", "c"));
+            Tree tree (std::move (root));
+            History h (100000000, 30);
+            auto mine = [&] (const Op& op) { if (auto undo = tree.apply (op)) h.record (op, *undo); };
+
+            for (int i = 0; i < 1000; ++i)
+                mine (Op::insert ({ 0 }, (size_t) i, historyNode ("NOTE", "n")));
+
+            auto start = tree.root().clone();
+            const auto t0 = std::chrono::steady_clock::now();
+            h.beginNewTransaction ("Drum feel");
+
+            for (int move = 0; move < 40; ++move)
+            {
+                for (int i = 1000; --i >= 0;)
+                    mine (Op::erase ({ 0 }, (size_t) i));
+
+                for (int i = 0; i < 1000; ++i)
+                {
+                    mine (Op::insert ({ 0 }, (size_t) i, historyNode ("NOTE", "n")));
+                    mine (Op::set ({ 0, (size_t) i }, "v", std::to_string (move)));
+                }
+            }
+
+            const auto seconds = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+            const auto end = tree.root().clone();
+            h.undo ([&] (const Op& op) { tree.apply (op); });
+            const bool undone = tree.root().sameAs (*start);
+            h.redo ([&] (const Op& op) { tree.apply (op); });
+
+            c.check ("history: a clip's 1000 notes made again 40 times in one transaction take moments, and undo and redo",
+                     seconds < 2.0 && undone && tree.root().sameAs (*end), std::to_string (seconds) + " s");
         }
 
         // Something added and set in the same transaction, put back holding something else

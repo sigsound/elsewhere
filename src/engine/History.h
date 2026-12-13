@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <cstdint>
+
 #include "Tree.h"
 
 #include <functional>
@@ -106,6 +108,11 @@ private:
     {
         std::string name;
         std::vector<Step> steps;
+
+        // Kept as steps are added, so a change needn't look through them all: the shortest
+        // path of anything added (only a change deeper than that can be in it), and the room
+        // the steps take
+        size_t shallowestInsert = SIZE_MAX, units = 0;
     };
 
     std::vector<Transaction> transactions, stashed;
