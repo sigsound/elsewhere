@@ -3401,6 +3401,29 @@ nothing that plays sound depends on Tracktion's objects.
     first run: report.py --before). Next, 16b: the engine stops gaining from more threads at
     about four, live and rendering, and a worker can wake up to a millisecond late for a block.
     Test: the render groups, bit-exact; the benchmark against the first run; the full suites.
+
+16b. **Sharing a block among threads.** Timing each worker showed why the engine stopped gaining
+    at four threads: playing live with no device, the engine started a real-time worker for
+    every thread asked for, and macOS keeps real-time threads on a Mac's performance cores (four
+    on the M3), so the others began each block only as it ended. A device's workgroup never
+    allows that (on this Mac it runs at most 4 threads at once), so the app was already playing
+    with 3 workers; with no device the engine now caps its live workers the same way
+    (numFastThreads, RealtimeThread.h). Ordinary-priority workers on the efficiency cores, as
+    Tracktion's are in effect (it asks for real time from the thread that makes them), were
+    measured too: a third lower mean, but 16-20 ms worst callbacks, as the system can pause
+    one mid-node and the block waits. Not taken. Also: workers wait on a count that can't
+    miss a block (C++20 atomic wait, in place of a condition variable that could sleep through
+    one for 1 ms); the counters every thread touches each have a cache line; each node's cost
+    is measured as it plays and a block starts the chains with the most work below them first
+    (Plan::rankNodes, every 16 blocks), so what's left at the end is light, and a new plan
+    takes its costs from the last. Renders gained from it (8 instruments 4.22 to 3.57 s, 64
+    instruments 15.86 to 15.08 s, a mix of 32 8.11 to 7.46 s). On eight threads the engine has
+    104 late callbacks against Tracktion's 541; its mean is higher there, as its workers are
+    real-time. Renders: faster than Tracktion in three of four songs. Results:
+    docs/benchmarks/apple-m3-16b.*. Still behind: one thread at 64 samples on the smaller songs
+    (about 10%), the 99th percentile of a mix of 32 at 1024 samples, rendering 8 instruments
+    (1.11x). Test: core, live and render groups; the benchmark against the first run; the full
+    suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The

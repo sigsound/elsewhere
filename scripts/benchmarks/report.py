@@ -12,7 +12,8 @@ engine is ahead, where it trails, and every measurement.
 its times now and Tracktion's, under "Progress".
 
 notes.md, if given: what this run found, as paragraphs (one per blank-line-separated block,
-**bold** allowed), shown after the summary under "Found by this run".
+**bold** and `code` allowed, lines starting "- " as bullets), shown after the summary under
+"Found by this run".
 
 Needs matplotlib and reportlab.
 """
@@ -333,7 +334,19 @@ def main(tsv, out, notes=None, before=None):
                 text = block.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
                 text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
                 text = re.sub(r"`(.+?)`", r"<font face='Courier'>\1</font>", text)
-                story.append(Paragraph(text.replace("\n", " "), body))
+                # Lines starting "- " are bullets; the lines before them, a paragraph
+                lead, items = [], []
+                for line in text.split("\n"):
+                    if line.startswith("- "):
+                        items.append(line[2:])
+                    elif items:
+                        items[-1] += " " + line
+                    else:
+                        lead.append(line)
+                if lead:
+                    story.append(Paragraph(" ".join(lead), body))
+                for item in items:
+                    story.append(Paragraph(item, bullet, bulletText="•"))
 
     if before:
         then_machine, then_rows = read(before)

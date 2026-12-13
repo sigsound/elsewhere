@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Graph.h"
+#include <cstdlib>
+#include <unordered_map>
 #include "NoDenormals.h"
 #include "RealtimeThread.h"
 #include "TempoMap.h"
@@ -224,6 +226,7 @@ struct Plan::NodeState
     std::vector<int> dependents;
     int numSources = 0;
     int latency = 0;
+    std::atomic<float> cost { 0.0f };   // seconds it takes a block, on average, as it plays
 };
 
 Plan::Plan() = default;
@@ -492,6 +495,24 @@ std::unique_ptr<Plan> Plan::compile (const Graph& graph, const ProcessSpec& spec
     }
     plan->slots.reset (new std::atomic<uint64_t>[(size_t) std::max (1, n)]);
     plan->pending.reset (new std::atomic<int>[(size_t) std::max (1, n)]);
+    plan->rank.assign ((size_t) n, 0.0f);
+
+    for (int i = 0; i < n; ++i)
+        if (plan->order[(size_t) i]->numSources == 0)
+            plan->roots.push_back (i);
+
+    // What each node cost in the plan before, so the first blocks of this one are ordered well
+    if (previous != nullptr)
+    {
+        std::unordered_map<int, float> costs;
+
+        for (auto& node : previous->order)
+            costs[node->id] = node->cost.load (std::memory_order_relaxed);
+
+        for (auto& node : plan->order)
+            if (auto it = costs.find (node->id); it != costs.end())
+                node->cost.store (it->second, std::memory_order_relaxed);
+    }
 
     for (int i = 0; i < n; ++i)
     {
@@ -743,7 +764,7 @@ Player::~Player()
 {
     quit.store (true);
     block.fetch_add (1);
-    wake.notify_all();
+    wakeWorkers();
 
     for (auto& w : workers)
         w.join();
@@ -773,6 +794,7 @@ void Player::setPlan (std::unique_ptr<Plan> plan)
     latest = plan.get();
     specRate.store (plan->spec.sampleRate, std::memory_order_relaxed);
     specBlockSize.store (plan->spec.maxBlockSize, std::memory_order_release);
+    wakeWorkers();      // so they're real-time for the block size before its first block
 
     // A plan handed over before that never started is the main thread's to delete
     delete next.exchange (plan.release(), std::memory_order_acq_rel);
@@ -943,6 +965,25 @@ void Player::process (ProcessContext& ctx, Tap* taps, int numTaps) noexcept
     }
 }
 
+void Plan::rankNodes() noexcept
+{
+    // The order is one every node's sources come before it in, so its dependents come after
+    for (auto i = (int) order.size(); --i >= 0;)
+    {
+        float below = 0.0f;
+
+        for (auto d : order[(size_t) i]->dependents)
+            below = std::max (below, rank[(size_t) d]);
+
+        rank[(size_t) i] = order[(size_t) i]->cost.load (std::memory_order_relaxed) + below;
+    }
+
+    std::sort (roots.begin(), roots.end(), [this] (int a, int b)
+    {
+        return rank[(size_t) a] != rank[(size_t) b] ? rank[(size_t) a] > rank[(size_t) b] : a < b;
+    });
+}
+
 void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
 {
     const auto n = plan.getNumNodes();
@@ -955,7 +996,13 @@ void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
         return;
     }
 
-    // Set the block up: nodes with nothing to wait for are ready
+    if (--plan.blocksUntilRanked <= 0)
+    {
+        plan.rankNodes();
+        plan.blocksUntilRanked = 16;
+    }
+
+    // Set the block up: nodes with nothing to wait for are ready, heaviest first
     plan.writeIndex.store (0, std::memory_order_relaxed);
     plan.done.store (0, std::memory_order_relaxed);
 
@@ -965,15 +1012,14 @@ void Player::processPiece (Plan& plan, const ProcessContext& piece) noexcept
         plan.pending[(size_t) i].store (plan.order[(size_t) i]->numSources, std::memory_order_relaxed);
     }
 
-    for (int i = 0; i < n; ++i)
-        if (plan.order[(size_t) i]->numSources == 0)
-            plan.slots[(size_t) plan.writeIndex.fetch_add (1, std::memory_order_relaxed)].store ((uint64_t) i + 1, std::memory_order_relaxed);
+    for (auto i : plan.roots)
+        plan.slots[(size_t) plan.writeIndex.fetch_add (1, std::memory_order_relaxed)].store ((uint64_t) i + 1, std::memory_order_relaxed);
 
     const auto number = block.load (std::memory_order_relaxed) + 1;
     pieceContext = piece;
     plan.readIndex.store ((number & 0xffffffffu) << 32, std::memory_order_release);
     block.store (number, std::memory_order_seq_cst);
-    wake.notify_all();
+    wakeWorkers();
 
     // Help until every node is done
     while (plan.done.load (std::memory_order_acquire) < n)
@@ -1006,7 +1052,12 @@ Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
         pause();
 
     const auto node = (int) slot - 1;
+    const auto started = std::chrono::steady_clock::now();
     plan.processNode (node, pieceContext);
+
+    auto& cost = plan.order[(size_t) node]->cost;
+    const auto took = std::chrono::duration<float> (std::chrono::steady_clock::now() - started).count();
+    cost.store (cost.load (std::memory_order_relaxed) * 0.875f + took * 0.125f, std::memory_order_relaxed);
 
     for (auto d : plan.order[(size_t) node]->dependents)
         if (plan.pending[(size_t) d].fetch_sub (1, std::memory_order_acq_rel) == 1)
@@ -1014,6 +1065,12 @@ Player::Help Player::helpOnce (Plan& plan, uint64_t number) noexcept
 
     plan.done.fetch_add (1, std::memory_order_acq_rel);
     return Help::worked;
+}
+
+void Player::wakeWorkers() noexcept
+{
+    wakeups.fetch_add (1, std::memory_order_seq_cst);
+    wakeups.notify_all();
 }
 
 void Player::workerLoop (int index)
@@ -1051,10 +1108,12 @@ void Player::workerLoop (int index)
         }
     };
 
+    auto lastWakeups = wakeups.load (std::memory_order_seq_cst);
+
     while (! quit.load())
     {
         keepRealtime();
-        auto number = block.load (std::memory_order_acquire);
+        auto number = block.load (std::memory_order_seq_cst);
 
         if (number == seen)
         {
@@ -1067,8 +1126,10 @@ void Player::workerLoop (int index)
 
             if (number == seen)
             {
-                std::unique_lock<std::mutex> lock (wakeLock);
-                wake.wait_for (lock, std::chrono::milliseconds (1));
+                // Waits for the count to move from what it was before looking at the block
+                // number, so a block started in between isn't missed
+                wakeups.wait (lastWakeups, std::memory_order_seq_cst);
+                lastWakeups = wakeups.load (std::memory_order_seq_cst);
                 continue;
             }
         }

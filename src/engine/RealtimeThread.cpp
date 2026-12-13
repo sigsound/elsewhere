@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <thread>
 
 #if defined (__APPLE__)
  #include <mach/mach.h>
  #include <mach/mach_time.h>
  #include <mach/thread_policy.h>
  #include <pthread.h>
+ #include <sys/sysctl.h>
 #elif defined (_WIN32)
  #ifndef WIN32_LEAN_AND_MEAN
   #define WIN32_LEAN_AND_MEAN
@@ -57,6 +59,21 @@ bool makeThisThreadRealtime (double periodSeconds) noexcept
     param.sched_priority = sched_get_priority_max (SCHED_RR);
     return pthread_setschedparam (pthread_self(), SCHED_RR, &param) == 0;
    #endif
+}
+
+int numFastThreads() noexcept
+{
+    const auto all = (int) std::max (1u, std::thread::hardware_concurrency());
+
+   #if defined (__APPLE__)
+    int fast = 0;
+    size_t size = sizeof (fast);
+
+    if (sysctlbyname ("hw.perflevel0.logicalcpu", &fast, &size, nullptr, 0) == 0 && fast > 0)
+        return std::min (fast, all);
+   #endif
+
+    return all;
 }
 
 } // namespace elsewhere::engine

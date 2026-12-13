@@ -15,4 +15,10 @@ namespace elsewhere::engine
 */
 bool makeThisThreadRealtime (double periodSeconds) noexcept;
 
+/** How many of the machine's threads run on its fastest cores: on a Mac with performance and
+    efficiency cores, the performance cores', which is where the system keeps real-time
+    threads: more real-time threads than that only queue for them. Elsewhere, every thread
+    the machine has. */
+int numFastThreads() noexcept;
+
 } // namespace elsewhere::engine

@@ -184,8 +184,18 @@ private:
     // Scheduling, per block
     std::unique_ptr<std::atomic<uint64_t>[]> slots;
     std::unique_ptr<std::atomic<int>[]> pending;
-    std::atomic<uint64_t> readIndex { 0 }, writeIndex { 0 };
-    std::atomic<int> done { 0 };
+    // Each on a cache line of its own: every thread helping touches them for every node
+    alignas (64) std::atomic<uint64_t> readIndex { 0 };
+    alignas (64) std::atomic<uint64_t> writeIndex { 0 };
+    alignas (64) std::atomic<int> done { 0 };
+
+    // Heaviest first: each node's rank is the most work, measured as it plays, from it to the
+    // output; a block starts with the nodes nothing feeds, highest rank first, so that what's
+    // left at the end is light, and a thread slower than the rest can't hold the block up long
+    std::vector<float> rank;
+    std::vector<int> roots;
+    int blocksUntilRanked = 0;
+    void rankNodes() noexcept;
 
     void processNode (int index, const ProcessContext&) noexcept;
     static void processInPieces (NodeState&, ProcessContext&, const ProcessContext& block, double lateBy) noexcept;
@@ -215,6 +225,7 @@ public:
         /** Run as real-time audio work, woken every block, as the audio thread is (for playing
             live; a render has no deadline). */
         bool realtime = false;
+
 
         /** Called on each worker as it starts on a block, before it helps (to join the audio
             device's work, say); empty for nothing. */
@@ -279,10 +290,14 @@ private:
     std::atomic<double> specRate { 0.0 };
     std::vector<std::thread> workers;
     std::unique_ptr<std::atomic<uint64_t>[]> workerBlock;   // the block each worker is in, 0 when idle
-    std::atomic<uint64_t> block { 0 };
+    alignas (64) std::atomic<uint64_t> block { 0 };
     std::atomic<bool> quit { false };
-    std::mutex wakeLock;
-    std::condition_variable wake;   // notified without the lock, so the audio thread never waits
+
+    // Counted up for each block and whenever the workers have something to look at (a new
+    // block size, quitting): idle workers wait on it, so none can miss a block and sleep through
+    // it. Notifying it doesn't wait for anything, and does nothing when no worker's waiting.
+    alignas (64) std::atomic<uint32_t> wakeups { 0 };
+    void wakeWorkers() noexcept;
 
     enum class Help { worked, waiting, finished };
 

@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "../RealtimeThread.h"
 #include "LivePlayback.h"
 #include "AutomationWriting.h"
 #include "../../LambdaTimer.h"
@@ -824,8 +825,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         Player player;
 
-        /** As many workers as Tracktion would use for the song (none for a preview), run as
-            real-time audio work in the audio device's workgroup. */
+        /** As many workers as the CPUs set for audio, up to as many as can run at once
+            (none for a preview), run as real-time audio work in the audio device's workgroup. */
         static Player::Workers workersFor (te::Edit& e, LiveSong& song)
         {
             Player::Workers w;
@@ -834,7 +835,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 return w;
 
             const auto wg = e.engine.getDeviceManager().deviceManager.getDeviceAudioWorkgroup();
-            const auto most = wg ? (int) wg.getMaxParallelThreadCount() - 1 : juce::SystemStats::getNumCpus() - 1;
+            // As many as the device's work can have running at once beside its own thread; with
+            // no device, as many as the fast cores hold (where real-time threads are kept: any
+            // more only queue for them, and get in the way)
+            const auto most = wg ? (int) wg.getMaxParallelThreadCount() - 1 : numFastThreads() - 1;
             w.count = std::max (0, std::min (e.engine.getEngineBehaviour().getNumberOfCPUsToUseForAudio() - 1, most));
             w.realtime = true;
             w.beforeEachBlock = [&song] { song.joinWorkgroup(); };
