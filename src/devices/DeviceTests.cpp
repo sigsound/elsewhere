@@ -6269,7 +6269,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         EditViewState vs (*loopEdit, selection);
         vs.pixelsPerBeat = 20.0;
         TimelineRuler ruler (vs);
-        ruler.setSize (800, 26);
+        ruler.setSize (800, TimelineRuler::height);
 
         Playback transport (*loopEdit);
         transport.setLoopRange ({ vs.beatToTime (8.0), vs.beatToTime (16.0) });
@@ -6287,29 +6287,65 @@ int run (te::Engine& engine, const juce::File& outDir)
             ruler.mouseDrag (event (toX, y, fromX, true));
             ruler.mouseUp (event (toX, y, fromX, true));
         };
+        auto click = [&] (float x, float y)
+        {
+            ruler.mouseDown (event (x, y, x, false));
+            ruler.mouseUp (event (x, y, x, false));
+        };
         auto loopBeats = [&]
         {
             auto l = transport.getLoopRange();
             return juce::String (vs.timeToBeat (l.start), 2) + " to " + juce::String (vs.timeToBeat (l.end), 2);
         };
+        auto playheadBeat = [&] { return vs.timeToBeat (transport.getPosition()); };
 
-        // Each end's dot sits half the capsule's height inside that end; grabbed in the top half,
-        // where a click elsewhere moves the playhead
-        auto startDot = vs.beatToX (8.0) + 11.0f, endDot = vs.beatToX (16.0) - 11.0f;
-        drag (endDot, 5.0f, endDot + 4 * 20.0f);
-        check (r, loopBeats() == "8.00 to 20.00", "dragging the end dot moves the end (" + loopBeats() + ", expect 8 to 20)");
-        drag (startDot, 5.0f, startDot - 4 * 20.0f);
+        // The numbers are the playhead's, wherever the loop is; the lane at the foot is the loop's
+        const float numbersY = 8.0f, laneY = (float) (TimelineRuler::height - TimelineRuler::laneHeight / 2);
+        const float half = (TimelineRuler::laneHeight - 4) * 0.5f;
+        auto startDot = vs.beatToX (8.0) + 1.0f + half, endDot = vs.beatToX (16.0) - 1.0f - half;
+
+        click (endDot, numbersY);
+        check (r, std::abs (playheadBeat() - vs.xToBeat (endDot)) < 0.6 && loopBeats() == "8.00 to 16.00",
+               "a click on the numbers right over the loop's end moves the playhead, not the loop (beat " + juce::String (playheadBeat(), 2) + ", " + loopBeats() + ")");
+
+        click (vs.beatToX (10.0), numbersY);
+        check (r, std::abs (playheadBeat() - 10.0) < 1.0e-6 && loopBeats() == "8.00 to 16.00",
+               "a click inside the loop, on the numbers, moves the playhead (beat " + juce::String (playheadBeat(), 2) + ")");
+
+        drag (vs.beatToX (2.0), numbersY, vs.beatToX (12.0));
+        check (r, std::abs (playheadBeat() - 12.0) < 1.0e-6 && loopBeats() == "8.00 to 16.00",
+               "dragging along the numbers scrubs the playhead across the loop (beat " + juce::String (playheadBeat(), 2) + ")");
+
+        transport.setPosition (0.0);
+        drag (endDot, laneY, endDot + 4 * 20.0f);
+        check (r, loopBeats() == "8.00 to 20.00", "dragging the end dot in the lane moves the end (" + loopBeats() + ", expect 8 to 20)");
+        drag (startDot, laneY, startDot - 4 * 20.0f);
         check (r, loopBeats() == "4.00 to 20.00" && transport.getPosition() == 0.0,
                "dragging the start dot moves the start, not the playhead (" + loopBeats() + ", expect 4 to 20)");
 
-        auto bar3 = vs.beatToX (10.0);
-        ruler.mouseDown (event (bar3, 5.0f, bar3, false));
-        ruler.mouseUp (event (bar3, 5.0f, bar3, false));
-        check (r, std::abs (vs.timeToBeat (transport.getPosition()) - 10.0) < 1.0e-6 && loopBeats() == "4.00 to 20.00",
-               "a click between the dots still moves the playhead (beat " + juce::String (vs.timeToBeat (transport.getPosition()), 2) + ")");
+        drag (vs.beatToX (12.0), laneY, vs.beatToX (14.0));
+        check (r, loopBeats() == "6.00 to 22.00" && transport.getPosition() == 0.0, "dragging inside the loop in the lane moves the whole loop (" + loopBeats() + ")");
 
-        drag (vs.beatToX (12.0), 20.0f, vs.beatToX (14.0));
-        check (r, loopBeats() == "6.00 to 22.00", "dragging the loop's lower half moves the whole loop (" + loopBeats() + ")");
+        click (vs.beatToX (12.0), laneY);
+        check (r, ! transport.isLooping() && transport.getPosition() == 0.0, "a click on the loop in the lane turns looping off");
+        click (vs.beatToX (12.0), laneY);
+        check (r, transport.isLooping(), "and on again");
+
+        // Pictures, to look at: looping, then punching, with the playhead inside the brace
+        transport.setPosition (vs.beatToTime (14.0));
+
+        for (auto punching : { false, true })
+        {
+            transport.setPunching (punching);
+            auto img = ruler.createComponentSnapshot (ruler.getLocalBounds(), true, 2.0f);
+            auto f = outDir.getChildFile (punching ? "ruler-punch.png" : "ruler-loop.png");
+            f.deleteFile();
+
+            if (auto os = f.createOutputStream())
+                juce::PNGImageFormat().writeImageToStream (img, *os);
+        }
+
+        transport.setPunching (false);
     }
 
     //==============================================================================

@@ -172,9 +172,19 @@ public:
     {
         dragging = findMarkerAt ((float) e.x);
         dragMoved = false;
+        scrubbing = false;
 
+        // Anywhere else, the playhead goes there (and follows a drag), as on the ruler
         if (dragging == 0)
+        {
+            if (! e.mods.isPopupMenu())
+            {
+                scrubbing = true;
+                Playback (song).setPosition (viewState.beatToTime (juce::jmax (0.0, viewState.snapBeat (viewState.xToBeat ((float) e.x)))));
+            }
+
             return;
+        }
 
         if (e.mods.isPopupMenu())
         {
@@ -189,6 +199,9 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
+        if (scrubbing)
+            Playback (song).setPosition (viewState.beatToTime (juce::jmax (0.0, viewState.snapBeat (viewState.xToBeat ((float) e.x)))));
+
         if (dragging == 0 || e.mods.isPopupMenu() || std::abs (e.getDistanceFromDragStartX()) < 3)
             return;
 
@@ -207,6 +220,7 @@ public:
             Playback (song).setPosition (startOf (dragging));
 
         dragging = 0;
+        scrubbing = false;
         repaint();
     }
 
@@ -223,7 +237,7 @@ private:
     engine::OpenSong& song;
     uint64_t dragging = 0;      ///< the marker held, by its id
     double dragStart = 0.0;
-    bool dragMoved = false;
+    bool dragMoved = false, scrubbing = false;
 
     double startOf (uint64_t id)
     {

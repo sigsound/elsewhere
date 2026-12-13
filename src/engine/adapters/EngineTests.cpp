@@ -15953,6 +15953,42 @@ namespace
         auto folder = outDir.getChildFile ("drum sections");
         folder.createDirectory();
 
+        // A drag on the feel pad across a whole song's section (as long as a song's verse that
+        // runs through it), each move making its notes again: quick enough to play along with
+        {
+            auto edit = te::createEmptyEdit (engine, folder.getChildFile ("long drum section.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto* t = te::getAudioTracks (*edit)[0];
+            t->state.setProperty (DrumTrack::trackProp, true, nullptr);
+            engine::EditHistory history (*edit);
+            DrumTrack::Watcher watcher (*edit, [] { return false; });
+            const auto id = DrumTrack::createSection (*t, 0.0, 300.0, "Verse", drums::Style::pop)->itemID.getRawID();
+            engine::EditSelection selection (*edit);
+            EditViewState view (*edit, selection);
+            DrumSectionEditor editor (view.song(), id);
+            auto clip = [&] { return dynamic_cast<te::MidiClip*> (te::findClipForID (*edit, te::EditItemID::fromRawID (id))); };
+            const auto before = DrumTrack::readSettings (clip()->state);
+            const int notes = clip()->getSequence().getNumNotes();
+
+            view.song().newStep ("Drum feel");
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            constexpr int moves = 30;
+
+            for (int m = 0; m < moves; ++m)
+                editor.setFeel (0.2 + 0.6 * m / moves, 0.9 - 0.5 * m / moves);
+
+            const auto perMove = (juce::Time::getMillisecondCounterHiRes() - t0) / moves;
+            const auto after = DrumTrack::readSettings (clip()->state);
+            edit->getUndoManager().undo();
+            const auto undone = DrumTrack::readSettings (clip()->state);
+
+            c.check ("drum sections: a drag on the feel pad over a section of 300 beats (" + juce::String (notes) + " notes) makes them again in "
+                       + juce::String (perMove, 1) + " ms a move, and undoes in one step",
+                     perMove < 40.0 && std::abs (after.complexity - (0.2 + 0.6 * (moves - 1) / moves)) < 1.0e-6
+                       && std::abs (undone.complexity - before.complexity) < 1.0e-6 && std::abs (undone.loudness - before.loudness) < 1.0e-6,
+                     juce::String (perMove, 1) + " ms a move; undone " + juce::String (undone.complexity, 3));
+        }
+
         juce::String xml;
         uint64_t idX = 0;
         {

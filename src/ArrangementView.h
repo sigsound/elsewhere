@@ -1410,27 +1410,43 @@ private:
 class TimelineRuler : public juce::Component, private juce::Timer
 {
 public:
+    /*  Two bands. The bar numbers, most of the ruler, are the playhead's: click anywhere in them
+        to jump there, or drag to scrub, whatever's set over them. The slim lane along the foot is
+        the brace's (the loop, or with punch on where recording happens): drag inside it to move
+        it, click it to turn it on or off, drag outside it to draw a new one, and drag either end's
+        dot to move that end. */
+    static constexpr int numbersHeight = 22, laneHeight = 12, height = numbersHeight + laneHeight;
+
     TimelineRuler (EditViewState& evs) : viewState (evs) { startTimerHz (15); }
 
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::background);
         Playback transport (viewState.edit);
+        const bool punch = transport.isPunching(), active = isBraceActive();
 
-        // Loop region: a capsule behind the bar numbers, raised with a dot at each end when looping.
-        // The dot under the mouse grows, as it's the handle for that end.
-        // With punch on the same brace marks where recording happens, so it turns record red.
+        // Where the brace is, tinted faintly behind the numbers (they move the playhead all the same)
         auto brace = braceBounds();
-        const bool punch = Playback (viewState.edit).isPunching();
-        g.setColour (punch ? Colours::record.withAlpha (0.28f) : transport.isLooping() ? Colours::panelLight : Colours::panel);
+
+        if (active)
+        {
+            g.setColour ((punch ? Colours::record : Colours::text).withAlpha (0.07f));
+            g.fillRect (juce::Rectangle<float> (brace.getX(), 0.0f, brace.getWidth(), (float) numbersHeight));
+        }
+
+        // The lane, and the brace in it: raised with a dot at each end when on; the dot under the
+        // mouse grows, as it's the handle for that end
+        g.setColour (Colours::panel.withAlpha (0.5f));
+        g.fillRect (getLocalBounds().removeFromBottom (laneHeight).toFloat());
+        g.setColour (punch ? Colours::record.withAlpha (0.28f) : active ? Colours::panelLight : Colours::panel);
         g.fillRoundedRectangle (brace, brace.getHeight() * 0.5f);
 
-        if (isBraceActive())
+        if (active)
         {
             g.setColour (punch ? Colours::record : Colours::text);
             for (auto end : { -1, 1 })
             {
-                auto size = end == activeEnd ? 8.0f : 4.0f;
+                auto size = end == activeEnd ? 8.0f : 5.0f;
                 g.fillEllipse (juce::Rectangle<float> (size, size).withCentre ({ endDotX (end), brace.getCentreY() }));
             }
         }
@@ -1454,35 +1470,43 @@ public:
 
             auto x = viewState.beatToX (bar * beatsPerBar);
             g.setColour (bar % (barStep * 4) == 0 ? Colours::textDim : Theme::indicator (Colours::gridBar));
-            g.drawText (juce::String (bar + 1), juce::Rectangle<float> (x + 4.0f, 0.0f, 40.0f, (float) getHeight()).toNearestInt(),
+            g.drawText (juce::String (bar + 1), juce::Rectangle<float> (x + 4.0f, 0.0f, 40.0f, (float) numbersHeight).toNearestInt(),
                         juce::Justification::centredLeft);
         }
 
-        // Playhead: an ink dot at the foot of the line
+        // Where the mouse would put the playhead
+        if (hoverX >= 0.0f)
+        {
+            g.setColour (Colours::playhead.withAlpha (0.35f));
+            g.fillRect (juce::Rectangle<float> (hoverX - 0.5f, 0.0f, 1.0f, (float) numbersHeight));
+        }
+
+        // Playhead: an ink dot at the foot of the numbers, on its line
         auto px = viewState.timeToX (transport.getPosition());
         g.setColour (Colours::playhead);
-        g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ px + 0.5f, (float) getHeight() - 4.5f }));
+        g.fillRect (juce::Rectangle<float> (px, 0.0f, 1.0f, (float) getHeight()));
+        g.fillEllipse (juce::Rectangle<float> (9.0f, 9.0f).withCentre ({ px + 0.5f, (float) numbersHeight - 5.0f }));
     }
 
-    /*  Mouse: the top half moves the playhead (click or scrub). The bottom half is the loop's:
-        drag inside it to move it, click inside it to turn looping on or off, drag outside it to
-        draw a new one. While looping, the dot at either end can be dragged from anywhere up or
-        down the ruler to move that end. */
     void mouseMove (const juce::MouseEvent& e) override
     {
-        auto end = loopEndAt ((float) e.x);
-        auto overLoop = e.y > getHeight() / 2 && braceBounds().getHorizontalRange().contains ((float) e.x);
+        const bool inLane = isInLane (e.y);
+        auto end = inLane ? loopEndAt ((float) e.x) : 0;
+        auto overBrace = inLane && braceBounds().getHorizontalRange().contains ((float) e.x);
 
         setMouseCursor (end != 0   ? juce::MouseCursor::LeftRightResizeCursor
-                        : overLoop ? juce::MouseCursor::DraggingHandCursor
-                                   : juce::MouseCursor::NormalCursor);
+                        : overBrace ? juce::MouseCursor::DraggingHandCursor
+                                    : juce::MouseCursor::NormalCursor);
         setActiveEnd (end);
+        setHover (inLane ? -1.0f : (float) viewState.beatToX (viewState.snapBeat (viewState.xToBeat ((float) e.x))));
     }
 
     void mouseExit (const juce::MouseEvent&) override
     {
         if (! isMouseButtonDown())
             setActiveEnd (0);
+
+        setHover (-1.0f);
     }
 
     void mouseDown (const juce::MouseEvent& e) override
@@ -1492,21 +1516,22 @@ public:
         dragStartBeat = beat;
         loopDragStart = transport.getLoopRange();
 
-        if (auto end = loopEndAt ((float) e.x); end != 0)
+        if (! isInLane (e.y))
+        {
+            drag = Drag::playhead;
+            transport.setPosition (viewState.beatToTime (beat));
+            setHover (-1.0f);
+        }
+        else if (auto end = loopEndAt ((float) e.x); end != 0)
         {
             drag = end < 0 ? Drag::loopStart : Drag::loopEnd;
             grabOffset = (float) e.x - viewState.timeToX (end < 0 ? loopDragStart.start : loopDragStart.end);
         }
-        else if (e.y > getHeight() / 2)
+        else
         {
             auto inside = (float) e.x >= viewState.timeToX (loopDragStart.start)
                        && (float) e.x <= viewState.timeToX (loopDragStart.end);
             drag = inside && e.getNumberOfClicks() == 1 ? Drag::moveLoop : Drag::newLoop;
-        }
-        else
-        {
-            drag = Drag::playhead;
-            transport.setPosition (viewState.beatToTime (beat));
         }
     }
 
@@ -1520,7 +1545,7 @@ public:
         switch (drag)
         {
             case Drag::playhead:
-                transport.setPosition (viewState.beatToTime (beat));
+                transport.setPosition (viewState.beatToTime (juce::jmax (0.0, beat)));
                 break;
 
             case Drag::moveLoop:
@@ -1534,7 +1559,7 @@ public:
             case Drag::newLoop:
                 if (std::abs (beat - dragStartBeat) > 0.0)
                 {
-                    Playback (viewState.edit).setLoopRange ({ viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
+                    Playback (viewState.edit).setLoopRange ({ viewState.beatToTime (juce::jmax (0.0, juce::jmin (beat, dragStartBeat))),
                                               viewState.beatToTime (juce::jmax (beat, dragStartBeat)) });
                     if (! Playback (viewState.edit).isPunching())
                         engine::edits::setLooping (viewState.edit, true);
@@ -1571,7 +1596,7 @@ public:
         }
 
         drag = Drag::playhead;
-        setActiveEnd (isMouseOver() ? loopEndAt ((float) e.x) : 0);
+        setActiveEnd (isMouseOver() && isInLane (e.y) ? loopEndAt ((float) e.x) : 0);
         repaint();
     }
 
@@ -1581,16 +1606,18 @@ private:
     Drag drag = Drag::playhead;
     double dragStartBeat = 0.0;
     engine::TimeRange loopDragStart;
-    float grabOffset = 0.0f;
+    float grabOffset = 0.0f, hoverX = -1.0f;
     int activeEnd = 0;                              // the loop end under the mouse or being dragged: -1 start, 1 end
     static constexpr float endGrabRadius = 7.0f;
+
+    bool isInLane (int y) const      { return y >= getHeight() - laneHeight; }
 
     juce::Rectangle<float> braceBounds() const
     {
         auto loop = Playback (viewState.edit).getLoopRange();
         auto lx1 = viewState.timeToX (loop.start);
         auto lx2 = viewState.timeToX (loop.end);
-        return { lx1 + 1.0f, 3.0f, juce::jmax (2.0f, lx2 - lx1 - 2.0f), (float) getHeight() - 6.0f };
+        return { lx1 + 1.0f, (float) (getHeight() - laneHeight) + 2.0f, juce::jmax (2.0f, lx2 - lx1 - 2.0f), (float) laneHeight - 4.0f };
     }
 
     float endDotX (int end) const
@@ -1599,9 +1626,9 @@ private:
         return end < 0 ? brace.getX() + brace.getHeight() * 0.5f : brace.getRight() - brace.getHeight() * 0.5f;
     }
 
-    /** The brace end whose dot is at x while looping or punching: -1 the start, 1 the end, 0 neither. */
     bool isBraceActive() const      { Playback p (viewState.edit); return p.isLooping() || p.isPunching(); }
 
+    /** The brace end whose dot is at x while looping or punching: -1 the start, 1 the end, 0 neither. */
     int loopEndAt (float x) const
     {
         if (! isBraceActive())
@@ -1622,6 +1649,15 @@ private:
 
         activeEnd = end;
         repaint();
+    }
+
+    void setHover (float x)
+    {
+        if (x != hoverX)
+        {
+            hoverX = x;
+            repaint();
+        }
     }
 
     void timerCallback() override { repaint(); }
@@ -1674,7 +1710,7 @@ class ArrangementView : public juce::Component,
 {
 public:
     static constexpr int normalHeaderWidth = 200, wideHeaderWidth = 300;
-    static constexpr int rulerHeight = 26;
+    static constexpr int rulerHeight = TimelineRuler::height;
 
     /** Record & Mix's Edit view has wider headers, with room for the input and output. */
     void setHeaderWidth (int w)

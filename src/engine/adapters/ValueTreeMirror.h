@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <unordered_map>
+
 #include "../../Common.h"
 #include "../Tree.h"
 
@@ -63,6 +65,12 @@ private:
     /** The trees taken out that are still kept (by a history, say), so that one put back is
         handed on as the same source as when it was taken out. */
     std::vector<std::weak_ptr<const juce::ValueTree>> takenOut;
+
+    /** The same, by each tree's shared data (what makes two trees the same), so one is found
+        at once among however many: a drag that makes thousands of notes again, each kept by
+        the history, would otherwise look through them all for each. */
+    std::unordered_map<const void*, std::weak_ptr<const juce::ValueTree>> takenOutByIdentity;
+    size_t sweepAt = 1024;
 
     std::shared_ptr<const juce::ValueTree> sourceFor (const juce::ValueTree&, bool removed);
 

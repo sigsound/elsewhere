@@ -3,6 +3,8 @@
 
 #include "ValueTreeMirror.h"
 
+#include <cstring>
+
 namespace elsewhere::engine
 {
 namespace
@@ -101,8 +103,54 @@ juce::ValueTree ValueTreeMirror::sourceAt (const std::vector<size_t>& path) cons
     return v;
 }
 
+namespace
+{
+    /** What a ValueTree shares with every copy of it (and that operator== compares): its shared
+        object, held as the tree's first member. JUCE doesn't hand it out, so it's read, once
+        checked to behave as an identity should; nullptr if it doesn't (and then nothing uses it). */
+    const void* identityOf (const juce::ValueTree& v) noexcept
+    {
+        static const bool works = []
+        {
+            juce::ValueTree a ("A"), b ("A"), none;
+            const auto copy = a;
+            auto read = [] (const juce::ValueTree& t) { const void* p = nullptr; std::memcpy (&p, &t, sizeof (p)); return p; };
+            return sizeof (juce::ValueTree) >= sizeof (void*) && read (a) != nullptr && read (a) == read (copy)
+                && read (a) != read (b) && read (none) == nullptr && a == copy && ! (a == b);
+        }();
+
+        if (! works)
+            return nullptr;
+
+        const void* p = nullptr;
+        std::memcpy (&p, &v, sizeof (p));
+        return p;
+    }
+}
+
 std::shared_ptr<const juce::ValueTree> ValueTreeMirror::sourceFor (const juce::ValueTree& v, bool removed)
 {
+    if (const auto* id = identityOf (v))
+    {
+        // Clear out those no longer kept now and then, as the map grows
+        if (takenOutByIdentity.size() >= sweepAt)
+        {
+            std::erase_if (takenOutByIdentity, [] (auto& e) { return e.second.expired(); });
+            sweepAt = std::max<size_t> (1024, takenOutByIdentity.size() * 2);
+        }
+
+        if (auto f = takenOutByIdentity.find (id); f != takenOutByIdentity.end())
+            if (auto kept = f->second.lock(); kept != nullptr && *kept == v)
+                return kept;
+
+        auto made = std::make_shared<const juce::ValueTree> (v);
+
+        if (removed)
+            takenOutByIdentity[id] = made;
+
+        return made;
+    }
+
     takenOut.erase (std::remove_if (takenOut.begin(), takenOut.end(), [] (auto& w) { return w.expired(); }), takenOut.end());
 
     for (auto& w : takenOut)
