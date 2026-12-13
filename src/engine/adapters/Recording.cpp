@@ -1681,8 +1681,8 @@ bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* wh
     if (! p.isPlaying())
     {
         auto& ts = edit.tempoSequence;
-        const auto bb = ts.toBarsAndBeats (p.getPosition());
-        p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
+        const auto bb = ts.toBarsAndBeats (te::TimePosition::fromSeconds (p.getPosition()));
+        p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }).inSeconds());
         p.waitForSyncPointChange();
     }
 
@@ -1692,7 +1692,7 @@ bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* wh
     // The take into the slot, from where recording begins
     te::InputDeviceInstance::RecordingParameters params;
     params.targets = { slot.itemID };
-    params.punchRange = { p.isRecording() ? p.getRecordStartTime() : p.getPosition(), te::Edit::getMaximumEditEnd() };
+    params.punchRange = { te::TimePosition::fromSeconds (p.isRecording() ? p.getRecordStartTime() : p.getPosition()), te::Edit::getMaximumEditEnd() };
     slotTakes()[&edit].from = params.punchRange.getStart();
 
     std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> ready;

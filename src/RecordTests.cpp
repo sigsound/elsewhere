@@ -314,7 +314,7 @@ namespace
             rig.settle (500);
         }
 
-        rig.transport().setPosition (1s);
+        rig.transport().setPosition (1.0);
         rig.pumpSeconds (0.25);
         rig.firstLoudOutput = -1;
         auto recordFrom = rig.fed;
@@ -379,10 +379,10 @@ namespace
         Rig rig (dir, "punch", rate, 256, 1);
         auto& edit = rig.edit();
 
-        rig.transport().setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (4.0) });
+        rig.transport().setLoopRange ({ 2.0, 4.0 });
         Playback (edit).setPunching (true);
         Playback (edit).setPreRollBars (1);
-        rig.transport().setPosition (0s);
+        rig.transport().setPosition (0.0);
         rig.pumpSeconds (0.1);
         Playback (edit).toggleRecord();
         rig.pumpSeconds (6.0);
@@ -420,9 +420,9 @@ namespace
         Rig rig (dir, "loop", rate, 512, 1);
         auto& edit = rig.edit();
 
-        rig.transport().setLoopRange ({ te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (3.0) });
+        rig.transport().setLoopRange ({ 1.0, 3.0 });
         Playback (edit).setLooping (true);
-        rig.transport().setPosition (0s);
+        rig.transport().setPosition (0.0);
         rig.pumpSeconds (0.1);
         auto recordFrom = rig.fed;
         Playback (edit).toggleRecord();
@@ -584,7 +584,7 @@ namespace
         Rig rig (dir, "sixteen", rate, 128, inputs);
         log.check (rig.armed == inputs, juce::String (rig.armed) + " inputs armed");
 
-        rig.transport().setPosition (0s);
+        rig.transport().setPosition (0.0);
         rig.pumpSeconds (0.1);
         auto recordFrom = rig.fed;
         Playback (rig.edit()).toggleRecord();
@@ -701,7 +701,7 @@ namespace
         load.stallEvery = stall > 0 ? (int) (2.0 * rate / block) : 0;
         rig.engine.getDeviceManager().deviceManager.addAudioCallback (&load);
 
-        rig.transport().setPosition (0s);
+        rig.transport().setPosition (0.0);
         Playback (rig.edit()).toggleRecord();
 
         {

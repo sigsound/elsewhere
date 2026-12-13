@@ -5,6 +5,7 @@
 
 #include "Common.h"
 #include "engine/adapters/EditTransport.h"
+#include "engine/TimeRange.h"
 #include "engine/Tree.h"
 #include "engine/Values.h"
 
@@ -73,11 +74,12 @@ public:
     void stopRecording()                        { song().stopRecording(); }
 
     //==============================================================================
-    te::TimePosition getPosition() const        { return te::TimePosition::fromSeconds (song().getPosition()); }
-    void setPosition (te::TimePosition t)       { song().setPosition (t.inSeconds()); }
+    /** Where the playhead is, in seconds. */
+    double getPosition() const                  { return song().getPosition(); }
+    void setPosition (double seconds)           { song().setPosition (seconds); }
 
-    /** Where playing (or recording) last started. */
-    te::TimePosition getTimeWhenStarted() const { return te::TimePosition::fromSeconds (song().getTimeWhenStarted()); }
+    /** Where playing (or recording) last started, in seconds. */
+    double getTimeWhenStarted() const           { return song().getTimeWhenStarted(); }
 
     /** Whether someone is dragging the playhead. */
     bool isUserDragging() const                 { return song().isUserDragging(); }
@@ -94,13 +96,15 @@ public:
     void setPunching (bool punch)               { engine::edits::setPunching (edit, punch); }
 
     /** The brace on the ruler: the loop, or where recording punches in and out. */
-    te::TimeRange getLoopRange() const
+    engine::TimeRange getLoopRange() const
     {
         auto& t = transportNode();
-        const auto a = engine::Values::getDouble (t, "loopPoint1", 0.0), b = engine::Values::getDouble (t, "loopPoint2", 0.0);
-        return { te::TimePosition::fromSeconds (std::min (a, b)), te::TimePosition::fromSeconds (std::max (a, b)) };
+        return { engine::Values::getDouble (t, "loopPoint1", 0.0), engine::Values::getDouble (t, "loopPoint2", 0.0) };
     }
-    void setLoopRange (te::TimeRange r)         { engine::edits::setLoopRange (edit, r); }
+    void setLoopRange (engine::TimeRange r)
+    {
+        engine::edits::setLoopRange (edit, { te::TimePosition::fromSeconds (r.start), te::TimePosition::fromSeconds (r.end) });
+    }
 
     /** Bars played before the punch-in when recording starts from stopped (0, 1 or 2). */
     int getPreRollBars() const                  { return engine::Values::getInt (engine::songOf (edit), preRollProp.toString().toStdString(), 0); }
@@ -122,7 +126,7 @@ public:
     }
 
     /** Where recording actually begins (after any pre-roll), for the countdown. */
-    te::TimePosition getRecordStartTime() const { return te::TimePosition::fromSeconds (song().getRecordStartTime()); }
+    double getRecordStartTime() const           { return song().getRecordStartTime(); }
 
     /*  When the audio callback runs late the engine mutes a buffer to catch up, and doesn't
         read the inputs for it either: that buffer is cut out of whatever is recording, and the

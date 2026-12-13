@@ -5599,7 +5599,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             SessionRecorder recorder (*edit);
             Playback tc (*edit);
             tc.connect();
-            tc.setPosition (te::TimePosition());
+            tc.setPosition (0.0);
 
             // No count-in: it's an app setting, so whatever was last chosen would shift the take
             const auto countIn = edit->getCountInMode();
@@ -5670,7 +5670,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                 SessionRecorder recorder (*song);
                 Playback tc (*song);
                 tc.connect();
-                tc.setPosition (te::TimePosition());
+                tc.setPosition (0.0);
                 song->setCountInMode (te::Edit::CountIn::none);
                 t->playSlotClips = true;
                 tc.record();
@@ -6184,8 +6184,8 @@ int run (te::Engine& engine, const juce::File& outDir)
         EditViewState vs (*noteEdit, selection);
         auto& song = vs.song();
 
-        Comments::add (song, who, t[1]->itemID.getRawID(), { 22s, te::TimePosition (28s) }, "Hearing a bit of popping in the vocals at times");
-        Comments::add (song, who, t[0]->itemID.getRawID(), { 6s, te::TimePosition (6s) }, "Kick is too loud here");
+        Comments::add (song, who, t[1]->itemID.getRawID(), { 22.0, 28.0 }, "Hearing a bit of popping in the vocals at times");
+        Comments::add (song, who, t[0]->itemID.getRawID(), { 6.0, 6.0 }, "Kick is too loud here");
         auto notes = Comments::inSongOrder (song, false);
 
         check (r, notes.size() == 2 && notes[0].getText().startsWith ("Kick") && notes[1].getText().startsWith ("Hearing"),
@@ -6290,7 +6290,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto loopBeats = [&]
         {
             auto l = transport.getLoopRange();
-            return juce::String (vs.timeToBeat (l.getStart()), 2) + " to " + juce::String (vs.timeToBeat (l.getEnd()), 2);
+            return juce::String (vs.timeToBeat (l.start), 2) + " to " + juce::String (vs.timeToBeat (l.end), 2);
         };
 
         // Each end's dot sits half the capsule's height inside that end; grabbed in the top half,
@@ -6299,7 +6299,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         drag (endDot, 5.0f, endDot + 4 * 20.0f);
         check (r, loopBeats() == "8.00 to 20.00", "dragging the end dot moves the end (" + loopBeats() + ", expect 8 to 20)");
         drag (startDot, 5.0f, startDot - 4 * 20.0f);
-        check (r, loopBeats() == "4.00 to 20.00" && transport.getPosition() == te::TimePosition(),
+        check (r, loopBeats() == "4.00 to 20.00" && transport.getPosition() == 0.0,
                "dragging the start dot moves the start, not the playhead (" + loopBeats() + ", expect 4 to 20)");
 
         auto bar3 = vs.beatToX (10.0);

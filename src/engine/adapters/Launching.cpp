@@ -4,6 +4,7 @@
 #include "Launching.h"
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
+#include "SongTempo.h"
 #include "../../Playback.h"
 
 namespace elsewhere::engine::Launching
@@ -160,8 +161,8 @@ namespace
         if (! p.isPlaying())
         {
             auto& ts = edit.tempoSequence;
-            const auto bb = ts.toBarsAndBeats (p.getPosition());
-            p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }));
+            const auto bb = ts.toBarsAndBeats (te::TimePosition::fromSeconds (p.getPosition()));
+            p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }).inSeconds());
             p.waitForSyncPointChange();
         }
     }
@@ -181,8 +182,9 @@ std::optional<double> launchBeatOf (te::Clip& c)
 
     if (p.isLooping())
     {
-        const auto r = c.edit.tempoSequence.toBeats (p.getLoopRange());
-        loop = Launcher::Beats { r.getStart().inBeats(), r.getEnd().inBeats() };
+        const auto r = p.getLoopRange();
+        const auto& tempo = *engine::tempoOf (c.edit);
+        loop = Launcher::Beats { tempo.toBeats (r.start), tempo.toBeats (r.end) };
     }
 
     const auto wait = Launcher::launchOffset ([&] (double b) { return Launcher::nextLaunchBeat (q, tempo, b); },

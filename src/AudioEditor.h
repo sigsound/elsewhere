@@ -234,7 +234,7 @@ public:
     void commentOnSelection()
     {
         if (auto* t = song.track (trackId); t != nullptr && hasSelection() && viewState.addComment)
-            viewState.addComment (trackId, *selection,
+            viewState.addComment (trackId, { selection->getStart().inSeconds(), selection->getEnd().inSeconds() },
                                   juce::String::fromUTF8 (std::string (engine::song::Track { *t }.name()).c_str()));
     }
 
@@ -308,7 +308,7 @@ public:
         }
 
         // Playhead
-        auto pos = Playback (song.tracktionEdit()).getPosition();
+        const auto pos = te::TimePosition::fromSeconds (Playback (song.tracktionEdit()).getPosition());
 
         if (span.contains (pos))
         {
@@ -360,7 +360,7 @@ public:
         if (! e.mods.isPopupMenu() && ! e.mouseWasDraggedSinceMouseDown() && edgeAt ((float) e.x) == 0)
         {
             selection.reset();
-            Playback (song.tracktionEdit()).setPosition (xToTime ((float) e.x));
+            Playback (song.tracktionEdit()).setPosition (xToTime ((float) e.x).inSeconds());
             repaint();
         }
 
@@ -430,8 +430,8 @@ private:
     juce::String describe (te::TimeRange r) const
     {
         auto& e = viewState.edit;
-        return EngineHelpers::formatBarsBeats (e, r.getStart()) + juce::String::fromUTF8 (" \xe2\x80\x93 ")
-             + EngineHelpers::formatBarsBeats (e, r.getEnd()) + " (" + juce::String (r.getLength().inSeconds(), 2) + " s)";
+        return EngineHelpers::formatBarsBeats (e, r.getStart().inSeconds()) + juce::String::fromUTF8 (" \xe2\x80\x93 ")
+             + EngineHelpers::formatBarsBeats (e, r.getEnd().inSeconds()) + " (" + juce::String (r.getLength().inSeconds(), 2) + " s)";
     }
 
     /** Runs an edit on the selection as one undoable step; if it removed the clip the details
@@ -497,15 +497,15 @@ private:
     void paintRuler (juce::Graphics& g, juce::Rectangle<float> r)
     {
         auto beatsPerBar = juce::jmax (1, juce::roundToInt (viewState.getBeatsPerBar()));
-        auto firstBar = (int) std::floor (viewState.timeToBeat (span.getStart()) / beatsPerBar);
-        auto lastBar = (int) std::ceil (viewState.timeToBeat (span.getEnd()) / beatsPerBar);
+        auto firstBar = (int) std::floor (viewState.timeToBeat (span.getStart().inSeconds()) / beatsPerBar);
+        auto lastBar = (int) std::ceil (viewState.timeToBeat (span.getEnd().inSeconds()) / beatsPerBar);
         float lastX = -1000.0f;
 
         g.setFont (juce::FontOptions (10.0f));
 
         for (int bar = firstBar; bar <= lastBar; ++bar)
         {
-            auto t = viewState.beatToTime ((double) bar * beatsPerBar);
+            auto t = te::TimePosition::fromSeconds (viewState.beatToTime ((double) bar * beatsPerBar));
             if (! span.contains (t) || timeToX (t) - lastX < 36.0f)
                 continue;
 

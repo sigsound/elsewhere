@@ -152,7 +152,9 @@ namespace Export
     inline te::TimeRange getRange (te::Edit& edit, Range r)
     {
         Playback transport (edit);
-        return r == Range::loop ? transport.getLoopRange() : te::TimeRange (te::TimePosition(), edit.getLength());
+        const auto loop = transport.getLoopRange();
+        return r == Range::loop ? te::TimeRange (te::TimePosition::fromSeconds (loop.start), te::TimePosition::fromSeconds (loop.end))
+                                : te::TimeRange (te::TimePosition(), edit.getLength());
     }
 
     /** What an export would write, and the engine's jobs to write it. */
@@ -321,9 +323,9 @@ namespace Export
             what.onChange = [this] { settings.what = (What) what.getSelectedItemIndex(); update(); };
 
             auto loop = Playback (edit).getLoopRange();
-            auto bar = [this] (te::TimePosition t) { return juce::String (engine::toBarsAndBeats (edit, t).bars + 1); };
+            auto bar = [this] (double t) { return juce::String (engine::toBarsAndBeats (edit, te::TimePosition::fromSeconds (t)).bars + 1); };
             range.addItem ("Song", 1);
-            range.addItem ("Loop, bars " + bar (loop.getStart()) + juce::String::fromUTF8 ("\xe2\x80\x93") + bar (loop.getEnd()), 2);
+            range.addItem ("Loop, bars " + bar (loop.start) + juce::String::fromUTF8 ("\xe2\x80\x93") + bar (loop.end), 2);
             range.setSelectedItemIndex ((int) settings.range, juce::dontSendNotification);
             range.onChange = [this] { settings.range = (Range) range.getSelectedItemIndex(); update(); };
 

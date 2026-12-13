@@ -1671,7 +1671,11 @@ private:
     {
         auto& edit = mainComponent->getProject().getEdit();
         auto check = [] (const juce::String& what, bool ok) { std::cout << "CHECK " << what << ": " << (ok ? "OK" : "FAIL") << std::endl; };
-        auto near = [] (te::TimePosition a, double b) { return std::abs (a.inSeconds() - b) < 1.0e-3; };
+        auto near = [] (auto a, double b)
+        {
+            if constexpr (std::is_arithmetic_v<decltype (a)>)  return std::abs (a - b) < 1.0e-3;
+            else                                                return std::abs (a.inSeconds() - b) < 1.0e-3;
+        };
 
         // The app's settings are the one file Tracktion keeps its own in too (until 15h)
         check ("settings: the app's are in the one file Tracktion keeps its own in",
@@ -1728,7 +1732,7 @@ private:
                      && std::abs (engine::song::Clip { *copy }.startSeconds() - 4.0) < 1.0e-6);
 
             const auto copyId = picked.front().id;
-            Playback (edit).setPosition (te::TimePosition::fromSeconds (5.0));
+            Playback (edit).setPosition (5.0);
             commandManager.invokeDirectly (cmdSplit, false);
             check ("split cuts the picked clip at the playhead",
                    clipsOn().size() == 3 && s.clip (copyId) != nullptr && std::abs (engine::song::Clip { *s.clip (copyId) }.endSeconds() - 5.0) < 1.0e-6);
@@ -1739,15 +1743,15 @@ private:
 
             edit.getUndoManager().undo();
             check ("and undo brings them back", clipsOn().size() == 3 && s.clip (c0id) != nullptr && s.clip (copyId) != nullptr);
-            Playback (edit).setPosition (te::TimePosition());
+            Playback (edit).setPosition (0.0);
         }
 
         edit.deleteTrack (track.get());
 
         // Markers
         auto& song = mainComponent->getViewState().song();
-        auto m1 = Markers::add (song, te::TimePosition::fromSeconds (2.0), "Verse");
-        auto m2 = Markers::add (song, te::TimePosition::fromSeconds (5.0), "Chorus");
+        auto m1 = Markers::add (song, 2.0, "Verse");
+        auto m2 = Markers::add (song, 5.0, "Chorus");
         {
             engine::EditSongWriter w (edit);
             auto* n1 = Markers::find (w.root(), m1);
@@ -1762,7 +1766,7 @@ private:
         check ("previous marker", near (Playback (edit).getPosition(), 2.0));
         Markers::goToNext (song, true);
         check ("next marker", near (Playback (edit).getPosition(), 5.0));
-        Playback (edit).setPosition (te::TimePosition());
+        Playback (edit).setPosition (0.0);
 
         // The clip list's clips and colours, read through the engine, as Tracktion has them: with a
         // folder of coloured tracks added, their clips long and short, one unnamed
@@ -1952,7 +1956,7 @@ private:
         EditViewState::Pointer junAt;
         junAt.where = EditViewState::Pointer::Where::arrangement;
         junAt.track = tracks->vocal->itemID.getRawID();
-        junAt.beat = vs.timeToBeat (edit.tempoSequence.toTime (te::BeatPosition::fromBeats (12 * vs.getBeatsPerBar())));
+        junAt.beat = 12 * vs.getBeatsPerBar();
         junAt.yInTrack = 0.45f;
 
         EditViewState::Pointer adaAt;
@@ -2693,8 +2697,8 @@ private:
                 if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_COMMENTS", {}).isNotEmpty())
                 {
                     auto& who = mc->getCollab()->getIdentity();
-                    Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (4_bp), ts.toTime (12_bp) }, "Chords could be wider here");
-                    auto id = Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (14_bp), ts.toTime (20_bp) }, "Hearing a bit of popping at the end");
+                    Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (4_bp).inSeconds(), ts.toTime (12_bp).inSeconds() }, "Chords could be wider here");
+                    auto id = Comments::add (mc->getViewState().song(), who, at->itemID.getRawID(), { ts.toTime (14_bp).inSeconds(), ts.toTime (20_bp).inSeconds() }, "Hearing a bit of popping at the end");
                     mc->getViewState().openCommentId = id;
                     mc->getViewState().detailMode = EditViewState::DetailMode::comments;
                     mc->getViewState().sendChangeMessage();
@@ -2828,26 +2832,47 @@ private:
                         commandManager.invokeDirectly (cmdShowTrackIO, false);
                         commandManager.invokeDirectly (cmdShowClipList, false);
 
-                        // Tab to transient on the drums (detection runs in the background first)
+                        // Tab to transient on a clip of four hits, at 0.25, 0.75, 1.25 and 1.75 s
+                        // (detection runs in the background first)
                         auto& edit = mainComponent->getProject().getEdit();
                         auto tracks = te::getAudioTracks (edit);
+                        {
+                            auto file = mainComponent->getProject().getFolder().getChildFile ("Samples/Recorded/hits.wav");
+                            file.getParentDirectory().createDirectory();
+                            file.deleteFile();
+                            juce::AudioBuffer<float> hits (1, 96000);
+                            hits.clear();
+
+                            for (const double at : { 0.25, 0.75, 1.25, 1.75 })
+                                for (int i = 0; i < 2400; ++i)
+                                    hits.setSample (0, (int) (at * 48000.0) + i, 0.8f * std::exp (-(float) i / 400.0f)
+                                                                                   * (float) std::sin (juce::MathConstants<double>::twoPi * 180.0 * i / 48000.0));
+
+                            std::unique_ptr<juce::OutputStream> out (file.createOutputStream());
+                            juce::WavAudioFormat wav;
+
+                            if (auto writer = wav.createWriterFor (out, juce::AudioFormatWriterOptions().withSampleRate (48000).withNumChannels (1).withBitsPerSample (24)))
+                                writer->writeFromAudioSampleBuffer (hits, 0, hits.getNumSamples());
+
+                            engine::edits::insertWaveClip (*tracks[1], "hits", file, { { 0s, te::TimePosition (2s) }, {} });
+                        }
                         mainComponent->getViewState().focusTrack (tracks[1]);
-                        Playback (edit).setPosition (te::TimePosition());
+                        Playback (edit).setPosition (0.0);
                         commandManager.invokeDirectly (cmdNextTransient, false);
 
                         juce::Timer::callAfterDelay (4000, [this, save]
                         {
                             auto& e = mainComponent->getProject().getEdit();
                             auto first = Playback (e).getPosition();
-                            std::cout << "CHECK next transient moves the playhead: " << (first > te::TimePosition() ? "OK" : "FAIL")
-                                      << " (" << first.inSeconds() << " s)" << std::endl;
+                            std::cout << "CHECK next transient moves the playhead: " << (first > 0.0 ? "OK" : "FAIL")
+                                      << " (" << first << " s)" << std::endl;
                             commandManager.invokeDirectly (cmdNextTransient, false);
                             auto second = Playback (e).getPosition();
                             commandManager.invokeDirectly (cmdPrevTransient, false);
                             auto back = Playback (e).getPosition();
                             std::cout << "CHECK transients step forward and back: "
-                                      << (second > first && std::abs (back.inSeconds() - first.inSeconds()) < 0.001 ? "OK" : "FAIL")
-                                      << " (" << second.inSeconds() << " s)" << std::endl;
+                                      << (second > first && std::abs (back - first) < 0.001 ? "OK" : "FAIL")
+                                      << " (" << second << " s)" << std::endl;
                             save ("layout_track_io_lists");
                             quit();
                         });
@@ -2908,7 +2933,7 @@ private:
         commandManager.invokeDirectly (cmdToggleView, false);
         juce::Timer::callAfterDelay (800, [this, save, saveAbout, saveTextDialog]
         {
-            Playback (mainComponent->getProject().getEdit()).setPosition (6s);
+            Playback (mainComponent->getProject().getEdit()).setPosition (6.0);
             save ("arrangement");
             commandManager.invokeDirectly (cmdToggleDetail, false);
             juce::Timer::callAfterDelay (800, [this, save, saveAbout, saveTextDialog]
@@ -3220,10 +3245,10 @@ private:
             {
                 if (role != "B") return;
                 Playback t (edit);
-                std::cout << "NET B loop: " << (t.isLooping() ? "on" : "off") << ", " << t.getLoopRange().getStart().inSeconds()
-                          << " to " << t.getLoopRange().getEnd().inSeconds() << " s" << std::endl;
-                if (! t.isLooping() || std::abs (t.getLoopRange().getStart().inSeconds() - 2.0) > 1.0e-6
-                     || std::abs (t.getLoopRange().getEnd().inSeconds() - 6.0) > 1.0e-6)
+                std::cout << "NET B loop: " << (t.isLooping() ? "on" : "off") << ", " << t.getLoopRange().start
+                          << " to " << t.getLoopRange().end << " s" << std::endl;
+                if (! t.isLooping() || std::abs (t.getLoopRange().start - 2.0) > 1.0e-6
+                     || std::abs (t.getLoopRange().end - 6.0) > 1.0e-6)
                     fail ("Alice's loop didn't reach Bob");
             });
 
@@ -3402,7 +3427,7 @@ private:
                 engine::edits::setVolumeDb (*t->getVolumePlugin(), -6.0f);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by A");
                 if (auto d = findTrack ("drums"))
-                    Comments::add (mainComponent->getViewState().song(), mainComponent->getCollab()->getIdentity(), d->itemID.getRawID(), te::TimeRange (4s, te::TimePosition (8s)), "Kick is too loud in the intro");
+                    Comments::add (mainComponent->getViewState().song(), mainComponent->getCollab()->getIdentity(), d->itemID.getRawID(), { 4.0, 8.0 }, "Kick is too loud in the intro");
 
                 if (auto mc = t->insertMIDIClip ("A riff", te::TimeRange (0s, te::TimePosition (4s)), nullptr))
                     for (int n : { 60, 64, 67 })
@@ -3528,7 +3553,7 @@ private:
             if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_NO_LIVE", {}).isEmpty())
                 mainComponent->toggleLive();
 
-            Playback (edit).setPosition (0s);
+            Playback (edit).setPosition (0.0);
             Playback (edit).play();
         });
 
@@ -3616,7 +3641,7 @@ private:
             juce::Timer::callAfterDelay (t, [this, t]
             {
                 Playback tr (mainComponent->getProject().getEdit());
-                std::cout << "t=" << juce::Time::getMillisecondCounter() << " T+" << t / 1000 << "s playing=" << tr.isPlaying() << " pos=" << tr.getPosition().inSeconds()
+                std::cout << "t=" << juce::Time::getMillisecondCounter() << " T+" << t / 1000 << "s playing=" << tr.isPlaying() << " pos=" << tr.getPosition()
                           << " peers=" << mainComponent->getLive()->getPeers().size();
 
                 for (auto& p : mainComponent->getLive()->getPeers())

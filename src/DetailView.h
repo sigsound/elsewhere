@@ -1306,7 +1306,7 @@ private:
             return std::nullopt;
         }
 
-        auto pos = Playback (song.tracktionEdit()).getPosition().inSeconds();
+        auto pos = Playback (song.tracktionEdit()).getPosition();
         const engine::song::Clip c { *target };
 
         if (pos < c.startSeconds() || pos >= c.endSeconds())
@@ -1793,7 +1793,7 @@ private:
             return std::nullopt;
 
         const engine::song::Clip c { *node };
-        auto pos = Playback (song.tracktionEdit()).getPosition().inSeconds();
+        auto pos = Playback (song.tracktionEdit()).getPosition();
 
         if (pos < c.startSeconds() || pos >= c.endSeconds())
             return std::nullopt;

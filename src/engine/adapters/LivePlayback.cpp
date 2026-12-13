@@ -563,7 +563,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 workgroupChanges.fetch_add (1, std::memory_order_release);
             }
 
-            const ProcessSpec newSpec { sampleRate, std::max (1, blockSize), Playback (edit).getPosition().inSeconds() };
+            const ProcessSpec newSpec { sampleRate, std::max (1, blockSize), Playback (edit).getPosition() };
             std::string error;
             auto newGraph = SongGraph::build (newSong, newSpec, player.getPrepared(), error);
 

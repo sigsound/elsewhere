@@ -1000,7 +1000,8 @@ private:
         if (! transport.isRecording() || edit.getNumCountInBeats() == 0)
             return 0;
 
-        auto left = engine::toBeats (edit, transport.getRecordStartTime()) - engine::toBeats (edit, transport.getPosition());
+        const auto& tempo = *engine::tempoOf (edit);
+        auto left = tempo.toBeats (transport.getRecordStartTime()) - tempo.toBeats (transport.getPosition());
         return left > 0.0 ? (int) std::ceil (left) : 0;
     }
 

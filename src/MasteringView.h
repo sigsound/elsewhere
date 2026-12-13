@@ -294,7 +294,7 @@ private:
         auto start = Mastering::rangeOf (song(), id).first;
         Playback transport (edit);
         transport.stop();
-        transport.setPosition (te::TimePosition::fromSeconds (std::max (0.0, start - 6.0)));
+        transport.setPosition (std::max (0.0, start - 6.0));
         transport.play();
     }
 
@@ -448,7 +448,7 @@ private:
             }
 
             // Playhead
-            auto x = timeToX (Playback (owner.edit).getPosition().inSeconds());
+            auto x = timeToX (Playback (owner.edit).getPosition());
             g.setColour (Colours::playhead);
             g.fillRect (x - 0.5f, 0.0f, 1.5f, (float) getHeight());
         }
@@ -464,7 +464,7 @@ private:
             if (song == 0)
             {
                 // Click the ruler or an empty spot to move the playhead
-                Playback (owner.edit).setPosition (te::TimePosition::fromSeconds (std::max (0.0, xToTime (e.position.x))));
+                Playback (owner.edit).setPosition (std::max (0.0, xToTime (e.position.x)));
                 return;
             }
 
@@ -982,7 +982,7 @@ private:
                 if (e.mods.isPopupMenu())
                     owner.showMenu (t);
                 else if (! Playback (owner.edit).isPlaying())
-                    Playback (owner.edit).setPosition (te::TimePosition::fromSeconds (Mastering::rangeOf (owner.song(), t).first));
+                    Playback (owner.edit).setPosition (Mastering::rangeOf (owner.song(), t).first);
             }
         }
 

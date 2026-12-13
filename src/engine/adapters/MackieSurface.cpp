@@ -1008,7 +1008,7 @@ private:
             case Command::goToMarker:
                 if (ok && edit != nullptr)
                     if (auto m = edit->getMarkerManager().getMarkers()[ch])
-                        Playback (*edit).setPosition (m->getPosition().getStart());
+                        Playback (*edit).setPosition (m->getPosition().getStart().inSeconds());
                 break;
 
             case Command::rewind:

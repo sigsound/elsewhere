@@ -55,7 +55,7 @@ namespace Comments
         double getStart() const             { return start; }
         double getEnd() const               { return juce::jmax (start, end); }
 
-        te::TimeRange getRange() const      { return { te::TimePosition::fromSeconds (getStart()), te::TimePosition::fromSeconds (getEnd()) }; }
+        engine::TimeRange getRange() const  { return { getStart(), getEnd() }; }
     };
 
     /** The song's COMMENT with an id, or null. */
@@ -115,7 +115,7 @@ namespace Comments
 
     /** Adds a comment and returns its ID (one made up, unless given; and written now, unless a
         time's given). */
-    inline juce::String add (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, te::TimeRange range, const juce::String& text,
+    inline juce::String add (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, engine::TimeRange range, const juce::String& text,
                              juce::String id = {}, juce::int64 time = 0)
     {
         if (id.isEmpty())
@@ -129,7 +129,7 @@ namespace Comments
         const std::vector<std::pair<std::string, std::string>> properties {
             { Collab::cidProp.toString().toStdString(), t (id) }, { "author", t (who.name) }, { "colour", t (who.colour.toString()) },
             { "text", t (text) }, { "time", t (time) }, { "target", t ((juce::int64) target) },
-            { "position", t (range.getStart().inSeconds()) }, { "end", t (range.getEnd().inSeconds()) } };
+            { "position", t (range.start) }, { "end", t (range.end) } };
 
         song.change ({}, [&] (engine::song::Writer& w) { engine::song::addComment (w, song.root(), properties); });
         return id;
@@ -161,12 +161,12 @@ namespace Comments
     }
 
     /** "bars 12–14", or "bar 27" for a point or a stretch inside one bar. */
-    inline juce::String describeRange (engine::OpenSong& song, te::TimeRange r)
+    inline juce::String describeRange (engine::OpenSong& song, engine::TimeRange r)
     {
         const auto tempo = song.tempo();
-        auto barAt = [&] (te::TimePosition t) { return tempo->toBarsAndBeats (t.inSeconds()).bars + 1; };
-        auto first = barAt (r.getStart());
-        auto last = r.getLength() > 0.001s ? barAt (r.getEnd() - 0.001s) : first;   // an end on a barline belongs to the bar before
+        auto barAt = [&] (double t) { return tempo->toBarsAndBeats (t).bars + 1; };
+        auto first = barAt (r.start);
+        auto last = r.length() > 0.001 ? barAt (r.end - 0.001) : first;   // an end on a barline belongs to the bar before
 
         return first == last ? "bar " + juce::String (first)
                              : "bars " + juce::String (first) + juce::String::fromUTF8 ("\xe2\x80\x93") + juce::String (last);
@@ -179,7 +179,7 @@ namespace Comments
     }
 
     /** Asks for the text, then adds a comment; `onAdded` gets its ID. */
-    inline void promptAndAdd (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, te::TimeRange range,
+    inline void promptAndAdd (engine::OpenSong& song, const Collab::Identity& who, uint64_t target, engine::TimeRange range,
                               const juce::String& targetName, std::function<void (const juce::String&)> onAdded = {})
     {
         auto* aw = Theme::newAlertWindow ("Comment on " + targetName, describeRange (song, range));
@@ -234,10 +234,10 @@ namespace Comments
 
         if (movePlayhead)
         {
-            Playback (vs.edit).setPosition (c.getRange().getStart());
+            Playback (vs.edit).setPosition (c.getRange().start);
 
             if (vs.revealTime)
-                vs.revealTime (c.getRange().getStart());
+                vs.revealTime (c.getRange().start);
 
             if (auto* t = trackFor (vs.song(), c.getTarget()))
                 vs.focusTrack (engine::OpenSong::idOf (*t));
@@ -558,7 +558,7 @@ namespace Comments
                 {
                     auto r = notes[(size_t) i].getRange();
 
-                    if (pos >= r.getStart() && pos < juce::jmax (r.getEnd(), r.getStart() + 1.0s))
+                    if (pos >= r.start && pos < juce::jmax (r.end, r.start + 1.0))
                     {
                         if (i != openIndex)
                             openAt (i, false);
@@ -661,7 +661,7 @@ namespace Comments
             // The stretch being marked for a new comment
             if (marking != nullptr && markRange.has_value())
             {
-                auto x1 = viewState.timeToX (markRange->getStart()), x2 = viewState.timeToX (markRange->getEnd());
+                auto x1 = viewState.timeToX (markRange->start), x2 = viewState.timeToX (markRange->end);
                 auto r = juce::Rectangle<float> (x1, (float) marking->y + 2.0f, juce::jmax (2.0f, x2 - x1), (float) marking->h - 4.0f);
                 g.setColour (Colours::text.withAlpha (0.1f));
                 g.fillRoundedRectangle (r, 6.0f);
@@ -692,7 +692,7 @@ namespace Comments
             grabKeyboardFocus();
             marking = laneAt (e.y);
             markAnchor = snappedTime ((float) e.x);
-            markRange = te::TimeRange (markAnchor, markAnchor);
+            markRange = engine::TimeRange (markAnchor, markAnchor);
             repaint();
         }
 
@@ -702,7 +702,7 @@ namespace Comments
                 return;
 
             auto t = snappedTime ((float) e.x);
-            markRange = te::TimeRange (std::min (markAnchor, t), std::max (markAnchor, t));
+            markRange = engine::TimeRange (markAnchor, t);
             repaint();
         }
 
@@ -741,8 +741,8 @@ namespace Comments
         EditViewState& viewState;
         std::vector<Lane> lanes;
         const Lane* marking = nullptr;
-        te::TimePosition markAnchor;
-        std::optional<te::TimeRange> markRange;
+        double markAnchor = 0.0;
+        std::optional<engine::TimeRange> markRange;
 
         const Lane* laneAt (int y) const
         {
@@ -752,7 +752,7 @@ namespace Comments
             return nullptr;
         }
 
-        te::TimePosition snappedTime (float x) const
+        double snappedTime (float x) const
         {
             return viewState.beatToTime (viewState.snapBeat (viewState.xToBeat (x)));
         }
@@ -768,7 +768,7 @@ namespace Comments
                 if (id == 0 || l.track != id || l.h < 24)
                     continue;
 
-                auto x1 = viewState.timeToX (c.getRange().getStart()), x2 = viewState.timeToX (c.getRange().getEnd());
+                auto x1 = viewState.timeToX (c.getRange().start), x2 = viewState.timeToX (c.getRange().end);
                 const float h = 14.0f;
                 return { x1, (float) (l.y + l.h) - h - 3.0f, juce::jmax (h, x2 - x1), h };
             }

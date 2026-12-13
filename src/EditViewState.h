@@ -145,7 +145,7 @@ public:
     juce::String followingUserId;
 
     /** Adds a comment on a stretch of a clip or track (set by MainComponent when comments are available). */
-    std::function<void (uint64_t target, te::TimeRange range, const juce::String& targetName)> addComment;     // a track or clip, by id
+    std::function<void (uint64_t target, engine::TimeRange range, const juce::String& targetName)> addComment;     // a track or clip, by id
 
     /** Comments: marking out a new one's region in the arrangement, the one open in the notes
         book, and whether resolved ones show (in the book and on the tracks). */
@@ -159,17 +159,17 @@ public:
     DetailMode detailMode = DetailMode::devices;
 
     /** Scrolls the arrangement so a time is in view (set by the arrangement). */
-    std::function<void (te::TimePosition)> revealTime;
+    std::function<void (double seconds)> revealTime;
 
     //==============================================================================
-    double timeToBeat (te::TimePosition t) const    { return engine::toBeats (edit, t); }
-    te::TimePosition beatToTime (double b) const    { return engine::toTime (edit, b); }
+    double timeToBeat (double seconds) const        { return engine::tempoOf (edit)->toBeats (seconds); }
+    double beatToTime (double b) const              { return engine::tempoOf (edit)->toSeconds (b); }
 
     float beatToX (double beat) const               { return (float) ((beat - viewStartBeat) * pixelsPerBeat); }
     double xToBeat (float x) const                  { return viewStartBeat + x / pixelsPerBeat; }
 
-    float timeToX (te::TimePosition t) const        { return beatToX (timeToBeat (t)); }
-    te::TimePosition xToTime (float x) const        { return beatToTime (juce::jmax (0.0, xToBeat (x))); }
+    float timeToX (double seconds) const            { return beatToX (timeToBeat (seconds)); }
+    double xToTime (float x) const                  { return beatToTime (juce::jmax (0.0, xToBeat (x))); }
 
     double getBeatsPerBar() const
     {

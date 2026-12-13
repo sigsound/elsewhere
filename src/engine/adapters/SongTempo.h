@@ -47,6 +47,12 @@ inline te::TimePosition toTime (const te::Edit& e, double beats)          { retu
 inline BarsAndBeats toBarsAndBeats (const te::Edit& e, te::TimePosition t) { return tempoOf (e)->toBarsAndBeats (t.inSeconds()); }
 inline te::TimePosition toTime (const te::Edit& e, BarsAndBeats b)        { return te::TimePosition::fromSeconds (tempoOf (e)->toSeconds (b)); }
 
+/** The same, in seconds. */
+inline double toBeats (const te::Edit& e, double seconds)                 { return tempoOf (e)->toBeats (seconds); }
+inline double secondsAt (const te::Edit& e, double beats)                 { return tempoOf (e)->toSeconds (beats); }
+inline double secondsAt (const te::Edit& e, BarsAndBeats b)               { return tempoOf (e)->toSeconds (b); }
+inline BarsAndBeats toBarsAndBeats (const te::Edit& e, double seconds)    { return tempoOf (e)->toBarsAndBeats (seconds); }
+
 /** "bar.beat.sixteenth", counted from 1, by a tempo map. */
 juce::String barsBeatsText (const TempoMap&, double seconds);
 

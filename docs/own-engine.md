@@ -3167,6 +3167,21 @@ nothing that plays sound depends on Tracktion's objects.
       (a busy machine takes longer) is looked for again every half second, for up to 13 s
       after it was made, rather than failed at 8 s.
     Test: app, the live and graph groups, collab-network on the engine; the full suites.
+    15g-3 is done: the playhead, the loop and the views' times are in seconds. `Playback`
+    gives and takes the playhead, where playing and recording started, and the loop as
+    seconds (the loop as the core's `engine::TimeRange`, a start and end in seconds kept in
+    order); the view state's conversions between time, beats and x take and give seconds,
+    and so do comments, markers, the time formatters, the Arrangement's ruler and drops, and
+    collaboration's following. Tracktion's time values stay only where Tracktion's own
+    objects are handed one (its clips, recording, renders, takes and the audio editor's
+    selection), to go with them in 15h; the adapter's tempo helpers have seconds forms
+    beside them.
+    The layout run's transient checks now put their own clip of four hits on the track
+    (the default project has no drums any more, so they had nothing to find). They still
+    fail: the detector, as Tracktion's, only sees a hit whose level jumps within one
+    sample, so a low hit (a kick, or these at 180 Hz) is missed. That's 15g-2b.
+    Test: app, the layout run, the devices suite, the comments, markers, arrangement,
+    automation and live groups; the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

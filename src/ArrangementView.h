@@ -719,7 +719,7 @@ private:
         m.addItem ("Split at Playhead", [clipRef, &edit]
         {
             if (dynamic_cast<te::ClipTrack*> (clipRef->getTrack()) != nullptr)
-                engine::edits::splitClip (*clipRef, Playback (edit).getPosition());
+                engine::edits::splitClip (*clipRef, te::TimePosition::fromSeconds (Playback (edit).getPosition()));
         });
         m.addItem ("Duplicate", [clipRef]
         {
@@ -730,9 +730,13 @@ private:
         m.addItem (muted ? "Unmute Clip" : "Mute Clip", [clipRef, muted] { engine::edits::setClipMuted (*clipRef, ! muted); });
 
         if (viewState.addComment)
-            m.addItem ("Add Comment...", [clipRef, evs]
+            m.addItem ("Add Comment...", [id = clip->itemID.getRawID(), evs]
             {
-                evs->addComment (clipRef->itemID.getRawID(), clipRef->getEditTimeRange(), clipRef->getName());
+                if (auto* n = evs->song().clip (id))
+                {
+                    const engine::song::Clip c { *n };
+                    evs->addComment (c.id(), { c.startSeconds(), c.endSeconds() }, juce::String::fromUTF8 (std::string (n->get ("name")).c_str()));
+                }
             });
 
         if (clip->canLoop())
@@ -823,7 +827,7 @@ public:
 
         for (auto c : clips)
         {
-            const auto x1 = vs.timeToX (c->getPosition().getStart()), x2 = vs.timeToX (c->getPosition().getEnd());
+            const auto x1 = vs.timeToX (c->getPosition().getStart().inSeconds()), x2 = vs.timeToX (c->getPosition().getEnd().inSeconds());
 
             if (x2 < area.getX() || x1 > area.getRight())
                 continue;
@@ -909,7 +913,7 @@ private:
 
         for (int i = i1; i < i2; ++i)
         {
-            const auto t0 = vs.xToTime (x0 + (float) i * step).inSeconds(), t1 = vs.xToTime (x0 + (float) (i + 1) * step).inSeconds();
+            const auto t0 = vs.xToTime (x0 + (float) i * step), t1 = vs.xToTime (x0 + (float) (i + 1) * step);
             const auto s0 = (offset + (t0 - clipStart)) * speed, s1 = (offset + (t1 - clipStart)) * speed;
             float level = 0.0f;
 
@@ -1021,8 +1025,8 @@ public:
 
     /** Set by the parent: moves a clip onto whichever track is at a y position relative to this lane. */
     std::function<void (uint64_t clipId, int yInLane)> onMoveClipToY;
-    std::function<void (const juce::File&, te::Track&, te::TimePosition)> onFileDropped;
-    std::function<void (const juce::StringArray&, te::TimePosition)> onFilesDroppedAsNewTracks;
+    std::function<void (const juce::File&, te::Track&, double seconds)> onFileDropped;
+    std::function<void (const juce::StringArray&, double seconds)> onFilesDroppedAsNewTracks;
 
     void paint (juce::Graphics& g) override
     {
@@ -1113,8 +1117,8 @@ public:
         for (auto* c : clips)
         {
             const auto [start, end] = c->getTimes();
-            auto x1 = viewState.timeToX (te::TimePosition::fromSeconds (start));
-            auto x2 = viewState.timeToX (te::TimePosition::fromSeconds (end));
+            auto x1 = viewState.timeToX (start);
+            auto x2 = viewState.timeToX (end);
             c->setBounds (juce::roundToInt (x1), 1, juce::jmax (4, juce::roundToInt (x2 - x1)), getHeight() - 2);
         }
     }
@@ -1259,7 +1263,7 @@ public:
 
             if (auto dup = engine::edits::duplicateClip (*source))
             {
-                engine::edits::setClipStart (*dup, t, false, true);
+                engine::edits::setClipStart (*dup, te::TimePosition::fromSeconds (t), false, true);
 
                 if (auto target = dynamic_cast<te::ClipTrack*> (track.get()); target != nullptr && target != source->getTrack())
                     engine::edits::moveClip (*dup, *target);
@@ -1491,12 +1495,12 @@ public:
         if (auto end = loopEndAt ((float) e.x); end != 0)
         {
             drag = end < 0 ? Drag::loopStart : Drag::loopEnd;
-            grabOffset = (float) e.x - viewState.timeToX (end < 0 ? loopDragStart.getStart() : loopDragStart.getEnd());
+            grabOffset = (float) e.x - viewState.timeToX (end < 0 ? loopDragStart.start : loopDragStart.end);
         }
         else if (e.y > getHeight() / 2)
         {
-            auto inside = (float) e.x >= viewState.timeToX (loopDragStart.getStart())
-                       && (float) e.x <= viewState.timeToX (loopDragStart.getEnd());
+            auto inside = (float) e.x >= viewState.timeToX (loopDragStart.start)
+                       && (float) e.x <= viewState.timeToX (loopDragStart.end);
             drag = inside && e.getNumberOfClicks() == 1 ? Drag::moveLoop : Drag::newLoop;
         }
         else
@@ -1510,8 +1514,8 @@ public:
     {
         Playback transport (viewState.edit);
         auto beat = viewState.snapBeat (viewState.xToBeat ((float) e.x));
-        auto startB = viewState.timeToBeat (loopDragStart.getStart());
-        auto endB = viewState.timeToBeat (loopDragStart.getEnd());
+        auto startB = viewState.timeToBeat (loopDragStart.start);
+        auto endB = viewState.timeToBeat (loopDragStart.end);
 
         switch (drag)
         {
@@ -1523,14 +1527,14 @@ public:
             {
                 auto delta = viewState.snapBeat (e.getDistanceFromDragStartX() / viewState.pixelsPerBeat);
                 auto newStart = juce::jmax (0.0, startB + delta);
-                engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (newStart), viewState.beatToTime (newStart + endB - startB) });
+                Playback (viewState.edit).setLoopRange ({ viewState.beatToTime (newStart), viewState.beatToTime (newStart + endB - startB) });
                 break;
             }
 
             case Drag::newLoop:
                 if (std::abs (beat - dragStartBeat) > 0.0)
                 {
-                    engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
+                    Playback (viewState.edit).setLoopRange ({ viewState.beatToTime (juce::jmin (beat, dragStartBeat)),
                                               viewState.beatToTime (juce::jmax (beat, dragStartBeat)) });
                     if (! Playback (viewState.edit).isPunching())
                         engine::edits::setLooping (viewState.edit, true);
@@ -1546,7 +1550,7 @@ public:
                 auto fixed = drag == Drag::loopStart ? endB : startB;
 
                 if (std::abs (moved - fixed) > 1.0e-6)
-                    engine::edits::setLoopRange (viewState.edit, { viewState.beatToTime (juce::jmin (moved, fixed)),
+                    Playback (viewState.edit).setLoopRange ({ viewState.beatToTime (juce::jmin (moved, fixed)),
                                               viewState.beatToTime (juce::jmax (moved, fixed)) });
                 break;
             }
@@ -1576,7 +1580,7 @@ private:
     enum class Drag { playhead, newLoop, moveLoop, loopStart, loopEnd };
     Drag drag = Drag::playhead;
     double dragStartBeat = 0.0;
-    te::TimeRange loopDragStart;
+    engine::TimeRange loopDragStart;
     float grabOffset = 0.0f;
     int activeEnd = 0;                              // the loop end under the mouse or being dragged: -1 start, 1 end
     static constexpr float endGrabRadius = 7.0f;
@@ -1584,8 +1588,8 @@ private:
     juce::Rectangle<float> braceBounds() const
     {
         auto loop = Playback (viewState.edit).getLoopRange();
-        auto lx1 = viewState.timeToX (loop.getStart());
-        auto lx2 = viewState.timeToX (loop.getEnd());
+        auto lx1 = viewState.timeToX (loop.start);
+        auto lx2 = viewState.timeToX (loop.end);
         return { lx1 + 1.0f, 3.0f, juce::jmax (2.0f, lx2 - lx1 - 2.0f), (float) getHeight() - 6.0f };
     }
 
@@ -1712,7 +1716,7 @@ public:
 
         playhead.onPlayheadMoved = [this] (float x) { followPlayhead (x); };
 
-        viewState.revealTime = [this] (te::TimePosition t)
+        viewState.revealTime = [this] (double t)
         {
             auto x = viewState.timeToX (t);
             auto laneWidth = (float) (getWidth() - headerWidth - viewport.getScrollBarThickness());
@@ -1736,8 +1740,8 @@ public:
         viewState.removeChangeListener (this);
     }
 
-    std::function<void (const juce::File&, te::Track&, te::TimePosition)> onFileDropped;
-    std::function<void (const juce::StringArray&, te::TimePosition)> onFilesDroppedAsNewTracks;
+    std::function<void (const juce::File&, te::Track&, double seconds)> onFileDropped;
+    std::function<void (const juce::StringArray&, double seconds)> onFilesDroppedAsNewTracks;
     bool followPlayback = true;
 
     void paint (juce::Graphics& g) override
@@ -1798,7 +1802,7 @@ public:
     /** Zoom so the whole song fits. */
     void zoomToFit()
     {
-        auto lenBeats = juce::jmax (16.0, viewState.timeToBeat (te::toPosition (viewState.edit.getLength())) + 4.0);
+        auto lenBeats = juce::jmax (16.0, viewState.timeToBeat (viewState.edit.getLength().inSeconds()) + 4.0);
         viewState.viewStartBeat = 0.0;
         viewState.pixelsPerBeat = juce::jmax (1.0, (getWidth() - headerWidth - 20) / lenBeats);
         viewState.sendChangeMessage();
@@ -1957,12 +1961,12 @@ private:
         Row row;
         row.header = std::make_unique<TrackHeader> (viewState, id);
         row.lane = std::make_unique<TrackLane> (viewState, id);
-        row.lane->onFileDropped = [this] (const juce::File& f, te::Track& track, te::TimePosition time)
+        row.lane->onFileDropped = [this] (const juce::File& f, te::Track& track, double time)
         {
             if (onFileDropped)
                 onFileDropped (f, track, time);
         };
-        row.lane->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& files, te::TimePosition time)
+        row.lane->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& files, double time)
         {
             if (onFilesDroppedAsNewTracks)
                 onFilesDroppedAsNewTracks (files, time);
@@ -2077,7 +2081,7 @@ private:
     {
         // Before the first real layout the view can be narrower than the headers
         auto visibleBeats = juce::jmax (1.0, (getWidth() - headerWidth) / viewState.pixelsPerBeat);
-        auto songBeats = viewState.timeToBeat (te::toPosition (viewState.edit.getLength()));
+        auto songBeats = viewState.timeToBeat (viewState.edit.getLength().inSeconds());
         auto total = juce::jmax (songBeats + visibleBeats, viewState.viewStartBeat + visibleBeats * 1.5);
         hScroll.setRangeLimits (0.0, total, juce::dontSendNotification);
         hScroll.setCurrentRange (viewState.viewStartBeat, visibleBeats, juce::dontSendNotification);

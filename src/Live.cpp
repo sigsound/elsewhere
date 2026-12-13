@@ -782,7 +782,7 @@ struct Session::Impl : private juce::Timer
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("kind", "record");
         o->setProperty ("on", recording);
-        o->setProperty ("at", Playback (edit).getPosition().inSeconds());
+        o->setProperty ("at", Playback (edit).getPosition());
         auto text = juce::JSON::toString (juce::var (o.get()), true).toStdString();
 
         for (auto& [id, p] : peers)
@@ -800,7 +800,7 @@ struct Session::Impl : private juce::Timer
             return;
 
         if (on && ! transport.isPlaying())
-            transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, (double) e["at"])));
+            transport.setPosition (juce::jmax (0.0, (double) e["at"]));
 
         Playback (edit).toggleRecord();
         wasRecording = transport.isRecording();     // theirs: not ours to pass on

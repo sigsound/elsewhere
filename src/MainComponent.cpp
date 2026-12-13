@@ -48,7 +48,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     if (collab->isActive())
         startCollaboration();
 
-    viewState->addComment = [this] (uint64_t target, te::TimeRange range, const juce::String& name)
+    viewState->addComment = [this] (uint64_t target, engine::TimeRange range, const juce::String& name)
     {
         // Once it's written, open it in the notes book
         Comments::promptAndAdd (viewState->song(), collab->getIdentity(), target, range, name, [this] (const juce::String& id)
@@ -143,7 +143,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (false);
 
         if (target != nullptr)
-            importFile (f, *target, Playback (project->getEdit()).getPosition());
+            importFile (f, *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
     };
 
     // A beat sent from the phone: it arrives at bar 1, as MIDI on the same sounds
@@ -201,9 +201,10 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     livePanel->onNeedsSharing = [this] { showShareDialog(); };
     detail->setLivePanel (std::move (livePanel));
 
-    arrangement->onFileDropped = [this] (const juce::File& f, te::Track& t, te::TimePosition time) { importFile (f, t, time); };
-    arrangement->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& paths, te::TimePosition time)
+    arrangement->onFileDropped = [this] (const juce::File& f, te::Track& t, double seconds) { importFile (f, t, te::TimePosition::fromSeconds (seconds)); };
+    arrangement->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& paths, double seconds)
     {
+        const auto time = te::TimePosition::fromSeconds (seconds);
         juce::Array<juce::File> files;
         for (auto& p : paths)
             files.add (juce::File (p));
@@ -226,7 +227,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
             target = addTrack (f.hasFileExtension (FileTypes::midi));
 
         if (target != nullptr)
-            importFile (f, *target, Playback (project->getEdit()).getPosition());
+            importFile (f, *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
     };
 
     transportBar->onToggleView = [this] { perform (cmdToggleMixer); };
@@ -590,7 +591,7 @@ void MainComponent::showImportDialog()
         auto target = viewState->focusedTrack.get();
 
         if (files.size() == 1 && ! files[0].isDirectory() && target != nullptr && ! target->isMasterTrack() && ! te::getAudioTracks (project->getEdit()).isEmpty())
-            importFile (files[0], *target, Playback (project->getEdit()).getPosition());
+            importFile (files[0], *target, te::TimePosition::fromSeconds (Playback (project->getEdit()).getPosition()));
         else
             importAsNewTracks (files, 0s);
     });
@@ -1416,10 +1417,10 @@ void MainComponent::splitAtPlayhead()
             const engine::song::Clip clip { *n };
 
             // Only a clip right on a track (not in a Session slot or inside another clip)
-            if (clip.startSeconds() <= pos.inSeconds() && pos.inSeconds() <= clip.endSeconds()
+            if (clip.startSeconds() <= pos && pos <= clip.endSeconds()
                  && n->parent() != nullptr && engine::song::Track::isTrack (*n->parent()))
                 if (auto* c = song.tracktionClip (item.id))
-                    engine::edits::splitClip (*c, pos);
+                    engine::edits::splitClip (*c, te::TimePosition::fromSeconds (pos));
         }
 }
 

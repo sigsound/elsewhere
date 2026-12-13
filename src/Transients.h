@@ -95,13 +95,13 @@ namespace Transients
             return true;
 
         Playback transport (evs.edit);
-        auto result = find (*track, transport.getPosition(), forwards);
+        auto result = find (*track, te::TimePosition::fromSeconds (transport.getPosition()), forwards);
 
         if (! result)
             return false;
 
         if (*result)
-            transport.setPosition (**result);
+            transport.setPosition ((*result)->inSeconds());
 
         return true;
     }

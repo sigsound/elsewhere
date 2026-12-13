@@ -153,7 +153,7 @@ public:
             for (int x = 0; x <= getWidth(); x += 2)
             {
                 auto t = viewState.xToTime ((float) x);
-                auto y = valueToY (reader.valueAt (automation, t.inSeconds()));
+                auto y = valueToY (reader.valueAt (automation, t));
                 if (x == 0) p.startNewSubPath ((float) x, y); else p.lineTo ((float) x, y);
             }
 
@@ -207,9 +207,9 @@ public:
             const auto value = yToValue ((float) e.y);
 
             if (auto* curve = curveOf (song, viewState, trackId))
-                song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = (int) engine::song::addPoint (w, *curve, time.inSeconds(), value, 0.0f); });
+                song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = (int) engine::song::addPoint (w, *curve, time, value, 0.0f); });
             else    // the parameter's first point starts its curve, Tracktion's way (until 15f-9c-5)
-                draggingIndex = engine::edits::addPoint (param->getCurve(), time, value, 0.0f);
+                draggingIndex = engine::edits::addPoint (param->getCurve(), te::TimePosition::fromSeconds (time), value, 0.0f);
         }
 
         repaint();
@@ -225,7 +225,7 @@ public:
 
         auto time = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x), e.mods.isCommandDown()));
         const auto value = param->getValueRange().clipValue (param->snapToState (yToValue ((float) e.y)));
-        song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = engine::song::movePoint (w, *curve, draggingIndex, time.inSeconds(), value, false); });
+        song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = engine::song::movePoint (w, *curve, draggingIndex, time, value, false); });
         repaint();
     }
 
@@ -292,7 +292,7 @@ private:
             return {};
 
         auto& p = automation.points[(size_t) index];
-        return { viewState.timeToX (te::TimePosition::fromSeconds (p.time)), valueToY (p.value) };
+        return { viewState.timeToX (p.time), valueToY (p.value) };
     }
 
     /** The lane's automation as the song has it (in seconds: a track's controls keep theirs in

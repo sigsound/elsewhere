@@ -27,7 +27,7 @@ namespace Launcher
         {
             engine::BarsAndBeats bar;
             bar.bars = engine::toBarsAndBeats (edit, tc.getPosition()).bars;
-            tc.setPosition (engine::toTime (edit, bar));
+            tc.setPosition (engine::secondsAt (edit, bar));
             tc.waitForSyncPointChange();
         }
     }
@@ -559,7 +559,7 @@ public:
         auto& edit = song.tracktionEdit();
         auto state = clip->state.createCopy();
         te::EditItemID::remapIDs (state, nullptr, edit);
-        auto pos = Playback (edit).getPosition();
+        const auto pos = te::TimePosition::fromSeconds (Playback (edit).getPosition());
         song.newStep ("Copy to Arrangement");
 
         if (auto newClip = engine::edits::insertClipWithState (*at, state))

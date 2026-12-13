@@ -262,7 +262,7 @@ private:
         // all the time, and the others work out where it's got to)
         Playback transport (viewState.edit);
         auto summary = juce::JSON::toString (collab.activity, true) + juce::String ((juce::int64) collab.focusedTrack)
-                        + (transport.isPlaying() ? juce::String ("p") : juce::String (transport.getPosition().inSeconds(), 3))
+                        + (transport.isPlaying() ? juce::String ("p") : juce::String (transport.getPosition(), 3))
                         + (transport.isRecording() ? "r" : "");
         auto now = juce::Time::getMillisecondCounter();
 
@@ -461,15 +461,15 @@ private:
                 theirs += juce::jlimit (0.0, 2.0, (now - p.lastSeen).inSeconds());
                 auto loop = transport.getLoopRange();
 
-                if (transport.isLooping() && loop.getLength() > te::TimeDuration::fromSeconds (0.1) && theirs > loop.getEnd().inSeconds())
-                    theirs = loop.getStart().inSeconds() + std::fmod (theirs - loop.getStart().inSeconds(), loop.getLength().inSeconds());
+                if (transport.isLooping() && loop.length() > 0.1 && theirs > loop.end)
+                    theirs = loop.start + std::fmod (theirs - loop.start, loop.length());
             }
 
-            auto ours = transport.getPosition().inSeconds();
+            auto ours = transport.getPosition();
 
             if (p.playing && ! theyWerePlaying && ! transport.isPlaying())
             {
-                transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+                transport.setPosition (juce::jmax (0.0, theirs));
                 transport.play();
                 startedByFollowing = true;
             }
@@ -480,7 +480,7 @@ private:
 
                 if (std::abs (ours - theirs) > 0.5 && msNow - lastResyncMs > 1500)
                 {
-                    transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+                    transport.setPosition (juce::jmax (0.0, theirs));
                     lastResyncMs = msNow;
                 }
             }
@@ -491,7 +491,7 @@ private:
             }
             else if (! p.playing && ! transport.isPlaying() && std::abs (ours - theirs) > 0.01)
             {
-                transport.setPosition (te::TimePosition::fromSeconds (juce::jmax (0.0, theirs)));
+                transport.setPosition (juce::jmax (0.0, theirs));
             }
 
             if (! transport.isPlaying())

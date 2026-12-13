@@ -629,13 +629,13 @@ namespace Takes
 
         juce::Rectangle<float> rangeToRect (te::TimeRange r) const
         {
-            auto x1 = viewState.timeToX (r.getStart()), x2 = viewState.timeToX (r.getEnd());
+            auto x1 = viewState.timeToX (r.getStart().inSeconds()), x2 = viewState.timeToX (r.getEnd().inSeconds());
             return { x1, 2.0f, juce::jmax (2.0f, x2 - x1), (float) getHeight() - 4.0f };
         }
 
         te::TimePosition timeAt (float x) const
         {
-            return viewState.beatToTime (viewState.snapBeat (viewState.xToBeat (x)));
+            return te::TimePosition::fromSeconds (viewState.beatToTime (viewState.snapBeat (viewState.xToBeat (x))));
         }
 
         Item* findItemAt (float x)

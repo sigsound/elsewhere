@@ -860,7 +860,7 @@ namespace
         {
             engine::EditSelection selection (edit);
             engine::OpenSong song (edit, selection);
-            Markers::add (song, te::TimePosition::fromSeconds (3.0), "Chorus");
+            Markers::add (song, 3.0, "Chorus");
         }, false);
         step ("a return track", [&] { Mixing::createReturnTrack (edit); });
         step ("a group", [&] { Mixing::groupTracks (edit, { tracks()[2], tracks()[3] }); });
@@ -4328,7 +4328,7 @@ namespace
                 for (auto* clip : t->getClips())
                     clipsBefore.insert (clip->itemID);
 
-            playback.setPosition (te::TimePosition::fromSeconds (from));
+            playback.setPosition (from);
 
             if (extras.start)
                 extras.start (playback);
@@ -6595,7 +6595,7 @@ namespace
 
                 const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
                 io::PretendAudio::keep (seconds + 1.0);
-                playback.setPosition (te::TimePosition());
+                playback.setPosition (0.0);
                 playback.play();
                 juce::MessageManager::getInstance()->runDispatchLoopUntil ((int) (seconds * 1000.0) + 300);
                 playback.stop();
@@ -7646,7 +7646,7 @@ namespace
 
                 auto same = [&] (const juce::String& what)
                 {
-                    const auto ours = playback.getTimeWhenStarted().inSeconds(), tracktions = theirs.getTimeWhenStarted().inSeconds();
+                    const auto ours = playback.getTimeWhenStarted(), tracktions = theirs.getTimeWhenStarted().inSeconds();
                     c.check ("song transport: " + what + ", the same as Tracktion's",
                              std::abs (ours - tracktions) < 1.0e-9
                                && playback.isPlaying() == theirs.isPlaying() && playback.isRecording() == theirs.isRecording(),
@@ -7659,7 +7659,7 @@ namespace
                 {
                     playback.stop();
                     wait (50);
-                    playback.setPosition (te::TimePosition::fromSeconds (from));
+                    playback.setPosition (from);
                     wait (50);
                     go();
                     wait (150);
@@ -7671,7 +7671,7 @@ namespace
 
                 run ("playing from the play head", 1.5, [&] { playback.play(); });
 
-                playback.setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (6.0) });
+                playback.setLoopRange ({ 2.0, 6.0 });
                 playback.setLooping (true);
                 run ("playing a loop from before it", 0.5, [&] { playback.play(); });
                 run ("playing a loop from inside it", 3.0, [&] { playback.play(); });
@@ -7702,7 +7702,7 @@ namespace
                 int toldStarted = 0, toldStopped = 0;
                 auto& song = engine::transportOf (*edit);
                 const int key = song.watch ([&] { ++(song.isPlaying() ? toldStarted : toldStopped); });
-                playback.setPosition (te::TimePosition::fromSeconds (0.75));
+                playback.setPosition (0.75);
                 wait (50);
                 theirs.play (false);
                 waitUntil ([&] { return playback.isPlaying(); });
@@ -8305,7 +8305,7 @@ namespace
         {
             return [=] (Playback& p)
             {
-                p.setLoopRange ({ te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) });
+                p.setLoopRange ({ start, end });
                 p.setLooping (true);
 
                 if (recording)
@@ -8369,7 +8369,7 @@ namespace
             te::getAudioTracks (e)[0]->insertWaveClip ("sine", sine, { { 0_tp, te::TimePosition::fromSeconds (8.0) }, te::TimeDuration() }, false);
         }, { route (true, false, true), [] (Playback& p)
         {
-            p.setLoopRange ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (3.5) });
+            p.setLoopRange ({ 2.0, 3.5 });
             p.setPunching (true);
             p.record();
         }, sound } });
@@ -8397,7 +8397,7 @@ namespace
         {
             return [=] (Playback& p)
             {
-                p.setLoopRange ({ te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) });
+                p.setLoopRange ({ start, end });
                 p.setPunching (true);
                 p.record();
             };
@@ -9373,7 +9373,7 @@ namespace
         Playback playback (*edit);
         playback.connect();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
-        playback.setPosition (0_tp);
+        playback.setPosition (0.0);
         playback.play();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
 
@@ -13619,8 +13619,8 @@ namespace
                     if (auto* ct = dynamic_cast<te::ClipTrack*> (&t))
                         for (auto* clip : ct->getClips())
                         {
-                            const auto x1 = juce::roundToInt (viewB.timeToX (clip->getPosition().getStart()));
-                            const auto x2 = juce::roundToInt (viewB.timeToX (clip->getPosition().getEnd()));
+                            const auto x1 = juce::roundToInt (viewB.timeToX (clip->getPosition().getStart().inSeconds()));
+                            const auto x2 = juce::roundToInt (viewB.timeToX (clip->getPosition().getEnd().inSeconds()));
                             row << " " << juce::String ((juce::int64) clip->itemID.getRawID()) << "@" << x1 << "+" << juce::jmax (4, x2 - x1);
                         }
 
@@ -15436,8 +15436,8 @@ namespace
                     case 2:
                     {
                         const auto at = te::TimePosition::fromSeconds (random.nextInt (16) * 0.5);
-                        Playback (*editA).setPosition (at);
-                        Playback (*editB).setPosition (at);
+                        Playback (*editA).setPosition (at.inSeconds());
+                        Playback (*editB).setPosition (at.inSeconds());
 
                         auto* clip = slotsA[slot]->getClip();
                         auto copy = clip->state.createCopy();
@@ -16183,7 +16183,7 @@ namespace
                 auto r = volA->getValueRange();
                 return r.getStart() + juce::jlimit (0.0f, 1.0f, (area.getBottom() - y) / area.getHeight()) * r.getLength();
             };
-            auto pointA = [&] (int i) { return juce::Point<float> (viewA.timeToX (curveA.getPointTime (i)), valueToY (curveA.getPointValue (i))); };
+            auto pointA = [&] (int i) { return juce::Point<float> (viewA.timeToX (curveA.getPointTime (i).inSeconds()), valueToY (curveA.getPointValue (i))); };
             auto nearA = [&] (juce::Point<float> p)
             {
                 for (int i = curveA.getNumPoints(); --i >= 0;)
@@ -16192,7 +16192,7 @@ namespace
 
                 return -1;
             };
-            auto timeAt = [&] (int x) { return viewA.beatToTime (viewA.snapBeat (viewA.xToBeat ((float) x), false)); };
+            auto timeAt = [&] (int x) { return te::TimePosition::fromSeconds (viewA.beatToTime (viewA.snapBeat (viewA.xToBeat ((float) x), false))); };
 
             auto source = juce::Desktop::getInstance().getMainMouseSource();
             auto event = [&] (juce::Point<float> p, juce::Point<float> down, juce::ModifierKeys m, int clicks = 1)
@@ -16492,7 +16492,7 @@ namespace
             juce::int64 nextTime = 0;
 
             // The app's way of adding one, with the id and time the test gives it
-            viewB.addComment = [&] (uint64_t target, te::TimeRange range, const juce::String&)
+            viewB.addComment = [&] (uint64_t target, engine::TimeRange range, const juce::String&)
             {
                 viewB.song().newStep ("Add comment");
                 viewB.openCommentId = Comments::add (viewB.song(), who, target, range, "note " + nextId, nextId, nextTime);
@@ -16589,7 +16589,7 @@ namespace
                 for (int l = 0; l < 2; ++l)
                     if (t != nullptr && t->itemID.getRawID() == trackIds[l])
                     {
-                        auto x1 = viewB.timeToX (te::TimePosition::fromSeconds (n.start)), x2 = viewB.timeToX (te::TimePosition::fromSeconds (n.end));
+                        auto x1 = viewB.timeToX (n.start), x2 = viewB.timeToX (n.end);
                         return { x1, (float) (l * laneH + laneH) - 14.0f - 3.0f, juce::jmax (14.0f, x2 - x1), 14.0f };
                     }
 
@@ -16667,7 +16667,7 @@ namespace
                         auto snapped = [&] (int x) { return viewB.beatToTime (viewB.snapBeat (viewB.xToBeat ((float) x))); };
                         const auto a = snapped (x1), b = snapped (x2);
                         editA->getUndoManager().beginNewTransaction ("Add comment");
-                        addA (trackIds[lane], std::min (a, b).inSeconds(), std::max (a, b).inSeconds(), "note " + nextId, nextId, nextTime);
+                        addA (trackIds[lane], std::min (a, b), std::max (a, b), "note " + nextId, nextId, nextTime);
 
                         // The overlay's
                         const juce::Point<float> from ((float) x1, (float) (lane * laneH + 30)), to ((float) x2, (float) (lane * laneH + 30));
@@ -16684,7 +16684,7 @@ namespace
                         editA->getUndoManager().beginNewTransaction ("Add comment");
                         addA (clipId, from, to, "clip " + nextId, nextId, nextTime);
                         viewB.song().newStep ("Add comment");
-                        Comments::add (viewB.song(), who, clipId, { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) },
+                        Comments::add (viewB.song(), who, clipId, { from, to },
                                        "clip " + nextId, nextId, nextTime);
                         break;
                     }
@@ -16719,7 +16719,7 @@ namespace
                         const int before = book.getOpenIndex(), to = before + (which % 2 == 0 ? -1 : 1);
 
                         if (before >= 0 && to >= 0 && to < (int) book.getNotes().size())
-                            Playback (*editA).setPosition (book.getNotes()[(size_t) to].getRange().getStart());
+                            Playback (*editA).setPosition (book.getNotes()[(size_t) to].getRange().start);
 
                         book.turnPage (to - before);
                         break;
@@ -16854,7 +16854,7 @@ namespace
 
                 clips.sortNatural();
                 out.addArray (clips);
-                out.add ("at " + juce::String (Playback (*editA).getPosition().inSeconds(), 3));
+                out.add ("at " + juce::String (Playback (*editA).getPosition(), 3));
                 return out.joinIntoString ("\n");
             };
             auto shown = [&]
@@ -16862,7 +16862,7 @@ namespace
                 Playback p (songB);
                 juce::StringArray out;
                 out.add (juce::String ("loop ") + (p.isLooping() ? "on" : "off") + ", punch " + (p.isPunching() ? "on" : "off")
-                         + ", brace " + juce::String (p.getLoopRange().getStart().inSeconds(), 3) + "-" + juce::String (p.getLoopRange().getEnd().inSeconds(), 3)
+                         + ", brace " + juce::String (p.getLoopRange().start, 3) + "-" + juce::String (p.getLoopRange().end, 3)
                          + ", pre-roll " + juce::String (p.getPreRollBars())
                          + ", click " + (bar.clickOn() ? "on" : "off")
                          + ", launches every " + juce::String (bar.launchQuantisation(), 4) + " bar");
@@ -16871,7 +16871,7 @@ namespace
                 out.addArray (list.describeRows());
                 list.setTab (ClipList::Tab::clips);
                 out.addArray (list.describeRows());
-                out.add ("at " + juce::String (p.getPosition().inSeconds(), 3));
+                out.add ("at " + juce::String (p.getPosition(), 3));
                 return out.joinIntoString ("\n");
             };
 
@@ -16911,7 +16911,7 @@ namespace
                     {
                         const te::TimeRange r (te::TimePosition::fromSeconds (std::min (r1, r2)), te::TimePosition::fromSeconds (std::max (r1, r2) + 1.0));
                         engine::edits::setLoopRange (*editA, r);
-                        Playback (songB).setLoopRange (r);
+                        Playback (songB).setLoopRange ({ r.getStart().inSeconds(), r.getEnd().inSeconds() });
                         break;
                     }
                     case 3:
@@ -16941,7 +16941,7 @@ namespace
                                                      ("Marker " + juce::String (number)).toStdString(), number, true);
                         }
 
-                        Markers::add (songB, te::TimePosition::fromSeconds (r1));
+                        Markers::add (songB, r1);
                         ++markersAdded;
                         break;
                     }
@@ -16974,7 +16974,7 @@ namespace
                     {
                         // Tracktion's way: the next marker after the playhead, or the one before
                         const bool forwards = which % 2 == 0;
-                        const auto now = Playback (*editA).getPosition().inSeconds();
+                        const auto now = Playback (*editA).getPosition();
                         std::optional<double> to;
 
                         for (auto* m : markersA())
@@ -16988,7 +16988,7 @@ namespace
                         }
 
                         if (to || ! forwards)
-                            Playback (*editA).setPosition (te::TimePosition::fromSeconds (to.value_or (0.0)));
+                            Playback (*editA).setPosition (to.value_or (0.0));
 
                         Markers::goToNext (songB, forwards);
                         break;

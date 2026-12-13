@@ -306,7 +306,7 @@ namespace EditModes
         const auto start = te::TimePosition::fromSeconds (engine::song::Clip { *n }.startSeconds());
         const auto name = n->get ("name");
         auto barsText = formatSpotBars (edit, start);
-        auto timeText = EngineHelpers::formatTime (start);
+        auto timeText = EngineHelpers::formatTime (start.inSeconds());
 
         auto* aw = Theme::newAlertWindow ("Spot Clip", "Move \"" + juce::String::fromUTF8 (name.data(), (int) name.size()) + "\" to start at:");
         Theme::addTextField (*aw, "bars", barsText, "Bar.Beat.16th");

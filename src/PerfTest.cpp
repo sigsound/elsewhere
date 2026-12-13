@@ -183,7 +183,7 @@ namespace
 
             Playback transport (edit);
             transport.connect();
-            transport.setPosition (0s);
+            transport.setPosition (0.0);
 
             // Like a plug-in: the host's playhead says it's playing, and the edit follows it
             Driver driver (hosted, edit, blockSize, rate, (int) (seconds * rate / blockSize));
@@ -205,7 +205,7 @@ namespace
 
 
             if (cpus == 1)
-                log << "transport playing " << (int) transport.isPlaying() << ", position " << juce::String (transport.getPosition().inSeconds(), 2)
+                log << "transport playing " << (int) transport.isPlaying() << ", position " << juce::String (transport.getPosition(), 2)
                     << " s, context " << (int) transport.isConnected() << "\n";
 
             transport.stopAndDisconnect();

@@ -144,6 +144,8 @@ namespace Showcase
         return writeWav (file, b, rate);
     }
 
+    inline engine::TimeRange seconds (te::TimeRange r)  { return { r.getStart().inSeconds(), r.getEnd().inSeconds() }; }
+
     inline te::TimeRange bars (te::Edit& edit, double first, double last)   // 1-based bars, inclusive of first, up to the start of last + 1
     {
         return { engine::toTime (edit, (first - 1) * 4), engine::toTime (edit, last * 4) };
@@ -360,11 +362,11 @@ namespace Showcase
         Collab::Identity jun { "jun00000showcase", "Jun", Collab::Identity::colourFor ("jun00000showcase") };
 
         if (tr.keys)
-            Comments::add (vs.song(), ada, tr.keys->itemID.getRawID(), bars (edit, 5, 8), "Love this voicing. Could it open up more in the chorus?");
+            Comments::add (vs.song(), ada, tr.keys->itemID.getRawID(), seconds (bars (edit, 5, 8)), "Love this voicing. Could it open up more in the chorus?");
         if (tr.vocal)
         {
-            Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), bars (edit, 9, 10), "Breath before this line is a little loud");
-            vs.openCommentId = Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), bars (edit, 13, 16), "Let's double the vocal here. I'll record one tonight");
+            Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), seconds (bars (edit, 9, 10)), "Breath before this line is a little loud");
+            vs.openCommentId = Comments::add (vs.song(), jun, tr.vocal->itemID.getRawID(), seconds (bars (edit, 13, 16)), "Let's double the vocal here. I'll record one tonight");
         }
 
         mc.showPresence ({ { jun.name, jun.colour, tr.vocal != nullptr ? tr.vocal->itemID.getRawID() : (uint64_t) 0 } }, "Shared: " + projectName);
@@ -373,7 +375,7 @@ namespace Showcase
         if (tr.guitars != nullptr)
             vs.collapsedGroups.insert (tr.guitars->itemID);
 
-        Playback (edit).setPosition (bars (edit, 13, 13).getStart());
+        Playback (edit).setPosition (bars (edit, 13, 13).getStart().inSeconds());
         vs.selectionManager.deselectAll();
         vs.sendChangeMessage();
         return tr;

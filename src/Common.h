@@ -240,7 +240,7 @@ namespace EngineHelpers
         return result;
     }
 
-    inline juce::String formatBarsBeats (te::Edit& edit, te::TimePosition t)     { return engine::barsBeatsText (edit, t); }
+    inline juce::String formatBarsBeats (te::Edit& edit, double seconds)   { return engine::barsBeatsText (edit, te::TimePosition::fromSeconds (seconds)); }
 
     /** Turns an engine extension list ("wav;aif;mid") into a file-chooser pattern ("*.wav;*.aif;*.mid"). */
     inline juce::String toWildcards (const juce::String& extensions)
@@ -254,9 +254,9 @@ namespace EngineHelpers
         return list.joinIntoString (";");
     }
 
-    inline juce::String formatTime (te::TimePosition t)
+    inline juce::String formatTime (double seconds)
     {
-        auto ms = juce::roundToInt (t.inSeconds() * 1000.0);
+        auto ms = juce::roundToInt (seconds * 1000.0);
         return juce::String::formatted ("%d:%02d.%03d", ms / 60000, (ms / 1000) % 60, ms % 1000);
     }
 }

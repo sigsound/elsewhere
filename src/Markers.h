@@ -33,11 +33,11 @@ namespace Markers
 
     /** Adds a marker, numbered with the lowest number free and named for it unless it's given
         a name, as long as a bar at its tempo; returns its id (0 if there's no marker track). */
-    inline uint64_t add (engine::OpenSong& song, te::TimePosition at, const juce::String& name = {})
+    inline uint64_t add (engine::OpenSong& song, double at, const juce::String& name = {})
     {
         song.newStep ("Add marker");
         const auto number = engine::song::nextMarkerNumber (song.root());
-        const auto bar = engine::song::barFrom (*song.tempo(), at.inSeconds());
+        const auto bar = engine::song::barFrom (*song.tempo(), at);
 
         // A new marker keeps to bars and beats, or stays put in time, as the app's set
         auto& edit = song.tracktionEdit();
@@ -47,7 +47,7 @@ namespace Markers
         uint64_t id = 0;
         song.change ({}, [&] (engine::song::Writer& w)
         {
-            auto* m = engine::song::addMarker (w, song.root(), at.inSeconds(), bar,
+            auto* m = engine::song::addMarker (w, song.root(), at, bar,
                                                (name.isNotEmpty() ? name : "Marker " + juce::String (number)).toStdString(), number, followsBars);
             id = m != nullptr ? idOf (*m) : 0;
         });
@@ -60,7 +60,7 @@ namespace Markers
     {
         if (auto* m = engine::song::markerNumbered (song.root(), number))
         {
-            Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (*m)));
+            Playback (song).setPosition (startOf (*m));
             return true;
         }
 
@@ -70,12 +70,12 @@ namespace Markers
     inline void goToNext (engine::OpenSong& song, bool forwards)
     {
         Playback transport (song);
-        const auto now = transport.getPosition().inSeconds();
+        const auto now = transport.getPosition();
 
         if (auto* m = forwards ? engine::song::markerAfter (song.root(), now) : engine::song::markerBefore (song.root(), now - 0.001))
-            transport.setPosition (te::TimePosition::fromSeconds (startOf (*m)));
+            transport.setPosition (startOf (*m));
         else if (! forwards)
-            transport.setPosition (te::TimePosition());
+            transport.setPosition (0.0);
     }
 
     inline void remove (engine::OpenSong& song, uint64_t id)
@@ -147,8 +147,8 @@ public:
         for (size_t i = 0; i < markers.size(); ++i)
         {
             auto& m = markers[i];
-            auto x = viewState.timeToX (te::TimePosition::fromSeconds (m.start));
-            auto nextX = i + 1 < markers.size() ? viewState.timeToX (te::TimePosition::fromSeconds (markers[i + 1].start)) : (float) getWidth();
+            auto x = viewState.timeToX (m.start);
+            auto nextX = i + 1 < markers.size() ? viewState.timeToX (markers[i + 1].start) : (float) getWidth();
 
             if (nextX < 0.0f || x > (float) getWidth())
                 continue;
@@ -193,10 +193,10 @@ public:
             return;
 
         dragMoved = true;
-        auto beat = viewState.snapBeat (viewState.timeToBeat (te::TimePosition::fromSeconds (dragStart)) + e.getDistanceFromDragStartX() / viewState.pixelsPerBeat,
+        auto beat = viewState.snapBeat (viewState.timeToBeat (dragStart) + e.getDistanceFromDragStartX() / viewState.pixelsPerBeat,
                                         e.mods.isCommandDown());
         if (auto* m = Markers::find (song.root(), dragging))
-            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setClipStart (w, *m, viewState.beatToTime (beat).inSeconds(), false, true); });
+            song.change ({}, [&] (engine::song::Writer& w) { engine::song::setClipStart (w, *m, viewState.beatToTime (beat), false, true); });
 
         repaint();
     }
@@ -204,7 +204,7 @@ public:
     void mouseUp (const juce::MouseEvent& e) override
     {
         if (dragging != 0 && ! dragMoved && ! e.mods.isPopupMenu() && e.getNumberOfClicks() == 1)
-            Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (dragging)));
+            Playback (song).setPosition (startOf (dragging));
 
         dragging = 0;
         repaint();
@@ -237,7 +237,7 @@ private:
         uint64_t found = 0;
         for (auto& m : Markers::getSorted (song.root()))
         {
-            auto mx = viewState.timeToX (te::TimePosition::fromSeconds (m.start));
+            auto mx = viewState.timeToX (m.start);
 
             if (mx - 3.0f <= x && x < mx + 120.0f)
                 found = Markers::idOf (*m.node);
@@ -250,7 +250,7 @@ private:
     {
         auto& s = song;
         juce::PopupMenu menu;
-        menu.addItem ("Go To", [this, id] { Playback (song).setPosition (te::TimePosition::fromSeconds (startOf (id))); });
+        menu.addItem ("Go To", [this, id] { Playback (song).setPosition (startOf (id)); });
         menu.addItem ("Rename...", [&s, id] { Markers::rename (s, id); });
 
         menu.addSeparator();

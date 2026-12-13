@@ -305,7 +305,7 @@ private:
         if (node == nullptr)
             return;
 
-        const auto start = te::TimePosition::fromSeconds (engine::song::Clip { *node }.startSeconds());
+        const auto start = engine::song::Clip { *node }.startSeconds();
 
         if (! r.marker)
         {
