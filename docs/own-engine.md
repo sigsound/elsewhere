@@ -3273,6 +3273,46 @@ nothing that plays sound depends on Tracktion's objects.
     automation and take lanes, device controls, device chain, modulators, mixer and live
     groups, the devices suite, the layout run; the full suites.
 
+    That finishes 15g's planned parts. What it left: MIDI mapping and modulation picking are
+    the app's and the song's already, but name a control by Tracktion's parameter object, and
+    `te::Engine` itself still holds the devices, the transport and the edit. Those go with the
+    objects they belong to, in 15h.
+
+    15h is in parts. Where things stand: about 6,000 uses of Tracktion remain (1,600 in the
+    app's views and importers, 2,050 in the engine's adapters, 2,100 in the comparison tests,
+    the rest in devices and other tests), and 31 patches. The engine already plays its own
+    `Song` with its own devices (`engine::DeviceProcessor`), transport, sessions, renders,
+    recording and inputs; what's left of Tracktion is the object model those are reached
+    through: the song is built for playing from Tracktion's objects (`songFromEdit`), written
+    by changing Tracktion's tree (`EditSongWriter`), its devices are wrapped in Tracktion's
+    plug-ins, and Tracktion's graph still runs, with the engine as a guest in it.
+    - **15h-1, the song played from its own tree.** The `Song` the engine plays made from the
+      song's tree (tracks, folders, clips, devices, sends, automation, modulators, by id), not
+      from Tracktion's objects; built beside `songFromEdit` and checked against it, the same
+      to the bit, on every song the comparison tests make.
+    - **15h-2, devices held by the engine.** Each device's processor made and kept by the
+      engine from the song's tree, by id, its settings read from the song; Tracktion's plug-in
+      a wrapper round the engine's while it lasts. Hosted plug-ins the same (`HostedDevice`).
+    - **15h-3, controls by id.** Everything that names a control (`SongControl`, MIDI mapping,
+      modulation picking, the control surfaces, automation writing, the views) by its device's
+      id and its own, not Tracktion's parameter object.
+    - **15h-4, playing without Tracktion's graph.** The audio callback from the device layer
+      straight to the engine (`LiveCallback`), the transport the engine's (`SongTransport`),
+      the click, count-in and meters the engine's; Tracktion's graph and its guest node go.
+    - **15h-5, recording, renders and exports the engine's alone**, from its own inputs and
+      its own render plan, with nothing done through Tracktion's.
+    - **15h-6, the edit goes.** The song's tree is the only one: `OpenSong` owns it,
+      `EditSongWriter`'s writes are the song's writer's, projects open and save through
+      `TreeXml` alone, the views, importers and exporters lose their last Tracktion types,
+      and the ids are the engine's.
+    - **15h-7, the comparison tests become reference tests.** Each comparison with Tracktion
+      kept as what the engine must do: rendered audio against stored references (written by
+      Tracktion before it goes, where that was right, and by hand where the engine is right
+      and Tracktion wasn't), edits against their expected trees.
+    - **15h-8, Tracktion gone**, as planned above: the fallback, the mirror, the patches and
+      the submodule, the About window's credit and `docs/LICENSING.md`. Before it goes, the
+      benchmarks against Tracktion (16) are run and kept, so step 16 has its comparison.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
