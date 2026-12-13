@@ -6,6 +6,9 @@
 #include "Song.h"
 #include "SongGraph.h"
 
+#include <optional>
+#include <vector>
+
 namespace elsewhere::engine
 {
     /**
@@ -36,4 +39,28 @@ namespace elsewhere::engine
     };
 
     std::vector<PlayedTrack> playedTracksOf (const Node& edit);
+
+    //==============================================================================
+    /**
+        How an audio clip is played, read from its node in the song's tree:
+
+        - whether it's played in beats, stretched to the tempo as it plays (it may not play
+          from a file made for it), and whether it's edited in a plug-in (which the engine
+          doesn't play);
+        - whether the file it plays from is one stretched for it (it follows the tempo or the
+          key, is transposed, or plays at another speed with a way to stretch it);
+        - and which of its file's channels it plays, for a file of one or two: those it's set
+          to (as many as the file has at most), all of them if it's set to none, the first
+          alone if a clip effect makes it mono. Nothing for a file of more, whose channels
+          are named by the speakers the file says they're for.
+    */
+    struct AudioClipPlaying
+    {
+        bool inBeats = false;
+        bool editedInPlugin = false;
+        bool stretched = false;
+        std::optional<std::vector<int>> channels;
+    };
+
+    AudioClipPlaying audioClipPlayingOf (const Node& clip, int fileChannels);
 }

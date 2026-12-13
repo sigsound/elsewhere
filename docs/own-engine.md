@@ -3354,6 +3354,21 @@ nothing that plays sound depends on Tracktion's objects.
     own; the renders, arrangement clips, Session view, song tempo, clip edits, modulators
     and live groups; the full suites.
 
+    15h-1c: audio clips read from the song's tree. Whether an audio clip is played in beats
+    (stretched as it plays), whether it's edited in a plug-in (not played), whether the file
+    it plays is one stretched for it, and which of its file's channels it plays (those it's
+    set to, as many as the file has at most, all if none, the first alone when a clip effect
+    makes it mono): all read from the clip's node (audioClipPlayingOf, SongFromTree.h, plain
+    C++), where they were Tracktion's clip's answers. A head and tail are played only for a
+    clip edited in a plug-in, which isn't played, so none is read. Still Tracktion's for an
+    audio clip: the file it plays (one stretched or reversed for it is made by Tracktion), its
+    level as it changes (as for a MIDI clip), and the channels of a file of more than two,
+    named by the speakers the file says they're for.
+    Test: the tracks from the song's tree checks, now with audio clips (stereo and mono files,
+    the right channel, the left as a list, both of a mono file, made mono, following the
+    tempo, transposed, faster with and without a way to stretch, played in beats, reversed)
+    against Tracktion's own; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

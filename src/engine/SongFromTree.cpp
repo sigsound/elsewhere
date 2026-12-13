@@ -4,6 +4,10 @@
 #include "SongFromTree.h"
 
 #include <map>
+#include <string_view>
+#include <optional>
+#include <cmath>
+#include <cctype>
 #include <set>
 #include <string>
 
@@ -76,5 +80,128 @@ namespace elsewhere::engine
         }
 
         return played;
+    }
+
+    //==============================================================================
+    namespace
+    {
+        // The ways of stretching a clip's sound, as the song keeps them
+        constexpr int noStretching = 0, stretchedInPlugin = 5;
+
+        /** The channels a clip's set to play: "l", "r" or "L R", or a list of each one's index
+            in the file (and the speaker it's for) as {"index": 0, "type": "L"}, ... Nothing if
+            it can't be read. */
+        std::optional<std::vector<int>> setChannels (std::string_view s)
+        {
+            auto trim = [] (std::string_view v)
+            {
+                while (! v.empty() && std::isspace ((unsigned char) v.front())) v.remove_prefix (1);
+                while (! v.empty() && std::isspace ((unsigned char) v.back()))  v.remove_suffix (1);
+                return v;
+            };
+
+            auto lower = [] (std::string_view v)
+            {
+                std::string l (v);
+                for (auto& ch : l) ch = (char) std::tolower ((unsigned char) ch);
+                return l;
+            };
+
+            s = trim (s);
+            const auto l = lower (s);
+
+            if (l == "r")      return std::vector<int> { 1 };
+            if (l == "l")      return std::vector<int> { 0 };
+            if (l == "l r")    return std::vector<int> { 0, 1 };
+
+            if (s.empty() || s.front() != '[' || s.back() != ']')
+                return {};
+
+            std::vector<int> picked;
+            size_t at = 0;
+            constexpr std::string_view key = "\"index\"";
+
+            while ((at = s.find (key, at)) != std::string_view::npos)
+            {
+                at += key.size();
+
+                while (at < s.size() && (std::isspace ((unsigned char) s[at]) || s[at] == ':'))
+                    ++at;
+
+                size_t end = at;
+
+                if (end < s.size() && s[end] == '-')
+                    ++end;
+
+                while (end < s.size() && std::isdigit ((unsigned char) s[end]))
+                    ++end;
+
+                if (end == at)
+                    return {};
+
+                picked.push_back (Values::toInt (s.substr (at, end - at)));
+                at = end;
+            }
+
+            return picked;
+        }
+
+        /** Whether one of its clip effects makes it mono (a clip has its effects only while
+            it isn't warped or reversed; the first set of them counts). */
+        bool madeMono (const Node& clip)
+        {
+            if (Values::getBool (clip, "warpTime", false) || Values::getBool (clip, "isReversed", false))
+                return false;
+
+            for (size_t i = 0; i < clip.numChildren(); ++i)
+                if (const auto& effects = clip.child (i); effects.hasType ("EFFECTS"))
+                {
+                    for (size_t e = 0; e < effects.numChildren(); ++e)
+                        if (effects.child (e).hasType ("EFFECT") && effects.child (e).get ("type") == "makeMono")
+                            return true;
+
+                    return false;
+                }
+
+            return false;
+        }
+    }
+
+    AudioClipPlaying audioClipPlayingOf (const Node& node, int fileChannels)
+    {
+        const song::AudioClip clip { { node } };
+        const auto mode = Values::getInt (node, "elastiqueMode", noStretching);
+
+        AudioClipPlaying p;
+        p.inBeats = ! clip.proxyAllowed();
+        p.editedInPlugin = mode == stretchedInPlugin;
+        p.stretched = clip.proxyAllowed()
+                       && (clip.autoTempo() || clip.autoPitch() || clip.pitchChange() != 0.0 || p.editedInPlugin
+                            || (std::abs (clip.speed() - 1.0) > 0.00001 && mode != noStretching));
+
+        if (fileChannels < 1 || fileChannels > 2)
+            return p;
+
+        std::vector<int> all;
+
+        for (int c = 0; c < fileChannels; ++c)
+            all.push_back (c);
+
+        if (madeMono (node))
+        {
+            p.channels = std::vector<int> { 0 };
+            return p;
+        }
+
+        const auto set = node.get ("channels");
+
+        if (set.find_first_not_of (" \t\r\n") == std::string_view::npos)
+            p.channels = all;
+        else if (auto picked = setChannels (set))
+            p.channels = picked->size() > all.size() ? all : *picked;
+        else
+            p.channels = std::vector<int>();
+
+        return p;
     }
 }

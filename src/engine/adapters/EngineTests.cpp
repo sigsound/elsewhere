@@ -2157,6 +2157,111 @@ namespace
 
         c.check ("tracks from the song's tree: MIDI clips where they are, their level, muted, channel, MPE, played in beats",
                  wrong.isEmpty(), wrong.joinIntoString ("; "));
+
+        // Audio clips as the engine reads how they're played from the tree, against Tracktion's own
+        {
+            const auto stereo = writeTone (folder.getChildFile ("stereo.wav"), 44100.0, 2, 24, 2.0, 11);
+            const auto mono = writeTone (folder.getChildFile ("mono.wav"), 44100.0, 1, 16, 2.0, 12);
+            e.filePathResolver = [folder] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
+            int at = 0;
+
+            auto audio = [&] (te::AudioTrack& t, const juce::File& f)
+            {
+                const auto start = 10.0 + 3.0 * at++;
+                return t.insertWaveClip ("clip", f, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + 2.0) } }, false);
+            };
+
+            std::vector<std::pair<juce::String, te::WaveAudioClip::Ptr>> clips;
+            clips.push_back ({ "stereo", audio (*pad, stereo) });
+            clips.push_back ({ "mono", audio (*pad, mono) });
+
+            auto right = audio (*keys, stereo);
+            right->setActiveChannelConfiguration (te::ChannelConfiguration::right (1));
+            clips.push_back ({ "the right", right });
+
+            auto pickedJson = audio (*keys, stereo);
+            pickedJson->state.setProperty (te::IDs::channels, juce::String (te::ChannelConfiguration::left (0).toString()), nullptr);
+            clips.push_back ({ "the left, as a list", pickedJson });
+
+            auto tooMany = audio (*keys, mono);
+            tooMany->state.setProperty (te::IDs::channels, "L R", nullptr);
+            clips.push_back ({ "both of a mono file", tooMany });
+
+            auto madeMono = audio (*vox, stereo);
+            te::ClipEffect::createEffectAndAddToValueTree (e, madeMono->state.getOrCreateChildWithName (te::IDs::EFFECTS, nullptr),
+                                                           te::ClipEffect::EffectType::makeMono, 0);
+            clips.push_back ({ "made mono", madeMono });
+
+            auto followsTempo = audio (*vox, stereo);
+            followsTempo->setAutoTempo (true);
+            clips.push_back ({ "following the tempo", followsTempo });
+
+            auto transposed = audio (*vox, stereo);
+            transposed->setPitchChange (3.0f);
+            clips.push_back ({ "transposed", transposed });
+
+            auto faster = audio (*bus, stereo);
+            faster->setSpeedRatio (1.5);
+            clips.push_back ({ "faster", faster });
+
+            auto fasterUnstretched = audio (*bus, stereo);
+            fasterUnstretched->setSpeedRatio (1.5);
+            fasterUnstretched->setTimeStretchMode (te::TimeStretcher::disabled);
+            clips.push_back ({ "faster with no stretching", fasterUnstretched });
+
+            auto inBeatsClip = audio (*bus, stereo);
+            inBeatsClip->setUsesProxy (false);
+            clips.push_back ({ "played in beats", inBeatsClip });
+
+            auto reversed = audio (*bus, stereo);
+            reversed->setIsReversed (true);
+            clips.push_back ({ "reversed", reversed });
+
+            juce::StringArray wrongAudio;
+
+            for (auto& [name, ac] : clips)
+            {
+                auto* node = history.getMirror().nodeFor (ac->state);
+
+                if (node == nullptr)
+                {
+                    wrongAudio.add (name + ": not in the tree");
+                    continue;
+                }
+
+                const auto info = engine::FileInfo::of (engine, ac->getOriginalFile());
+                const auto channels = info != nullptr ? info->numChannels : 0;
+                const auto p = engine::audioClipPlayingOf (*node, channels);
+                std::vector<int> theirs;
+
+                for (auto& ch : ac->getOutputChannelConfiguration())
+                    theirs.push_back (ch.indexInDevice);
+
+                if (p.inBeats != ! ac->canUseProxy())
+                    wrongAudio.add (name + ": played in beats");
+                if (p.editedInPlugin != ac->isUsingARA())
+                    wrongAudio.add (name + ": edited in a plug-in");
+                if (p.stretched != ac->usesTimeStretchedProxy())
+                    wrongAudio.add (name + ": stretched " + juce::String ((int) p.stretched));
+                if (! p.channels || *p.channels != theirs)
+                {
+                    juce::StringArray mine, its;
+                    if (p.channels) for (auto ch : *p.channels) mine.add (juce::String (ch));
+                    for (auto ch : theirs) its.add (juce::String (ch));
+                    wrongAudio.add (name + ": channels " + mine.joinIntoString (",") + " against " + its.joinIntoString (","));
+                }
+            }
+
+            if (clips.front().second->getWaveInfo().numChannels != 2)
+                wrongAudio.add ("Tracktion doesn't know the files");
+
+            c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, and their channels ("
+                       + juce::String ((int) clips.size()) + " clips)",
+                     wrongAudio.isEmpty(), wrongAudio.joinIntoString ("; "));
+        }
     }
 
     void automationWriting (Checks& c, te::Engine& engine, const juce::File& outDir)

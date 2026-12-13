@@ -1797,10 +1797,18 @@ namespace
 
         bool audioClip (te::AudioClipBase& ac, Clips& clips, const TempoMap& tempo)
         {
-            if (! ac.canUseProxy())
+            // How it's played, from the song's tree; Tracktion's clip still gives the file it
+            // plays (stretched for it, say), its level as it changes, and the channels of a
+            // file of more than two
+            auto* node = nodeOf (ac.state);
+
+            if (node == nullptr)
+                return fail ("an audio clip not in the song's tree");
+
+            if (audioClipPlayingOf (*node, 0).inBeats)
                 return audioClipInBeats (ac, clips, tempo);
 
-            if (ac.isUsingARA())
+            if (audioClipPlayingOf (*node, 0).editedInPlugin)
                 return fail ("an audio clip edited in a plug-in");
 
             const auto timing = timingOf (ac, tempo);
@@ -1818,13 +1826,13 @@ namespace
             if (reader == nullptr)
                 return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
 
-            const auto stretched = ac.usesTimeStretchedProxy();
+            const auto playing = audioClipPlayingOf (*node, reader->getNumChannels());
+            const auto stretched = playing.stretched;
 
+            // (Only a clip edited in a plug-in has a head or tail to play, and those aren't played)
             Clips::Audio c;
             c.startSeconds = timing.start;
             c.endSeconds = timing.end;
-            c.headSeconds = ac.getHead().inSeconds();
-            c.tailSeconds = ac.getTail().inSeconds();
 
             if (! stretched)
             {
@@ -1836,8 +1844,17 @@ namespace
 
             std::shared_ptr<AudioReader> fileReader = reader;
 
-            if (! channelsOf (ac.getOutputChannelConfiguration(), fileReader, c.channels))
+            if (playing.channels)
+            {
+                if (playing.channels->empty())
+                    return fail ("an audio clip with no channels");
+
+                c.channels = *playing.channels;
+            }
+            else if (! channelsOf (ac.getOutputChannelConfiguration(), fileReader, c.channels))
+            {
                 return fail ("an audio clip with no channels");
+            }
 
             c.level = [level = ac.getLiveClipLevel()]
             {
@@ -1876,8 +1893,6 @@ namespace
             Clips::Audio c;
             c.startSeconds = timing.start;
             c.endSeconds = timing.end;
-            c.headSeconds = ac.getHead().inSeconds();
-            c.tailSeconds = ac.getTail().inSeconds();
 
             for (auto& channel : ac.getActiveChannelConfiguration())
                 c.channels.push_back (channel.indexInDevice);
