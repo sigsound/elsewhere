@@ -689,7 +689,7 @@ namespace
                 Player p (std::move (w));
                 std::string error;
                 p.setGraph (rg.graph, spec (64), error);
-                results[k] = render (p, 2200, 64, 2, [&] (int b) { sendGain = 0.7f - 0.0003f * (float) b; });
+                results[k] = render (p, 4500, 64, 2, [&] (int b) { sendGain = 0.7f - 0.00015f * (float) b; });
             }
 
             if (! (results[0] == results[1]))

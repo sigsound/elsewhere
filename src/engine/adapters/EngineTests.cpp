@@ -9961,6 +9961,62 @@ namespace
         }
     }
 
+    /** Files read in memory: WAVs of 16, 24 and 32 bits are mapped, and read the same, sample
+        for sample, as read as a stream, from anywhere in them, past their ends and for channels
+        they don't have. */
+    void fileReading (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("file reading");
+        folder.createDirectory();
+
+        const juce::Array<juce::File> files {
+            writeTone (folder.getChildFile ("tone24.wav"), 48000.0, 2, 24, 3.0, 61),
+            writeTone (folder.getChildFile ("tone16.wav"), 44100.0, 1, 16, 2.0, 62),
+            writeTone (folder.getChildFile ("tone32.wav"), 96000.0, 2, 32, 2.0, 63)
+        };
+
+        for (auto& file : files)
+        {
+            const auto name = file.getFileName();
+            auto ours = engine::FileReader::open (engine, file);
+            std::unique_ptr<juce::AudioFormatReader> stream (engine.getAudioFileFormatManager().readFormatManager.createReaderFor (file));
+
+            if (ours == nullptr || stream == nullptr)
+            {
+                c.check ("file reading: " + name + " opens", false);
+                continue;
+            }
+
+            c.check ("file reading: " + name + " is mapped into memory",
+                     dynamic_cast<juce::MemoryMappedAudioFormatReader*> (ours->reader.get()) != nullptr);
+
+            engine::FileReader theirs;
+            theirs.reader = std::move (stream);
+
+            const int channels[] = { 0, 1, 5 };
+            bool same = true;
+            juce::String where;
+            juce::Random random (70);
+
+            for (int i = 0; i < 200 && same; ++i)
+            {
+                const int n = 1 + random.nextInt (700);
+                const auto start = (int64_t) random.nextInt ((int) ours->getLengthInSamples() + 400) - 200;
+                std::vector<float> a ((size_t) n * 3), b ((size_t) n * 3);
+                float* da[] = { a.data(), a.data() + n, a.data() + 2 * n };
+                float* db[] = { b.data(), b.data() + n, b.data() + 2 * n };
+                const auto ra = ours->read (channels, da, 3, start, n);
+                const auto rb = theirs.read (channels, db, 3, start, n);
+                same = ra == rb && std::memcmp (a.data(), b.data(), a.size() * sizeof (float)) == 0;
+
+                if (! same)
+                    where << "from " << (juce::int64) start << ", " << n << " samples";
+            }
+
+            c.check ("file reading: " + name + " reads the same to the bit as a stream, anywhere in it", same, where);
+        }
+    }
+
     void transientsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("transients");
@@ -23303,6 +23359,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);
 
+        if (juce::String ("file reading").contains (only))
+            fileReading (c, engine, outDir);
+
         if (juce::String ("recording stopped playing on").contains (only))
             recordingStoppedPlayingOn (c, outDir);
 
@@ -23438,6 +23497,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     recordedMidiAgainstTracktion (c, engine, outDir);
     midiSendingAgainstTracktion (c, engine, outDir);
     transientsAgainstTracktion (c, engine, outDir);
+    fileReading (c, engine, outDir);
     automationWriting (c, engine, outDir);
     tracksFromTheTree (c, engine, outDir);
     waveformsAgainstTracktion (c, engine, outDir);

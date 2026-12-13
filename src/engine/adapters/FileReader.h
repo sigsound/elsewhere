@@ -8,10 +8,20 @@
 
 #include <memory>
 
+#if JUCE_MAC
+ #include <fcntl.h>
+ #include <unistd.h>
+#endif
+
 namespace elsewhere::engine
 {
 //==============================================================================
-/** An audio file read as Tracktion's file cache reads it. */
+/** An audio file, read as Tracktion's file cache reads it.
+
+    A WAV or AIFF file is mapped into memory, and the system is asked to start loading it as
+    it's opened, so that reading it while playing is copying memory: no call into the system
+    for each block, nor a wait for the disk on the audio thread. Other files are read as a
+    stream. */
 struct FileReader : AudioReader
 {
     static std::shared_ptr<FileReader> open (te::Engine& engine, const juce::File& f)
@@ -19,7 +29,22 @@ struct FileReader : AudioReader
         if (! f.existsAsFile())
             return {};
 
-        std::unique_ptr<juce::AudioFormatReader> r (engine.getAudioFileFormatManager().readFormatManager.createReaderFor (f));
+        auto& formats = engine.getAudioFileFormatManager().readFormatManager;
+        std::unique_ptr<juce::AudioFormatReader> r;
+
+        if (auto* format = formats.findFormatForFileExtension (f.getFileExtension()))
+        {
+            std::unique_ptr<juce::MemoryMappedAudioFormatReader> mapped (format->createMemoryMappedReader (f));
+
+            if (mapped != nullptr && mapped->sampleRate > 0.0 && mapped->mapEntireFile())
+            {
+                loadAhead (f);
+                r = std::move (mapped);
+            }
+        }
+
+        if (r == nullptr)
+            r.reset (formats.createReaderFor (f));
 
         if (r == nullptr || r->sampleRate <= 0.0)
             return {};
@@ -71,6 +96,24 @@ struct FileReader : AudioReader
     }
 
     std::unique_ptr<juce::AudioFormatReader> reader;
+
+private:
+    /** Asks the system to read the whole file in, in the background, without waiting for it. */
+    static void loadAhead (const juce::File& f)
+    {
+       #if JUCE_MAC
+        if (const auto fd = ::open (f.getFullPathName().toRawUTF8(), O_RDONLY); fd >= 0)
+        {
+            radvisory advice {};
+            advice.ra_offset = 0;
+            advice.ra_count = (int) std::min<int64_t> (f.getSize(), std::numeric_limits<int>::max());
+            ::fcntl (fd, F_RDADVISE, &advice);
+            ::close (fd);
+        }
+       #else
+        juce::ignoreUnused (f);
+       #endif
+    }
 };
 
 } // namespace elsewhere::engine

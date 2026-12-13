@@ -989,7 +989,10 @@ void Plan::rankNodes() noexcept
 
 namespace
 {
-    constexpr int trialBlocks = 64, trialEvery = 2048;
+    // Long enough a trial that what's played in it doesn't decide it; fewer workers kept only
+    // if they're clearly faster, as every worker is the better bet when it's close
+    constexpr int trialBlocks = 256, trialEvery = 4096;
+    constexpr double fewerMustBeFaster = 0.97;
 }
 
 void Player::tuneBefore (int& choice) noexcept
@@ -1018,7 +1021,7 @@ void Player::tuneAfter (int choice, double seconds) noexcept
         tuning.seconds[choice] += seconds;
 
     if (++tuning.blocks == trialBlocks)
-        helping.store (tuning.counts[tuning.seconds[1] < tuning.seconds[0] ? 1 : 0], std::memory_order_relaxed);
+        helping.store (tuning.counts[tuning.seconds[1] < tuning.seconds[0] * fewerMustBeFaster ? 1 : 0], std::memory_order_relaxed);
 
     if (tuning.blocks >= trialEvery)
         tuning.blocks = 0;

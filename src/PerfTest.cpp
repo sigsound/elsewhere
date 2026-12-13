@@ -621,6 +621,11 @@ int benchmark (const juce::StringArray& args)
         songs = { { "8 instruments", SongKind::instruments, 8 }, { "64 instruments", SongKind::instruments, 64 },
                   { "a mix of 32", SongKind::mix, 32 }, { "32 audio tracks", SongKind::audio, 32 } };
 
+    // --only <part of a song's name>: just those songs, to look at one closely
+    if (const auto o = args.indexOf ("--only"); o >= 0)
+        songs.erase (std::remove_if (songs.begin(), songs.end(), [&] (const BenchSong& b)
+                                     { return ! juce::String (b.name).containsIgnoreCase (args[o + 1]); }), songs.end());
+
     const std::vector<int> blockSizes = quick ? std::vector<int> { 256 } : std::vector<int> { 64, 256, 1024 };
     std::vector<int> cpuCounts = quick ? std::vector<int> { 1, juce::SystemStats::getNumCpus() }
                                        : std::vector<int> { 1, 4, juce::SystemStats::getNumCpus() };

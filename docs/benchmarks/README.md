@@ -19,7 +19,8 @@ writes two files to the folder:
 - `benchmark.md`: a summary, with each of the engine's times beside Tracktion's.
 
 It takes about 25 minutes. `--quick` runs a smaller set (three songs, one buffer size, two thread
-counts, shorter runs) in about a minute, to check it works.
+counts, shorter runs) in about a minute, to check it works. `--only <part of a name>` runs just the songs
+whose names have it in them, to look at one closely.
 
 To compare with an earlier run, add `--against <earlier benchmark.tsv>`. The summary then also
 shows the engine's times then and now. The run returns 2 if any is more than 15% slower.

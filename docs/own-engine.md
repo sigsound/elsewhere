@@ -3441,6 +3441,22 @@ nothing that plays sound depends on Tracktion's objects.
     thread at 64 samples, 32 audio tracks cost about 9% more a callback. Test: graph (a tuning
     player plays the same to the bit as one with no workers, through its trials); core, render
     and live groups; the benchmark; the full suites.
+
+16d. **Audio files read from memory.** Sampling both engines on 32 audio tracks showed the engine
+    reading files with system calls on the audio thread (a read and a seek per track per
+    block, through a stream reader): most of its extra time there, and a wait on the disk in
+    a callback if it's slow. FileReader now maps a WAV or AIFF into memory (JUCE's memory-mapped
+    reader) and asks the system to load it in the background as it's opened (F_RDADVISE on
+    macOS); other formats are read as a stream. 32 audio tracks at 64 samples went from
+    1.05-1.12x Tracktion's time to 0.88-0.96x, and it renders in 0.74x. The trial that picks
+    a render's thread count is longer (128 blocks of each) and keeps fewer workers only if
+    they're 3% faster (one run had chosen wrongly). Every song now renders faster than on
+    Tracktion (0.74x to 0.99x its time). Late callbacks on four and eight threads: 275
+    against 772. The benchmark takes --only <song>. Results: docs/benchmarks/apple-m3-16d.*.
+    Next: a mix of 32's 99th percentile at 256 samples on four and eight threads. Test: file
+    reading (WAVs of 16, 24 and 32 bits mapped, and read the same to the bit as a stream from
+    anywhere in them); graph (a tuning player through two trials); the benchmark; the full
+    suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The
