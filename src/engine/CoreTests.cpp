@@ -6,6 +6,7 @@
 #include "BeatAudio.h"
 #include "AutomationTake.h"
 #include "CountIn.h"
+#include "Graph.h"
 #include "Clips.h"
 #include "FoldDown.h"
 #include "Collaboration.h"
@@ -1864,6 +1865,56 @@ namespace
                      std::to_string (peak (out, 0, 48000)) + " before, " + std::to_string (peak (out, 3 * 48000)) + " after, "
                        + std::to_string (off) + " samples out");
         }
+    }
+
+    /** A device wrapped again for each new graph as the song changes is prepared once, not
+        again (and so reset) by the next graph while the last still plays it. */
+    void preparedOnceChecks (Checks& c)
+    {
+        struct Device : Processor
+        {
+            int prepared = 0;
+            void prepare (const ProcessSpec&) override      { ++prepared; }
+        };
+
+        struct Wrapper : Processor
+        {
+            explicit Wrapper (Device& d) : device (d) {}
+            void prepare (const ProcessSpec& s) override    { device.prepare (s); adopt (s); }
+            void adopt (const ProcessSpec&) override        { ++adopted; }
+            const void* preparationKey() const noexcept override { return &device; }
+            Device& device;
+            int adopted = 0;
+        };
+
+        Device device;
+        Plan::Prepared prepared;
+        const ProcessSpec spec { 48000.0, 512 };
+
+        auto first = std::make_shared<Wrapper> (device);
+        Plan::prepare (first, spec, prepared);
+        auto second = std::make_shared<Wrapper> (device);
+        Plan::prepare (second, spec, prepared);
+
+        c.check ("prepared once: a device wrapped again for the next graph isn't prepared again while the last holds it",
+                 device.prepared == 1 && first->adopted == 1 && second->adopted == 1,
+                 std::to_string (device.prepared) + " " + std::to_string (second->adopted));
+
+        auto third = std::make_shared<Wrapper> (device);
+        Plan::prepare (third, { 44100.0, 512 }, prepared);
+        c.check ("prepared once: but it is for another rate", device.prepared == 2);
+
+        first.reset();
+        second.reset();
+        third.reset();
+        auto fourth = std::make_shared<Wrapper> (device);
+        Plan::prepare (fourth, spec, prepared);
+        c.check ("prepared once: and once nothing holds it, the next prepares it", device.prepared == 3);
+
+        auto own = std::make_shared<Device>();
+        Plan::prepare (own, spec, prepared);
+        Plan::prepare (own, spec, prepared);
+        c.check ("prepared once: a processor of its own, once for each rate and block size", own->prepared == 1);
     }
 
     void automationTakeChecks (Checks& c)
@@ -7180,6 +7231,7 @@ int run (std::ostream& log)
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);
+    preparedOnceChecks (c);
     automationTakeChecks (c);
     countInChecks (c);
     transientChecks (c);

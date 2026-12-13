@@ -1,0 +1,9 @@
+**This is the starting point.** It's the first full run, made to measure the engine honestly before any work on its speed. Each shortcoming below is to be fixed before the engine is published, and measured against this run.
+
+**A crash, found and fixed.** The first attempt at this run crashed playing Elsewhere's Organic instrument live. The cause was in the engine, not the instrument. When a song changes while it plays, the engine builds a new graph, and each device is wrapped afresh for it. Each new wrapper prepared its device again on the main thread while the old graph was still playing that device on the audio thread, resetting it mid-block. Most devices only clicked or dropped a note. Organic lost its grains' sounds under it and crashed. Now a device is prepared once: a wrapper for the next graph takes over the device as it is (`Processor::preparationKey` and `adopt`). This run is with that fix.
+
+**Why renders are slow: they use one thread.** The engine's render plays the song with no worker threads, so it runs on one core while Tracktion uses all eight. That is most of the gap. The 64 instruments song renders at about the speed the engine plays it live on one thread. This is the first thing to fix.
+
+**Playing live on several threads.** On one thread the engine is level with Tracktion in every song. With four or eight threads its mean time per callback is often higher. Yet its 99th percentile is often much lower: 64 instruments at 256 samples on eight threads is 3.1 ms against 6.3 ms, with no late callbacks against 49. So it spreads the work more evenly but less efficiently. How it hands a block's work to its workers is the second thing to fix.
+
+**Late callbacks on one thread with many instruments** (64 instruments, one thread): both engines are late most of the time. Those songs need more than one core, so those rows show the load, not a difference between the engines.

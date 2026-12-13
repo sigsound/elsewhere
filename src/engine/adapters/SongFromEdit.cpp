@@ -479,6 +479,15 @@ namespace
         void prepare (const ProcessSpec& spec) override
         {
             sound.prepare (spec);
+            adopt (spec);
+        }
+
+        // The device it plays: the same one wrapped again for each new graph, prepared once
+        // (but a sound of its own, made with it, is new and is prepared)
+        const void* preparationKey() const noexcept override    { return keptSound != nullptr ? static_cast<const void*> (this) : plugin.get(); }
+
+        void adopt (const ProcessSpec& spec) override
+        {
             latency = juce::roundToInt (plugin->getLatencySeconds() * spec.sampleRate);
         }
 

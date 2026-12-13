@@ -1,0 +1,82 @@
+# Apple M3, 8 cores (8 threads), Mac OSX 26.6.2
+song	test	block	cpus	engine	mean_ms	p99_ms	worst_ms	late	blocks	budget_ms	render_ms	song_s	note
+8 instruments	live	64	1	tracktion	0.7263	1.1766	1.6278	40	6890	1.451	0.0	0.0	
+8 instruments	live	64	1	engine	0.8313	1.3777	1.6239	62	6890	1.451	0.0	0.0	
+8 instruments	live	64	4	tracktion	0.4129	0.6257	1.4174	0	6890	1.451	0.0	0.0	
+8 instruments	live	64	4	engine	0.4333	0.8036	1.2421	0	6890	1.451	0.0	0.0	
+8 instruments	live	64	8	tracktion	0.4014	0.6790	5.9391	5	6890	1.451	0.0	0.0	
+8 instruments	live	64	8	engine	0.3703	0.4533	0.5102	0	6890	1.451	0.0	0.0	
+8 instruments	live	256	1	tracktion	2.9380	3.3516	6.2654	1	1722	5.805	0.0	0.0	
+8 instruments	live	256	1	engine	3.0438	3.2931	4.2661	0	1722	5.805	0.0	0.0	
+8 instruments	live	256	4	tracktion	1.3678	1.8720	2.5608	0	1722	5.805	0.0	0.0	
+8 instruments	live	256	4	engine	1.3947	1.6138	1.8602	0	1722	5.805	0.0	0.0	
+8 instruments	live	256	8	tracktion	1.0091	1.6905	3.0926	0	1722	5.805	0.0	0.0	
+8 instruments	live	256	8	engine	1.3531	1.6172	1.9012	0	1722	5.805	0.0	0.0	
+8 instruments	live	1024	1	tracktion	7.2870	9.4320	10.4423	0	430	23.220	0.0	0.0	
+8 instruments	live	1024	1	engine	7.3412	9.0018	9.5450	0	430	23.220	0.0	0.0	
+8 instruments	live	1024	4	tracktion	3.4378	6.3616	6.8240	0	430	23.220	0.0	0.0	
+8 instruments	live	1024	4	engine	3.8795	6.1824	6.2141	0	430	23.220	0.0	0.0	
+8 instruments	live	1024	8	tracktion	2.5287	6.3018	6.6248	0	430	23.220	0.0	0.0	
+8 instruments	live	1024	8	engine	3.8587	6.1925	6.2282	0	430	23.220	0.0	0.0	
+8 instruments	render	512	8	tracktion	0.0000	0.0000	0.0000	0	0	0.000	3221.4	60.0	
+8 instruments	render	512	8	engine	0.0000	0.0000	0.0000	0	0	0.000	8727.0	60.0	
+64 instruments	live	64	1	tracktion	1.3528	2.0432	4.5308	5064	6890	1.451	0.0	0.0	
+64 instruments	live	64	1	engine	1.3900	2.0252	2.2735	5255	6890	1.451	0.0	0.0	
+64 instruments	live	64	4	tracktion	0.9631	1.1765	2.1003	13	6890	1.451	0.0	0.0	
+64 instruments	live	64	4	engine	0.9487	1.4143	1.4722	4	6890	1.451	0.0	0.0	
+64 instruments	live	64	8	tracktion	0.7844	1.7335	2.5209	467	6890	1.451	0.0	0.0	
+64 instruments	live	64	8	engine	0.8279	2.0666	2.9473	962	6890	1.451	0.0	0.0	
+64 instruments	live	256	1	tracktion	5.5046	7.6250	8.0912	1332	1722	5.805	0.0	0.0	
+64 instruments	live	256	1	engine	5.5514	7.2757	7.7784	1363	1722	5.805	0.0	0.0	
+64 instruments	live	256	4	tracktion	2.9765	3.5632	3.9035	0	1722	5.805	0.0	0.0	
+64 instruments	live	256	4	engine	2.8421	3.3622	4.0706	0	1722	5.805	0.0	0.0	
+64 instruments	live	256	8	tracktion	2.1959	6.2505	7.0190	49	1722	5.805	0.0	0.0	
+64 instruments	live	256	8	engine	2.8030	3.1323	3.5616	0	1722	5.805	0.0	0.0	
+64 instruments	live	1024	1	tracktion	22.1821	28.9910	29.6951	339	430	23.220	0.0	0.0	
+64 instruments	live	1024	1	engine	22.1961	28.1876	28.3700	344	430	23.220	0.0	0.0	
+64 instruments	live	1024	4	tracktion	9.4034	10.3492	10.7549	0	430	23.220	0.0	0.0	
+64 instruments	live	1024	4	engine	8.8911	9.2422	9.3967	0	430	23.220	0.0	0.0	
+64 instruments	live	1024	8	tracktion	7.5500	14.6255	16.7819	0	430	23.220	0.0	0.0	
+64 instruments	live	1024	8	engine	8.8267	9.1287	9.1798	0	430	23.220	0.0	0.0	
+64 instruments	render	512	8	tracktion	0.0000	0.0000	0.0000	0	0	0.000	15800.6	60.0	
+64 instruments	render	512	8	engine	0.0000	0.0000	0.0000	0	0	0.000	72390.5	60.0	
+a mix of 32	live	64	1	tracktion	0.9759	1.1260	2.5226	25	6890	1.451	0.0	0.0	
+a mix of 32	live	64	1	engine	0.9961	1.1001	1.1700	0	6890	1.451	0.0	0.0	
+a mix of 32	live	64	4	tracktion	0.8033	1.7763	3.5805	172	6890	1.451	0.0	0.0	
+a mix of 32	live	64	4	engine	0.8856	1.4525	2.0100	73	6890	1.451	0.0	0.0	
+a mix of 32	live	64	8	tracktion	0.8007	1.2833	3.0906	45	6890	1.451	0.0	0.0	
+a mix of 32	live	64	8	engine	0.7245	2.1680	3.9548	945	6890	1.451	0.0	0.0	
+a mix of 32	live	256	1	tracktion	3.3636	3.6258	4.9408	0	1722	5.805	0.0	0.0	
+a mix of 32	live	256	1	engine	3.3614	3.6177	3.7513	0	1722	5.805	0.0	0.0	
+a mix of 32	live	256	4	tracktion	2.2772	4.6679	5.9911	3	1722	5.805	0.0	0.0	
+a mix of 32	live	256	4	engine	2.1949	5.0000	5.8213	1	1722	5.805	0.0	0.0	
+a mix of 32	live	256	8	tracktion	1.2946	3.7533	4.9550	0	1722	5.805	0.0	0.0	
+a mix of 32	live	256	8	engine	2.0731	6.1637	11.8212	28	1722	5.805	0.0	0.0	
+a mix of 32	live	1024	1	tracktion	11.6995	12.3667	12.7193	0	430	23.220	0.0	0.0	
+a mix of 32	live	1024	1	engine	11.6935	12.4656	12.8543	0	430	23.220	0.0	0.0	
+a mix of 32	live	1024	4	tracktion	6.9267	13.2260	14.6293	0	430	23.220	0.0	0.0	
+a mix of 32	live	1024	4	engine	6.2905	6.7158	7.1434	0	430	23.220	0.0	0.0	
+a mix of 32	live	1024	8	tracktion	5.3426	13.5706	14.1849	0	430	23.220	0.0	0.0	
+a mix of 32	live	1024	8	engine	6.1472	6.7149	6.9916	0	430	23.220	0.0	0.0	
+a mix of 32	render	512	8	tracktion	0.0000	0.0000	0.0000	0	0	0.000	7603.3	60.0	
+a mix of 32	render	512	8	engine	0.0000	0.0000	0.0000	0	0	0.000	28124.3	60.0	
+32 audio tracks	live	64	1	tracktion	0.6854	0.8835	1.2930	0	6890	1.451	0.0	0.0	
+32 audio tracks	live	64	1	engine	0.7859	0.9822	1.0575	0	6890	1.451	0.0	0.0	
+32 audio tracks	live	64	4	tracktion	0.2735	0.5615	10.1598	2	6890	1.451	0.0	0.0	
+32 audio tracks	live	64	4	engine	0.2869	0.4067	0.5792	0	6890	1.451	0.0	0.0	
+32 audio tracks	live	64	8	tracktion	0.2619	0.5575	5.3476	3	6890	1.451	0.0	0.0	
+32 audio tracks	live	64	8	engine	0.2704	0.3272	13.3702	11	6890	1.451	0.0	0.0	
+32 audio tracks	live	256	1	tracktion	2.2148	2.9238	3.2812	0	1722	5.805	0.0	0.0	
+32 audio tracks	live	256	1	engine	2.3042	2.9920	3.0670	0	1722	5.805	0.0	0.0	
+32 audio tracks	live	256	4	tracktion	0.7865	1.2815	4.7699	0	1722	5.805	0.0	0.0	
+32 audio tracks	live	256	4	engine	0.7321	0.9281	1.1461	0	1722	5.805	0.0	0.0	
+32 audio tracks	live	256	8	tracktion	0.7832	1.3225	2.3370	0	1722	5.805	0.0	0.0	
+32 audio tracks	live	256	8	engine	0.7719	0.9002	11.8459	2	1722	5.805	0.0	0.0	
+32 audio tracks	live	1024	1	tracktion	6.3366	9.2425	10.2762	0	430	23.220	0.0	0.0	
+32 audio tracks	live	1024	1	engine	6.2675	9.6552	10.7595	0	430	23.220	0.0	0.0	
+32 audio tracks	live	1024	4	tracktion	2.4231	3.7459	4.0922	0	430	23.220	0.0	0.0	
+32 audio tracks	live	1024	4	engine	2.4261	3.0942	3.2411	0	430	23.220	0.0	0.0	
+32 audio tracks	live	1024	8	tracktion	1.8921	3.5687	6.4202	0	430	23.220	0.0	0.0	
+32 audio tracks	live	1024	8	engine	2.4575	3.0846	3.1476	0	430	23.220	0.0	0.0	
+32 audio tracks	render	512	8	tracktion	0.0000	0.0000	0.0000	0	0	0.000	1921.7	60.0	
+32 audio tracks	render	512	8	engine	0.0000	0.0000	0.0000	0	0	0.000	4104.0	60.0	

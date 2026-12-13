@@ -18,4 +18,16 @@ namespace elsewhere::PerfTest
         with (that many tracks of chords into a synth and an echo), the same every time.
         Use it on a copy of a project: it loads it as a normal project does. */
     int run (const juce::StringArray& args);
+
+    /** The engine's benchmark: a set of songs made the same every time (instruments, a mix
+        with submixes, sends and a return, and audio tracks from a file), each played live at
+        several buffer sizes and numbers of threads and rendered to a file, on Tracktion and on
+        Elsewhere's engine. Writes benchmark.tsv (every measurement, kept to compare with) and
+        benchmark.md (a summary) to the folder.
+
+        --benchmark <outDir> [--quick] [--against <earlier benchmark.tsv>]
+
+        With --against, the engine's times are set beside that run's, and the run returns 2
+        if any is more than 15% slower. */
+    int benchmark (const juce::StringArray& args);
 }

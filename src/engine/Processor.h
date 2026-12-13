@@ -274,6 +274,17 @@ public:
     /** Before the first block, and again whenever the sample rate or block size changes. */
     virtual void prepare (const ProcessSpec&) {}
 
+    /** What preparing it prepares. A processor that wraps something played by one graph after
+        another as the song changes (a device, played through a wrapper made for each graph)
+        names what it wraps, so the next graph doesn't prepare it again (resetting it, while the
+        last graph may still be playing it): see adopt(). By default, itself. */
+    virtual const void* preparationKey() const noexcept     { return this; }
+
+    /** Called in place of prepare() when what it wraps (its preparationKey()) is already
+        prepared for this spec and still held by a processor that prepared it: set up only
+        what's its own, without preparing what it shares. By default, nothing. */
+    virtual void adopt (const ProcessSpec&) {}
+
     /** It won't be processing for a while; let go of anything big. */
     virtual void release() {}
 

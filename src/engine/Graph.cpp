@@ -246,10 +246,26 @@ void Plan::prepare (const std::shared_ptr<Processor>& processor, const ProcessSp
 
     auto it = std::find_if (list.begin(), list.end(), [&] (auto& e) { return e.first.lock() == processor; });
 
-    if (it != list.end() && it->second.sampleRate == spec.sampleRate && it->second.maxBlockSize == spec.maxBlockSize)
+    auto sameSpec = [&spec] (const ProcessSpec& s) { return s.sampleRate == spec.sampleRate && s.maxBlockSize == spec.maxBlockSize; };
+
+    if (it != list.end() && sameSpec (it->second))
         return;
 
-    processor->prepare (spec);
+    // What it wraps already prepared for this, through another that still holds it (the same
+    // device, wrapped for the graph before): only its own part is set up, so what's playing
+    // isn't reset under the graph still playing it
+    const auto* key = processor->preparationKey();
+    const bool shared = key != static_cast<const void*> (processor.get())
+                          && std::any_of (list.begin(), list.end(), [&] (auto& e)
+                             {
+                                 auto other = e.first.lock();
+                                 return other != nullptr && other != processor && other->preparationKey() == key && sameSpec (e.second);
+                             });
+
+    if (shared)
+        processor->adopt (spec);
+    else
+        processor->prepare (spec);
 
     if (it != list.end())
         it->second = spec;

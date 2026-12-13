@@ -3360,6 +3360,31 @@ nothing that plays sound depends on Tracktion's objects.
     at: how the engine shares a block's work among many workers, where it trails Tracktion. Then the same for
     whatever replaces JUCE, against JUCE. Results are kept in the repo so a change that slows the
     engine shows up.
+
+    Done ahead of the rest of 15h, while Tracktion is still there to measure against: `--benchmark
+    <folder>` (PerfTest.cpp, see docs/benchmarks/README.md) makes four songs the same every time (8
+    and 64 instruments, a mix of 32 with submixes, sends and a return, and 32 audio tracks), plays
+    each live as an interface would (buffers of 64, 256 and 1024 on 1, 4 and every thread) and
+    renders 60 seconds of each, on both engines, checking each render is the full length and not
+    silent. It writes every measurement to benchmark.tsv and a summary; `--against` an earlier
+    run sets the engine's times beside it and fails if any is more than 15% slower.
+    scripts/benchmarks/report.py makes a PDF of a run, with charts. The first full run on the
+    machine the engine is built on is kept in docs/benchmarks (apple-m3.tsv, its summary, notes
+    and the PDF): the starting point, made before any work on speed.
+    What it shows: on one thread the engine is level with Tracktion live; on several its mean
+    time per callback is often higher, though its 99th percentile is often much lower (fewer late
+    callbacks); and it renders two to four and a half times slower, because a render plays on one
+    thread (its Player is made with no workers). Every shortcoming is fixed before the engine is
+    published (the API, 17), each measured against this run: renders on every thread first, then
+    how a block's work is shared among the workers live.
+    Found by it, and fixed: a device played live was prepared again (reset) each time the song
+    changed as it played, on the main thread while the audio thread was still playing it, as each
+    new graph wraps its devices afresh and the wrapper prepared what it wraps. Most devices
+    clicked or lost a note; Organic crashed (its grains lost their sounds under it). A processor
+    now says what its preparing prepares (Processor::preparationKey); a new wrapper of a device
+    already prepared for the same rate and block size, and still held, only sets up its own part
+    (adopt). Test: core (a device wrapped again isn't prepared again while held; is for another
+    rate; is once nothing holds it), the benchmark run through where it crashed; the full suites.
 17. **A documented API.** The engine's cores as an API other engineers can build on: the song, the
     graph, devices, rendering, playback and recording, with reference documentation from the
     headers, guides and examples, and a promise about what stays stable between versions. The

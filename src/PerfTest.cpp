@@ -5,6 +5,7 @@
 #include "Project.h"
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/OwnEngine.h"
+#include "engine/adapters/RenderQueue.h"
 
 namespace elsewhere::PerfTest
 {
@@ -124,6 +125,243 @@ namespace
     }
 
     int generatedTracks = 0;    // --perf-test generated:<tracks>: a song made to measure with
+
+    //==============================================================================
+    /** The songs the benchmark plays, made the same every time. */
+    enum class SongKind { instruments, mix, audio };
+
+    struct BenchSong
+    {
+        juce::String name;
+        SongKind kind;
+        int tracks;
+    };
+
+    /** A sound file to play from, the same every time: two minutes of chords of sines with a
+        little noise, swelling and fading, in stereo. */
+    juce::File benchAudioFile (const juce::File& folder)
+    {
+        auto file = folder.getChildFile ("bench.wav");
+
+        if (file.existsAsFile())
+            return file;
+
+        folder.createDirectory();
+        const double rate = 44100.0;
+        const int length = (int) (rate * 120.0);
+        juce::AudioBuffer<float> buffer (2, length);
+        juce::Random random (1234);
+
+        for (int i = 0; i < length; ++i)
+        {
+            const double t = i / rate;
+            const double swell = 0.5 + 0.5 * std::sin (t * 0.7);
+            const double tone = std::sin (t * 2.0 * juce::MathConstants<double>::pi * 110.0)
+                                  + 0.5 * std::sin (t * 2.0 * juce::MathConstants<double>::pi * 165.0)
+                                  + 0.3 * std::sin (t * 2.0 * juce::MathConstants<double>::pi * 220.0);
+            buffer.setSample (0, i, (float) (0.2 * swell * tone + 0.02 * (random.nextFloat() - 0.5f)));
+            buffer.setSample (1, i, (float) (0.2 * (1.0 - swell) * tone + 0.02 * (random.nextFloat() - 0.5f)));
+        }
+
+        juce::WavAudioFormat wav;
+
+        if (auto out = std::unique_ptr<juce::AudioFormatWriter> (wav.createWriterFor (new juce::FileOutputStream (file), rate, 2, 24, {}, 0)))
+            out->writeFromAudioSampleBuffer (buffer, 0, length);
+
+        return file;
+    }
+
+    void chords (te::AudioTrack& t, int root)
+    {
+        if (auto clip = t.insertMIDIClip ("chords", { 0_tp, te::TimePosition::fromSeconds (120.0) }, nullptr))
+            for (int beat = 0; beat < 240; ++beat)
+                for (int n : { root, root + 4, root + 7, root + 12 })
+                    clip->getSequence().addNote (n, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.8),
+                                                 90, 0, nullptr);
+    }
+
+    /** Makes one of the benchmark's songs:
+        - instruments: tracks of chords, each into a polysynth and an echo;
+        - mix: tracks of chords into three kinds of instrument, a filter and a compressor each,
+          in submix folders of eight with an EQ of their own, every track sent to a reverb on a
+          return, and an EQ and a compressor on the song's output;
+        - audio: tracks of a sound file in four clips with fades, an EQ and a compressor each. */
+    void generateBench (te::Engine& engine, const juce::File& editFile, const BenchSong& song)
+    {
+        editFile.getParentDirectory().createDirectory();
+        auto edit = te::createEmptyEdit (engine, editFile);
+        auto& e = *edit;
+        e.editFileRetriever = [editFile] { return editFile; };    // (so files are kept relative to it, as a project's are)
+
+        auto add = [&] (te::Track& t, const juce::String& type)
+        {
+            auto p = e.getPluginCache().createNewPlugin (type, {});
+            t.pluginList.insertPlugin (p, -1, nullptr);
+            return p;
+        };
+
+        if (song.kind == SongKind::instruments)
+        {
+            e.ensureNumberOfAudioTracks (song.tracks);
+            int index = 0;
+
+            for (auto t : te::getAudioTracks (e))
+            {
+                chords (*t, 36 + (index++ % 24));
+                add (*t, "elsewherePoly");
+                add (*t, "elsewhereEcho");
+            }
+        }
+        else if (song.kind == SongKind::mix)
+        {
+            const char* instruments[] = { "elsewherePoly", "elsewhereMono", "elsewhereOrganic" };
+            te::Track* after = nullptr;
+            int index = 0;
+
+            for (int folder = 0; folder < (song.tracks + 7) / 8; ++folder)
+            {
+                auto sub = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, after), nullptr, true);
+                add (*sub, "elsewhereEQ");
+                te::Track* previous = nullptr;
+
+                for (int i = 0; i < 8 && index < song.tracks; ++i, ++index)
+                {
+                    auto t = e.insertNewAudioTrack (te::TrackInsertPoint (sub.get(), previous), nullptr);
+                    chords (*t, 36 + (index % 24));
+                    add (*t, instruments[index % 3]);
+                    add (*t, "elsewhereFilter");
+                    add (*t, "elsewhereCompressor");
+
+                    if (auto s = dynamic_cast<te::AuxSendPlugin*> (add (*t, te::AuxSendPlugin::xmlTypeName).get()))
+                        s->busNumber = 0;
+
+                    previous = t.get();
+                }
+
+                after = sub.get();
+            }
+
+            auto ret = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, after), nullptr);
+
+            if (auto r = dynamic_cast<te::AuxReturnPlugin*> (add (*ret, te::AuxReturnPlugin::xmlTypeName).get()))
+                r->busNumber = 0;
+
+            add (*ret, "elsewhereReverb");
+            e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereEQ", {}), -1, nullptr);
+            e.getMasterPluginList().insertPlugin (e.getPluginCache().createNewPlugin ("elsewhereCompressor", {}), -1, nullptr);
+        }
+        else
+        {
+            const auto file = benchAudioFile (editFile.getParentDirectory().getChildFile ("Samples"));
+            e.ensureNumberOfAudioTracks (song.tracks);
+            int index = 0;
+
+            for (auto t : te::getAudioTracks (e))
+            {
+                for (int part = 0; part < 4; ++part)
+                {
+                    const double start = part * 30.0 + (index % 4) * 0.25;
+                    const te::ClipPosition where { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + 29.0) },
+                                                   te::TimeDuration::fromSeconds (index * 1.5) };
+
+                    if (auto clip = t->insertWaveClip ("bench", file, where, false))
+                    {
+                        clip->getSourceFileReference().setToFile (file, te::SourceFileReference::PathStyle::alwaysAbsolute, false);   // (made each run: kept where it is)
+                        clip->setFadeIn (te::TimeDuration::fromSeconds (0.5));
+                        clip->setFadeOut (te::TimeDuration::fromSeconds (1.0));
+                    }
+                }
+
+                add (*t, "elsewhereEQ");
+                add (*t, "elsewhereCompressor");
+                ++index;
+            }
+        }
+
+        te::EditFileOperations (e).save (true, true, false);
+    }
+
+    juce::File benchSongFile (const juce::File& folder, const BenchSong& song)
+    {
+        return folder.getChildFile ("songs").getChildFile (song.name.replaceCharacter (' ', '-'))
+                     .getChildFile (song.name.replaceCharacter (' ', '-') + ".elsewhere");
+    }
+
+    /** Runs a task asked to show progress straight through, there and then (there's no
+        window to show it in): renders, on either engine. */
+    struct InlineUI : public te::UIBehaviour
+    {
+        void runTaskWithProgressBar (te::ThreadPoolJobWithProgress& t) override
+        {
+            while (t.runJob() == juce::ThreadPoolJob::jobNeedsRunningAgain)
+            {}
+        }
+    };
+
+    struct RenderResult
+    {
+        double ms = 0, seconds = 0;
+        float peak = 0;
+        bool onEngine = false;
+        juce::String error;
+    };
+
+    /** How long a song takes to render to a file (bounced as an export is), on one engine. */
+    RenderResult measureRender (const juce::File& editFile, double seconds, int blockSize, bool own)
+    {
+        RenderResult r;
+        const bool wasOwn = elsewhere::engine::isOwn();
+        elsewhere::engine::setOwn (own);
+
+        {
+            te::Engine engine ("Elsewhere Perf", std::make_unique<InlineUI>(), std::make_unique<Behaviour> (juce::SystemStats::getNumCpus()));
+            elsewhere::engine::LivePlayback::install (engine);
+            elsewhere::engine::RenderQueue::installForFiles();
+            Project project (engine, editFile);
+            auto& edit = project.getEdit();
+
+            auto file = editFile.getParentDirectory().getChildFile (own ? "render-engine.wav" : "render-tracktion.wav");
+            file.deleteFile();
+            juce::WavAudioFormat wav;
+            te::Renderer::Parameters p (edit);
+            p.destFile = file;
+            p.tracksToDo = te::toBitSet (te::getAllTracks (edit));
+            p.audioFormat = &wav;
+            p.bitDepth = 24;
+            p.blockSizeForAudio = blockSize;
+            p.sampleRateForAudio = 44100.0;
+            p.time = { te::TimePosition(), te::TimePosition::fromSeconds (seconds) };
+            p.useMasterPlugins = true;
+            p.canRenderInMono = false;
+            p.ditheringEnabled = false;
+            p.checkNodesForAudio = false;
+
+            const auto byEngine = elsewhere::engine::RenderQueue::getNumFileRendersByEngine();
+            const auto t0 = juce::Time::getMillisecondCounterHiRes();
+            te::Renderer::renderToFile ("Benchmark", p);
+            r.ms = juce::Time::getMillisecondCounterHiRes() - t0;
+            r.onEngine = elsewhere::engine::RenderQueue::getNumFileRendersByEngine() > byEngine;
+
+            juce::AudioFormatManager formats;
+            formats.registerBasicFormats();
+
+            if (std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file)); reader != nullptr)
+            {
+                r.seconds = (double) reader->lengthInSamples / reader->sampleRate;
+                juce::Range<float> ranges[2];
+                reader->readMaxLevels (0, reader->lengthInSamples, ranges, (int) std::min (2u, reader->numChannels));
+                r.peak = std::max ({ std::abs (ranges[0].getStart()), std::abs (ranges[0].getEnd()),
+                                     std::abs (ranges[1].getStart()), std::abs (ranges[1].getEnd()) });
+            }
+            else
+            {
+                r.error = "no file written";
+            }
+        }
+
+        elsewhere::engine::setOwn (wasOwn);
+        return r;
+    }
 
     Result measure (const juce::File& editFile, int cpus, int blockSize, double seconds, bool own, juce::String& log)
     {
@@ -312,6 +550,239 @@ int run (const juce::StringArray& args)
     outDir.getChildFile ("perf.txt").replaceWithText (log);
     std::cout << log;
     return 0;
+}
+
+//==============================================================================
+namespace
+{
+    struct Row
+    {
+        juce::String song, test, engine, note;
+        int block = 0, cpus = 0, late = 0, blocks = 0;
+        double budgetMs = 0, meanMs = 0, p99Ms = 0, worstMs = 0, renderMs = 0, songSeconds = 0;
+
+        juce::String key() const    { return song + "|" + test + "|" + juce::String (block) + "|" + juce::String (cpus) + "|" + engine; }
+
+        static juce::String header()
+        {
+            return "song\ttest\tblock\tcpus\tengine\tmean_ms\tp99_ms\tworst_ms\tlate\tblocks\tbudget_ms\trender_ms\tsong_s\tnote";
+        }
+
+        juce::String line() const
+        {
+            juce::StringArray f { song, test, juce::String (block), juce::String (cpus), engine,
+                                  juce::String (meanMs, 4), juce::String (p99Ms, 4), juce::String (worstMs, 4),
+                                  juce::String (late), juce::String (blocks), juce::String (budgetMs, 3),
+                                  juce::String (renderMs, 1), juce::String (songSeconds, 1), note };
+            return f.joinIntoString ("\t");
+        }
+
+        static std::optional<Row> parse (const juce::String& text)
+        {
+            juce::StringArray f;
+            f.addTokens (text, "\t", {});
+
+            if (f.size() < 13 || f[0] == "song")
+                return std::nullopt;
+
+            Row r;
+            r.song = f[0]; r.test = f[1]; r.block = f[2].getIntValue(); r.cpus = f[3].getIntValue(); r.engine = f[4];
+            r.meanMs = f[5].getDoubleValue(); r.p99Ms = f[6].getDoubleValue(); r.worstMs = f[7].getDoubleValue();
+            r.late = f[8].getIntValue(); r.blocks = f[9].getIntValue(); r.budgetMs = f[10].getDoubleValue();
+            r.renderMs = f[11].getDoubleValue(); r.songSeconds = f[12].getDoubleValue(); r.note = f[13];
+            return r;
+        }
+    };
+
+    juce::String machine()
+    {
+        return juce::SystemStats::getCpuModel().trim() + ", " + juce::String (juce::SystemStats::getNumPhysicalCpus()) + " cores ("
+                 + juce::String (juce::SystemStats::getNumCpus()) + " threads), " + juce::SystemStats::getOperatingSystemName();
+    }
+
+    juce::String ratio (double engine, double tracktion)
+    {
+        return tracktion > 0 ? juce::String (engine / tracktion, 2) + "x" : juce::String ("-");
+    }
+}
+
+int benchmark (const juce::StringArray& args)
+{
+    const auto i = args.indexOf ("--benchmark");
+    const juce::File outDir (args[i + 1]);
+    const bool quick = args.contains ("--quick");
+    const auto against = args.indexOf ("--against") >= 0 ? juce::File (args[args.indexOf ("--against") + 1]) : juce::File();
+
+    std::vector<BenchSong> songs;
+
+    if (quick)
+        songs = { { "8 instruments", SongKind::instruments, 8 }, { "a mix of 16", SongKind::mix, 16 }, { "8 audio tracks", SongKind::audio, 8 } };
+    else
+        songs = { { "8 instruments", SongKind::instruments, 8 }, { "64 instruments", SongKind::instruments, 64 },
+                  { "a mix of 32", SongKind::mix, 32 }, { "32 audio tracks", SongKind::audio, 32 } };
+
+    const std::vector<int> blockSizes = quick ? std::vector<int> { 256 } : std::vector<int> { 64, 256, 1024 };
+    std::vector<int> cpuCounts = quick ? std::vector<int> { 1, juce::SystemStats::getNumCpus() }
+                                       : std::vector<int> { 1, 4, juce::SystemStats::getNumCpus() };
+    cpuCounts.erase (std::unique (cpuCounts.begin(), cpuCounts.end()), cpuCounts.end());
+    const double liveSeconds = quick ? 4.0 : 10.0, renderSeconds = quick ? 10.0 : 60.0;
+
+    outDir.createDirectory();
+    juce::String log;
+    std::vector<Row> rows;
+
+    // The songs, made once
+    {
+        te::Engine engine ("Elsewhere Perf", nullptr, std::make_unique<Behaviour> (1));
+
+        for (auto& song : songs)
+        {
+            auto file = benchSongFile (outDir, song);
+            file.getParentDirectory().deleteRecursively();
+            generateBench (engine, file, song);
+        }
+    }
+
+    // The table, kept as it is (written after each song, so a run cut short keeps what it measured)
+    auto writeTable = [&]
+    {
+        juce::StringArray tsv;
+        tsv.add ("# " + machine() + (quick ? ", quick" : ""));
+        tsv.add (Row::header());
+
+        for (auto& r : rows)
+            tsv.add (r.line());
+
+        outDir.getChildFile ("benchmark.tsv").replaceWithText (tsv.joinIntoString ("\n") + "\n");
+    };
+
+    for (auto& song : songs)
+    {
+        const auto file = benchSongFile (outDir, song);
+        std::cout << "Benchmark: " << song.name << std::endl;
+
+        // Live: callbacks timed against their deadline, as a device would call them
+        for (auto block : blockSizes)
+            for (auto cpus : cpuCounts)
+                for (auto own : { false, true })
+                {
+                    juce::String ignored;
+                    const auto r = measure (file, cpus, block, liveSeconds, own, ignored);
+                    Row row;
+                    row.song = song.name; row.test = "live"; row.block = block; row.cpus = cpus;
+                    row.engine = own ? "engine" : "tracktion";
+                    row.meanMs = r.meanMs; row.p99Ms = r.p99Ms; row.worstMs = r.maxMs;
+                    row.late = r.overruns; row.blocks = r.blocks; row.budgetMs = r.budgetMs;
+
+                    if (own && ! r.onEngine)
+                        row.note = "Tracktion played it: " + r.whyNotEngine;
+
+                    rows.push_back (row);
+                }
+
+        // Rendered to a file, with every thread
+        for (auto own : { false, true })
+        {
+            const auto r = measureRender (file, renderSeconds, 512, own);
+            Row row;
+            row.song = song.name; row.test = "render"; row.block = 512; row.cpus = juce::SystemStats::getNumCpus();
+            row.engine = own ? "engine" : "tracktion";
+            row.renderMs = r.ms; row.songSeconds = renderSeconds;
+
+            if (own && ! r.onEngine)
+                row.note = "Tracktion rendered it";
+
+            auto problem = r.error;
+
+            if (problem.isEmpty() && (r.peak < 1.0e-4f || r.seconds < renderSeconds * 0.99))
+                problem = "rendered " + juce::String (r.seconds, 2) + " s, peak " + juce::String (r.peak, 4);
+
+            if (problem.isNotEmpty())
+                row.note = (row.note.isNotEmpty() ? row.note + "; " : juce::String()) + problem;
+
+            rows.push_back (row);
+        }
+
+        writeTable();
+    }
+
+    // And a summary to read
+
+    std::map<juce::String, const Row*> byKey;
+    for (auto& r : rows)
+        byKey[r.key()] = &r;
+
+    auto other = [&] (const Row& r) -> const Row*
+    {
+        auto k = r.song + "|" + r.test + "|" + juce::String (r.block) + "|" + juce::String (r.cpus) + "|tracktion";
+        auto f = byKey.find (k);
+        return f != byKey.end() ? f->second : nullptr;
+    };
+
+    log << "# Benchmark\n\n" << machine() << (quick ? " (quick)" : "") << "\n\n";
+    log << "## Live: time per audio callback (mean and 99th percentile, ms), the engine against Tracktion\n\n";
+    log << "| Song | Buffer | Threads | Tracktion mean | Engine mean | Engine / Tracktion | Tracktion 99% | Engine 99% | Late (T / E) |\n";
+    log << "|---|---|---|---|---|---|---|---|---|\n";
+
+    for (auto& r : rows)
+        if (r.test == "live" && r.engine == "engine")
+            if (auto* t = other (r))
+                log << "| " << r.song << " | " << r.block << " | " << r.cpus << " | " << juce::String (t->meanMs, 3) << " | "
+                    << juce::String (r.meanMs, 3) << " | " << ratio (r.meanMs, t->meanMs) << " | " << juce::String (t->p99Ms, 3)
+                    << " | " << juce::String (r.p99Ms, 3) << " | " << t->late << " / " << r.late << " of " << r.blocks
+                    << (r.note.isNotEmpty() ? " (" + r.note + ")" : juce::String()) << " |\n";
+
+    log << "\n## Rendered to a file: time to render (ms), with every thread\n\n";
+    log << "| Song | Length | Tracktion | Engine | Engine / Tracktion | Engine, times real time |\n|---|---|---|---|---|---|\n";
+
+    for (auto& r : rows)
+        if (r.test == "render" && r.engine == "engine")
+            if (auto* t = other (r))
+                log << "| " << r.song << " | " << juce::String (r.songSeconds, 0) << " s | " << juce::String (t->renderMs, 0) << " | "
+                    << juce::String (r.renderMs, 0) << " | " << ratio (r.renderMs, t->renderMs) << " | "
+                    << (r.renderMs > 0 ? juce::String (r.songSeconds * 1000.0 / r.renderMs, 1) + "x" : juce::String ("-"))
+                    << (r.note.isNotEmpty() ? " (" + r.note + ")" : juce::String()) << " |\n";
+
+    // Against an earlier run: the engine's times then and now, any much slower called out
+    int slower = 0;
+
+    if (against.existsAsFile())
+    {
+        std::map<juce::String, Row> before;
+        juce::StringArray lines;
+        lines.addLines (against.loadFileAsString());
+
+        for (auto& l : lines)
+            if (auto r = Row::parse (l))
+                before[r->key()] = *r;
+
+        log << "\n## Against " << against.getFileName() << ": the engine then and now\n\n";
+        log << "| Song | Test | Buffer | Threads | Then | Now | Now / then |\n|---|---|---|---|---|---|---|\n";
+
+        for (auto& r : rows)
+        {
+            if (r.engine != "engine")
+                continue;
+
+            auto f = before.find (r.key());
+
+            if (f == before.end())
+                continue;
+
+            const auto then = r.test == "live" ? f->second.meanMs : f->second.renderMs;
+            const auto now = r.test == "live" ? r.meanMs : r.renderMs;
+            const bool much = then > 0 && now > then * 1.15;
+            slower += much ? 1 : 0;
+            log << "| " << r.song << " | " << r.test << " | " << r.block << " | " << r.cpus << " | " << juce::String (then, 3)
+                << " | " << juce::String (now, 3) << " | " << ratio (now, then) << (much ? " slower" : "") << " |\n";
+        }
+
+        log << "\n" << slower << " more than 15% slower.\n";
+    }
+
+    outDir.getChildFile ("benchmark.md").replaceWithText (log);
+    std::cout << log;
+    return slower > 0 ? 2 : 0;
 }
 
 } // namespace elsewhere::PerfTest

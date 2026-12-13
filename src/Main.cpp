@@ -236,7 +236,7 @@ public:
                 || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test") || args.contains ("--clap-test") || args.contains ("--vst3-test") || args.contains ("--au-test")
                 || args.contains ("--somewhere-test") || args.contains ("--render-kits")
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
-                || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--record-test")
+                || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--benchmark") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
                 || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test")
                 || args.contains ("--io-test") || args.contains ("--engine-test");
@@ -276,6 +276,15 @@ public:
 
         // Dev aid: --perf-test <project.elsewhere> <outDir> [buffer] [seconds] times audio callbacks
         // on its own engine (no audio device) and quits
+        // Dev aid: --benchmark <outDir> [--quick] [--against <file>] measures the engine
+        // against Tracktion, live and rendering (see PerfTest.h), and quits
+        if (commandLine.contains ("--benchmark"))
+        {
+            setApplicationReturnValue (PerfTest::benchmark (getCommandLineParameterArray()));
+            quit();
+            return;
+        }
+
         if (commandLine.contains ("--perf-test"))
         {
             setApplicationReturnValue (PerfTest::run (getCommandLineParameterArray()));
