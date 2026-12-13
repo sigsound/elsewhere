@@ -606,6 +606,190 @@ namespace
     }
 }
 
+namespace
+{
+    struct Rendered
+    {
+        juce::AudioBuffer<float> audio;
+        double rate = 44100.0;
+    };
+
+    Rendered readWav (const juce::File& f)
+    {
+        Rendered r;
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+
+        if (std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (f)); reader != nullptr)
+        {
+            r.rate = reader->sampleRate;
+            r.audio.setSize (2, (int) reader->lengthInSamples);
+            reader->read (&r.audio, 0, (int) reader->lengthInSamples, 0, true, true);
+        }
+
+        return r;
+    }
+
+    double toDb (double x)     { return x > 0 ? 20.0 * std::log10 (x) : -200.0; }
+
+    /** How two renders of a song differ: the offset that lines them up best (a plug-in's latency
+        handled differently would show here), then the difference, overall and second by second. */
+    juce::String compare (const Rendered& a, const Rendered& b)
+    {
+        juce::String out;
+        const int n = std::min (a.audio.getNumSamples(), b.audio.getNumSamples());
+
+        if (n == 0)
+            return "  nothing to compare\n";
+
+        // The loudest two seconds, to line the two up on
+        const int win = (int) (2 * a.rate);
+        int loudest = 0;
+        double most = 0;
+
+        for (int s = 0; s + win <= n; s += win / 2)
+            if (auto e = a.audio.getRMSLevel (0, s, win); e > most)
+                most = e, loudest = s;
+
+        int lag = 0;
+        double best = 1.0e30;
+
+        for (int l = -2048; l <= 2048; ++l)
+        {
+            double d = 0;
+
+            for (int i = std::max (loudest, -l); i < std::min (loudest + win, n - std::max (l, 0)); i += 4)
+            {
+                auto x = a.audio.getSample (0, i) - b.audio.getSample (0, i + l);
+                d += x * x;
+            }
+
+            if (d < best)
+                best = d, lag = l;
+        }
+
+        double sig = 0, diff = 0, peakDiff = 0, peak = 0;
+        std::vector<double> perSecond;
+        const int sec = (int) a.rate;
+
+        for (int c = 0; c < 2; ++c)
+            for (int i = std::max (0, -lag); i < n - std::max (lag, 0); ++i)
+            {
+                auto x = a.audio.getSample (c, i), y = b.audio.getSample (c, i + lag);
+                auto d = std::abs (x - y);
+                sig += (double) x * x;
+                diff += (double) d * d;
+                peak = std::max (peak, (double) std::abs (x));
+                peakDiff = std::max (peakDiff, (double) d);
+
+                if ((size_t) (i / sec) >= perSecond.size())
+                    perSecond.resize ((size_t) (i / sec) + 1, 0.0);
+
+                perSecond[(size_t) (i / sec)] = std::max (perSecond[(size_t) (i / sec)], (double) d);
+            }
+
+        out << "  lined up at an offset of " << lag << " samples\n"
+            << "  peak " << juce::String (toDb (peak), 1) << " dBFS; difference " << juce::String (toDb (std::sqrt (diff / std::max (sig, 1.0e-30))), 1)
+            << " dB below the music, largest " << juce::String (toDb (peakDiff), 1) << " dBFS\n";
+
+        juce::StringArray loud;
+
+        for (size_t s = 0; s < perSecond.size(); ++s)
+            if (toDb (perSecond[s]) > -60.0)
+                loud.add (juce::String ((int) s) + " s (" + juce::String (toDb (perSecond[s]), 0) + ")");
+
+        out << "  seconds differing by more than -60 dBFS: " << loud.size() << " of " << (int) perSecond.size();
+
+        if (! loud.isEmpty())
+            out << ": " << loud.joinIntoString (", ").substring (0, 600);
+
+        return out + "\n";
+    }
+}
+
+int songCheck (const juce::StringArray& args)
+{
+    const auto i = args.indexOf ("--song-check");
+    const juce::File editFile (args[i + 1]);
+    const juce::File outDir (args[i + 2]);
+    const double liveSeconds = args.indexOf ("--live-seconds") >= 0 ? args[args.indexOf ("--live-seconds") + 1].getDoubleValue() : 30.0;
+    outDir.createDirectory();
+
+    juce::String log;
+    log << "# " << editFile.getFileName() << "\n\n";
+    double length = 0;
+
+    // What's in it, and whether the engine plays it
+    {
+        elsewhere::engine::setOwn (true);
+        te::Engine engine ("Elsewhere Song Check", std::make_unique<InlineUI>(), std::make_unique<Behaviour> (juce::SystemStats::getNumCpus()));
+        elsewhere::engine::LivePlayback::install (engine);
+        Project project (engine, editFile);
+        auto& edit = project.getEdit();
+        length = edit.getLength().inSeconds();
+
+        log << "Length " << juce::String (length, 1) << " s, " << te::getAllTracks (edit).size() << " tracks\n";
+
+        for (auto* t : te::getAllTracks (edit))
+        {
+            juce::StringArray plugins;
+
+            for (auto* p : t->pluginList)
+                plugins.add (p->getName() + (p->isEnabled() ? "" : " (off)"));
+
+            int clips = 0;
+
+            if (auto* c = dynamic_cast<te::ClipTrack*> (t))
+                clips = c->getClips().size();
+
+            log << "- " << t->getName() << " [" << (t->isAudioTrack() ? "audio" : t->isFolderTrack() ? "folder" : t->isMasterTrack() ? "master" : t->isTempoTrack() ? "tempo" : t->isMarkerTrack() ? "marker" : t->isChordTrack() ? "chord" : t->isArrangerTrack() ? "arranger" : "other") << "], " << clips << " clips: " << plugins.joinIntoString (", ") << "\n";
+        }
+
+        juce::String why;
+        log << "\nPlays on the engine: " << (elsewhere::engine::LivePlayback::playsOnEngine (edit, &why) ? juce::String ("yes") : "no, " + why) << "\n";
+    }
+
+    // Rendered on both, then compared
+    const auto renderSeconds = args.indexOf ("--render-seconds") >= 0 ? args[args.indexOf ("--render-seconds") + 1].getDoubleValue() : length;
+    log << "\n## Render, " << juce::String (renderSeconds, 1) << " s\n";
+
+    for (auto own : { true, false })
+    {
+        const auto r = measureRender (editFile, renderSeconds, 512, own);
+        log << (own ? "engine:    " : "Tracktion: ") << juce::String (r.ms / 1000.0, 2) << " s"
+            << (own && ! r.onEngine ? " (Tracktion rendered it)" : "") << ", " << juce::String (r.seconds, 1) << " s long, peak " << juce::String (r.peak, 3)
+            << (r.error.isNotEmpty() ? ", " + r.error : juce::String()) << "\n";
+        editFile.getSiblingFile (own ? "render-engine.wav" : "render-tracktion.wav")
+            .copyFileTo (outDir.getChildFile (own ? "render-engine.wav" : "render-tracktion.wav"));
+    }
+
+    log << compare (readWav (outDir.getChildFile ("render-engine.wav")), readWav (outDir.getChildFile ("render-tracktion.wav")));
+
+    // Played live, from the start
+    log << "\n## Live, " << liveSeconds << " s from the start\n";
+    int measurement = 0;
+
+    for (auto block : { 256, 128 })
+        for (auto cpus : { 1, 4, juce::SystemStats::getNumCpus() })
+            for (auto own : (measurement++ % 2 == 0 ? std::vector<bool> { true, false } : std::vector<bool> { false, true }))
+            {
+                auto r = measure (editFile, cpus, block, liveSeconds, own, log);
+                log << "block " << block << ", " << cpus << " CPUs, " << (own ? "engine:    " : "Tracktion: ") << "mean " << juce::String (r.meanMs, 3)
+                    << " ms, 99% " << juce::String (r.p99Ms, 3) << ", worst " << juce::String (r.maxMs, 3) << " of " << juce::String (r.budgetMs, 2)
+                    << ", late " << r.overruns << "/" << r.blocks;
+
+                if (own && ! r.onEngine)
+                    log << " (Tracktion played it: " << r.whyNotEngine << ")";
+
+                log << "\n";
+                std::cout << log.fromLastOccurrenceOf ("\nblock", true, false).trimStart() << std::flush;
+            }
+
+    outDir.getChildFile ("song-check.md").replaceWithText (log);
+    std::cout << "\n" << log;
+    return 0;
+}
+
 int benchmark (const juce::StringArray& args)
 {
     const auto i = args.indexOf ("--benchmark");

@@ -30,4 +30,12 @@ namespace elsewhere::PerfTest
         With --against, the engine's times are set beside that run's, and the run returns 2
         if any is more than 15% slower. */
     int benchmark (const juce::StringArray& args);
+
+    /** Checks a real song on both engines: what's in it and whether Elsewhere's engine plays it,
+        the whole song rendered on each and the two compared (lined up, then the difference second
+        by second), and how long its audio callbacks take live. Writes song-check.md and both
+        renders to the folder. Use it on a copy: it loads the song as a normal project does.
+
+        --song-check <song> <outDir> [--render-seconds <s>] [--live-seconds <s>] */
+    int songCheck (const juce::StringArray& args);
 }

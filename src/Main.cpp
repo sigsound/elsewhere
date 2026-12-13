@@ -236,7 +236,7 @@ public:
                 || args.contains ("--live-test") || args.contains ("--device-test") || args.contains ("--plugin-test") || args.contains ("--clap-test") || args.contains ("--vst3-test") || args.contains ("--au-test")
                 || args.contains ("--somewhere-test") || args.contains ("--render-kits")
                 || args.contains ("--dawproject-test") || args.contains ("--aaf-test") || args.contains ("--import-test")
-                || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--benchmark") || args.contains ("--record-test")
+                || args.contains ("--ableton-test") || args.contains ("--cubase-test") || args.contains ("--perf-test") || args.contains ("--benchmark") || args.contains ("--song-check") || args.contains ("--record-test")
                 || args.contains ("--project-audio-test") || args.contains ("--takes-test") || args.contains ("--midi-lanes-test") || args.contains ("--routing-test") || args.contains ("--surfaces-test") || args.contains ("--export-test")
                 || args.contains ("--mastering-test") || args.contains ("--accessibility-test") || args.contains ("--showcase") || args.contains ("--update-test")
                 || args.contains ("--io-test") || args.contains ("--engine-test");
@@ -281,6 +281,15 @@ public:
         if (commandLine.contains ("--benchmark"))
         {
             setApplicationReturnValue (PerfTest::benchmark (getCommandLineParameterArray()));
+            quit();
+            return;
+        }
+
+        // Dev aid: --song-check <song> <outDir> renders and plays a real song on both engines and
+        // compares them (see PerfTest.h), and quits
+        if (commandLine.contains ("--song-check"))
+        {
+            setApplicationReturnValue (PerfTest::songCheck (getCommandLineParameterArray()));
             quit();
             return;
         }
