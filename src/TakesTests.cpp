@@ -35,7 +35,7 @@ namespace
         w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
     }
 
-    te::TimeRange secs (double a, double b)  { return { te::TimePosition::fromSeconds (a), te::TimePosition::fromSeconds (b) }; }
+    engine::TimeRange secs (double a, double b)  { return { a, b }; }
 
     /** "start-end:file" for each clip on the track, in order, e.g. "2-3:b 3-6:c". */
     juce::String describe (te::AudioTrack& t)
@@ -84,10 +84,10 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // Three passes over 2-6 s and one take elsewhere
         um.beginNewTransaction();
-        Takes::addTake (track, recorded.getChildFile ("a.wav"), secs (2, 6), {});
-        Takes::addTake (track, recorded.getChildFile ("b.wav"), secs (2, 6), {});
-        Takes::addTake (track, recorded.getChildFile ("c.wav"), secs (2, 6), {});
-        Takes::addTake (track, recorded.getChildFile ("d.wav"), secs (10, 12), {});
+        Takes::addTake (track, recorded.getChildFile ("a.wav"), secs (2, 6), 0.0);
+        Takes::addTake (track, recorded.getChildFile ("b.wav"), secs (2, 6), 0.0);
+        Takes::addTake (track, recorded.getChildFile ("c.wav"), secs (2, 6), 0.0);
+        Takes::addTake (track, recorded.getChildFile ("d.wav"), secs (10, 12), 0.0);
 
         int numLanes = 0;
         auto lanes = Takes::packLanes (Takes::getTakes (track), numLanes);
@@ -123,7 +123,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // A loop recording: the engine hands back one clip holding a take per pass
         um.beginNewTransaction();
-        auto loopClip = track.insertWaveClip ("Loop", recorded.getChildFile ("l1.wav"), { secs (14, 18), {} }, false);
+        auto loopClip = track.insertWaveClip ("Loop", recorded.getChildFile ("l1.wav"), { te::TimeRange (te::TimePosition::fromSeconds (14.0), te::TimePosition::fromSeconds (18.0)), {} }, false);
 
         for (auto f : { "l1.wav", "l2.wav", "l3.wav" })
             loopClip->addTake (recorded.getChildFile (f));

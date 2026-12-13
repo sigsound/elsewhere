@@ -243,7 +243,7 @@ namespace EditModes
     }
 
     //==============================================================================
-    inline juce::String formatSpotBars (te::Edit& edit, te::TimePosition t)
+    inline juce::String formatSpotBars (te::Edit& edit, double t)
     {
         auto bb = engine::toBarsAndBeats (edit, t);
         auto wholeBeats = (int) std::floor (bb.beats);
@@ -256,7 +256,7 @@ namespace EditModes
     }
 
     /** "5.1.3" (bar, beat, sixteenth; the beat and sixteenth are optional) to a time. */
-    inline std::optional<te::TimePosition> parseSpotBars (te::Edit& edit, const juce::String& text)
+    inline std::optional<double> parseSpotBars (te::Edit& edit, const juce::String& text)
     {
         auto parts = juce::StringArray::fromTokens (text.trim(), ".", {});
         parts.removeEmptyStrings();
@@ -274,11 +274,11 @@ namespace EditModes
         engine::BarsAndBeats bb;
         bb.bars = bar - 1;
         bb.beats = (beat - 1.0) + (sixteenth - 1.0) / 4.0;
-        return engine::toTime (edit, bb);
+        return engine::secondsAt (edit, bb);
     }
 
     /** "1:23.456", "83.456" or "1:23" to a time. */
-    inline std::optional<te::TimePosition> parseSpotTime (const juce::String& text)
+    inline std::optional<double> parseSpotTime (const juce::String& text)
     {
         auto t = text.trim();
 
@@ -290,7 +290,7 @@ namespace EditModes
         for (auto& part : juce::StringArray::fromTokens (t, ":", {}))
             secs = secs * 60.0 + part.getDoubleValue();
 
-        return te::TimePosition::fromSeconds (secs);
+        return secs;
     }
 
     /** Spot: asks for a clip's exact start (by id), in bars or in minutes and seconds, and
@@ -303,10 +303,10 @@ namespace EditModes
             return;
 
         auto& edit = song.tracktionEdit();
-        const auto start = te::TimePosition::fromSeconds (engine::song::Clip { *n }.startSeconds());
+        const auto start = engine::song::Clip { *n }.startSeconds();
         const auto name = n->get ("name");
         auto barsText = formatSpotBars (edit, start);
-        auto timeText = EngineHelpers::formatTime (start.inSeconds());
+        auto timeText = EngineHelpers::formatTime (start);
 
         auto* aw = Theme::newAlertWindow ("Spot Clip", "Move \"" + juce::String::fromUTF8 (name.data(), (int) name.size()) + "\" to start at:");
         Theme::addTextField (*aw, "bars", barsText, "Bar.Beat.16th");
@@ -325,7 +325,7 @@ namespace EditModes
             // Whichever field was changed wins; the time is the more exact one
             auto newStart = time != timeText ? parseSpotTime (time)
                           : bars != barsText ? parseSpotBars (song.tracktionEdit(), bars)
-                          : std::optional<te::TimePosition>();
+                          : std::optional<double>();
 
             if (! newStart)
             {
@@ -341,7 +341,7 @@ namespace EditModes
                 song.change ("Spot clip", [&] (engine::song::Writer& w)
                 {
                     if (auto* m = w.root().at (path))
-                        engine::song::setClipStart (w, *m, newStart->inSeconds(), false, true);
+                        engine::song::setClipStart (w, *m, *newStart, false, true);
                 });
             }
         }), true);

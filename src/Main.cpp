@@ -1706,11 +1706,12 @@ private:
         EditModes::deleteClips (shuffleSong, { c2->itemID.getRawID() }, false);
         check ("slip delete leaves the gap", near (c0->getPosition().getStart(), 2.0));
 
-        auto bar2 = edit.tempoSequence.toTime (te::tempo::BarsAndBeats { 1, {} });
-        check ("spot parses bars", EditModes::parseSpotBars (edit, "2.1.1") == bar2 && EditModes::parseSpotBars (edit, "2") == bar2);
+        const auto bar2 = edit.tempoSequence.toTime (te::tempo::BarsAndBeats { 1, {} }).inSeconds();
+        const auto isBar2 = [&] (std::optional<double> t) { return t.has_value() && near (*t, bar2); };
+        check ("spot parses bars", isBar2 (EditModes::parseSpotBars (edit, "2.1.1")) && isBar2 (EditModes::parseSpotBars (edit, "2")));
         check ("spot parses time", near (*EditModes::parseSpotTime ("1:02.5"), 62.5) && near (*EditModes::parseSpotTime ("7.25"), 7.25));
         check ("spot rejects junk", ! EditModes::parseSpotBars (edit, "abc") && ! EditModes::parseSpotTime ("x1"));
-        check ("spot round trip", EditModes::parseSpotBars (edit, EditModes::formatSpotBars (edit, bar2)) == bar2);
+        check ("spot round trip", isBar2 (EditModes::parseSpotBars (edit, EditModes::formatSpotBars (edit, bar2))));
 
         // The Edit menu's commands on the clips picked, by id: duplicate puts a copy just after
         // each and picks the copies, split cuts the picked clip at the playhead, delete takes
@@ -2642,17 +2643,17 @@ private:
                 {
                     auto files = juce::File (takesDir).findChildFiles (juce::File::findFiles, false, "*.wav");
                     files.sort();
-                    const te::TimeRange bars { ts.toTime (16_bp), ts.toTime (32_bp) };
+                    const engine::TimeRange bars { ts.toTime (16_bp).inSeconds(), ts.toTime (32_bp).inSeconds() };
 
                     for (auto& f : files)
-                        Takes::addTake (*at, f, bars, {});
+                        Takes::addTake (*at, f, bars, 0.0);
 
                     auto takes = Takes::getTakes (*at);
 
                     if (takes.size() >= 2)
                     {
                         Takes::useWholeTake (*at, takes.back());
-                        Takes::comp (*at, takes.front(), { ts.toTime (20_bp), ts.toTime (24_bp) });
+                        Takes::comp (*at, takes.front(), { ts.toTime (20_bp).inSeconds(), ts.toTime (24_bp).inSeconds() });
                     }
 
                     mc->getViewState().takeLanes.insert (at->itemID);

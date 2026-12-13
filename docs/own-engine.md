@@ -3209,6 +3209,13 @@ nothing that plays sound depends on Tracktion's objects.
     reads audio through stay Tracktion's until 15h.
     Test: app, the devices suite, the audio editors and audio selection groups; the full
     suites.
+    15g-5: takes and Spot are in seconds. A take's range is an engine::TimeRange and its
+    offset a double; the used ranges, lane packing, comping, the take lanes' swipes and
+    drawing work in seconds, Tracktion's types made only where a clip is still put on
+    Tracktion's track. Spot's bars and times parse to seconds and its bars are worked
+    out through the song's tempo.
+    Test: app, the takes suite, the layout run, the automation and take lanes group; the
+    full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

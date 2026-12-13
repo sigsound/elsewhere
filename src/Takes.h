@@ -45,11 +45,11 @@ namespace Takes
         std::string cid;        // (from the song: how it's found again)
         int number = 0;
         juce::File file;
-        te::TimeRange range;
-        te::TimeDuration offset;
+        engine::TimeRange range;        // on the timeline, in seconds
+        double offset = 0.0;            // how far into the file it starts, in seconds
 
         /** Where the start of the file sits on the timeline. */
-        te::TimePosition origin() const     { return range.getStart() - offset; }
+        double origin() const               { return range.start - offset; }
     };
 
     inline juce::ValueTree getTree (te::Track& track)
@@ -70,9 +70,8 @@ namespace Takes
             take.state = t;
             take.number = t[numberProp];
             take.file = te::SourceFileReference::findFileFromString (track.edit, t[sourceProp].toString());
-            take.range = { te::TimePosition::fromSeconds ((double) t[startProp]),
-                           te::TimeDuration::fromSeconds ((double) t[lengthProp]) };
-            take.offset = te::TimeDuration::fromSeconds ((double) t[offsetProp]);
+            take.range = { (double) t[startProp], (double) t[startProp] + (double) t[lengthProp] };
+            take.offset = (double) t[offsetProp];
             takes.push_back (take);
         }
 
@@ -87,7 +86,7 @@ namespace Takes
         return n;
     }
 
-    inline Take addTake (te::Track& track, const juce::File& file, te::TimeRange range, te::TimeDuration offset)
+    inline Take addTake (te::Track& track, const juce::File& file, engine::TimeRange range, double offset)
     {
         engine::EditSongWriter w (track.edit);
         auto* n = w.nodeFor (track);
@@ -97,7 +96,7 @@ namespace Takes
 
         auto* added = engine::song::addTake (w, *n, juce::Uuid().toDashedString().toStdString(),
                                              te::SourceFileReference::findPathFromFile (track.edit, file, true).toStdString(),
-                                             range.getStart().inSeconds(), range.getLength().inSeconds(), offset.inSeconds());
+                                             range.start, range.length(), offset);
 
         if (added == nullptr)
             return {};
@@ -138,9 +137,9 @@ namespace Takes
                 take.cid = std::string (t->get ("cid"));
                 take.number = engine::Values::getInt (*t, "number", 0);
                 take.file = te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (t->get ("source"))));
-                take.range = { te::TimePosition::fromSeconds (engine::Values::getDouble (*t, "start", 0.0)),
-                               te::TimeDuration::fromSeconds (engine::Values::getDouble (*t, "length", 0.0)) };
-                take.offset = te::TimeDuration::fromSeconds (engine::Values::getDouble (*t, "offset", 0.0));
+                const auto start = engine::Values::getDouble (*t, "start", 0.0);
+                take.range = { start, start + engine::Values::getDouble (*t, "length", 0.0) };
+                take.offset = engine::Values::getDouble (*t, "offset", 0.0);
                 takes.push_back (take);
             }
         }
@@ -177,9 +176,9 @@ namespace Takes
 
     /** The parts of a take on the track now, from the song's clips: audio clips playing the same
         file at its own speed, lined up with it. */
-    inline juce::Array<te::TimeRange> getUsedRanges (engine::OpenSong& song, uint64_t trackId, const Take& take)
+    inline std::vector<engine::TimeRange> getUsedRanges (engine::OpenSong& song, uint64_t trackId, const Take& take)
     {
-        juce::Array<te::TimeRange> used;
+        std::vector<engine::TimeRange> used;
         auto* track = song.track (trackId);
 
         if (track == nullptr)
@@ -193,13 +192,11 @@ namespace Takes
                  || te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (c->get ("source")))) != take.file)
                 continue;
 
-            if (std::abs (clip.startSeconds() - clip.offsetSeconds() - take.origin().inSeconds()) > 0.001)
+            if (std::abs (clip.startSeconds() - clip.offsetSeconds() - take.origin()) > 0.001)
                 continue;
 
-            const te::TimeRange time { te::TimePosition::fromSeconds (clip.startSeconds()), te::TimePosition::fromSeconds (clip.endSeconds()) };
-
-            if (auto r = time.getIntersectionWith (take.range); r.getLength() > 0.001s)
-                used.add (r);
+            if (auto r = engine::TimeRange (clip.startSeconds(), clip.endSeconds()).intersection (take.range); r.length() > 0.001)
+                used.push_back (r);
         }
 
         return used;
@@ -210,7 +207,7 @@ namespace Takes
         std::vector<Take> unused;
 
         for (auto& take : getTakes (song, trackId))
-            if (getUsedRanges (song, trackId, take).isEmpty())
+            if (getUsedRanges (song, trackId, take).empty())
                 unused.push_back (take);
 
         return unused;
@@ -222,7 +219,7 @@ namespace Takes
         Returns the lane of each take (in the order given) and sets numLanes. */
     inline std::vector<int> packLanes (const std::vector<Take>& takes, int& numLanes)
     {
-        std::vector<std::vector<te::TimeRange>> lanes;
+        std::vector<std::vector<engine::TimeRange>> lanes;
         std::vector<int> laneOf;
 
         for (auto& take : takes)
@@ -259,9 +256,9 @@ namespace Takes
     }
 
     /** The parts of a take that are on the track now (clips playing the same file, lined up with it). */
-    inline juce::Array<te::TimeRange> getUsedRanges (te::ClipTrack& track, const Take& take)
+    inline std::vector<engine::TimeRange> getUsedRanges (te::ClipTrack& track, const Take& take)
     {
-        juce::Array<te::TimeRange> used;
+        std::vector<engine::TimeRange> used;
 
         for (auto c : track.getClips())
         {
@@ -272,11 +269,11 @@ namespace Takes
 
             auto pos = wc->getPosition();
 
-            if (std::abs ((pos.getStart() - pos.getOffset() - take.origin()).inSeconds()) > 0.001)
+            if (std::abs ((pos.getStart() - pos.getOffset()).inSeconds() - take.origin()) > 0.001)
                 continue;
 
-            if (auto r = pos.time.getIntersectionWith (take.range); r.getLength() > 0.001s)
-                used.add (r);
+            if (auto r = engine::TimeRange (pos.getStart().inSeconds(), pos.getEnd().inSeconds()).intersection (take.range); r.length() > 0.001)
+                used.push_back (r);
         }
 
         return used;
@@ -284,17 +281,18 @@ namespace Takes
 
     //==============================================================================
     /** Puts part of a take on the track, replacing whatever was there. */
-    inline te::Clip* comp (te::AudioTrack& track, const Take& take, te::TimeRange range, engine::EditSelection* sm = nullptr)
+    inline te::Clip* comp (te::AudioTrack& track, const Take& take, engine::TimeRange range, engine::EditSelection* sm = nullptr)
     {
-        range = range.getIntersectionWith (take.range);
+        range = range.intersection (take.range);
 
-        if (range.getLength() < 0.01s || ! take.file.existsAsFile())
+        if (range.length() < 0.01 || ! take.file.existsAsFile())
             return nullptr;
 
-        engine::edits::deleteRegion (track, range, sm);
+        const te::TimeRange time { te::TimePosition::fromSeconds (range.start), te::TimePosition::fromSeconds (range.end) };
+        engine::edits::deleteRegion (track, time, sm);
 
         auto clip = engine::edits::insertWaveClip (track, "Take " + juce::String (take.number), take.file,
-                                                  { range, take.offset + (range.getStart() - take.range.getStart()) });
+                                                  { time, te::TimeDuration::fromSeconds (take.offset + (range.start - take.range.start)) });
         return clip.get();
     }
 
@@ -305,7 +303,7 @@ namespace Takes
 
     /** The same for a track of the song, by id (the region cleared and the clip made by the
         engine, through the track Tracktion still plays, until 15h); the new clip's id, or 0. */
-    inline uint64_t comp (engine::OpenSong& song, uint64_t trackId, const Take& take, te::TimeRange range,
+    inline uint64_t comp (engine::OpenSong& song, uint64_t trackId, const Take& take, engine::TimeRange range,
                           engine::EditSelection* sm = nullptr)
     {
         if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
@@ -326,7 +324,7 @@ namespace Takes
         std::vector<Take> unused;
 
         for (auto& take : getTakes (track))
-            if (getUsedRanges (track, take).isEmpty())
+            if (getUsedRanges (track, take).empty())
                 unused.push_back (take);
 
         return unused;
@@ -359,7 +357,7 @@ namespace Takes
             auto length = juce::jmin (pos.getLength(), fileLength - pos.getOffset());
 
             if (length > 0.1s)
-                newest = addTake (track, f, { pos.getStart(), length }, pos.getOffset());
+                newest = addTake (track, f, { pos.getStart().inSeconds(), (pos.getStart() + length).inSeconds() }, pos.getOffset().inSeconds());
         }
 
         if (! newest.state.isValid())
@@ -482,9 +480,9 @@ namespace Takes
         ~Lane() override    { song.removeListener (this); }
 
         /** For tests: each take shown in this lane (its number), and the parts of it in use. */
-        std::vector<std::pair<int, juce::Array<te::TimeRange>>> describe() const
+        std::vector<std::pair<int, std::vector<engine::TimeRange>>> describe() const
         {
-            std::vector<std::pair<int, juce::Array<te::TimeRange>>> out;
+            std::vector<std::pair<int, std::vector<engine::TimeRange>>> out;
 
             for (auto& item : items)
                 out.emplace_back (item.take.number, getUsedRanges (song, trackId, item.take));
@@ -493,7 +491,7 @@ namespace Takes
         }
 
         /** Uses a take, or part of it, as a click or swipe does (a null range for all of it). */
-        void use (int takeNumber, std::optional<te::TimeRange> range)
+        void use (int takeNumber, std::optional<engine::TimeRange> range)
         {
             for (auto& item : items)
                 if (item.take.number == takeNumber)
@@ -584,8 +582,7 @@ namespace Takes
                 return;
 
             auto now = timeAt ((float) e.x);
-            swipe = te::TimeRange (std::min (swipeStart, now), std::max (swipeStart, now))
-                        .getIntersectionWith (swipeTake->take.range);
+            swipe = engine::TimeRange (swipeStart, now).intersection (swipeTake->take.range);
             repaint();
         }
 
@@ -598,7 +595,7 @@ namespace Takes
 
             if (! e.mouseWasDraggedSinceMouseDown())
                 useTake (take, std::nullopt);
-            else if (swipe && swipe->getLength() > 0.01s)
+            else if (swipe && swipe->length() > 0.01)
                 useTake (take, *swipe);
 
             swipe.reset();
@@ -624,18 +621,18 @@ namespace Takes
         int lane;
         std::vector<Item> items;
         Item* swipeTake = nullptr;
-        te::TimePosition swipeStart;
-        std::optional<te::TimeRange> swipe;
+        double swipeStart = 0.0;
+        std::optional<engine::TimeRange> swipe;
 
-        juce::Rectangle<float> rangeToRect (te::TimeRange r) const
+        juce::Rectangle<float> rangeToRect (engine::TimeRange r) const
         {
-            auto x1 = viewState.timeToX (r.getStart().inSeconds()), x2 = viewState.timeToX (r.getEnd().inSeconds());
+            auto x1 = viewState.timeToX (r.start), x2 = viewState.timeToX (r.end);
             return { x1, 2.0f, juce::jmax (2.0f, x2 - x1), (float) getHeight() - 4.0f };
         }
 
-        te::TimePosition timeAt (float x) const
+        double timeAt (float x) const
         {
-            return te::TimePosition::fromSeconds (viewState.beatToTime (viewState.snapBeat (viewState.xToBeat (x))));
+            return viewState.beatToTime (viewState.snapBeat (viewState.xToBeat (x)));
         }
 
         Item* findItemAt (float x)
@@ -647,18 +644,18 @@ namespace Takes
             return nullptr;
         }
 
-        void drawWave (juce::Graphics& g, Item& item, juce::Rectangle<float> area, te::TimeRange range, juce::Colour colour)
+        void drawWave (juce::Graphics& g, Item& item, juce::Rectangle<float> area, engine::TimeRange range, juce::Colour colour)
         {
             if (item.thumbnail == nullptr || item.thumbnail->isGeneratingProxy())
                 return;
 
             // The file's own time for the visible part of the take
-            auto start = te::TimePosition() + item.take.offset;
+            const auto start = te::TimePosition::fromSeconds (item.take.offset);
             g.setColour (colour);
-            item.thumbnail->drawChannels (g, area.toNearestInt(), { start, start + range.getLength() }, 1.0f);
+            item.thumbnail->drawChannels (g, area.toNearestInt(), { start, start + te::TimeDuration::fromSeconds (range.length()) }, 1.0f);
         }
 
-        void useTake (const Take& take, std::optional<te::TimeRange> range)
+        void useTake (const Take& take, std::optional<engine::TimeRange> range)
         {
             if (song.track (trackId) == nullptr)
                 return;

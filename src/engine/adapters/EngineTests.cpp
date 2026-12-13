@@ -16163,10 +16163,10 @@ namespace
             takeTrack = tracks[1]->itemID.getRawID();
 
             // Two passes over the same bars (two lanes) and one further on
-            auto at = [] (double s, double l) { return te::TimeRange (te::TimePosition::fromSeconds (s), te::TimeDuration::fromSeconds (l)); };
-            Takes::addTake (*tracks[1], files[0], at (2.0, 4.0), te::TimeDuration());
-            Takes::addTake (*tracks[1], files[1], at (2.0, 4.0), te::TimeDuration());
-            Takes::addTake (*tracks[1], files[2], at (8.0, 3.0), te::TimeDuration::fromSeconds (1.0));
+            auto at = [] (double s, double l) { return engine::TimeRange (s, s + l); };
+            Takes::addTake (*tracks[1], files[0], at (2.0, 4.0), 0.0);
+            Takes::addTake (*tracks[1], files[1], at (2.0, 4.0), 0.0);
+            Takes::addTake (*tracks[1], files[2], at (8.0, 3.0), 1.0);
             xml = edit->state.toXmlString();
         }
 
@@ -16258,7 +16258,7 @@ namespace
                             line << " " << takes[k].number;
 
                             for (auto r : Takes::getUsedRanges (*t, takes[k]))
-                                line << " [" << juce::String (r.getStart().inSeconds(), 3) << "-" << juce::String (r.getEnd().inSeconds(), 3) << "]";
+                                line << " [" << juce::String (r.start, 3) << "-" << juce::String (r.end, 3) << "]";
                         }
 
                     out.add (line);
@@ -16282,7 +16282,7 @@ namespace
                         line << " " << number;
 
                         for (auto r : used)
-                            line << " [" << juce::String (r.getStart().inSeconds(), 3) << "-" << juce::String (r.getEnd().inSeconds(), 3) << "]";
+                            line << " [" << juce::String (r.start, 3) << "-" << juce::String (r.end, 3) << "]";
                     }
 
                     out.add (line);
@@ -16382,17 +16382,17 @@ namespace
                             continue;
 
                         const auto& take = takes[(size_t) (which % (int) takes.size())];
-                        std::optional<te::TimeRange> range;
+                        std::optional<engine::TimeRange> range;
 
                         if (kind == 5)
                         {
-                            const auto s = take.range.getStart().inSeconds(), l = take.range.getLength().inSeconds();
+                            const auto s = take.range.start, l = take.range.length();
                             const auto a = std::round ((s + r1 * l) * 4.0) / 4.0, b = std::round ((s + r2 * l) * 4.0) / 4.0;
 
                             if (std::abs (a - b) < 0.25)
                                 continue;
 
-                            range = te::TimeRange (te::TimePosition::fromSeconds (std::min (a, b)), te::TimePosition::fromSeconds (std::max (a, b)));
+                            range = engine::TimeRange (a, b);
                             editA->getUndoManager().beginNewTransaction ("Comp Take " + juce::String (take.number));
                             Takes::comp (*trackA (takeTrack), take, *range, &selA);
                             ++comped;
