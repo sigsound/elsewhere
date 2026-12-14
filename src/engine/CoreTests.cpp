@@ -5490,9 +5490,15 @@ namespace
             std::vector<song::MidiEvent> events;
             std::string comp, groove;
             const bool compPlayed = playback (R"(<MIDICLIP start="0" length="2"><TAKES><SEQUENCE isComp="1"/></TAKES></MIDICLIP>)", events, comp);
-            const bool groovePlayed = playback (R"(<MIDICLIP start="0" length="2"><GROOVE current="Swing"/><SEQUENCE/></MIDICLIP>)", events, groove);
-            c.check ("song: a comped MIDI clip, or one with a groove, isn't played from the tree yet, saying why",
-                     ! compPlayed && ! groovePlayed && comp.find ("comp") != std::string::npos && groove.find ("groove") != std::string::npos);
+            c.check ("song: a comped MIDI clip isn't played from the tree yet, saying why", ! compPlayed && comp.find ("comp") != std::string::npos);
+
+            // The second eighth of a beat with a swing half the way to the next (0.506 of it)
+            // lands at 1.253 eighths: 0.6265 of a beat, 0.31325 seconds at 120 BPM
+            const bool groovePlayed = playback (R"(<MIDICLIP start="0" length="2"><GROOVE current="Swing 1/2 50%"/>
+                                                     <SEQUENCE><NOTE p="60" b="0.5" l="0.25" v="100"/></SEQUENCE></MIDICLIP>)", events, groove);
+            c.check ("song: a MIDI clip with a groove plays its notes where the groove moves them",
+                     groovePlayed && events.size() == 2 && std::abs (events[0].seconds - 0.31325) < 1.0e-6,
+                     events.empty() ? groove : std::to_string (events[0].seconds));
         }
     }
 

@@ -3399,6 +3399,24 @@ nothing that plays sound depends on Tracktion's objects.
     now be run alone (ELSEWHERE_ENGINE_TEST_ONLY="song: " and part of its name). The full
     suites.
 
+    15h-1f: grooves the engine's own. A MIDI clip played with a groove was played by
+    Tracktion's export of its notes in the Arrangement, and took the groove's timing from
+    Tracktion's library in the Session. The engine has its own now (Grooves.h, plain C++):
+    the 176 grooves songs made elsewhere can name, by name, each as it plays there, and a
+    groove a song keeps itself under the clip that names it. A clip's notes start and end
+    where its groove moves them, in the Arrangement as in the Session. None plays adjusted
+    by the clip's strength, as none ever did there (only grooves saved as playing as they
+    are were ever used, and a song's own groove was always played that way). Elsewhere makes
+    no grooves; they come with songs brought in, and play as they did.
+    Test: each of Tracktion's 176 grooves against the engine's, every lateness and where
+    beats land, and a groove a song keeps itself; a core check of where a swung note lands;
+    a song compared with Tracktion's render, the same to the bit (a swing, pushed snares and
+    a random groove, quantised, MPE, the tempo changing); a Session clip played with a
+    pushed swing from partway through, the same to the bit as Tracktion's; the MIDI clips
+    against Tracktion checks, where a grooved clip's notes now land within a picosecond of
+    Tracktion's (they can now be run alone, ELSEWHERE_ENGINE_TEST_ONLY="MIDI clips against
+    Tracktion"); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

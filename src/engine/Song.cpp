@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Song.h"
+
+#include "Grooves.h"
 #include "Collaboration.h"
 #include "TempoMap.h"
 #include "Values.h"
@@ -970,12 +972,6 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
         return false;
     }
 
-    if (! groove().empty())
-    {
-        whyNot = "a MIDI clip played with a groove";
-        return false;
-    }
-
     const auto* seq = sequence();
     Sequence source = seq != nullptr ? read (*seq) : Sequence();
 
@@ -1055,8 +1051,17 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
     // Its notes
     const auto end = start + length;
 
-    auto noteOn = [&] (const NoteEvent& n)    { return tempo.toSeconds (quantised (n.beat + contentStart)) - start; };
-    auto noteOff = [&] (const NoteEvent& n)   { return std::min (tempo.toSeconds (quantised (n.beat + contentStart) + n.length), end) - 0.0001 - start; };
+    // Played with a groove, each note's start and end land where the groove moves them
+    const auto groove = grooveOf (node);
+    const auto strength = grooveStrengthOf (node);
+
+    auto grooved = [&] (double seconds)
+    {
+        return groove ? tempo.toSeconds (groove->groovy (tempo.toBeats (seconds), strength)) : seconds;
+    };
+
+    auto noteOn = [&] (const NoteEvent& n)    { return grooved (tempo.toSeconds (quantised (n.beat + contentStart))) - start; };
+    auto noteOff = [&] (const NoteEvent& n)   { return grooved (std::min (tempo.toSeconds (quantised (n.beat + contentStart) + n.length), end) - 0.0001) - start; };
 
     if (mpe())
     {

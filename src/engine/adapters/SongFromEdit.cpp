@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "SongFromEdit.h"
+#include "../Grooves.h"
 #include "../SongFromTree.h"
 #include "FileReader.h"
 #include "EditHistory.h"
@@ -1326,14 +1327,16 @@ namespace
             Session::LoopingMidi::Clip clip;
             clip.mpe = mc.getMPEMode();
 
-            if (auto* groove = edit.engine.getGrooveTemplateManager().getTemplateByName (mc.getGrooveTemplate());
-                groove != nullptr && ! groove->isEmpty())
-            {
-                clip.groove.notesPerBeat = groove->getNotesPerBeat();
+            // Its groove, from the song's tree (Grooves.h)
+            if (auto* node = nodeOf (mc.state))
+                if (const auto groove = grooveOf (*node))
+                {
+                    const auto strength = grooveStrengthOf (*node);
+                    clip.groove.notesPerBeat = groove->notesPerBeat;
 
-                for (int i = 0; i < groove->getNumberOfNotes(); ++i)
-                    clip.groove.latenesses.push_back ((double) groove->getLatenessProportion (i, mc.getGrooveStrength()));
-            }
+                    for (int i = 0; i < (int) groove->latenesses.size(); ++i)
+                        clip.groove.latenesses.push_back ((double) groove->latenessOf (i, strength));
+                }
 
             if (range)
                 clip.range = *range;

@@ -247,8 +247,9 @@ namespace song
             `bankFor` gives the bank to select for a program change's bank number (the number
             itself for an instrument; a MIDI output can map them).
 
-            False, with the reason, for a clip it can't say this for yet: a comp, or one played
-            with a groove (the grooves are the machine's, not the song's).
+            A clip played with a groove (Grooves.h) has its notes moved by it.
+
+            False, with the reason, for a clip it can't say this for yet: a comp.
         */
         bool playback (const TempoMap&, const std::function<int (int bank)>& bankFor,
                        std::vector<MidiEvent>& events, std::string& whyNot) const;

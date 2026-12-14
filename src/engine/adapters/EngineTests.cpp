@@ -41,6 +41,7 @@
 #include "VolumeAndPanPlugin.h"
 #include "SongFromEdit.h"
 #include "AutomationWriting.h"
+#include "../Grooves.h"
 #include "../SongFromTree.h"
 #include "HostedPlugin.h"
 #include "StretchedClips.h"
@@ -2324,6 +2325,81 @@ namespace
 
                 if (numFaded < 6)
                     wrongAudio.add ("only " + juce::String (numFaded) + " clips faded");
+            }
+
+            // Grooves: each one Tracktion plays, by name, against the engine's
+            {
+                auto& manager = engine.getGrooveTemplateManager();
+                juce::StringArray wrongGrooves;
+                int numChecked = 0;
+
+                for (int i = 0; i < manager.getNumTemplates(); ++i)
+                {
+                    auto* theirs = manager.getTemplate (i);
+
+                    if (theirs == nullptr)
+                        continue;
+
+                    const auto name = theirs->getName();
+                    auto* own = engine::namedGroove (name.toStdString());
+
+                    if (own == nullptr)
+                    {
+                        wrongGrooves.add (name + " missing");
+                        continue;
+                    }
+
+                    bool same = own->notesPerBeat == theirs->getNotesPerBeat() && (int) own->latenesses.size() == theirs->getNumberOfNotes()
+                                 && own->empty() == theirs->isEmpty();
+
+                    for (int n = 0; same && n < theirs->getNumberOfNotes(); ++n)
+                        same = own->latenessOf (n, 0.4f) == theirs->getLatenessProportion (n, 0.4f);
+
+                    for (double beat = 0.0; same && beat < 9.0; beat += 0.0371)
+                        same = own->groovy (beat, 0.4f) == theirs->beatsTimeToGroovyTime (te::BeatPosition::fromBeats (beat), 0.4f).inBeats();
+
+                    if (! same)
+                        wrongGrooves.add (name);
+
+                    ++numChecked;
+                }
+
+                if (numChecked != (int) engine::namedGrooves().size())
+                    wrongGrooves.add (juce::String (numChecked) + " in Tracktion against " + juce::String ((int) engine::namedGrooves().size()));
+
+                // A groove a song keeps itself, under the clip that names it
+                {
+                    engine::Node clipNode ("MIDICLIP");
+                    auto& grooveNode = clipNode.insert (std::make_unique<engine::Node> ("GROOVE"));
+                    grooveNode.set ("current", "Our own");
+                    auto& t = grooveNode.insert (std::make_unique<engine::Node> ("GROOVETEMPLATE"));
+                    t.set ("name", "Our own");
+                    t.set ("numberOfNotes", "4");
+                    t.set ("notesPerBeat", "4");
+                    t.set ("parameterized", "1");
+
+                    for (auto d : { "0.0", "0.3", "0.0", "-0.2" })
+                        t.insert (std::make_unique<engine::Node> ("SHIFT")).set ("delta", d);
+
+                    const auto ours = engine::grooveOf (clipNode);
+
+                    if (! ours || ours->notesPerBeat != 4 || ours->latenesses.size() != 4 || ours->latenessOf (1, 0.1f) != 0.3f
+                         || ours->latenessOf (3, 0.1f) != -0.2f)
+                        wrongGrooves.add ("the song's own groove");
+
+                    grooveNode.set ("current", "Swing 1/4 60%");
+
+                    if (const auto named = engine::grooveOf (clipNode); ! named || named->latenesses.size() != 2)
+                        wrongGrooves.add ("a named groove beside the song's own");
+
+                    grooveNode.set ("current", "Nobody's");
+
+                    if (engine::grooveOf (clipNode))
+                        wrongGrooves.add ("a groove nobody has");
+                }
+
+                c.check ("tracks from the song's tree: grooves, each of Tracktion's " + juce::String (numChecked) + " the same, and one a song keeps itself",
+                         numChecked > 100 && wrongGrooves.isEmpty(), wrongGrooves.joinIntoString ("; "));
             }
 
             c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, their channels, level and crossfades ("
@@ -5100,6 +5176,31 @@ namespace
             auto t = tracks (e, 1)[0];
             notes (*t, 0.0, 4.0, 48, 1);
             addAtStart (*t, "elsewherePoly");
+        } });
+
+        cases.push_back ({ "MIDI played with grooves: a swing, pushed snares and a random one, quantised, MPE, the tempo changing", [&] (te::Edit& e)
+        {
+            e.tempoSequence.getTempos()[0]->setBpm (96.0);
+            e.tempoSequence.insertTempo (te::BeatPosition::fromBeats (5.0), 128.0, 0.0f);
+            auto t = tracks (e, 3);
+
+            if (auto c = notes (*t[0], 0.0, 4.5, 48, 21))
+            {
+                c->setGrooveTemplate ("Swing 1/4 60%");
+                c->getQuantisation().setType ("1/8 beat");
+            }
+
+            if (auto c = notes (*t[1], 0.3, 4.2, 55, 22, true))
+                c->setGrooveTemplate ("PushSnare 1/4 35%");
+
+            if (auto c = notes (*t[2], 0.1, 4.4, 60, 23))
+            {
+                c->setGrooveTemplate ("more random");
+                c->setMPEMode (true);
+            }
+
+            for (auto* track : t)
+                addAtStart (*track, "elsewherePoly");
         } });
 
         // A track playing its Session clips, rendered: a render plays the song's Arrangement,
@@ -9202,6 +9303,20 @@ namespace
             }));
         });
 
+        sessionCase ("a Session clip played with a pushed swing, from partway through", { { 20, 0.1, true }, { 300, 0.6, false } }, [&] (te::Edit& e, Launches& s)
+        {
+            e.ensureNumberOfAudioTracks (1);
+            auto t = te::getAudioTracks (e)[0];
+            t->pluginList.insertPlugin (e.getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+            s.clips.push_back (sessionClip (*t, 0, 60, 0.4, 4.0, [] (te::MidiClip& c)
+            {
+                for (int i = 0; i < 16; ++i)
+                    c.getSequence().addNote (60 + (i % 7), te::BeatPosition::fromBeats (i * 0.25), te::BeatDuration::fromBeats (0.2), 90, 0, nullptr);
+
+                c.setGrooveTemplate ("PushSwing 1/4 40%");
+            }));
+        });
+
         // Session audio clips: played in beats, stretched to the song's tempo as they play
         const auto loopStereo = writeTone (folder.getChildFile ("audio/loop-stereo48.wav"), 48000.0, 2, 24, 6.0, 41);
         const auto loopMono = writeTone (folder.getChildFile ("audio/loop-mono44.wav"), 44100.0, 1, 16, 6.0, 42);
@@ -12005,15 +12120,28 @@ namespace
                    "and quantising",
                  rawEvents > 500 && rawSame == (int) clips.size(), rawDifferent);
 
-        // What isn't played from the tree yet says why
+        // Played with a groove: its notes where Tracktion's groove puts them
         if (auto* m = addClip (0, 30.0, 2.0))
         {
-            m->state.getOrCreateChildWithName (te::IDs::GROOVE, nullptr).setProperty (te::IDs::current, "Swing 1/8 50%", nullptr);
-            std::vector<engine::song::MidiEvent> ours;
+            for (int i = 0; i < 12; ++i)
+                m->getSequence().addNote (50 + i, te::BeatPosition::fromBeats (i * 0.25 + 0.03), te::BeatDuration::fromBeats (0.2), 100, 0, nullptr);
+
+            m->setGrooveTemplate ("Swing 1/4 60%");
+            std::vector<engine::song::MidiEvent> ours, theirs;
             std::string whyNot;
             auto* node = mirror.nodeFor (m->state);
-            c.check ("MIDI clips: one played with a groove is left to Tracktion, saying so",
-                     node != nullptr && ! engine::song::MidiClip { { *node } }.playback (tempoMap, {}, ours, whyNot) && whyNot.find ("groove") != std::string::npos);
+
+            for (auto* e : m->getSequenceLooped().exportToPlaybackMidiSequence (*m, te::MidiList::TimeBase::seconds, false))
+                theirs.push_back ({ e->message.getTimeStamp(), { e->message.getRawData(), e->message.getRawData() + e->message.getRawDataSize() } });
+
+            const bool played = node != nullptr && engine::song::MidiClip { { *node } }.playback (tempoMap, {}, ours, whyNot);
+            bool same = played && ours.size() == theirs.size() && theirs.size() >= 24;
+
+            for (size_t i = 0; same && i < ours.size(); ++i)
+                same = ours[i].bytes == theirs[i].bytes && std::abs (ours[i].seconds - theirs[i].seconds) <= 1.0e-12;
+
+            c.check ("MIDI clips: one played with a groove, its notes where Tracktion's groove puts them",
+                     same, juce::String ((int) ours.size()) + " against " + juce::String ((int) theirs.size()) + " " + juce::String (whyNot));
         }
     }
 
@@ -23668,6 +23796,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("live changes").contains (only))
             liveChanges (c, outDir);
+
+        if (juce::String ("MIDI clips against Tracktion").contains (only))
+            midiClipsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);
