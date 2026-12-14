@@ -33,7 +33,7 @@ public:
     static juce::StringArray cabNames()     { juce::StringArray a; for (int c = 0; c < numCabs; ++c) a.add (AmpCore::cabName (c)); return a; }
     static inline const juce::Identifier customIrProp { "cabIr" }, presetNameID { "presetName" }, captureProp { "capture" };
 
-    AmpDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    AmpDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         auto knobText = [this] (float v) { return juce::String (AmpCore::knobText (currentModel(), v)); };
         auto switchText = [] (const char* off, const char* on) { return [off, on] (float v) { return juce::String (v > 0.5f ? on : off); }; };
@@ -112,7 +112,7 @@ public:
     {
         for (auto* p : { &model, &gain, &bassK, &mid, &treble, &presence, &master, &cab, &mic, &room, &gate, &output,
                          &bright, &channel, &volume2, &reverb, &speed, &intensity, &cut, &tone, &resonance, &midFreq, &deep, &edge, &distortion, &effect, &depth })
-            if (p->param().paramID == id)
+            if (p->control().getId() == id.toStdString())
                 return p;
         return nullptr;
     }
@@ -285,7 +285,10 @@ private:
                 if (um == nullptr)
                 {
                     state.setProperty (juce::Identifier (id), v, nullptr);
-                    p->param().updateFromAttachedValue();     // (the parameter would otherwise only catch up later)
+                    p->control().set (v);
+
+                    if (isShown())
+                        p->param().updateFromAttachedValue();     // (Tracktion's would otherwise only catch up later)
                 }
                 else
                 {

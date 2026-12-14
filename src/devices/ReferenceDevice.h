@@ -29,7 +29,7 @@ class ReferenceDevice : public ElsewhereDevice,
 public:
     static constexpr const char* xmlTypeName = "elsewhereReference";
 
-    ReferenceDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    ReferenceDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         listen = addParameter ("listen", "Listen", 0.0f, stepped (0.0f, 1.0f),
                                [] (float v) { return v > 0.5f ? juce::String ("Reference") : juce::String ("Mix"); });

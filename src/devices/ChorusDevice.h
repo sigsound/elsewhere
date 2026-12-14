@@ -24,7 +24,7 @@ class ChorusDevice : public ElsewhereDevice
 public:
     static constexpr const char* xmlTypeName = "elsewhereChorus";
 
-    ChorusDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    ChorusDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         const ChorusEngine::Params d;
         rate     = addParameter ("rate", "Rate", d.rate, skewed (0.02f, 10.0f, 1.0f),

@@ -27,7 +27,7 @@ public:
     static juce::StringArray typeNames()    { return { "Low Pass", "High Pass", "Band Pass" }; }
     static juce::StringArray slopeNames()   { return { "12 dB", "24 dB", "48 dB" }; }
 
-    FilterDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    FilterDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         // (not "type": that property of a device's state holds which device it is)
         type      = addParameter ("filterType", "Type", (float) FilterEngine::lowPass, stepped (0, FilterEngine::numTypes - 1),

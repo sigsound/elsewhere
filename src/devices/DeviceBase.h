@@ -19,13 +19,14 @@ class DevicePlugin;
 
     A device is an engine::DeviceProcessor: it says what it is (kind()) and makes its sound in
     prepare(), process(), reset() and allNotesOff(), with the engine's blocks, MIDI and
-    controls. It isn't one of Tracktion's plug-ins: while Tracktion keeps the song, the
-    DevicePlugin it's made by (engine/adapters/DevicePlugin.h) shows it to Tracktion, and finds
-    its own device again with deviceOf().
+    controls. It's made from its settings and a host (DeviceMaking), not from one of Tracktion's
+    plug-ins: while Tracktion keeps the song, a DevicePlugin (engine/adapters/DevicePlugin.h)
+    shows it to Tracktion, and finds its own device again with deviceOf().
 
     Its settings are kept in its state tree and changed through its host (DeviceHost.h). Its
-    controls are declared with addParameter(); each is its own engine::Parameter, with a
-    Tracktion parameter made to match it, so automation, MIDI mapping, presets, undo and
+    controls are declared with addParameter(); each is its own engine::Parameter, starting at
+    the value its settings keep, with a Tracktion parameter made to match it once it's shown
+    to Tracktion, so automation, MIDI mapping, presets, undo and
     collaboration work without any extra code. The sound reads its own (Param::get()).
 
     Each device also provides its own view for the device chain (and plugin window).
@@ -33,21 +34,27 @@ class DevicePlugin;
 class ElsewhereDevice : public engine::DeviceProcessor
 {
 public:
-    /** Made by its DevicePlugin (in DeviceRegistry), with the state it keeps its settings in. */
-    explicit ElsewhereDevice (DevicePlugin&);
+    /** Made (by a DeviceRegistry entry) from the settings it keeps and its host. */
+    explicit ElsewhereDevice (const DeviceMaking& m)
+        : state (m.state), deviceHost (m.host), madeNew (m.isNew)
+    {
+    }
+
     ~ElsewhereDevice() override = default;
 
     /** The settings it keeps (a project's tree for it). */
     juce::ValueTree state;
 
-    /** The plug-in Tracktion knows it as, while Tracktion keeps the song. */
-    DevicePlugin& plugin() const noexcept           { return owner; }
+    /** The plug-in Tracktion knows it as, while Tracktion keeps the song: only once it's shown
+        (isShown()). */
+    DevicePlugin& plugin() const noexcept           { jassert (shownAs != nullptr); return *shownAs; }
+    bool isShown() const noexcept                   { return shownAs != nullptr; }
 
     /** Its name, as its kind gives it. */
     juce::String getName() const                    { return str (kind().name); }
 
-    /** Its controls, each as its own (the engine's) and Tracktion's made to match it, in the
-        same order. */
+    /** Its controls, each as its own (the engine's) and Tracktion's made to match it (once
+        it's shown), in the same order. */
     size_t getNumControls() const noexcept                              { return controls.size(); }
     engine::Parameter& getEngineControl (size_t i) const                { return *controls[i]; }
     te::AutomatableParameter& getTracktionControl (size_t i) const;
@@ -102,7 +109,7 @@ public:
     //==============================================================================
     /** Where the device is: its settings changed and undone through it, the files it uses
         found, and its place (DeviceHost.h). */
-    DeviceHost& host() const noexcept;
+    DeviceHost& host() const noexcept               { return deviceHost; }
 
     /** For a change that can be undone. */
     static constexpr Undo undo() noexcept           { return Undo::yes(); }
@@ -210,7 +217,8 @@ protected:
     static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
 
     /** Adds one of its controls: its own, described by its id (as projects keep its value),
-        name, default, range and how its value reads; and Tracktion's made to match it. */
+        name, default, range and how its value reads, starting at the value its settings keep
+        (its default if they keep none). Tracktion's is made to match it when it's shown. */
     Param addParameter (const juce::String& id, const juce::String& name, float defaultValue,
                         juce::NormalisableRange<float> range,
                         std::function<juce::String (float)> toText = {})
@@ -223,8 +231,8 @@ protected:
             engine::Parameter::Range { range.start, range.end, range.interval, range.skew, range.symmetricSkew },
             [toText] (float v) { return toText (v).toStdString(); }));
 
+        control.set ((float) state.getProperty (id, defaultValue));
         listParameter (control);
-        madeControl (control);
         return { this, controls.size() - 1 };
     }
 
@@ -253,12 +261,14 @@ protected:
     static juce::NormalisableRange<float> stepped (float lo, float hi)   { return { lo, hi, 1.0f }; }
 
     /** Whether it's new (just put in), not one from a project or a copy. */
-    bool isNew() const noexcept;
+    bool isNew() const noexcept                     { return madeNew; }
 
 private:
-    void madeControl (engine::Parameter&);
+    friend class DevicePlugin;
 
-    DevicePlugin& owner;
+    DeviceHost& deviceHost;
+    const bool madeNew;
+    DevicePlugin* shownAs = nullptr;                                // set and cleared by its DevicePlugin
     std::vector<std::unique_ptr<engine::Parameter>> controls;      // its own
 };
 
@@ -270,7 +280,7 @@ namespace DeviceRegistry
     {
         juce::String type, name, description;
         bool isInstrument = false;
-        std::function<std::unique_ptr<ElsewhereDevice> (DevicePlugin&)> create;
+        std::function<std::unique_ptr<ElsewhereDevice> (const DeviceMaking&)> create;
         bool isMidiEffect = false;
         bool hidden = false;    // still loads in old projects, but not offered in the menu
     };

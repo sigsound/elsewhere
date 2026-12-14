@@ -3474,6 +3474,20 @@ nothing that plays sound depends on Tracktion's objects.
     comparisons, renders, file reading, Session view, bounce and freeze, Arrangement and
     live changes groups; the full suites.
 
+    15h-2a: a device made without its plug-in. One of Elsewhere's devices is made from what
+    it keeps and where it is (DeviceMaking, DeviceHost.h: its node's settings, its host, and
+    whether it's new), not from Tracktion's plug-in. Each control starts at the value its
+    settings keep. The plug-in has its device made, then makes Tracktion's parameters to
+    match the device's controls and shows it (ElsewhereDevice::plugin(), only once shown),
+    so whatever keeps the device next (the engine, 15h-2b) makes it the same way. Haze kept
+    its worn sound under its Wear control's id, so the control always read 0 ("Held") once
+    the device was made. The worn sound now has its own place (wornSound), and older
+    projects' and presets' worn sound is moved there.
+    Test: every device made from the same settings with no plug-in starts at the values
+    they keep and plays the same, to the bit, as one made by the plug-in; an older Haze
+    keeps its worn sound and its Wear control reads its default; a Haze's Wear keeps its
+    value beside its worn sound; the devices suite; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

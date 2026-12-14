@@ -12,10 +12,10 @@ namespace elsewhere
 //==============================================================================
 /**
     One of Elsewhere's devices shown to Tracktion as a plug-in, while Tracktion still keeps the
-    song: the one place a device meets te::Plugin. It makes its device (DeviceRegistry) and
-    answers Tracktion from what the device is (its kind(), tail, latency and note names), plays
-    it through ProcessorPlugin, gives it a host over the edit, and makes Tracktion's parameters
-    to match its controls.
+    song: the one place a device meets te::Plugin. It has its device made (DeviceRegistry) from
+    the plug-in's settings and a host over the edit, answers Tracktion from what the device is
+    (its kind(), tail, latency and note names), plays it through ProcessorPlugin, and makes
+    Tracktion's parameters to match its controls.
 
     Code holding one of Tracktion's plug-ins finds the device in it with deviceOf().
 */
@@ -23,19 +23,25 @@ class DevicePlugin final : public ProcessorPlugin,
                            public engine::edits::StoredParameters
 {
 public:
-    using Make = std::function<std::unique_ptr<ElsewhereDevice> (DevicePlugin&)>;
+    using Make = std::function<std::unique_ptr<ElsewhereDevice> (const DeviceMaking&)>;
 
     DevicePlugin (te::PluginCreationInfo info, const Make& make)
         : ProcessorPlugin (info), isNewPlugin (info.isNewPlugin)
     {
-        made = make (*this);
+        made = make ({ state, deviceHost, isNewPlugin });
         jassert (made != nullptr);
+
+        for (size_t i = 0; i < made->getNumControls(); ++i)
+            tracktionControls.add (made->getEngineControl (i));
+
+        made->shownAs = this;
         setProcessor (*made);
     }
 
     ~DevicePlugin() override
     {
         notifyListenersOfDeletion();
+        made->shownAs = nullptr;
     }
 
     ElsewhereDevice& device() const noexcept        { return *made; }
@@ -44,7 +50,6 @@ public:
 
     /** Tracktion's parameter for one of the device's controls, made to match it. */
     te::AutomatableParameter& control (size_t i) const          { return tracktionControls[i]; }
-    void matchControl (engine::Parameter& c)                    { tracktionControls.add (c); }
 
     juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
     {
@@ -133,7 +138,7 @@ private:
 //==============================================================================
 /** The device of a type a DeviceRegistry entry makes. */
 template <typename DeviceType>
-std::unique_ptr<ElsewhereDevice> makeDevice (DevicePlugin& p)     { return std::make_unique<DeviceType> (p); }
+std::unique_ptr<ElsewhereDevice> makeDevice (const DeviceMaking& m)    { return std::make_unique<DeviceType> (m); }
 
 /** One of Elsewhere's devices (of a type, or any) in one of Tracktion's plug-ins; null for
     another plug-in or another type. */
@@ -161,14 +166,6 @@ DeviceType* findDevice (const te::PluginList& list)
 }
 
 //==============================================================================
-inline ElsewhereDevice::ElsewhereDevice (DevicePlugin& p)
-    : state (p.state), owner (p)
-{
-}
-
-inline te::AutomatableParameter& ElsewhereDevice::getTracktionControl (size_t i) const  { return owner.control (i); }
-inline DeviceHost& ElsewhereDevice::host() const noexcept                               { return owner.host(); }
-inline bool ElsewhereDevice::isNew() const noexcept                                     { return owner.isNew(); }
-inline void ElsewhereDevice::madeControl (engine::Parameter& c)                         { owner.matchControl (c); }
+inline te::AutomatableParameter& ElsewhereDevice::getTracktionControl (size_t i) const  { return plugin().control (i); }
 
 } // namespace elsewhere

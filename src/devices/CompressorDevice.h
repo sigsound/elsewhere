@@ -31,7 +31,7 @@ public:
 
     static juce::StringArray modelNames()   { return { "Clean", "VCA", "FET", "Opto", "Vintage", "Limiter" }; }
 
-    CompressorDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    CompressorDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         model     = addParameter ("model", "Model", (float) vca, stepped (0, numModels - 1),
                                   [] (float v) { return modelNames()[juce::jlimit (0, numModels - 1, juce::roundToInt (v))]; });

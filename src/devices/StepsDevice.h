@@ -144,7 +144,7 @@ public:
         std::array<Row, maxRows> rows;
     };
 
-    StepsDevice (DevicePlugin& owner) : MidiEffectDevice (owner)
+    StepsDevice (const DeviceMaking& making) : MidiEffectDevice (making)
     {
         auto wholeText = [] (float v) { return juce::String (juce::roundToInt (v)); };
 

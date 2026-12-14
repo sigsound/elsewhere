@@ -58,7 +58,7 @@ public:
         const juce::AudioBuffer<float>& take (int i) const      { return i <= 0 || i > (int) variations.size() ? audio : variations[(size_t) i - 1]; }
     };
 
-    DrumsDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    DrumsDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         state.addListener (this);
 

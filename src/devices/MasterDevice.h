@@ -44,7 +44,7 @@ public:
 
     ~MasterDevice() override    { cancelPendingUpdate(); }
 
-    MasterDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    MasterDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         character = addParameter ("character", "Character", (float) clean, stepped (0, numCharacters - 1),
                                   [] (float v) { return characterNames()[juce::jlimit (0, numCharacters - 1, juce::roundToInt (v))]; });

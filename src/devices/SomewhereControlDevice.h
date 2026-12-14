@@ -69,7 +69,7 @@ public:
         }
     }
 
-    SomewhereControlDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    SomewhereControlDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         effect = addParameter ("effect", "Effect", 0.0f, stepped (0.0f, (float) PerformanceFx::numEffects - 1.0f),
                                [] (float v) { return effectNames()[juce::jlimit (0, effectNames().size() - 1, juce::roundToInt (v))]; });

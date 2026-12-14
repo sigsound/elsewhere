@@ -42,8 +42,16 @@ public:
     static juce::StringArray waveNames()    { return { "Saw", "Square", "Triangle", "Soft" }; }
     static juce::StringArray chromaNames()  { return { "Off", "I", "II", "I+II" }; }
 
-    HazeDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    HazeDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
+        // Before its controls read their values: a project saved when the worn sound was kept
+        // under the Wear control's own id has it moved to its own place
+        if (auto older = olderWornSound (state); older.isNotEmpty())
+        {
+            state.setProperty (wearProp, older, nullptr);
+            state.removeProperty (wearID, nullptr);
+        }
+
         auto secs = [] (float v) { return v < 1.0f ? juce::String (juce::roundToInt (v * 1000.0f)) + " ms" : juce::String (v, 2) + " s"; };
         auto cents = [] (float v) { return juce::String (juce::roundToInt (v)) + " ct"; };
         auto pick = [] (juce::StringArray names) { return [names] (float v) { return names[juce::jlimit (0, names.size() - 1, juce::roundToInt (v))]; }; };
@@ -89,7 +97,15 @@ public:
     // Wear
 
     static constexpr const char* wearID = "wear";
-    static inline const juce::Identifier wearProp { "wear" };
+    static inline const juce::Identifier wearProp { "wornSound" };     // the worn sound (HazeWear), as saved
+
+    /** The worn sound as projects and presets kept it before it had its own place: under the
+        Wear control's id, where it hid the control's value. Empty if it isn't there. */
+    static juce::String olderWornSound (const juce::ValueTree& v)
+    {
+        const auto text = v[wearID].toString();
+        return v.hasProperty (wearProp) || ! text.startsWith ("haze-wear") ? juce::String() : text;
+    }
 
     const HazeWear& getWear() const     { return wearModel; }
 
@@ -176,6 +192,9 @@ public:
     {
         if (v.hasProperty (wearProp))
             setSetting (wearProp, v[wearProp], nullptr);
+        else if (auto older = olderWornSound (v); older.isNotEmpty())
+            setSetting (wearProp, older, nullptr);
+
         loadWear();
     }
 

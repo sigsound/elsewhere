@@ -30,7 +30,7 @@ public:
     static juce::StringArray stageNames()   { return { "4", "6", "8", "12" }; }
     static int stagesFor (int index)        { static const int s[] = { 4, 6, 8, 12 }; return s[juce::jlimit (0, 3, index)]; }
 
-    PhaserDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    PhaserDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         const PhaserEngine::Params d;
         mode    = addParameter ("mode", "Mode", (float) d.mode, stepped (0, PhaserEngine::numModes - 1),

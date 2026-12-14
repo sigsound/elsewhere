@@ -62,4 +62,18 @@ public:
     virtual bool keyed() const = 0;
 };
 
+//==============================================================================
+/**
+    What one of Elsewhere's devices is made from: the settings it keeps (its node in the song's
+    tree), the host it changes them through, and whether it's new (just put in, not one from a
+    project, a copy or undone back). Nothing of Tracktion's: whatever keeps the device makes it
+    from these.
+*/
+struct DeviceMaking
+{
+    juce::ValueTree state;
+    DeviceHost& host;
+    bool isNew = false;
+};
+
 } // namespace elsewhere

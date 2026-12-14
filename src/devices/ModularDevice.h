@@ -69,7 +69,7 @@ class ModularDevice : public ElsewhereDevice,
 public:
     static constexpr const char* xmlTypeName = "elsewhereModular";
 
-    ModularDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    ModularDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         voices = addParameter ("voices", "Voices", 1.0f, stepped (1, Modular::maxVoices), [] (float v) { return juce::String (juce::roundToInt (v)); });
         volume = addParameter ("volume", "Volume", -6.0f, { -60.0f, 6.0f }, dbText);

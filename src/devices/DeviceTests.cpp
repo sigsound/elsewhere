@@ -399,6 +399,159 @@ int run (te::Engine& engine, const juce::File& outDir)
     Result r;
 
     //==============================================================================
+    // 15h-2a: every device made from its settings and a host alone, with no plug-in of
+    // Tracktion's, starts at the values its settings keep and plays the same, to the bit, as
+    // the same device made by Tracktion's plug-in from the same settings.
+    r.log << "Devices made without a plug-in\n";
+    {
+        struct TreeHost final : DeviceHost
+        {
+            void beginUndoStep (const juce::String&) override {}
+            void setSetting (const juce::ValueTree& t, const juce::Identifier& id, const juce::var& v, Undo) override    { juce::ValueTree (t).setProperty (id, v, nullptr); }
+            void removeSetting (const juce::ValueTree& t, const juce::Identifier& id, Undo) override                    { juce::ValueTree (t).removeProperty (id, nullptr); }
+            void addPart (const juce::ValueTree& parent, const juce::ValueTree& child, int index, Undo) override        { juce::ValueTree (parent).addChild (child, index, nullptr); }
+            void removePart (const juce::ValueTree& child, Undo) override                                               { auto c = child; c.getParent().removeChild (c, nullptr); }
+            juce::File resolveFile (const juce::String& path) const override    { return juce::File (path); }
+            juce::File projectFile() const override                             { return {}; }
+            bool onDrumTrack() const override                                   { return false; }
+            bool keyed() const override                                         { return false; }
+        };
+
+        auto play = [] (ElsewhereDevice& d, juce::AudioBuffer<float>& out)
+        {
+            constexpr int blocks = 120;
+            d.prepare ({ sr, block, 0.0 });
+            out.setSize (2, blocks * block);
+            out.clear();
+            engine::MidiBuffer midi;
+            juce::Random noise (7);
+
+            for (int b = 0; b < blocks; ++b)
+            {
+                const int start = b * block;
+
+                for (int c = 0; c < 2; ++c)
+                    for (int i = 0; i < block; ++i)
+                        out.setSample (c, start + i, b < blocks / 2 ? std::sin ((start + i) * (c + 1) * 0.013f) * 0.4f + (noise.nextFloat() - 0.5f) * 0.1f : 0.0f);
+
+                midi.clear();
+                const uint8_t on[] { 0x90, (uint8_t) (48 + (b / 10) % 24), 100 }, off[] { 0x80, (uint8_t) (48 + (b / 10) % 24), 0 };
+
+                if (b % 10 == 0 && b < blocks / 2)  midi.add (on, 3, 17.0 / sr);
+                if (b % 10 == 6)                    midi.add (off, 3, 3.0 / sr);
+
+                float* channels[] { out.getWritePointer (0, start), out.getWritePointer (1, start) };
+                engine::ProcessContext ctx;
+                ctx.audio = { channels, 2, block };
+                ctx.midi = &midi;
+                ctx.numSamples = block;
+                ctx.startSeconds = start / sr;
+                ctx.endSeconds = (start + block) / sr;
+                ctx.startSample = start;
+                ctx.playing = true;
+                ctx.musical = { true, 120.0, ctx.startSeconds * 2.0 };
+                d.process (ctx);
+            }
+
+            d.release();
+        };
+
+        int types = 0, sameStart = 0, same = 0;
+        juce::String different, startDifferent;
+
+        for (auto& entry : DeviceRegistry::getAll())
+        {
+            ++types;
+            juce::ValueTree settings (te::IDs::PLUGIN);
+            settings.setProperty (te::IDs::type, entry.type, nullptr);
+
+            // Its controls set a little way along from their defaults, as a project keeps them
+            {
+                TreeHost host;
+                auto probe = entry.create ({ settings.createCopy(), host, true });
+
+                for (size_t i = 0; i < probe->getNumControls(); ++i)
+                {
+                    auto& c = probe->getEngineControl (i);
+                    const auto& range = c.getRange();
+                    auto v = c.getDefault() + (range.end - c.getDefault()) * 0.3f;
+
+                    if (range.interval > 0.0f)
+                        v = range.start + range.interval * std::round ((v - range.start) / range.interval);
+
+                    settings.setProperty (juce::Identifier (c.getId()), v, nullptr);
+                }
+            }
+
+            TreeHost host;
+            auto alone = entry.create ({ settings.createCopy(), host, false });
+            te::Plugin::Ptr shown (new DevicePlugin (te::PluginCreationInfo (*edit, settings.createCopy(), false), entry.create));
+            auto* byPlugin = deviceOf (shown);
+
+            bool startsSame = byPlugin != nullptr && ! alone->isShown() && alone->getNumControls() == byPlugin->getNumControls();
+
+            for (size_t i = 0; startsSame && i < alone->getNumControls(); ++i)
+                startsSame = alone->getEngineControl (i).get() == byPlugin->getEngineControl (i).get()
+                          && alone->getEngineControl (i).get() == (float) settings.getProperty (juce::Identifier (alone->getEngineControl (i).getId()), alone->getEngineControl (i).getDefault());
+
+            sameStart += startsSame ? 1 : 0;
+
+            for (size_t i = 0; ! startsSame && byPlugin != nullptr && i < std::min (alone->getNumControls(), byPlugin->getNumControls()); ++i)
+                if (auto& c = alone->getEngineControl (i); c.get() != byPlugin->getEngineControl (i).get()
+                                                           || c.get() != (float) settings.getProperty (juce::Identifier (c.getId()), c.getDefault()))
+                    startDifferent << " " << entry.name << " " << c.getId() << " (" << c.get() << ", "
+                                   << byPlugin->getEngineControl (i).get() << ", " << (float) settings.getProperty (juce::Identifier (c.getId()), c.getDefault()) << ")";
+
+            if (byPlugin == nullptr)
+                continue;
+
+            juce::AudioBuffer<float> a, b;
+            play (*alone, a);
+            play (*byPlugin, b);
+            bool bitSame = a.getNumSamples() == b.getNumSamples();
+
+            for (int c = 0; bitSame && c < 2; ++c)
+                bitSame = std::memcmp (a.getReadPointer (c), b.getReadPointer (c), sizeof (float) * (size_t) a.getNumSamples()) == 0;
+
+            if (bitSame)
+                ++same;
+            else
+                different << " " << entry.name;
+        }
+
+        check (r, sameStart == types, juce::String (sameStart) + " of " + juce::String (types) + " devices made without a plug-in start at the values their settings keep, as the plug-in's do"
+                                         + (startDifferent.isEmpty() ? juce::String() : ": not" + startDifferent));
+        check (r, same == types, juce::String (same) + " of " + juce::String (types) + " play the same to the bit as the plug-in's" + (different.isEmpty() ? juce::String() : ": not" + different));
+
+        // Haze kept its worn sound under its Wear control's id, which hid the control's value
+        {
+            HazeWear worn;
+            worn.reset (1234);
+            const auto text = juce::String (worn.save());
+
+            juce::ValueTree older (te::IDs::PLUGIN);
+            older.setProperty (te::IDs::type, HazeDevice::xmlTypeName, nullptr);
+            older.setProperty (HazeDevice::wearID, text, nullptr);
+            te::Plugin::Ptr opened (new DevicePlugin (te::PluginCreationInfo (*edit, older, false), makeDevice<HazeDevice>));
+            auto* hz = deviceOf<HazeDevice> (opened);
+
+            check (r, hz != nullptr && hz->state[HazeDevice::wearProp].toString() == text && hz->wearRate.get() == 50.0f
+                        && hz->wearRate.param().getCurrentValue() == 50.0f,
+                   "an older project's Haze keeps its worn sound, in its own place, and its Wear control reads "
+                       + juce::String (hz != nullptr ? hz->wearRate.get() : -1.0f) + " (its default, 50)");
+
+            auto made = DeviceRegistry::create (*edit, HazeDevice::xmlTypeName);
+            auto* fresh = deviceOf<HazeDevice> (made);
+            fresh->wearRate.param().setParameter (70.0f, juce::sendNotificationSync);
+            fresh->saveState();
+            te::Plugin::Ptr again (new DevicePlugin (te::PluginCreationInfo (*edit, made->state.createCopy(), false), makeDevice<HazeDevice>));
+            auto* reopened = deviceOf<HazeDevice> (again);
+            check (r, reopened->wearRate.get() == 70.0f && reopened->state[HazeDevice::wearProp].toString().startsWith ("haze-wear"),
+                   "a Haze's Wear control keeps its value (" + juce::String (reopened->wearRate.get()) + ") beside its worn sound");
+        }
+    }
+
+    //==============================================================================
     r.log << "EQ\n";
     {
         auto& eq = make<EqDevice> (*edit, EqDevice::xmlTypeName);

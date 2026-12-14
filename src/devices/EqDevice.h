@@ -38,7 +38,7 @@ public:
 
     struct Band { Param on, freq, gain, q, slope; };
 
-    EqDevice (DevicePlugin& owner) : ElsewhereDevice (owner)
+    EqDevice (const DeviceMaking& making) : ElsewhereDevice (making)
     {
         for (int i = 0; i < numBands; ++i)
         {
