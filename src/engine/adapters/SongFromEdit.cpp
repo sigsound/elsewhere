@@ -22,6 +22,7 @@
 #include "../../devices/DeviceBase.h"
 #include "VolumeAndPanPlugin.h"
 #include "HostedPlugin.h"
+#include "SongDevices.h"
 #include "../../host/HostPlugin.h"
 
 #include <optional>
@@ -1187,7 +1188,8 @@ namespace
             Song::Device d;
             te::Plugin::Ptr ptr (&p);
 
-            if (auto* device = deviceOf<ElsewhereDevice> (&p))
+            // One of Elsewhere's: the engine's own, kept for its node (Tracktion's plug-in shows it)
+            if (auto device = dynamic_cast<DevicePlugin*> (&p) != nullptr ? SongDevices::of (p.edit).find (p.state) : nullptr)
                 d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
             else if (auto* hosted = dynamic_cast<HostedPlugin*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, *hosted, EngineDevice::controlsOf (*hosted), choices, modulation);

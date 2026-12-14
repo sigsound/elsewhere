@@ -523,6 +523,60 @@ int run (te::Engine& engine, const juce::File& outDir)
                                          + (startDifferent.isEmpty() ? juce::String() : ": not" + startDifferent));
         check (r, same == types, juce::String (same) + " of " + juce::String (types) + " play the same to the bit as the plug-in's" + (different.isEmpty() ? juce::String() : ": not" + different));
 
+        // 15h-2b: the engine keeps each device for its node, found by it and by its id, with a
+        // host from the song that answers as Tracktion's plug-in would
+        {
+            auto keepEdit = te::createEmptyEdit (engine, outDir.getChildFile ("device-keep.tracktionedit"));
+            keepEdit->ensureNumberOfAudioTracks (3);
+            auto tracks = te::getAudioTracks (*keepEdit);
+            tracks[1]->state.setProperty ("elsewhereDrumTrack", true, nullptr);
+            auto& devices = SongDevices::of (*keepEdit);
+            const auto madeBefore = SongDevices::getNumMade();
+
+            te::Plugin::Array shown;
+            int found = 0, placed = 0, checked = 0;
+
+            for (auto& entry : DeviceRegistry::getAll())
+            {
+                auto p = DeviceRegistry::create (*keepEdit, entry.type);
+                auto* track = tracks[(int) shown.size() % 3];
+                track->pluginList.insertPlugin (p, 0, nullptr);
+
+                if (shown.size() % 4 == 2)
+                    p->setSidechainSourceID (tracks[0]->itemID);
+
+                shown.add (p);
+                auto* d = deviceOf (p);
+                ++checked;
+
+                if (d != nullptr && devices.find (p->state).get() == d && devices.find (p->itemID.getRawID()).get() == d)
+                    ++found;
+
+                // Where it is, from the song, as Tracktion's plug-in has it
+                auto* owner = p->getOwnerTrack();
+                if (d != nullptr
+                     && d->host().onDrumTrack() == (owner != nullptr && (bool) owner->state.getProperty ("elsewhereDrumTrack", false))
+                     && d->host().keyed() == p->getSidechainSourceID().isValid()
+                     && SongDeviceHost::trackOf (p->state) == (owner != nullptr ? owner->state : juce::ValueTree()))
+                    ++placed;
+            }
+
+            check (r, found == checked && devices.size() == (size_t) checked && SongDevices::getNumMade() - madeBefore == checked,
+                   juce::String (found) + " of " + juce::String (checked) + " devices made and kept by the engine for their nodes, found by node and by id");
+            check (r, placed == checked, juce::String (placed) + " of " + juce::String (checked) + " devices' hosts say from the song where they are, as Tracktion's plug-ins do (track, drum track, keyed)");
+
+            // Taken out and let go: the engine lets go of each with the last plug-in that shows it
+            for (auto& p : shown)
+                p->deleteFromParent();
+
+            shown.clear();
+
+            for (int i = 0; i < 40 && devices.size() > 0; ++i)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            check (r, devices.size() == 0, "the engine lets go of each device with the last plug-in that shows it (" + juce::String ((int) devices.size()) + " kept)");
+        }
+
         // Haze kept its worn sound under its Wear control's id, which hid the control's value
         {
             HazeWear worn;

@@ -3488,6 +3488,20 @@ nothing that plays sound depends on Tracktion's objects.
     keeps its worn sound and its Wear control reads its default; a Haze's Wear keeps its
     value beside its worn sound; the devices suite; the full suites.
 
+    15h-2b: devices kept by the engine. The engine keeps each of Elsewhere's devices for its
+    node in the song (SongDevices): made there from the node, with a host from the song alone
+    (SongDeviceHost: changes through the engine's song, files as the song finds them, the
+    track it's under and whether a track keys it, read from its node), and found again by its
+    node or its id. Tracktion's plug-in no longer makes its device or its host: it asks the
+    engine for the device and shows it, and the engine keeps the device as long as a plug-in
+    shows it, letting go with the last. EditDeviceHost, the host over Tracktion's plug-in, is
+    gone. The song the engine plays takes each device from the engine's keeping, not from
+    Tracktion's plug-in.
+    Test: every device put on a track made and kept by the engine, found by its node and its
+    id; each device's host saying from the song where it is (its track, a drum track, keyed by
+    another track), as Tracktion's plug-in has it; each let go with its plug-in; the devices
+    suite; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

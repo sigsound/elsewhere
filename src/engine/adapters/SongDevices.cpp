@@ -1,0 +1,177 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "SongDevices.h"
+#include "../../devices/DeviceBase.h"
+
+namespace elsewhere
+{
+//==============================================================================
+SongDeviceHost::SongDeviceHost (te::Edit& e, juce::ValueTree s) : edit (&e), state (std::move (s)) {}
+
+void SongDeviceHost::beginUndoStep (const juce::String& name)
+{
+    if (auto* e = edit.get())
+        e->getUndoManager().beginNewTransaction (name);
+}
+
+void SongDeviceHost::setSetting (const juce::ValueTree& tree, const juce::Identifier& id, const juce::var& v, Undo undo)
+{
+    if (auto* e = edit.get())
+        engine::edits::setProperty (*e, tree, id, v, undo.undoable());
+}
+
+void SongDeviceHost::removeSetting (const juce::ValueTree& tree, const juce::Identifier& id, Undo undo)
+{
+    if (auto* e = edit.get())
+        engine::edits::removeProperty (*e, tree, id, undo.undoable());
+}
+
+void SongDeviceHost::addPart (const juce::ValueTree& parent, const juce::ValueTree& child, int index, Undo undo)
+{
+    if (auto* e = edit.get())
+        engine::edits::insertChild (*e, parent, child, index, undo.undoable());
+}
+
+void SongDeviceHost::removePart (const juce::ValueTree& child, Undo undo)
+{
+    if (auto* e = edit.get())
+        engine::edits::removeChild (*e, child, undo.undoable());
+}
+
+juce::File SongDeviceHost::resolveFile (const juce::String& path) const
+{
+    auto* e = edit.get();
+    return e != nullptr && e->filePathResolver ? e->filePathResolver (path) : juce::File (path);
+}
+
+juce::File SongDeviceHost::projectFile() const
+{
+    auto* e = edit.get();
+    return e != nullptr && e->editFileRetriever ? e->editFileRetriever() : juce::File();
+}
+
+juce::ValueTree SongDeviceHost::trackOf (const juce::ValueTree& device)
+{
+    for (auto v = device.getParent(); v.isValid(); v = v.getParent())
+        if (te::TrackList::isTrack (v))
+            return v;
+
+    return {};
+}
+
+bool SongDeviceHost::onDrumTrack() const
+{
+    auto t = trackOf (state);
+    return t.isValid() && (bool) t.getProperty ("elsewhereDrumTrack", false);
+}
+
+bool SongDeviceHost::keyed() const
+{
+    return te::EditItemID::fromProperty (state, te::IDs::sidechainSourceID).isValid();
+}
+
+//==============================================================================
+namespace
+{
+    std::atomic<int> devicesMade { 0 };
+
+    std::map<const te::Edit*, std::unique_ptr<SongDevices>>& songs()
+    {
+        static std::map<const te::Edit*, std::unique_ptr<SongDevices>> s;
+        return s;
+    }
+}
+
+int SongDevices::getNumMade() noexcept      { return devicesMade.load(); }
+
+SongDevices& SongDevices::of (te::Edit& e)
+{
+    auto& all = songs();
+    auto& d = all[&e];
+
+    // Another song where a closed one was: start again (nothing's kept for a song that's gone,
+    // since its plug-ins went with it)
+    if (d == nullptr || d->edit.get() != &e)
+        d.reset (new SongDevices (e));
+
+    for (auto i = all.begin(); i != all.end();)
+        i = i->second->edit.get() == nullptr && i->second->kept.empty() ? all.erase (i) : std::next (i);
+
+    return *d;
+}
+
+uint64_t SongDevices::idOf (const juce::ValueTree& v)
+{
+    return te::EditItemID::fromProperty (v, te::IDs::id).getRawID();
+}
+
+bool SongDevices::inSong (const juce::ValueTree& v) const
+{
+    auto* e = edit.get();
+    return e != nullptr && v.isAChildOf (e->state);
+}
+
+std::shared_ptr<ElsewhereDevice> SongDevices::deviceFor (const juce::ValueTree& state, bool isNew, const Make& make)
+{
+    for (auto& k : kept)
+        if (k.state == state)
+        {
+            ++k.shownBy;
+            return k.device;
+        }
+
+    auto* e = edit.get();
+    jassert (e != nullptr);
+
+    Kept k;
+    k.state = state;
+    k.host = std::make_unique<SongDeviceHost> (*e, state);
+    k.device = make ({ state, *k.host, isNew });
+    k.shownBy = 1;
+    jassert (k.device != nullptr);
+    ++devicesMade;
+
+    auto device = k.device;
+    kept.push_back (std::move (k));
+    return device;
+}
+
+std::shared_ptr<ElsewhereDevice> SongDevices::find (uint64_t id) const
+{
+    const Kept* found = nullptr;
+
+    for (auto& k : kept)
+        if (idOf (k.state) == id && (found == nullptr || inSong (k.state)))
+            found = &k;
+
+    return found != nullptr ? found->device : nullptr;
+}
+
+std::shared_ptr<ElsewhereDevice> SongDevices::find (const juce::ValueTree& state) const
+{
+    for (auto& k : kept)
+        if (k.state == state)
+            return k.device;
+
+    return find (idOf (state));
+}
+
+void SongDevices::shownNoLonger (const juce::ValueTree& state)
+{
+    for (auto i = kept.begin(); i != kept.end(); ++i)
+        if (i->state == state)
+        {
+            if (--i->shownBy <= 0)
+            {
+                // The device goes before its host, which it may call as it goes
+                auto gone = std::move (*i);
+                kept.erase (i);
+                gone.device.reset();
+            }
+
+            return;
+        }
+}
+
+} // namespace elsewhere
