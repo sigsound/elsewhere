@@ -2304,6 +2304,47 @@ namespace
             reversed->setGainDB (3.0f);
             clips.push_back ({ "reversed", reversed });
 
+            // A FLAC file (played from a plain copy), one warped, and one through a clip effect
+            // of its own (its source made through it)
+            const auto flac = folder.getChildFile ("tone.flac");
+            {
+                auto wavReader = std::unique_ptr<juce::AudioFormatReader> (juce::WavAudioFormat().createReaderFor (stereo.createInputStream().release(), true));
+                flac.deleteFile();
+                std::unique_ptr<juce::OutputStream> out (flac.createOutputStream().release());
+
+                if (wavReader != nullptr && out != nullptr)
+                    if (auto w = juce::FlacAudioFormat().createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (wavReader->sampleRate)
+                                                                                  .withNumChannels ((int) wavReader->numChannels).withBitsPerSample (24)))
+                        w->writeFromAudioReader (*wavReader, 0, wavReader->lengthInSamples);
+            }
+            clips.push_back ({ "a FLAC file", audio (*pad, flac) });
+
+            auto warped = audio (*keys, stereo);
+            warped->setWarpTime (true);
+            clips.push_back ({ "warped", warped });
+
+            auto withEffect = audio (*vox, stereo);
+            te::ClipEffect::createEffectAndAddToValueTree (e, withEffect->state.getOrCreateChildWithName (te::IDs::EFFECTS, nullptr),
+                                                           te::ClipEffect::EffectType::volume, 0);
+            clips.push_back ({ "through a volume clip effect", withEffect });
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+            // (Tracktion plays a clip's file as it is until its copy's made, a moment later)
+            for (int i = 0; i < 100; ++i)
+            {
+                bool same = true;
+
+                for (auto& [name, ac] : clips)
+                    if (auto* node = history.getMirror().nodeFor (ac->state))
+                        same = same && engine::StretchedClips::playedFileOf (*ac, *node).path
+                                        == ac->getPlaybackFile().getFile().getFullPathName().toStdString();
+
+                if (same)
+                    break;
+
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            }
+
             juce::StringArray wrongAudio;
 
             for (auto& [name, ac] : clips)
@@ -2315,6 +2356,12 @@ namespace
                     wrongAudio.add (name + ": not in the tree");
                     continue;
                 }
+
+                // The file it plays, as the engine names it, is the one Tracktion plays
+                if (const auto played = engine::StretchedClips::playedFileOf (*ac, *node).path,
+                               theirFile = ac->getPlaybackFile().getFile().getFullPathName().toStdString();
+                    played != theirFile)
+                    wrongAudio.add (name + ": plays " + juce::String (played) + " against " + juce::String (theirFile));
 
                 const auto info = engine::FileInfo::of (engine, ac->getOriginalFile());
                 const auto channels = info != nullptr ? info->numChannels : 0;

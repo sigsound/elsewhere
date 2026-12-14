@@ -5,6 +5,7 @@
 
 #include "../../Common.h"
 #include "../Stretch.h"
+#include "../ClipFiles.h"
 
 namespace elsewhere::engine
 {
@@ -40,6 +41,13 @@ namespace StretchedClips
     int getNumPlanned();
     int getNumPlannedDifferently();
     juce::String getFirstDifference();
+
+    /** What the engine needs to know to name a clip's files (ClipFiles.h): its file and the
+        song's folder for copies, and the name of its stretched copy, if it plays one. */
+    ClipFiles::Context contextOf (te::AudioClipBase&, const Node&);
+
+    /** The file a clip plays, as the engine names it from its node. */
+    ClipFiles::Played playedFileOf (te::AudioClipBase&, const Node&);
 
     /** How many clips' files the engine's written. */
     int getNumFilesWritten();

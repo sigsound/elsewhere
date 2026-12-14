@@ -1,0 +1,35 @@
+diff --git a/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.cpp b/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.cpp
+index 90077f630a3..c1fbaed714a 100644
+--- a/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.cpp
+@@ -99,8 +99,14 @@ bool WaveAudioClip::needsRender() const
+         && AudioFile (edit.engine, getOriginalFile()).isValid();
+ }
+ 
++std::function<std::optional<HashCode> (const WaveAudioClip&)> WaveAudioClip::sourceHasher;
++
+ HashCode WaveAudioClip::getHash() const
+ {
++    if (sourceHasher)
++        if (auto hash = sourceHasher (*this))
++            return *hash;
++
+     return AudioFile (edit.engine, getOriginalFile()).getHash()
+              ^ static_cast<HashCode> (getWarpTime() ? getWarpTimeManager().getHash() : 0)
+              ^ static_cast<HashCode> (getIsReversed() * 768)
+diff --git a/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.h b/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.h
+index 21e615a3c4d..5061a1e8dcf 100644
+--- a/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.h
++++ b/modules/tracktion_engine/model/clips/tracktion_WaveAudioClip.h
+@@ -83,6 +83,11 @@ public:
+     /** @internal */
+     HashCode getHash() const override;
+ 
++    /** If set, names the clip's rendered source (reversed, warped or with its effects) and the
++        cached copy of a file that needs one, in place of the hash above: whatever it returns
++        (nothing to leave it to the hash). A different value means the file is made again. */
++    static std::function<std::optional<HashCode> (const WaveAudioClip&)> sourceHasher;
++
+     /** @internal */
+     void setLoopDefaults() override;
+ 

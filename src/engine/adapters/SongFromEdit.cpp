@@ -6,6 +6,7 @@
 #include "../Grooves.h"
 #include "../SongFromTree.h"
 #include "FileReader.h"
+#include "StretchedClips.h"
 #include "EditHistory.h"
 #include "Launching.h"
 #include "ValueTreeMirror.h"
@@ -1443,9 +1444,21 @@ namespace
                  && ! (mode == te::TimeStretcher::disabled && ! ac.getAutoTempo()))
                 return fail ("an audio clip stretched another way");
 
-            const te::AudioFile file (ac.getPlaybackFile());
+            auto* node = nodeOf (ac.state);
 
-            if (file.isNull() || (! file.isValid() && ! ac.isGeneratingPlaybackFile()))
+            if (node == nullptr)
+                return fail ("an audio clip not in the song's tree");
+
+            if (! node->hasType ("AUDIOCLIP"))
+                return fail ("a clip that plays another song");
+
+            // Nothing to play if it has no file, or a file of its own that isn't there (a copy
+            // is still being made)
+            const auto played = StretchedClips::playedFileOf (ac, *node);
+            const auto file = juce::File (juce::String::fromUTF8 (played.path.c_str()));
+
+            if (played.path.empty() || (! played.copy && FileInfo::of (edit.engine, file) == nullptr)
+                 || (! played.copy && ! FileInfo::of (edit.engine, file)->valid))
             {
                 nothingToPlay = true;
                 return true;
@@ -1458,15 +1471,15 @@ namespace
             // its own speed from wherever it starts
             const bool followsTempo = ac.getAutoTempo() && li.getNumBeats() > 0 && wi.hashCode != 0;
 
-            auto reader = FileReader::open (edit.engine, file.getFile());
+            auto reader = FileReader::open (edit.engine, file);
 
             if (reader == nullptr)
-                return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
+                return fail ("an audio clip whose sound isn't ready (" + file.getFullPathName() + ")");
 
             BeatAudio::Clip clip;
             std::shared_ptr<AudioReader> fileReader = reader;
 
-            if (! channelsOf (playedChannelsOf (ac, file.getFile(), false), fileReader, clip.channels))
+            if (! channelsOf (playedChannelsOf (ac, file, false), fileReader, clip.channels))
                 return fail ("an audio clip with no channels");
 
             const auto beatLength = edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
@@ -1520,7 +1533,9 @@ namespace
             combine ((float) clip.offset);
             combine (ac.itemID.getRawID());
             combine (clip.channels.size());
-            combine (file.getHash());
+            combine (file.getFullPathName().toStdString());
+            combine (file.getSize());
+            combine (file.getLastModificationTime().toMilliseconds());
             combine ((int) mode);
             combine (clip.semitones);
             combine (li.getBpm (wi));
@@ -1778,17 +1793,21 @@ namespace
             if ((timing.fadeInSlows && timing.fadeIn > 0.0) || (timing.fadeOutSlows && timing.fadeOut > 0.0))
                 return fail ("a fade that slows a clip down");
 
-            const te::AudioFile file (ac.getPlaybackFile());
+            if (! node->hasType ("AUDIOCLIP"))
+                return fail ("a clip that plays another song");
 
-            if (file.isNull())
+            const auto played = StretchedClips::playedFileOf (ac, *node);
+
+            if (played.path.empty())
                 return true;    // nothing to play
 
-            auto reader = FileReader::open (edit.engine, file.getFile());
+            const auto file = juce::File (juce::String::fromUTF8 (played.path.c_str()));
+            auto reader = FileReader::open (edit.engine, file);
 
             if (reader == nullptr)
-                return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
+                return fail ("an audio clip whose sound isn't ready (" + file.getFullPathName() + ")");
 
-            const auto info = FileInfo::of (edit.engine, file.getFile());
+            const auto info = FileInfo::of (edit.engine, file);
             const auto playing = audioClipPlayingOf (*node, info != nullptr ? info->numChannels : reader->getNumChannels(),
                                                      info != nullptr ? info->speakers : std::vector<Speaker>());
             const auto stretched = playing.stretched;
@@ -1849,7 +1868,7 @@ namespace
             c.startSeconds = timing.start;
             c.endSeconds = timing.end;
 
-            c.channels = playedChannelsOf (ac, te::AudioFile (ac.getPlaybackFile()).getFile(), false).channels;
+            c.channels = playedChannelsOf (ac, juce::File (juce::String::fromUTF8 (StretchedClips::playedFileOf (ac, *nodeOf (ac.state)).path.c_str())), false).channels;
 
             // Its fades, where its beats fall in the song's seconds
             if (timing.fadeIn > 0.0 || timing.fadeOut > 0.0)

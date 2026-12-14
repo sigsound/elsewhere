@@ -7,6 +7,8 @@
 #include "FileWriting.h"
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
+#include "SongState.h"
+#include "ValueTreeMirror.h"
 #include "../StretchPlan.h"
 
 namespace elsewhere::engine
@@ -306,8 +308,70 @@ std::optional<te::HashCode> StretchedClips::keyFor (te::AudioClipBase& clip)
     return (te::HashCode) key;
 }
 
+ClipFiles::Context StretchedClips::contextOf (te::AudioClipBase& clip, const Node& node)
+{
+    ClipFiles::Context c;
+    const auto file = clip.getOriginalFile();
+    c.folder = clip.edit.getTempDirectory (false).getFullPathName().toStdString();
+    c.file = file.getFullPathName().toStdString();
+
+    if (file != juce::File())
+    {
+        c.fileInfo = FileInfo::of (clip.edit.engine, file);
+        c.fileModified = file.getLastModificationTime().toMilliseconds();
+        c.fileSize = file.getSize();
+    }
+
+    c.songPlays = clip.edit.shouldPlay();
+    c.songMakesCopies = clip.edit.canRenderProxies();
+    c.clipId = std::string (node.get ("id"));
+
+    // (The stretched copy's name: the engine's, for a stretch it plans; Tracktion's still,
+    // for one it does)
+    if (ClipFiles::playsStretched (node, c) && clip.canUseProxy())
+    {
+        if (auto key = keyFor (clip))
+            c.stretchedKey = (uint64_t) *key;
+        else
+            c.stretchedKey = (uint64_t) clip.getProxyHash();
+    }
+
+    return c;
+}
+
+ClipFiles::Played StretchedClips::playedFileOf (te::AudioClipBase& clip, const Node& node)
+{
+    return ClipFiles::playedFileOf (node, contextOf (clip, node));
+}
+
 void StretchedClips::install (te::Engine& engine)
 {
+    // The engine names a clip's source and its plain copy, from its node
+    te::WaveAudioClip::sourceHasher = [] (const te::WaveAudioClip& clip) -> std::optional<te::HashCode>
+    {
+        if (! isOwn())
+            return {};
+
+        auto& c = const_cast<te::WaveAudioClip&> (clip);
+
+        if (auto* node = mirrorOf (c.edit).nodeFor (c.state))
+        {
+            ClipFiles::Context context;
+            const auto file = c.getOriginalFile();
+            context.file = file.getFullPathName().toStdString();
+
+            if (file != juce::File())
+            {
+                context.fileModified = file.getLastModificationTime().toMilliseconds();
+                context.fileSize = file.getSize();
+            }
+
+            return (te::HashCode) ClipFiles::sourceKeyOf (*node, context);
+        }
+
+        return {};
+    };
+
     te::AudioClipBase::proxyHasher = [] (te::AudioClipBase& clip) { return keyFor (clip); };
 
     // The engine's plan, made as Tracktion makes its own, and checked against it

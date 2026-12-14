@@ -3441,6 +3441,24 @@ nothing that plays sound depends on Tracktion's objects.
     comparisons with Tracktion's renders (a 5.1 file heard in stereo among them); the full
     suites.
 
+    15h-1i: the file each audio clip plays, named by the engine. Which file a clip plays is
+    worked out from its node (ClipFiles.h, plain C++): its own file as it is; or its source,
+    made from it reversed, warped or through its clip effects; then, if it may play from a
+    copy, a stretched copy of that, or a plain copy of a file that can't be read quickly
+    where it is (any but WAV or AIFF). Each copy's name says everything that goes into it
+    (sourceKeyOf: the file, its last change and size, and the clip's reversing, warp markers
+    and effects as the tree has them), so a copy that's there is the one wanted. Tracktion
+    still makes the source and plain copies until renders are the engine's (15h-5); a hook
+    (patches/tracktion_engine-source-file-key.patch) has it name them as the engine does,
+    so it writes them where the engine looks. A stretched copy's name is still the engine's
+    key for a stretch it plans, or Tracktion's for one it doesn't. Tracktion's playback file
+    and whether it's being made are no longer asked; a clip that plays another song (an
+    edit clip) is left to Tracktion.
+    Test: the tracks from the song's tree checks, now with twenty clips (a FLAC file, one
+    warped, one through a volume clip effect among the new): each plays the file the engine
+    names, once Tracktion's made its copies; the song comparisons, renders, file reading,
+    Session view, bounce and freeze, Arrangement and live changes groups; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
