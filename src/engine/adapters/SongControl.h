@@ -4,6 +4,8 @@
 #pragma once
 
 #include "EditSongWriter.h"
+#include "SongDevices.h"
+#include "../Processor.h"
 #include "../Values.h"
 
 namespace elsewhere
@@ -13,11 +15,12 @@ namespace elsewhere
     (as the song keeps its value), read from the song, and changed on the song, a gesture (a
     drag, a click) at a time, each one step to undo.
 
-    While the devices that play are still made by Tracktion (until 15h), it finds Tracktion's
-    parameter for the control to learn its range and how its value reads, to hear where it is
-    as it plays (automation and modulation included), and to set the device playing; what's
-    still Tracktion's (MIDI mapping, modulation, recording automation, until 15f-9c-5b-3 and
-    15g) gets it from tracktion().
+    Two are the same control when they're the same device's in the same song with the same
+    id. For a device the engine keeps (one of Elsewhere's, or a hosted plug-in), what it is
+    (its name, units, range, default, how its value reads) and where it is as it plays are the
+    engine's control's. For the rest (the mixer's, the modulators'), and to set it (through
+    gestures Tracktion still records), it finds Tracktion's parameter for it; what's still
+    Tracktion's gets that from tracktion().
 */
 class SongControl
 {
@@ -30,25 +33,51 @@ public:
         for (auto* p : edit.getAllAutomatableParams (true))
             if (ownerOf (*p) == device && p->paramID.toStdString() == id)
                 param = p;
+
+        findOwn();
     }
 
     /** The control Tracktion's parameter is for (for the mixer's, until 15f-9c-5b-4). */
-    explicit SongControl (te::AutomatableParameter& p) : param (&p) {}
+    explicit SongControl (te::AutomatableParameter& p) : param (&p)  { findOwn(); }
 
     bool exists() const noexcept                    { return param != nullptr; }
     explicit operator bool() const noexcept         { return exists(); }
-    bool operator== (const SongControl& o) const    { return param == o.param; }
+
+    bool operator== (const SongControl& o) const
+    {
+        if (param == nullptr || o.param == nullptr)
+            return param == o.param;
+
+        return &param->getEdit() == &o.param->getEdit() && device() == o.device() && id() == o.id();
+    }
 
     /** Its device's (or modulator's) id and its own. */
     uint64_t device() const                         { return ownerOf (*param); }
     std::string id() const                          { return param->paramID.toStdString(); }
 
-    juce::String name() const                       { return param->getParameterName(); }
-    juce::String label() const                      { return param->getLabel(); }
-    juce::NormalisableRange<float> range() const    { return param->valueRange; }
-    std::optional<float> defaultValue() const       { return param->getDefaultValue(); }
-    juce::String text (float v) const               { return param->valueToString (v); }
-    juce::String currentText() const                { return param->getCurrentValueAsString(); }
+    /** The engine's control, for a device the engine keeps; null for one it doesn't. */
+    engine::Parameter* engineControl() const noexcept   { return own.control; }
+
+    juce::String name() const                       { return own.control != nullptr ? str (own.control->getName()) : param->getParameterName(); }
+    juce::String label() const                      { return own.control != nullptr ? str (own.control->getLabel()) : param->getLabel(); }
+
+    juce::NormalisableRange<float> range() const
+    {
+        if (own.control == nullptr)
+            return param->valueRange;
+
+        const auto& r = own.control->getRange();
+        return { r.start, r.end, r.interval, r.skew, r.symmetricSkew };
+    }
+
+    std::optional<float> defaultValue() const       { return own.control != nullptr ? std::optional<float> (own.control->getDefault()) : param->getDefaultValue(); }
+    juce::String text (float v) const               { return own.control != nullptr ? str (own.control->toText (v)) : param->valueToString (v); }
+
+    /** How it reads where it is now. (A hosted plug-in's, as the plug-in has it, in full.) */
+    juce::String currentText() const
+    {
+        return own.control != nullptr && ! own.hosted ? str (own.control->toText (current())) : param->getCurrentValueAsString();
+    }
 
     /** Where it's set, as the song keeps it (automation included, modulation not): one the
         song can keep but has no value for is at its default (whatever Tracktion's parameter
@@ -70,7 +99,7 @@ public:
     }
 
     /** Where it is as it plays now: automation and modulation included. */
-    float current() const                           { return param->getCurrentValue(); }
+    float current() const                           { return own.control != nullptr ? own.control->get() : param->getCurrentValue(); }
 
     /** A gesture (a drag, a click) starts, on its own step to undo, named for the control
         unless it's given a name; it ends with end(). */
@@ -131,6 +160,15 @@ public:
 
 private:
     te::AutomatableParameter::Ptr param;
+    SongDevices::FoundControl own;      // the engine's, for a device it keeps
+
+    static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
+
+    void findOwn()
+    {
+        if (param != nullptr && param->getPlugin() != nullptr)
+            own = SongDevices::of (param->getEdit()).controlOf (device(), id());
+    }
 
     static uint64_t ownerOf (const te::AutomatableParameter& p)
     {

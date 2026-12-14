@@ -45,6 +45,7 @@
 #include "../SongFromTree.h"
 #include "HostedPlugin.h"
 #include "SongDevices.h"
+#include "SongControl.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
@@ -4428,6 +4429,36 @@ namespace
     /** A hosted plug-in made as Elsewhere's own type, against Tracktion's: the same controls,
         what it saves the same as Tracktion's saves, and each opening what the other saved with
         every control where it was. */
+
+    /** Whether a control known by its device's id and its own (SongControl) says what it is
+        from the engine's control the same as Tracktion's parameter does; what differs, if not.
+        One not in a song (a hosted plug-in made alone) is made from Tracktion's parameter,
+        and is still the same control by id. */
+    juce::String songControlDiffers (te::AutomatableParameter& p, bool hosted)
+    {
+        auto byId = hosted ? SongControl (p) : SongControl (p.getEdit(), p.getPlugin()->itemID.getRawID(), p.paramID.toStdString());
+
+        if (! byId || byId.engineControl() == nullptr || ! (byId == SongControl (p)))
+            return "not found by id, or not the engine's";
+
+        const auto r = byId.range();
+        const auto& t = p.valueRange;
+
+        if (byId.name() != p.getParameterName())                        return "name " + byId.name() + " / " + p.getParameterName();
+        if (byId.label() != p.getLabel())                               return "label " + byId.label() + " / " + p.getLabel();
+        if (r.start != t.start || r.end != t.end || r.interval != t.interval || r.skew != t.skew || r.symmetricSkew != t.symmetricSkew)
+            return "range";
+        if (byId.defaultValue() != p.getDefaultValue())                 return "default";
+        if (byId.current() != p.getCurrentValue())                      return "current " + juce::String (byId.current()) + " / " + juce::String (p.getCurrentValue());
+        if (byId.currentText() != p.getCurrentValueAsString())          return "current text " + byId.currentText() + " / " + p.getCurrentValueAsString();
+
+        for (auto n : { 0.0f, 0.13f, 0.5f, 0.77f, 1.0f })
+            if (const auto v = t.convertFrom0to1 (n); byId.text (v) != p.valueToString (v))
+                return "text at " + juce::String (v) + ": " + byId.text (v) + " / " + p.valueToString (v);
+
+        return {};
+    }
+
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         // A device's saved attributes, without its id (each edit gives its own)
@@ -4516,6 +4547,20 @@ namespace
                     c.check (label + ": its plug-in and sound kept by the engine for its node, found by node and by id, the one Tracktion's plug-in shows",
                              sound.get() == &own->sound() && kept.find (ours->itemID.getRawID()).get() == sound.get()
                                && sound->getHostedPlugin() == own->getHostedPlugin() && sameControls);
+
+                    // 15h-3a: each of its controls known by id, said from the engine's as Tracktion's
+                    int same = 0;
+                    juce::String differs;
+
+                    for (size_t i = 0; i < own->getNumControls(); ++i)
+                        if (auto why = songControlDiffers (own->getTracktionControl (i), true); why.isEmpty())
+                            ++same;
+                        else if (differs.length() < 300)
+                            differs << " " << own->getTracktionControl (i).paramID << " (" << why << ")";
+
+                    c.check (label + ": " + juce::String (same) + " of " + juce::String ((int) own->getNumControls())
+                               + " controls known by id say what they are from the engine's, as Tracktion's do",
+                             same == (int) own->getNumControls() && same > 2, differs);
                 }
 
                 // The same controls

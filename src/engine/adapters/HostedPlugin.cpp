@@ -274,6 +274,34 @@ void HostedPlugin::addControl (te::AutomatableParameter& p, int index)
                                                              engine::Parameter::Range { r.start, r.end, r.interval, r.skew, r.symmetricSkew }, index);
     e.follow (&currentValueOf (p));
     controls.push_back ({ &p, &e, index });
+
+    // How it reads, as Tracktion's does: the dry and wet levels in decibels, the plug-in's
+    // as the plug-in has them
+    auto* s = made.get();
+
+    if (index < 0)
+    {
+        e.setText ([] (float v) { return juce::Decibels::toString (juce::Decibels::gainToDecibels (v), 1).toStdString(); });
+        return;
+    }
+
+    const auto pi = (size_t) index;
+
+    e.setText ([s, i = pi] (float v)
+    {
+        if (auto* hosted = s->getHostedPlugin(); hosted != nullptr && i < hosted->getNumParams())
+            return str (hosted->paramValueToText (i, hosted->getParam (i).fromNormalised (v))).substring (0, 16).toStdString();
+
+        return juce::String (v, 2).toStdString();
+    });
+
+    e.setLabel ([s, i = pi]
+    {
+        if (auto* hosted = s->getHostedPlugin(); hosted != nullptr && i < hosted->getNumParams())
+            return hosted->getParam (i).units;
+
+        return std::string();
+    });
 }
 
 int HostedPlugin::getHostedIndexOf (const te::AutomatableParameter& p) const

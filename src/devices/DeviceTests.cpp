@@ -378,6 +378,36 @@ juce::AudioBuffer<float> guitarRiff (double sr)
             png.writeImageToStream (img, *out);
     }
 
+
+    /** Whether a control known by its device's id and its own (SongControl) says what it is
+        from the engine's control the same as Tracktion's parameter does; what differs, if not.
+        One not in a song (a hosted plug-in made alone) is made from Tracktion's parameter,
+        and is still the same control by id. */
+    juce::String songControlDiffers (te::AutomatableParameter& p, bool hosted)
+    {
+        auto byId = hosted ? SongControl (p) : SongControl (p.getEdit(), p.getPlugin()->itemID.getRawID(), p.paramID.toStdString());
+
+        if (! byId || byId.engineControl() == nullptr || ! (byId == SongControl (p)))
+            return "not found by id, or not the engine's";
+
+        const auto r = byId.range();
+        const auto& t = p.valueRange;
+
+        if (byId.name() != p.getParameterName())                        return "name " + byId.name() + " / " + p.getParameterName();
+        if (byId.label() != p.getLabel())                               return "label " + byId.label() + " / " + p.getLabel();
+        if (r.start != t.start || r.end != t.end || r.interval != t.interval || r.skew != t.skew || r.symmetricSkew != t.symmetricSkew)
+            return "range";
+        if (byId.defaultValue() != p.getDefaultValue())                 return "default";
+        if (byId.current() != p.getCurrentValue())                      return "current " + juce::String (byId.current()) + " / " + juce::String (p.getCurrentValue());
+        if (byId.currentText() != p.getCurrentValueAsString())          return "current text " + byId.currentText() + " / " + p.getCurrentValueAsString();
+
+        for (auto n : { 0.0f, 0.13f, 0.5f, 0.77f, 1.0f })
+            if (const auto v = t.convertFrom0to1 (n); byId.text (v) != p.valueToString (v))
+                return "text at " + juce::String (v) + ": " + byId.text (v) + " / " + p.valueToString (v);
+
+        return {};
+    }
+
     std::vector<te::Plugin::Ptr> keepAlive;   // released before the test edit goes away
 
     template <typename T>
@@ -564,6 +594,30 @@ int run (te::Engine& engine, const juce::File& outDir)
             check (r, found == checked && devices.size() == (size_t) checked && SongDevices::getNumMade() - madeBefore == checked,
                    juce::String (found) + " of " + juce::String (checked) + " devices made and kept by the engine for their nodes, found by node and by id");
             check (r, placed == checked, juce::String (placed) + " of " + juce::String (checked) + " devices' hosts say from the song where they are, as Tracktion's plug-ins do (track, drum track, keyed)");
+
+            // 15h-3a: each of their controls, known by its device's id and its own, says what
+            // it is and where it's set from the engine's control as Tracktion's parameter does
+            {
+                int controls = 0, same = 0;
+                juce::String differs;
+
+                for (auto& p : shown)
+                    if (auto* d = deviceOf (p))
+                        for (size_t i = 0; i < d->getNumControls(); ++i)
+                        {
+                            ++controls;
+                            auto& t = d->getTracktionControl (i);
+                            t.setParameter (t.valueRange.convertFrom0to1 (0.37f), juce::sendNotificationSync);
+
+                            if (auto why = songControlDiffers (t, false); why.isEmpty())
+                                ++same;
+                            else if (differs.length() < 400)
+                                differs << " " << d->getName() << " " << t.paramID << " (" << why << ")";
+                        }
+
+                check (r, same == controls && controls > 100, juce::String (same) + " of " + juce::String (controls)
+                                                               + " controls known by id say what they are from the engine's, as Tracktion's do" + (differs.isEmpty() ? juce::String() : ":" + differs));
+            }
 
             // Taken out and let go: the engine lets go of each with the last plug-in that shows it
             for (auto& p : shown)

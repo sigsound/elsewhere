@@ -219,6 +219,14 @@ public:
     const Range& getRange() const noexcept              { return range; }
     std::string toText (float v) const;
 
+    /** The units its value is in ("dB", "Hz"), if they aren't part of its text; often none. */
+    std::string getLabel() const                        { return labelFunction ? labelFunction() : std::string(); }
+
+    /** How its value reads, and its units, for a control that learns them after it's made (a
+        hosted plug-in's, from the plug-in). Message thread, before it's read. */
+    void setText (std::function<std::string (float)> f)  { textFunction = std::move (f); }
+    void setLabel (std::function<std::string()> f)       { labelFunction = std::move (f); }
+
     float get() const noexcept
     {
         if (automated.load (std::memory_order_relaxed))
@@ -251,6 +259,7 @@ private:
     float defaultValue;
     Range range;
     std::function<std::string (float)> textFunction;
+    std::function<std::string()> labelFunction;
     std::atomic<float> value;
     const std::atomic<float>* source = nullptr;
     std::atomic<float> automatedValue { 0.0f };

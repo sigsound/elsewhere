@@ -9,7 +9,7 @@ namespace elsewhere
 {
 class ElsewhereDevice;
 class HostedSound;
-namespace engine { class Processor; }
+namespace engine { class Processor; class Parameter; }
 
 //==============================================================================
 /**
@@ -74,6 +74,18 @@ public:
         node has the same id); null if there's none. */
     std::shared_ptr<engine::Processor> find (const juce::ValueTree& state) const;
     std::shared_ptr<engine::Processor> find (uint64_t id) const;
+
+    /** A control of a device kept here, by the device's id and its own (as the song keeps its
+        value); null if there's none. The device is handed back too, to keep it while the
+        control's used. */
+    struct FoundControl
+    {
+        std::shared_ptr<engine::Processor> device;
+        engine::Parameter* control = nullptr;
+        bool hosted = false;        ///< a hosted plug-in's
+    };
+
+    FoundControl controlOf (uint64_t device, const std::string& id) const;
 
     /** The same, if it's one of Elsewhere's devices, or a hosted plug-in. */
     std::shared_ptr<ElsewhereDevice> findDevice (const juce::ValueTree& state) const;

@@ -3516,6 +3516,21 @@ nothing that plays sound depends on Tracktion's objects.
     with the same controls; the own-type hosted and hosted effect groups (each block's
     transport the same as Tracktion would have given); the full suites.
 
+    15h-3a: a control known by its device's id and its own. Two SongControls are the same
+    control when they're the same device's, in the same song, with the same id, not the same
+    Tracktion object. For a device the engine keeps (one of Elsewhere's, or a hosted
+    plug-in), what a control is (its name, units, range, default and how its value reads) and
+    where it is as it plays come from the engine's control (SongDevices::controlOf); the
+    engine's controls now carry their units (engine::Parameter::getLabel), and a hosted
+    plug-in's read as the plug-in has them. The mixer's and the modulators' still come from
+    Tracktion's parameter, and setting a control still goes through it while Tracktion records
+    gestures.
+    Test: every control of every device on a track (537), known by id, says what it is and
+    where it is from the engine's control the same as Tracktion's parameter (name, units,
+    range, default, the text of five values, where it is now and how that reads); the same for
+    every control of each Surge XT build (2,374, CLAP, VST3 and Audio Unit); the devices suite;
+    the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

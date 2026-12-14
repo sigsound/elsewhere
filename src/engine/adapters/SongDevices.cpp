@@ -155,6 +155,26 @@ std::shared_ptr<HostedSound> SongDevices::soundFor (const juce::ValueTree& state
     }));
 }
 
+SongDevices::FoundControl SongDevices::controlOf (uint64_t deviceId, const std::string& id) const
+{
+    auto device = find (deviceId);
+
+    if (auto* d = dynamic_cast<ElsewhereDevice*> (device.get()))
+    {
+        for (size_t i = 0; i < d->getNumControls(); ++i)
+            if (d->getEngineControl (i).getId() == id)
+                return { device, &d->getEngineControl (i), false };
+    }
+    else if (auto* h = dynamic_cast<HostedSound*> (device.get()))
+    {
+        for (size_t i = 0; i < h->getNumControls(); ++i)
+            if (h->getEngineControl (i).getId() == id)
+                return { device, &h->getEngineControl (i), true };
+    }
+
+    return {};
+}
+
 std::shared_ptr<ElsewhereDevice> SongDevices::findDevice (const juce::ValueTree& state) const
 {
     return std::dynamic_pointer_cast<ElsewhereDevice> (find (state));
