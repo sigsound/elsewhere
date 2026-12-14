@@ -3,6 +3,7 @@
 
 #include "SongDevices.h"
 #include "../../devices/DeviceBase.h"
+#include "HostedSound.h"
 
 namespace elsewhere
 {
@@ -112,7 +113,8 @@ bool SongDevices::inSong (const juce::ValueTree& v) const
     return e != nullptr && v.isAChildOf (e->state);
 }
 
-std::shared_ptr<ElsewhereDevice> SongDevices::deviceFor (const juce::ValueTree& state, bool isNew, const Make& make)
+std::shared_ptr<engine::Processor> SongDevices::keep (const juce::ValueTree& state,
+                                                      const std::function<std::shared_ptr<engine::Processor> (DeviceHost&)>& make)
 {
     for (auto& k : kept)
         if (k.state == state)
@@ -127,7 +129,7 @@ std::shared_ptr<ElsewhereDevice> SongDevices::deviceFor (const juce::ValueTree& 
     Kept k;
     k.state = state;
     k.host = std::make_unique<SongDeviceHost> (*e, state);
-    k.device = make ({ state, *k.host, isNew });
+    k.device = make (*k.host);
     k.shownBy = 1;
     jassert (k.device != nullptr);
     ++devicesMade;
@@ -137,7 +139,33 @@ std::shared_ptr<ElsewhereDevice> SongDevices::deviceFor (const juce::ValueTree& 
     return device;
 }
 
-std::shared_ptr<ElsewhereDevice> SongDevices::find (uint64_t id) const
+std::shared_ptr<ElsewhereDevice> SongDevices::deviceFor (const juce::ValueTree& state, bool isNew, const Make& make)
+{
+    return std::dynamic_pointer_cast<ElsewhereDevice> (keep (state, [&] (DeviceHost& host) -> std::shared_ptr<engine::Processor>
+    {
+        return make ({ state, host, isNew });
+    }));
+}
+
+std::shared_ptr<HostedSound> SongDevices::soundFor (const juce::ValueTree& state)
+{
+    return std::dynamic_pointer_cast<HostedSound> (keep (state, [&] (DeviceHost&) -> std::shared_ptr<engine::Processor>
+    {
+        return std::make_shared<HostedSound> (state);
+    }));
+}
+
+std::shared_ptr<ElsewhereDevice> SongDevices::findDevice (const juce::ValueTree& state) const
+{
+    return std::dynamic_pointer_cast<ElsewhereDevice> (find (state));
+}
+
+std::shared_ptr<HostedSound> SongDevices::findSound (const juce::ValueTree& state) const
+{
+    return std::dynamic_pointer_cast<HostedSound> (find (state));
+}
+
+std::shared_ptr<engine::Processor> SongDevices::find (uint64_t id) const
 {
     const Kept* found = nullptr;
 
@@ -148,7 +176,7 @@ std::shared_ptr<ElsewhereDevice> SongDevices::find (uint64_t id) const
     return found != nullptr ? found->device : nullptr;
 }
 
-std::shared_ptr<ElsewhereDevice> SongDevices::find (const juce::ValueTree& state) const
+std::shared_ptr<engine::Processor> SongDevices::find (const juce::ValueTree& state) const
 {
     for (auto& k : kept)
         if (k.state == state)

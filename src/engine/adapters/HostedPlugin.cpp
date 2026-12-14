@@ -30,55 +30,6 @@ namespace
         return KnownPlugins::get().descriptions();
     }
 
-    HostedPluginFormat* ownFormatFor (te::Engine& engine, const juce::String& name)
-    {
-        for (auto* f : engine.getPluginManager().pluginFormatManager.getFormats())
-            if (f->getName() == name)
-                return dynamic_cast<HostedPluginFormat*> (f);
-
-        return nullptr;
-    }
-
-    hs::SavedPlugin savedIn (const juce::ValueTree& state)
-    {
-        hs::SavedPlugin s;
-        s.name = state[te::IDs::name].toString().toStdString();
-        s.manufacturer = state[te::IDs::manufacturer].toString().toStdString();
-        s.identifier = state[te::IDs::filename].toString().toStdString();
-        s.uniqueId = hs::fromHex (state[te::IDs::uniqueId].toString().toStdString());
-        s.deprecatedUid = hs::fromHex (state[te::IDs::uid].toString().toStdString());
-        return s;
-    }
-
-    /** The bus layout as projects keep it (Tracktion's LAYOUT tree, written as binary). */
-    juce::MemoryBlock layoutProperty (uint32_t ins, uint32_t outs)
-    {
-        auto buses = [] (const juce::Identifier& type, uint32_t channels)
-        {
-            juce::ValueTree v (type);
-
-            if (channels > 0)
-                v.addChild (te::createValueTree (te::IDs::BUS,
-                                                 te::IDs::index, 0,
-                                                 te::IDs::layout, channelSetForHosted (channels).getSpeakerArrangementAsString()), -1, nullptr);
-
-            return v;
-        };
-
-        juce::MemoryBlock mb;
-
-        if (ins == 0 && outs == 0)
-            return mb;
-
-        juce::ValueTree v (te::IDs::LAYOUT);
-
-        if (ins > 0)     v.addChild (buses (te::IDs::INPUTS, ins), -1, nullptr);
-        if (outs > 0)    v.addChild (buses (te::IDs::OUTPUTS, outs), -1, nullptr);
-
-        juce::MemoryOutputStream os (mb, false);
-        v.writeToStream (os);
-        return mb;
-    }
 }
 
 //==============================================================================
@@ -208,16 +159,20 @@ bool HostedPlugin::shouldMake (te::Engine& engine, const juce::ValueTree& state)
     // A plug-in in a format one of Elsewhere's own hosts plays (or one that's missing)
     const auto known = knownPlugins (engine);
 
-    if (auto i = hs::findMatching (savedIn (state), known))
-        return ownFormatFor (engine, str (known[*i].format)) != nullptr;
+    if (auto i = hs::findMatching (HostedSound::savedIn (state), known))
+        return HostedSound::formatNamed (engine, str (known[*i].format)) != nullptr;
 
     return true;
 }
 
 //==============================================================================
 HostedPlugin::HostedPlugin (te::PluginCreationInfo info)
-    : ProcessorPlugin (info, *this)
+    : ProcessorPlugin (info)
 {
+    made = devices.soundFor (state);
+    made->setEnabledBy ([this] { return isEnabled(); });
+    setProcessor (*made);
+
     auto um = getUndoManager();
 
     dryGain = new te::PluginWetDryAutomatableParam ("dry level", TRANS("Dry Level"), *this);
@@ -229,12 +184,6 @@ HostedPlugin::HostedPlugin (te::PluginCreationInfo info)
     dryGain->attachToCurrentValue (dryValue);
     wetGain->attachToCurrentValue (wetValue);
 
-    saved = savedIn (state);
-    desc.name = str (saved.name);
-    desc.manufacturerName = str (saved.manufacturer);
-    desc.fileOrIdentifier = str (saved.identifier);
-    desc.uniqueId = saved.uniqueId;
-    desc.deprecatedUid = saved.deprecatedUid;
     setEnabled (state.getProperty (te::IDs::enabled, true));
 
     initialiseFully();
@@ -244,23 +193,19 @@ HostedPlugin::~HostedPlugin()
 {
     notifyListenersOfDeletion();
     PluginWindows::close (*this);           // its editor goes before the plug-in (as it's told above)
-    stopTimer();
 
-    for (auto& e : engineParams)
-        e->follow (nullptr);
+    for (auto& c : controls)
+        c.engine->follow (nullptr);
 
     dryGain->detachFromCurrentValue();
     wetGain->detachFromCurrentValue();
 
-    if (auto* p = plugin.exchange (nullptr))
-    {
+    if (auto* p = getHostedPlugin())
         p->setListener (nullptr);
 
-        if (active)
-            p->deactivate();
-    }
-
-    owned.reset();
+    made->setEnabledBy (nullptr);
+    made.reset();
+    devices.shownNoLonger (state);
 }
 
 //==============================================================================
@@ -289,47 +234,20 @@ void HostedPlugin::load()
 {
     triedLoading = true;
 
-    const auto known = knownPlugins (edit.engine);
-    const auto found = hs::findMatching (saved, known);
-
-    if (! found)
-    {
-        loadError = TRANS("Couldn't find this plug-in on your system");
+    if (! made->load (edit.engine))
         return;
-    }
 
-    const auto& d = known[*found];
-    auto* format = ownFormatFor (edit.engine, str (d.format));
-    desc = fromHostDescription (d, format != nullptr && format->getHostFormat().isFileBased());
-
-    if (format == nullptr)
-    {
-        loadError = TRANS("Couldn't load") + " " + desc.name + ": " + TRANS("not a format Elsewhere hosts");
-        return;
-    }
-
-    std::string error;
-    owned = format->getHostFormat().create (d, error);
-
-    if (owned == nullptr)
-    {
-        loadError = TRANS("Couldn't load") + " " + desc.name + " (" + desc.pluginFormatName + "): " + str (error);
-        return;
-    }
-
-    desc.numInputChannels = (int) owned->getMainInputChannels();
-    desc.numOutputChannels = (int) owned->getMainOutputChannels();
-    owned->setListener (this);
+    auto* p = made->getHostedPlugin();
+    p->setListener (this);
 
     // As Tracktion does: the saved state first, then the controls, each set where the plug-in
     // has it, then the values set on them while automation or modulators move them
-    plugin.store (owned.get());
-    restoreState (state);
+    made->restoreState (state);
 
     std::vector<host::Param> params;
 
-    for (size_t i = 0; i < owned->getNumParams(); ++i)
-        params.push_back (owned->getParam (i));
+    for (size_t i = 0; i < p->getNumParams(); ++i)
+        params.push_back (p->getParam (i));
 
     for (auto& c : hs::controlsOf (params))
     {
@@ -341,23 +259,21 @@ void HostedPlugin::load()
     }
 
     restoreChangedParametersFromState();
-
-    if (sampleRate > 0.0)
-        prepare ({ sampleRate, blockSize });
-
-    startTimer (10);
+    made->prepareAgain();
     changed();
 }
 
 void HostedPlugin::addControl (te::AutomatableParameter& p, int index)
 {
+    // The engine's: one it has already (for a sound shown again), or one made to match
+    const auto i = controls.size();
     const auto& r = p.valueRange;
-    auto e = std::make_unique<engine::Parameter> (p.paramID.toStdString(), p.getParameterName().toStdString(),
-                                                  p.getDefaultValue().value_or (0.0f), engine::Parameter::Range { r.start, r.end, r.interval, r.skew, r.symmetricSkew });
-    e->follow (&currentValueOf (p));
-    listParameter (*e);
-    controls.push_back ({ &p, e.get(), index });
-    engineParams.push_back (std::move (e));
+    auto& e = i < made->getNumControls() ? made->getEngineControl (i)
+                                         : made->addControl (p.paramID.toStdString(), p.getParameterName().toStdString(),
+                                                             p.getDefaultValue().value_or (0.0f),
+                                                             engine::Parameter::Range { r.start, r.end, r.interval, r.skew, r.symmetricSkew }, index);
+    e.follow (&currentValueOf (p));
+    controls.push_back ({ &p, &e, index });
 }
 
 int HostedPlugin::getHostedIndexOf (const te::AutomatableParameter& p) const
@@ -381,12 +297,15 @@ HostedPlugin::Control* HostedPlugin::controlFor (size_t index) const
 //==============================================================================
 juce::String HostedPlugin::getIdentifierString()
 {
+    const auto& desc = getDescription();
     return desc.pluginFormatName + "-" + desc.name + "-" + str (hs::toHex (hs::stringHash (desc.fileOrIdentifier.toStdString())))
              + "-" + str (hs::toHex (desc.deprecatedUid));
 }
 
 juce::String HostedPlugin::getSelectableDescription()
 {
+    const auto& desc = getDescription();
+
     if (desc.pluginFormatName.isNotEmpty())
         return getName() + " (" + desc.pluginFormatName + " " + TRANS("Plugin") + ")";
 
@@ -411,18 +330,13 @@ bool HostedPlugin::isDisabled()
 
 double HostedPlugin::getLatencySeconds()
 {
-    return sampleRate > 0.0 ? latency.load() / sampleRate : 0.0;
+    const auto rate = made->getSampleRate();
+    return rate > 0.0 ? made->getLatency() / rate : 0.0;
 }
 
 double HostedPlugin::getTailLength() const
 {
-    if (auto* p = getHostedPlugin())
-    {
-        const auto tail = p->getTail();
-        return tail == std::numeric_limits<uint32_t>::max() ? 3600.0 : tail / (sampleRate > 0.0 ? sampleRate : 44100.0);
-    }
-
-    return 0.0;
+    return made->getTailSeconds();
 }
 
 int HostedPlugin::getNumOutputChannelsGivenInputs (int)
@@ -503,6 +417,7 @@ void HostedPlugin::flushPluginStateToValueTree()
     te::Plugin::flushPluginStateToValueTree();
 
     auto* um = getUndoManager();
+    const auto& desc = getDescription();
 
     if (desc.fileOrIdentifier.isNotEmpty())
     {
@@ -513,95 +428,19 @@ void HostedPlugin::flushPluginStateToValueTree()
         state.setProperty (te::IDs::filename, desc.fileOrIdentifier, um);
     }
 
-    if (auto* p = getHostedPlugin())
-    {
-        state.setProperty (te::IDs::programNum, 0, um);
-
-        std::vector<uint8_t> chunk;
-
-        if (! p->saveState (chunk))
-            chunk.clear();
-
-        saveChangedParametersToState();
-
-        if (! chunk.empty())
-            state.setProperty (te::IDs::state, str (hs::toBase64 (chunk)), um);
-        else
-            state.removeProperty (te::IDs::state, um);
-
-        auto layout = layoutProperty (p->getMainInputChannels(), p->getMainOutputChannels());
-
-        if (layout.getSize() > 0)
-            state.setProperty (te::IDs::layout, layout, um);
-        else
-            state.removeProperty (te::IDs::layout, um);
-    }
+    if (getHostedPlugin() != nullptr)
+        made->saveState (state, um, [this] { saveChangedParametersToState(); });
 }
 
 void HostedPlugin::restorePluginStateFromValueTree (const juce::ValueTree& v)
 {
-    restoreState (v);
-}
-
-void HostedPlugin::restoreState (const juce::ValueTree& v)
-{
-    juce::String text;
-
-    if (v.hasProperty (te::IDs::state))
-    {
-        text = v.getProperty (te::IDs::state).toString();
-    }
-    else if (auto vstData = v.getChildWithName (te::IDs::VSTDATA); vstData.isValid())
-    {
-        text = vstData.getProperty (te::IDs::DATA).toString();
-
-        if (text.isEmpty())
-            text = vstData.getProperty (te::IDs::__TEXT).toString();
-    }
-
-    auto* p = getHostedPlugin();
-
-    if (p == nullptr || text.isEmpty())
-        return;
-
-    std::vector<uint8_t> chunk;
-    hs::fromBase64 (text.toStdString(), chunk);
-
-    if (! chunk.empty())
-        p->loadState (chunk.data(), chunk.size());
-}
-
-//==============================================================================
-void HostedPlugin::prepare (const engine::ProcessSpec& spec)
-{
-    device.prepare (spec.sampleRate, spec.maxBlockSize);
-
-    if (auto* p = getHostedPlugin())
-    {
-        // Activated once, then again only for a new rate or block size, as Tracktion does
-        if (! active || spec.sampleRate != sampleRate || spec.maxBlockSize != blockSize)
-        {
-            p->activate (spec.sampleRate, (uint32_t) std::max (spec.maxBlockSize, 32));
-            active = true;
-        }
-
-        latency.store (p->getLatency());
-    }
-
-    sampleRate = spec.sampleRate;
-    blockSize = spec.maxBlockSize;
-}
-
-void HostedPlugin::reset()
-{
-    if (auto* p = getHostedPlugin(); p != nullptr && active)
-        p->reset();
+    made->restoreState (v);
 }
 
 void HostedPlugin::initialise (const te::PluginInitialisationInfo& info)
 {
     tracktionPosition.emplace (te::createPosition (edit.tempoSequence));
-    prepare ({ info.sampleRate, info.blockSizeSamples, info.startTime.inSeconds() });
+    made->prepare ({ info.sampleRate, info.blockSizeSamples, info.startTime.inSeconds() });
 }
 
 void HostedPlugin::applyToBuffer (const te::PluginRenderContext& rc)
@@ -642,7 +481,7 @@ void HostedPlugin::applyToBuffer (const te::PluginRenderContext& rc)
         ctx.musical = { true, tracktionPosition->getTempo(), tracktionPosition->getBeats().inBeats() };
     }
 
-    process (ctx);
+    made->process (ctx);
 
     if (midi != nullptr)
     {
@@ -653,67 +492,6 @@ void HostedPlugin::applyToBuffer (const te::PluginRenderContext& rc)
 
         midi->isAllNotesOff = tracktionMidi.allNotesOff;
     }
-}
-
-void HostedPlugin::process (engine::ProcessContext& ctx)
-{
-    auto* p = getHostedPlugin();
-
-    if (p == nullptr || ! active)
-        return;
-
-    if (! isEnabled())
-    {
-        panicNeeded.store (false);
-        return;
-    }
-
-    // Its controls: the plug-in told of each that's moved since it was last told (by the
-    // engine, or by Tracktion), and only when it has something else, as Tracktion tells it
-    for (auto& c : controls)
-    {
-        if (c.index < 0)
-            continue;
-
-        // One the engine's moving is checked every block (the plug-in may have kept something
-        // a little different, through its own units); others when they've changed
-        const auto v = c.engine->get();
-        if (v == c.lastGiven && ! c.engine->isAutomated())
-            continue;
-
-        c.lastGiven = v;
-        const auto index = (size_t) c.index;
-
-        if (index < p->getNumParams() && (float) p->getParam (index).toNormalised (p->getParamValue (index)) != v)
-            p->setParamValue (index, p->getParam (index).fromNormalised (v));
-    }
-
-    auto transport = engine::HostedDevice::transportFor (ctx, sampleRate);
-
-    if (ctx.tempo == nullptr && ctx.musical.valid)
-    {
-        // Played by Tracktion, which gives the tempo and beat alone
-        transport.valid = true;
-        transport.playing = ctx.playing;
-        transport.bpm = ctx.musical.bpm;
-        transport.beats = ctx.musical.beats;
-        transport.seconds = ctx.startSeconds;
-        transport.samples = engine::toSamples (ctx.startSeconds, sampleRate);
-    }
-
-    // A panic waits for a block with MIDI, as it does on Tracktion's
-    const auto panic = ctx.midi != nullptr && panicNeeded.exchange (false);
-
-    device.play (*p, ctx, transport, controls[0].engine->get(), controls[1].engine->get(), panic, (uint32_t) midiSourceID);
-}
-
-void HostedPlugin::flushToSilence()
-{
-    // What was left sounding cleared, before a render. (Tracktion also played its own hosted
-    // plug-ins silence until they were quiet, but only those whose controls it moved itself:
-    // a plug-in left making sound from silence by its controls' settings would play on for
-    // up to 20 seconds and start the render somewhere else.)
-    reset();
 }
 
 //==============================================================================
@@ -774,10 +552,10 @@ void HostedPlugin::pluginChangedItself()
 
 void HostedPlugin::latencyChanged (uint32_t samples)
 {
-    if (edit.isLoading() || samples == latency.load())
+    if (edit.isLoading() || samples == made->getLatency())
         return;
 
-    latency.store (samples);
+    made->setLatency (samples);
     edit.restartPlayback();
     edit.getTransport().triggerClearDevicesOnStop();
 }
@@ -837,12 +615,6 @@ std::unique_ptr<te::Plugin::EditorComponent> HostedPlugin::createHostedEditor()
 bool HostedPlugin::editorResizeRequested (uint32_t width, uint32_t height)
 {
     return openEditor != nullptr && openEditor->resizeFromPlugin (width, height);
-}
-
-void HostedPlugin::timerCallback()
-{
-    if (auto* p = getHostedPlugin())
-        p->idle();
 }
 
 } // namespace elsewhere

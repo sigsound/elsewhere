@@ -3502,6 +3502,20 @@ nothing that plays sound depends on Tracktion's objects.
     another track), as Tracktion's plug-in has it; each let go with its plug-in; the devices
     suite; the full suites.
 
+    15h-2c: hosted plug-ins kept by the engine. A plug-in hosted by Elsewhere's own hosts is
+    the engine's (HostedSound): the plug-in once it's loaded, its controls as the engine's
+    (the dry and wet levels, then the plug-in's), its activation, latency and tail, its
+    saved state read and written as projects keep it, and its sound, played through
+    HostedDevice. The engine keeps it for its node, as it keeps Elsewhere's own devices
+    (SongDevices), and the song it plays takes it from there. Tracktion's plug-in for it
+    (HostedPlugin) is now a wrapper that shows it: it has the engine load it, makes
+    Tracktion's controls to match the engine's, and hears the plug-in's own changes and
+    asks.
+    Test: each Surge XT build (effect and synth; CLAP, VST3 and Audio Unit) kept by the
+    engine for its node, found by its node and its id, the one Tracktion's plug-in shows,
+    with the same controls; the own-type hosted and hosted effect groups (each block's
+    transport the same as Tracktion would have given); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

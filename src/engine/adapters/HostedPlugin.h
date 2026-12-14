@@ -4,9 +4,8 @@
 #pragma once
 
 #include "ProcessorPlugin.h"
-#include "../HostedDevice.h"
-#include "../HostedPluginState.h"
-#include "../../host/HostPlugin.h"
+#include "HostedSound.h"
+#include "SongDevices.h"
 
 #include <optional>
 
@@ -19,11 +18,12 @@ namespace elsewhere
     form (engine/HostedPluginState), with the same controls and ids, so projects open as they
     always have.
 
-    It plays the plug-in as one of the engine's processors: through engine/HostedDevice, its
-    controls and dry and wet levels engine::Parameters that follow Tracktion's (automation, the
-    views, undo and collaboration still go through those until the song is the engine's). The
-    engine plays it directly, moving its controls as it moves Elsewhere's own devices'. A
-    change made in the plug-in's own window comes back to its control.
+    The plug-in and its sound are the engine's (HostedSound, kept for the node by SongDevices):
+    this shows it to Tracktion. It has the engine load it, makes Tracktion's controls to match
+    the engine's (which follow Tracktion's while automation, the views, undo and collaboration
+    go through those, until the song is the engine's), and hears the plug-in's own changes: a
+    change made in the plug-in's own window comes back to its control. The engine plays the
+    sound directly, moving its controls as it moves Elsewhere's own devices'.
 
     Made only while the engine plays songs and Elsewhere's own hosts host plug-ins (on both
     builds' defaults); otherwise, and for any plug-in made in some other format, Tracktion's
@@ -35,9 +35,7 @@ namespace elsewhere
     new sample rate or block size.
 */
 class HostedPlugin : public ProcessorPlugin,
-                     public engine::Processor,
-                     private host::Plugin::Listener,
-                     private juce::Timer
+                     private host::Plugin::Listener
 {
 public:
     explicit HostedPlugin (te::PluginCreationInfo);
@@ -56,13 +54,16 @@ public:
     static bool shouldMake (te::Engine&, const juce::ValueTree& state);
 
     //==============================================================================
+    /** The engine's, which this shows. */
+    HostedSound& sound() const noexcept                                 { return *made; }
+
     /** The plug-in as the list describes it (as the project names it while it's missing). */
-    const juce::PluginDescription& getDescription() const noexcept     { return desc; }
+    const juce::PluginDescription& getDescription() const noexcept     { return made->getDescription(); }
 
     /** The plug-in, once it's made; nullptr while it's missing. */
-    host::Plugin* getHostedPlugin() const noexcept                      { return plugin.load(); }
+    host::Plugin* getHostedPlugin() const noexcept                      { return made->getHostedPlugin(); }
 
-    juce::String getLoadError() const                                   { return loadError; }
+    juce::String getLoadError() const                                   { return made->getLoadError(); }
 
     /** Its controls: the dry and wet levels, then the plug-in's, each as Tracktion's parameter
         and the engine's, in the same order. */
@@ -77,13 +78,13 @@ public:
 
     //==============================================================================
     // te::Plugin
-    juce::String getName() const override                   { return desc.name; }
-    juce::String getVendor() override                       { return desc.manufacturerName; }
+    juce::String getName() const override                   { return getDescription().name; }
+    juce::String getVendor() override                       { return getDescription().manufacturerName; }
     juce::String getTooltip() override                      { return getName() + "$vstfilter"; }
     juce::String getPluginType() override                   { return xmlTypeName; }
     juce::String getIdentifierString() override;
     juce::String getSelectableDescription() override;
-    bool isSynth() override                                 { return desc.isInstrument; }
+    bool isSynth() override                                 { return getDescription().isInstrument; }
     bool takesMidiInput() override;
     bool takesAudioInput() override                         { return ! isSynth() || dryGain->getCurrentValue() > 0.0f; }
     bool producesAudioWhenNoAudioInput() override           { return isAutomationNeeded() || isSynth() || ! noTail(); }
@@ -113,15 +114,7 @@ public:
     std::unique_ptr<te::Plugin::EditorComponent> createHostedEditor();
 
     /** Before a render: what was left sounding cleared. */
-    void flushToSilence();
-
-    //==============================================================================
-    // engine::Processor
-    void prepare (const engine::ProcessSpec&) override;
-    void process (engine::ProcessContext&) override;
-    void reset() override;
-    void allNotesOff() override                             { panicNeeded.store (true); }
-    int getLatencySamples() const override                  { return (int) latency.load(); }
+    void flushToSilence()                                   { made->flushToSilence(); }
 
 private:
     class Control;
@@ -131,28 +124,15 @@ private:
         te::AutomatableParameter* tracktion = nullptr;
         engine::Parameter* engine = nullptr;
         int index = -1;             // the plug-in's parameter; -1 for the dry and wet levels
-        float lastGiven = -1.0f;    // what the plug-in was last given from it (audio thread)
     };
 
-    juce::PluginDescription desc;
-    engine::hosted::SavedPlugin saved;
-    juce::String loadError;
-    std::unique_ptr<host::Plugin> owned;
-    std::atomic<host::Plugin*> plugin { nullptr };
+    SongDevices& devices { SongDevices::of (edit) };
+    std::shared_ptr<HostedSound> made;              // the engine's, kept while this shows it
     bool triedLoading = false;
 
     juce::CachedValue<float> dryValue, wetValue;
     std::vector<juce::ReferenceCountedObjectPtr<Control>> hostedControls;
-    std::vector<std::unique_ptr<engine::Parameter>> engineParams;
     std::vector<Pair> controls;
-
-    engine::HostedDevice device;
-    double sampleRate = 0.0;
-    int blockSize = 0;
-    bool active = false;
-    std::atomic<uint32_t> latency { 0 };
-    std::atomic<bool> panicNeeded { false };
-    const te::MPESourceID midiSourceID = te::createUniqueMPESourceID();
 
     // For Tracktion's playback
     engine::MidiBuffer tracktionMidi;
@@ -160,7 +140,6 @@ private:
 
     void load();
     void addControl (te::AutomatableParameter&, int index);
-    void restoreState (const juce::ValueTree&);
     void refreshControlValues();
     bool anyModifiers();
 
@@ -176,8 +155,6 @@ private:
 
     class Editor;
     Editor* openEditor = nullptr;
-
-    void timerCallback() override;
 
     Control* controlFor (size_t index) const;
 

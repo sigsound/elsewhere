@@ -1189,10 +1189,11 @@ namespace
             te::Plugin::Ptr ptr (&p);
 
             // One of Elsewhere's: the engine's own, kept for its node (Tracktion's plug-in shows it)
-            if (auto device = dynamic_cast<DevicePlugin*> (&p) != nullptr ? SongDevices::of (p.edit).find (p.state) : nullptr)
+            if (auto device = dynamic_cast<DevicePlugin*> (&p) != nullptr ? SongDevices::of (p.edit).findDevice (p.state) : nullptr)
                 d.processor = std::make_shared<EngineDevice> (ptr, *device, EngineDevice::controlsOf (*device), choices, modulation);
-            else if (auto* hosted = dynamic_cast<HostedPlugin*> (&p))
-                d.processor = std::make_shared<EngineDevice> (ptr, *hosted, EngineDevice::controlsOf (*hosted), choices, modulation);
+            // A hosted plug-in of Elsewhere's own type: the engine's own sound, kept for its node
+            else if (auto sound = dynamic_cast<HostedPlugin*> (&p) != nullptr ? SongDevices::of (p.edit).findSound (p.state) : nullptr)
+                d.processor = std::make_shared<EngineDevice> (ptr, *sound, EngineDevice::controlsOf (*dynamic_cast<HostedPlugin*> (&p)), choices, modulation);
             else if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (&p))
                 d.processor = std::make_shared<EngineDevice> (ptr, fader->getPlayedByEngine(),
                                                               EngineDevice::Controls { { fader->volParam.get(), &fader->getProcessor().volume },

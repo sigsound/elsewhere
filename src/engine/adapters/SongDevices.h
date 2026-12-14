@@ -8,6 +8,8 @@
 namespace elsewhere
 {
 class ElsewhereDevice;
+class HostedSound;
+namespace engine { class Processor; }
 
 //==============================================================================
 /**
@@ -42,11 +44,13 @@ private:
 
 //==============================================================================
 /**
-    The song's own devices as the engine keeps them: each made from its node in the song
-    (DeviceRegistry), with a host from the song (SongDeviceHost), and found again by its id.
+    The song's devices as the engine keeps them, each for its node in the song and found
+    again by its id: Elsewhere's own, made from the node (DeviceRegistry) with a host from
+    the song (SongDeviceHost), and hosted plug-ins (HostedSound).
 
-    While Tracktion keeps the song, its plug-in (DevicePlugin) asks for its device here and
-    shows it; the device is kept as long as a plug-in shows it, and let go with the last.
+    While Tracktion keeps the song, its plug-in (DevicePlugin, HostedPlugin) asks for its
+    device here and shows it; the device is kept as long as a plug-in shows it, and let go
+    with the last.
 
     Message thread only.
 */
@@ -58,13 +62,22 @@ public:
     /** A song's devices. */
     static SongDevices& of (te::Edit&);
 
-    /** The device for a node of the song: the one kept for it, or one made for it now. */
+    /** One of Elsewhere's devices for a node of the song: the one kept for it, or one made
+        for it now. */
     std::shared_ptr<ElsewhereDevice> deviceFor (const juce::ValueTree& state, bool isNew, const Make&);
+
+    /** A hosted plug-in for a node of the song: the one kept for it, or one made for it now
+        (its plug-in not loaded yet). */
+    std::shared_ptr<HostedSound> soundFor (const juce::ValueTree& state);
 
     /** The device kept for a node, found by its id (the one in the song, where a copy of the
         node has the same id); null if there's none. */
-    std::shared_ptr<ElsewhereDevice> find (const juce::ValueTree& state) const;
-    std::shared_ptr<ElsewhereDevice> find (uint64_t id) const;
+    std::shared_ptr<engine::Processor> find (const juce::ValueTree& state) const;
+    std::shared_ptr<engine::Processor> find (uint64_t id) const;
+
+    /** The same, if it's one of Elsewhere's devices, or a hosted plug-in. */
+    std::shared_ptr<ElsewhereDevice> findDevice (const juce::ValueTree& state) const;
+    std::shared_ptr<HostedSound> findSound (const juce::ValueTree& state) const;
 
     /** A plug-in that showed a node's device has gone: the device is let go of if none other
         shows it. */
@@ -82,7 +95,7 @@ private:
     {
         juce::ValueTree state;
         std::unique_ptr<SongDeviceHost> host;
-        std::shared_ptr<ElsewhereDevice> device;
+        std::shared_ptr<engine::Processor> device;
         int shownBy = 0;
     };
 
@@ -90,6 +103,7 @@ private:
     std::vector<Kept> kept;
 
     static uint64_t idOf (const juce::ValueTree&);
+    std::shared_ptr<engine::Processor> keep (const juce::ValueTree&, const std::function<std::shared_ptr<engine::Processor> (DeviceHost&)>&);
     bool inSong (const juce::ValueTree&) const;
 };
 

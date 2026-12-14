@@ -44,6 +44,7 @@
 #include "../Grooves.h"
 #include "../SongFromTree.h"
 #include "HostedPlugin.h"
+#include "SongDevices.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
@@ -4500,6 +4501,22 @@ namespace
                 if (! c.check (label + ": made as Elsewhere's own type, and as Tracktion's when it's off",
                                own != nullptr && own->getHostedPlugin() != nullptr && dynamic_cast<te::ExternalPlugin*> (theirs.get()) != nullptr))
                     continue;
+
+                // 15h-2c: the plug-in and its sound kept by the engine for its node, which
+                // Tracktion's plug-in shows; its controls the engine's
+                {
+                    auto& kept = SongDevices::of (*ownEdit);
+                    auto sound = kept.findSound (ours->state);
+                    bool sameControls = sound != nullptr && sound->getNumControls() == own->getNumControls();
+
+                    for (size_t i = 0; sameControls && i < sound->getNumControls(); ++i)
+                        sameControls = &sound->getEngineControl (i) == &own->getEngineControl (i)
+                                    && sound->getHostedIndex (i) == own->getHostedIndexOf (own->getTracktionControl (i));
+
+                    c.check (label + ": its plug-in and sound kept by the engine for its node, found by node and by id, the one Tracktion's plug-in shows",
+                             sound.get() == &own->sound() && kept.find (ours->itemID.getRawID()).get() == sound.get()
+                               && sound->getHostedPlugin() == own->getHostedPlugin() && sameControls);
+                }
 
                 // The same controls
                 auto theirParams = theirs->getAutomatableParameters();
