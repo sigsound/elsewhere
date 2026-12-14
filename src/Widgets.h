@@ -479,7 +479,7 @@ public:
     bool isMidiMapped() const
     {
         if (auto e = getEdit())
-            return engine::midiLearn::isMapped (control.tracktion());
+            return engine::midiLearn::isMapped (control);
 
         return false;
     }
@@ -546,7 +546,7 @@ public:
         // In MIDI Map mode a click picks this control as the target, without changing it
         if (auto ed = getEdit(); ed != nullptr && engine::midiLearn::isActive (ed->engine) && ! e.mods.isPopupMenu())
         {
-            engine::midiLearn::pick (control.tracktion());
+            engine::midiLearn::pick (control);
             return;
         }
 
@@ -558,7 +558,7 @@ public:
                 if (sp != nullptr)
                     if (sp->getEdit() != nullptr)
                     {
-                        engine::midiLearn::removeMapping (sp->control.tracktion());
+                        engine::midiLearn::removeMapping (sp->control);
                         sp->repaint();
                     }
             });

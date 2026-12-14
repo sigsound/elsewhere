@@ -3531,6 +3531,18 @@ nothing that plays sound depends on Tracktion's objects.
     every control of each Surge XT build (2,374, CLAP, VST3 and Audio Unit); the devices suite;
     the full suites.
 
+    15h-3b: MIDI mapping by control id. MIDI learn picks, asks after and takes out a control
+    known by its device's id and its own (SongControl), not Tracktion's parameter. A mapping
+    keeps the control's own id ("controlId") beside its full name and its device's id, and is
+    found by its device's id and its own wherever it keeps them, however the device or control
+    is named since; an older song's, with none, is found by name as before. When a song's
+    saved, Tracktion still writes out its list (by name, for the fallback), and each mapping is
+    given its control's id again (midiLearn::saveMappings).
+    Test: the MIDI learn comparison (300 steps of learning, moving and taking out, the same
+    song through the engine as by Tracktion's own calls, each saved as Elsewhere saves it); a
+    mapping kept with its control's id, its name changed, still moves its control; the full
+    suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

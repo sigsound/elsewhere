@@ -5,6 +5,7 @@
 
 #include "../../Common.h"
 #include "../MidiControl.h"
+#include "SongControl.h"
 
 /**
     MIDI learn through the engine: a knob or fader on any MIDI input moves the parameters mapped
@@ -30,14 +31,19 @@ namespace elsewhere::engine::midiLearn
     bool isActive (te::Engine&);
     void setActive (te::Engine&, bool);
 
-    /** In MIDI Map mode: picks a parameter as the one the next control moved maps to. */
-    void pick (te::AutomatableParameter&);
+    /** In MIDI Map mode: picks one of the song's controls as the one the next MIDI control
+        moved maps to. */
+    void pick (const SongControl&);
 
-    /** Whether a control is mapped to the parameter. */
-    bool isMapped (te::AutomatableParameter&);
+    /** Whether a MIDI control is mapped to one of the song's. */
+    bool isMapped (const SongControl&);
 
-    /** Takes the parameter's mapping out. */
-    void removeMapping (te::AutomatableParameter&);
+    /** Takes the control's mapping out. */
+    void removeMapping (const SongControl&);
+
+    /** Before the song's saved: Tracktion's list written out (while it keeps the song), and
+        each mapping given the id of the control it's for. */
+    void saveMappings (te::Edit&);
 
     /** A control moved: maps it in MIDI Map mode, moves what's mapped to it otherwise, in the
         song in front. Message thread; for tests, as a MIDI input would. */

@@ -135,26 +135,26 @@ namespace
         void pluginParameterChanged (te::AutomatableParameter& p, bool followingAutomation) override
         {
             if (! followingAutomation)
-                pick (p);
+                pick (SongControl (p));
         }
 
-        void pick (te::AutomatableParameter& p)
+        void pick (const SongControl& c)
         {
             std::lock_guard<std::mutex> sl (lock);
-            picked = &p;
+            picked = c;
         }
 
-        te::AutomatableParameter::Ptr takePicked()
+        SongControl takePicked()
         {
             std::lock_guard<std::mutex> sl (lock);
-            return std::exchange (picked, nullptr);
+            return std::exchange (picked, SongControl());
         }
 
         bool active = false;
         te::Edit* edit = nullptr;       // whose parameters' changes are picked up
 
         std::mutex lock;
-        te::AutomatableParameter::Ptr picked;
+        SongControl picked;
     };
 
     Learning& learning()
@@ -172,6 +172,13 @@ namespace
     std::string ownerOf (const te::AutomatableParameter& p)
     {
         return p.getOwnerID().toString().toStdString();
+    }
+
+    /** A mapping as it's kept for a control: its full name, what it belongs to, its own id. */
+    midi::Mapping mappingFor (const SongControl& c)
+    {
+        auto& p = c.tracktion();
+        return { 0, 1, p.getFullName().toStdString(), ownerOf (p), c.id() };
     }
 
     const Node* songOf (EditSongWriter& w, te::Edit& edit)
@@ -250,52 +257,79 @@ void setActive (te::Engine& engine, bool on)
     }
 }
 
-void pick (te::AutomatableParameter& p)
+void pick (const SongControl& c)
 {
+    if (! c)
+        return;
+
     if (! isOwn())
-        return p.getEdit().getParameterChangeHandler().parameterChanged (p, false);
+        return c.tracktion().getEdit().getParameterChangeHandler().parameterChanged (c.tracktion(), false);
 
     if (learning().active)
-        learning().pick (p);
+        learning().pick (c);
 }
 
-bool isMapped (te::AutomatableParameter& p)
+bool isMapped (const SongControl& c)
 {
-    auto& edit = p.getEdit();
+    if (! c)
+        return false;
+
+    auto& edit = c.tracktion().getEdit();
 
     if (! isOwn())
-        return edit.getParameterControlMappings().isParameterMapped (p);
+        return edit.getParameterControlMappings().isParameterMapped (c.tracktion());
 
     EditSongWriter w (edit);
 
     if (auto* song = songOf (w, edit))
     {
-        auto name = p.getFullName().toStdString();
-        auto owner = ownerOf (p);
+        const auto m = mappingFor (c);
 
-        for (auto& m : midi::mappingsOf (*song))
-            if (midi::isFor (m, name, owner))
+        for (auto& mapping : midi::mappingsOf (*song))
+            if (midi::isFor (mapping, m.parameter, m.ownerId, m.controlId))
                 return true;
     }
 
     return false;
 }
 
-void removeMapping (te::AutomatableParameter& p)
+void removeMapping (const SongControl& c)
 {
-    auto& edit = p.getEdit();
+    if (! c)
+        return;
+
+    auto& edit = c.tracktion().getEdit();
 
     if (! isOwn())
     {
-        edit.getParameterControlMappings().removeParameterMapping (p);
+        edit.getParameterControlMappings().removeParameterMapping (c.tracktion());
         return;
     }
 
     EditSongWriter w (edit);
 
     if (auto* song = songOf (w, edit))
-        if (midi::edits::removeMapping (w, *song, p.getFullName().toStdString(), ownerOf (p)))
+        if (const auto m = mappingFor (c); midi::edits::removeMapping (w, *song, m.parameter, m.ownerId, m.controlId))
             afterChange (edit);
+}
+
+void saveMappings (te::Edit& edit)
+{
+    edit.getParameterControlMappings().saveToEdit();
+
+    // Tracktion writes each by its name and what it belongs to: each given its control's id
+    auto maps = edit.state.getChildWithName (te::IDs::CONTROLLERMAPPINGS);
+    const auto params = edit.getAllAutomatableParams (true);
+
+    for (auto map : maps)
+        for (auto* p : params)
+            if (p->getFullName() == map[te::IDs::param].toString()
+                 && midi::isFor ({ 1, 1, map[te::IDs::param].toString().toStdString(), map[te::IDs::pluginID].toString().toStdString() },
+                                 p->getFullName().toStdString(), ownerOf (*p)))
+            {
+                map.setProperty ("controlId", p->paramID, nullptr);
+                break;
+            }
 }
 
 void controlMoved (te::Engine& engine, const midi::ControlMove& move)
@@ -312,15 +346,17 @@ void controlMoved (te::Engine& engine, const midi::ControlMove& move)
     {
         auto picked = l.takePicked();
 
-        if (picked == nullptr || &picked->getEdit() != edit)
+        if (! picked || &picked.tracktion().getEdit() != edit)
             return;
 
         EditSongWriter w (*edit);
 
         if (auto* song = songOf (w, *edit))
         {
-            midi::edits::addMapping (w, *song, { move.control, move.channel,
-                                                 picked->getFullName().toStdString(), ownerOf (*picked) });
+            auto m = mappingFor (picked);
+            m.control = move.control;
+            m.channel = move.channel;
+            midi::edits::addMapping (w, *song, m);
             afterChange (*edit);
         }
 
@@ -341,14 +377,15 @@ void controlMoved (te::Engine& engine, const midi::ControlMove& move)
     if (moved.empty())
         return;
 
-    // Each mapping moves the first parameter it's for, as the song was read
+    // Each mapping moves the control it's for: by what it belongs to and its own id where it
+    // keeps them, otherwise the first by name, as the song was read
     auto params = edit->getAllAutomatableParams (true);
 
     for (auto& m : moved)
     {
         for (auto* p : params)
         {
-            if (p->getFullName().toStdString() == m.parameter && midi::isFor (m, m.parameter, ownerOf (*p)))
+            if (midi::isFor (m, p->getFullName().toStdString(), ownerOf (*p), p->paramID.toStdString()))
             {
                 edits::setParameter (*p, p->snapToState (p->valueRange.convertFrom0to1 (move.value)));
                 break;

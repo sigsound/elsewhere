@@ -21489,7 +21489,8 @@ namespace
                         default: learn (false); break;
                     }
 
-                    mappings.saveToEdit();
+                    // Saved as Elsewhere saves it: Tracktion's list, each mapping with its control's id
+                    engine::midiLearn::saveMappings (*e);
                 }
                 else
                 {
@@ -21499,7 +21500,7 @@ namespace
                         engine::midiLearn::setActive (engine, true);
 
                         if (picked)
-                            engine::midiLearn::pick (param);
+                            engine::midiLearn::pick (SongControl (param));
 
                         engine::midiLearn::controlMoved (engine, move);
                         engine::midiLearn::setActive (engine, false);
@@ -21509,7 +21510,7 @@ namespace
                     {
                         case 0:  learn (true); break;
                         case 1:  engine::midiLearn::controlMoved (engine, move); break;
-                        case 2:  engine::midiLearn::removeMapping (param); break;
+                        case 2:  engine::midiLearn::removeMapping (SongControl (param)); break;
                         default: learn (false); break;
                     }
                 }
@@ -21526,10 +21527,40 @@ namespace
 
         // What the engine keeps is what Tracktion writes out as the song's saved
         const auto kept = ClipEdits::text (*x.viaEngine);
-        x.viaEngine->getParameterControlMappings().saveToEdit();
+        engine::midiLearn::saveMappings (*x.viaEngine);
         const bool savedAlike = ClipEdits::text (*x.viaEngine) == kept;
 
-        const bool mapped = engine::midiLearn::isMapped (*paramsOf (*x.viaEngine)[0]) == reference.getParameterControlMappings().isParameterMapped (*paramsOf (reference)[0]);
+        const bool mapped = engine::midiLearn::isMapped (SongControl (*paramsOf (*x.viaEngine)[0])) == reference.getParameterControlMappings().isParameterMapped (*paramsOf (reference)[0]);
+
+        // 15h-3b: a mapping kept with its control's id is found by it, whatever name it was
+        // saved with (a device or control named differently since)
+        bool byId = false;
+        {
+            engine::setOwn (true);
+            ElsewhereUIBehaviour::currentEdit() = x.viaEngine.get();
+            auto& e = *x.viaEngine;
+            auto& target = *paramsOf (e)[3];
+            const SongControl control (target);
+
+            engine::midiLearn::setActive (engine, true);
+            engine::midiLearn::pick (control);
+            engine::midiLearn::controlMoved (engine, { 0x10055, 1, 0.0f });
+            engine::midiLearn::setActive (engine, false);
+
+            auto maps = e.state.getChildWithName (te::IDs::CONTROLLERMAPPINGS);
+            bool renamed = false;
+
+            for (auto map : maps)
+                if (map["controlId"].toString() == target.paramID && (int) map[te::IDs::id] == 0x10055)
+                {
+                    map.setProperty (te::IDs::param, "Named Otherwise >> Something Else", nullptr);
+                    renamed = true;
+                }
+
+            const auto to = target.valueRange.convertFrom0to1 (0.75f);
+            engine::midiLearn::controlMoved (engine, { 0x10055, 1, 0.75f });
+            byId = renamed && engine::midiLearn::isMapped (control) && std::abs (target.getCurrentValue() - target.snapToState (to)) < 1.0e-5f;
+        }
 
         engine::setOwn (wasOwn);
         ElsewhereUIBehaviour::currentEdit() = wasFocused;
@@ -21538,6 +21569,7 @@ namespace
                  sameSteps == steps && learnt > 40,
                  sameSteps == steps ? juce::String() : x.firstDifferent + " (" + firstKind + "), " + juce::String (steps - sameSteps) + " differ");
         c.check ("MIDI learn: the mappings kept are what's saved, and read alike", savedAlike && mapped);
+        c.check ("MIDI learn: a mapping is kept with its control's id, and found by it however the control's named since", byId);
     }
 
     // Mackie Control: the engine's surface and Tracktion's, side by side, told the same and sent

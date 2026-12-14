@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "SongFile.h"
+#include "MidiLearn.h"
 #include "EditHistory.h"
 #include "SongState.h"
 #include "../TreeXml.h"
@@ -104,7 +105,7 @@ bool save (te::Edit& edit, const juce::File& file, bool warnOfFailure)
 
     // What the edit keeps for its control surfaces goes into the song too
     te::CustomControlSurface::saveAllSettings (edit.engine);
-    edit.getParameterControlMappings().saveToEdit();
+    midiLearn::saveMappings (edit);
 
     std::string error;
 

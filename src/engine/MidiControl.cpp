@@ -53,7 +53,7 @@ std::vector<Mapping> mappingsOf (const Node& edit)
         {
             auto& m = maps->child (i);
             Mapping mapping { Values::getInt (m, "id", 0), Values::getInt (m, "channel", 1),
-                              std::string (m.get ("param")), std::string (m.get ("pluginID")) };
+                              std::string (m.get ("param")), std::string (m.get ("pluginID")), std::string (m.get ("controlId")) };
 
             if (mapping.control != 0)
                 list.push_back (std::move (mapping));
@@ -63,12 +63,19 @@ std::vector<Mapping> mappingsOf (const Node& edit)
     return list;
 }
 
-bool isFor (const Mapping& m, std::string_view parameterName, std::string_view ownerId)
+bool isFor (const Mapping& m, std::string_view parameterName, std::string_view ownerId, std::string_view controlId)
 {
+    const bool hasOwner = ! m.ownerId.empty() && m.ownerId != "0";
+    const bool master = parameterName == "Master volume" || parameterName == "Master pan";
+
+    // By what it belongs to and its own id, where both sides know them: a device or control
+    // renamed since is still found
+    if (hasOwner && ! master && ! m.controlId.empty() && ! controlId.empty())
+        return m.ownerId == ownerId && m.controlId == controlId;
+
     if (m.parameter != parameterName)
         return false;
 
-    const bool hasOwner = ! m.ownerId.empty() && m.ownerId != "0";
     return ! hasOwner || parameterName == "Master volume" || parameterName == "Master pan" || m.ownerId == ownerId;
 }
 
@@ -79,14 +86,14 @@ namespace edits
         Mapping read (const Node& m)
         {
             return { Values::getInt (m, "id", 0), Values::getInt (m, "channel", 1),
-                     std::string (m.get ("param")), std::string (m.get ("pluginID")) };
+                     std::string (m.get ("param")), std::string (m.get ("pluginID")), std::string (m.get ("controlId")) };
         }
 
         // The list's first mapping for a parameter (one with no control counts), or -1
-        int rowFor (const Node& maps, std::string_view parameterName, std::string_view ownerId)
+        int rowFor (const Node& maps, std::string_view parameterName, std::string_view ownerId, std::string_view controlId)
         {
             for (size_t i = 0; i < maps.numChildren(); ++i)
-                if (auto m = read (maps.child (i)); m.control != 0 && isFor (m, parameterName, ownerId))
+                if (auto m = read (maps.child (i)); m.control != 0 && isFor (m, parameterName, ownerId, controlId))
                     return (int) i;
 
             return -1;
@@ -100,7 +107,7 @@ namespace edits
 
         if (maps != nullptr)
         {
-            if (auto row = rowFor (*maps, m.parameter, m.ownerId); row >= 0)
+            if (auto row = rowFor (*maps, m.parameter, m.ownerId, m.controlId); row >= 0)
             {
                 auto mapPath = maps->child ((size_t) row).path();
                 auto was = read (maps->child ((size_t) row));
@@ -110,6 +117,9 @@ namespace edits
 
                 if (was.channel != m.channel || ! maps->child ((size_t) row).has ("channel"))
                     w.apply (Op::set (mapPath, "channel", std::to_string (m.channel)), song::Writer::Undo::no);
+
+                if (! m.controlId.empty() && was.controlId != m.controlId)
+                    w.apply (Op::set (mapPath, "controlId", m.controlId), song::Writer::Undo::no);
 
                 return;
             }
@@ -129,14 +139,18 @@ namespace edits
         map->set ("channel", std::to_string (m.channel));
         map->set ("param", m.parameter);
         map->set ("pluginID", m.ownerId.empty() ? std::string ("0") : m.ownerId);
+
+        if (! m.controlId.empty())
+            map->set ("controlId", m.controlId);
         w.apply (Op::insert (maps->path(), maps->numChildren(), std::move (map)), song::Writer::Undo::no);
     }
 
-    bool removeMapping (song::Writer& w, const Node& edit, std::string_view parameterName, std::string_view ownerId)
+    bool removeMapping (song::Writer& w, const Node& edit, std::string_view parameterName, std::string_view ownerId,
+                        std::string_view controlId)
     {
         if (auto* maps = edit.firstChild ("CONTROLLERMAPPINGS"))
         {
-            if (auto row = rowFor (*maps, parameterName, ownerId); row >= 0)
+            if (auto row = rowFor (*maps, parameterName, ownerId, controlId); row >= 0)
             {
                 // An empty list goes, as it always has when the song was saved
                 if (maps->numChildren() == 1)

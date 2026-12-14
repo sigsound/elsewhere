@@ -48,9 +48,10 @@ private:
 //==============================================================================
 /*
     Mappings are kept in the song: EDIT's CONTROLLERMAPPINGS, a MAP each with the control
-    ("id"), its channel ("channel", 1 if it isn't there), the parameter's full name ("param")
-    and the id of what the parameter belongs to ("pluginID"; a song from before it was kept
-    has none, and is matched by name alone).
+    ("id"), its channel ("channel", 1 if it isn't there), the parameter's full name ("param"),
+    the id of what the parameter belongs to ("pluginID"; a song from before it was kept has
+    none, and is matched by name alone) and the parameter's own id ("controlId"; a song from
+    before it was kept has none, and is matched by name and what it belongs to).
 */
 struct Mapping
 {
@@ -58,14 +59,16 @@ struct Mapping
     int channel = 1;
     std::string parameter;      ///< its full name, as "Device >> Parameter"
     std::string ownerId;        ///< what it belongs to (a device), or empty
+    std::string controlId;      ///< its own id on what it belongs to, or empty
 };
 
 /** A song's mappings, in order (any without a control left out). */
 std::vector<Mapping> mappingsOf (const Node& edit);
 
-/** Whether a mapping is for a parameter, by its full name and what it belongs to. The master
+/** Whether a mapping is for a parameter: by what it belongs to and its own id, where the
+    mapping keeps them both; otherwise by its full name and what it belongs to. The master
     volume and pan are matched by name alone, as they always have been. */
-bool isFor (const Mapping&, std::string_view parameterName, std::string_view ownerId);
+bool isFor (const Mapping&, std::string_view parameterName, std::string_view ownerId, std::string_view controlId = {});
 
 namespace edits
 {
@@ -76,7 +79,8 @@ namespace edits
 
     /** Takes a parameter's mapping out (the first, as there's only ever one made). Whether
         there was one. */
-    bool removeMapping (song::Writer&, const Node& edit, std::string_view parameterName, std::string_view ownerId);
+    bool removeMapping (song::Writer&, const Node& edit, std::string_view parameterName, std::string_view ownerId,
+                        std::string_view controlId = {});
 }
 
 } // namespace elsewhere::engine::midi
