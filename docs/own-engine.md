@@ -3369,6 +3369,20 @@ nothing that plays sound depends on Tracktion's objects.
     tempo, transposed, faster with and without a way to stretch, played in beats, reversed)
     against Tracktion's own; the full suites.
 
+    15h-1d: clips' levels the engine's own. A clip's level, pan and whether it's muted, as
+    they're heard while the song plays, were read through Tracktion's clip (its live level,
+    which follows the clip's properties). The engine now keeps each itself (ClipLevel,
+    SongFromTree.h, plain C++): read from the clip's node when the song's made, kept by the
+    clip's id from one graph to the next, and set afresh when the level, pan or muting is
+    changed as the song plays, so it's heard straight away with no new graph. A render takes
+    each as it is. Audio clips, MIDI clips played in the Session and audio clips played in
+    beats all take theirs this way.
+    Test: the tracks from the song's tree checks (each clip's level, pan and muting against
+    Tracktion's, for audio clips and MIDI clips); live changes, now with an audio clip turned
+    down, panned, muted and brought back as it plays, each heard within two blocks, with no
+    messages handled in between (the group can now be run alone,
+    ELSEWHERE_ENGINE_TEST_ONLY="live changes"); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

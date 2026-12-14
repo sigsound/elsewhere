@@ -2145,6 +2145,8 @@ namespace
                 wrong.add (name + " where it is");
             if (gain != level.getGain())
                 wrong.add (name + " level " + juce::String (gain) + " against " + juce::String (level.getGain()));
+            if (const engine::ClipLevel own (*node); std::abs (own.gain() - level.getGain()) > 1.0e-6f || own.muted() != level.isMute())
+                wrong.add (name + " level as it plays");
             if (clip.muted() != level.isMute())
                 wrong.add (name + " muted");
             if (clip.channel() != mc->getMidiChannel().getChannelNumber())
@@ -2180,6 +2182,8 @@ namespace
 
             auto right = audio (*keys, stereo);
             right->setActiveChannelConfiguration (te::ChannelConfiguration::right (1));
+            right->setGainDB (-6.5f);
+            right->setPan (0.4f);
             clips.push_back ({ "the right", right });
 
             auto pickedJson = audio (*keys, stereo);
@@ -2218,6 +2222,8 @@ namespace
 
             auto reversed = audio (*bus, stereo);
             reversed->setIsReversed (true);
+            reversed->setMuted (true);
+            reversed->setGainDB (3.0f);
             clips.push_back ({ "reversed", reversed });
 
             juce::StringArray wrongAudio;
@@ -2240,6 +2246,14 @@ namespace
                 for (auto& ch : ac->getOutputChannelConfiguration())
                     theirs.push_back (ch.indexInDevice);
 
+                const engine::ClipLevel level (*node);
+                const auto theirLevel = ac->getLiveClipLevel();
+
+                if (std::abs (level.gain() - theirLevel.getGain()) > 1.0e-6f || level.pan() != theirLevel.getPan()
+                    || level.muted() != theirLevel.isMute())
+                    wrongAudio.add (name + ": level " + juce::String (level.gain()) + " pan " + juce::String (level.pan())
+                                    + " against " + juce::String (theirLevel.getGain()) + " pan " + juce::String (theirLevel.getPan()));
+
                 if (p.inBeats != ! ac->canUseProxy())
                     wrongAudio.add (name + ": played in beats");
                 if (p.editedInPlugin != ac->isUsingARA())
@@ -2258,7 +2272,7 @@ namespace
             if (clips.front().second->getWaveInfo().numChannels != 2)
                 wrongAudio.add ("Tracktion doesn't know the files");
 
-            c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, and their channels ("
+            c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, their channels and level ("
                        + juce::String ((int) clips.size()) + " clips)",
                      wrongAudio.isEmpty(), wrongAudio.joinIntoString ("; "));
         }
@@ -9909,6 +9923,84 @@ namespace
         const auto backOnEngine = pump (40);
         c.check ("live changes: and the engine takes it back", engine::LivePlayback::getNumBlocksPlayed() - blocks2 >= 40
                                                                  && backOnEngine > 0.01f, juce::String (backOnEngine));
+
+        // An audio clip's level, pan and muting, changed as it plays: heard straight away (within
+        // two blocks), with no new graph to wait for (the engine keeps each clip's level itself)
+        {
+            const auto steady = folder.getChildFile ("steady.wav");
+            {
+                steady.deleteFile();
+                juce::AudioBuffer<float> b (2, 48000 * 30);
+
+                for (int ch = 0; ch < 2; ++ch)
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                        b.setSample (ch, i, 0.5f * std::sin ((float) i * 0.05f));
+
+                juce::WavAudioFormat wav;
+                std::unique_ptr<juce::OutputStream> out (steady.createOutputStream().release());
+
+                if (out != nullptr)
+                    if (auto w = wav.createWriterFor (out, juce::AudioFormatWriterOptions{}.withSampleRate (48000.0).withNumChannels (2).withBitsPerSample (32)))
+                        w->writeFromAudioSampleBuffer (b, 0, b.getNumSamples());
+            }
+
+            edit->filePathResolver = [folder] (const juce::String& path)
+            {
+                return juce::File::isAbsolutePath (path) ? juce::File (path) : folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+            };
+            track->setMute (true);
+            edit->ensureNumberOfAudioTracks (2);
+            auto audioTrack = te::getAudioTracks (*edit)[1];
+            auto clip = audioTrack->insertWaveClip ("steady", steady, { { 0_tp, te::TimePosition::fromSeconds (30.0) } }, false);
+            settle();
+            settle();
+            pump (10);
+
+            // The loudest sample on each side over a stretch of blocks, with no messages handled
+            auto sides = [&] (int numBlocks)
+            {
+                std::pair<float, float> loudest;
+
+                for (int b = 0; b < numBlocks; ++b)
+                {
+                    buffer.clear();
+                    rig.hosted.processBlock (buffer, midi);
+
+                    // (A change is eased in over the block it's heard in, so the next is the first wholly changed)
+                    if (b < 2)
+                        continue;
+
+                    loudest.first = std::max (loudest.first, buffer.getMagnitude (0, 0, rig.blockSize));
+                    loudest.second = std::max (loudest.second, buffer.getMagnitude (1, 0, rig.blockSize));
+                }
+
+                return loudest;
+            };
+
+            const auto full = sides (10);
+            clip->setGainDB (-20.0f);
+            const auto quieter = sides (4);
+            clip->setPan (-1.0f);
+            const auto left = sides (4);
+            clip->setMuted (true);
+            const auto mutedClip = sides (4);
+            clip->setMuted (false);
+            clip->setGainDB (0.0f);
+            clip->setPan (0.0f);
+            const auto back = sides (4);
+
+            const auto ratio = full.first > 0.0f ? quieter.first / full.first : 0.0f;
+            c.check ("live changes: an audio clip's level turned down as it plays is heard straight away",
+                     full.first > 0.1f && ratio > 0.09f && ratio < 0.11f,
+                     juce::String (full.first, 3) + " then " + juce::String (quieter.first, 4) + " " + engine::LivePlayback::whyNotWhole (*edit));
+            c.check ("live changes: and panned to the left", left.first > 0.05f && left.second < 1.0e-6f,
+                     juce::String (left.first, 4) + " left, " + juce::String (left.second, 6) + " right");
+            c.check ("live changes: and muted", mutedClip.first == 0.0f && mutedClip.second == 0.0f,
+                     juce::String (mutedClip.first) + ", " + juce::String (mutedClip.second));
+            c.check ("live changes: and brought back", std::abs (back.first - full.first) < 0.01f * full.first,
+                     juce::String (back.first, 4) + " against " + juce::String (full.first, 4));
+        }
+
         playback.stopAndDisconnect();
         }
 
@@ -23496,6 +23588,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("tracks from the song's tree").contains (only))
             tracksFromTheTree (c, engine, outDir);
+
+        if (juce::String ("live changes").contains (only))
+            liveChanges (c, outDir);
 
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);

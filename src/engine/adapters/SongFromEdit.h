@@ -8,6 +8,7 @@
 #include "../../Common.h"
 #include "../Automation.h"
 #include "../Modulation.h"
+#include "../SongFromTree.h"
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 
@@ -125,6 +126,11 @@ namespace elsewhere::engine
             graphs and change as the song plays. Empty for a render, which starts each afresh. */
         std::function<std::shared_ptr<EngineModulator> (te::Modifier&)> modulator;
         std::function<std::shared_ptr<LiveAmount> (te::AutomatableParameter::ModifierAssignment&)> amount;
+
+        /** For a song played live: each clip's level as it plays (ClipLevel, SongFromTree.h),
+            given its state and its node in the song's tree, kept by whoever plays the song so it
+            changes as the song plays. Empty for a render, which takes each as it is. */
+        std::function<std::shared_ptr<ClipLevel> (const juce::ValueTree& clip, const Node& node)> clipLevel;
 
         /** Whether tracks sent to another output go there, each output one of the graph's taps
             (as the song plays live, each output played on its own; one switched off is left

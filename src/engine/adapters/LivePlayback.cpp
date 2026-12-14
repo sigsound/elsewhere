@@ -25,9 +25,12 @@
 #include "../SongGraph.h"
 #include "../TempoMap.h"
 #include "../Transport.h"
+#include "../Values.h"
 #include "../../devices/DeviceBase.h"
 #include "VolumeAndPanPlugin.h"
 #include "HostedPlugin.h"
+
+#include <mutex>
 
 #include <tracktion_engine/playback/graph/tracktion_TracktionEngineNode.h>
 #include <tracktion_engine/playback/graph/tracktion_EditNodeBuilder.h>
@@ -555,6 +558,23 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 return kept.amount;
             };
 
+            // Each clip's level, kept from one graph to the next and set as it's changed
+            std::map<uint64_t, std::shared_ptr<ClipLevel>> newClipLevels;
+            choices.clipLevel = [this, &newClipLevels] (const juce::ValueTree& clip, const Node& node)
+            {
+                const auto id = te::EditItemID::fromID (clip).getRawID();
+                auto& kept = newClipLevels[id];
+
+                if (kept == nullptr)
+                {
+                    auto old = clipLevels.find (id);
+                    kept = old != clipLevels.end() ? old->second : std::make_shared<ClipLevel>();
+                    kept->set (node);
+                }
+
+                return kept;
+            };
+
             if (! songFromEdit (edit, newSong, *newTempo, whyNot, choices))
                 return fail();
 
@@ -579,6 +599,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             automations = std::move (newAutomations);
             modulators = std::move (newModulators);
             amounts = std::move (newAmounts);
+            {
+                const std::scoped_lock sl (clipLevelsLock);
+                clipLevels = std::move (newClipLevels);
+            }
 
             if (automations.empty())
                 viewTimer.stopTimer();
@@ -803,6 +827,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::map<te::AutomatableParameter*, KeptAutomation> automations;
         std::map<te::Modifier*, KeptModulator> modulators;
         std::map<te::AutomatableParameter::ModifierAssignment*, KeptAmount> amounts;
+        std::map<uint64_t, std::shared_ptr<ClipLevel>> clipLevels;     // by the clip's id
+        std::mutex clipLevelsLock;
         elsewhere::LambdaTimer curveTimer { [this] { curvesChanged(); } };
 
         // An input armed or disarmed for a track, which decides whether an input monitored
@@ -988,6 +1014,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             if (id == te::IDs::armed && v.hasType (te::IDs::INPUTDEVICEDESTINATION))
                 armingTimer.startTimer (1);
 
+            // A clip's level, pan or muting, changed as it plays, heard straight away
+            if (id == te::IDs::gain || id == te::IDs::pan || id == te::IDs::volDb || id == te::IDs::mute)
+                clipLevelChanged (v);
+
             // How far a modulator moves a control, changed as it plays, heard straight away
             if (v.getParent().hasType (te::IDs::MODIFIERASSIGNMENTS))
                 for (auto& [a, kept] : amounts)
@@ -1004,6 +1034,33 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             if (parent.hasType (te::IDs::AUTOMATIONCURVE))
                 curveTimer.startTimer (10);
+        }
+
+        void clipLevelChanged (const juce::ValueTree& v)
+        {
+            std::shared_ptr<ClipLevel> level;
+
+            {
+                const std::scoped_lock sl (clipLevelsLock);
+
+                if (clipLevels.empty())
+                    return;
+
+                if (auto it = clipLevels.find (te::EditItemID::fromID (v).getRawID()); it != clipLevels.end())
+                    level = it->second;
+            }
+
+            if (level == nullptr)
+                return;
+
+            // Read as the song's tree keeps them (the tree's own copy may not have caught up yet)
+            auto number = [&v] (const juce::Identifier& p) { return v.hasProperty (p) ? (float) Values::toDouble (v[p].toString().toStdString()) : 0.0f; };
+            const bool isGain = ! (v.hasType (te::IDs::MIDICLIP) || v.hasType (te::IDs::STEPCLIP));
+            const bool muted = v.hasProperty (te::IDs::mute) && Values::toBool (v[te::IDs::mute].toString().toStdString());
+
+            level->set (isGain ? number (te::IDs::gain) : number (te::IDs::volDb),
+                        isGain ? number (te::IDs::pan) : 0.0f,
+                        muted);
         }
 
         void treeChanged (const juce::ValueTree& parent, const juce::ValueTree& child)

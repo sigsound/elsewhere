@@ -204,4 +204,36 @@ namespace elsewhere::engine
 
         return p;
     }
+
+    //==============================================================================
+    bool ClipLevel::levelIsGain (const Node& clip) noexcept
+    {
+        return ! (clip.hasType ("MIDICLIP") || clip.hasType ("STEPCLIP"));
+    }
+
+    void ClipLevel::set (const Node& clip)
+    {
+        if (levelIsGain (clip))
+        {
+            const song::AudioClip a { { clip } };
+            set ((float) a.gainDb(), (float) a.pan(), a.muted());
+        }
+        else
+        {
+            const song::Clip c { clip };
+            set ((float) c.gainDb(), 0.0f, c.muted());
+        }
+    }
+
+    void ClipLevel::set (float newGainDb, float newPan, bool muted) noexcept
+    {
+        gainDb.store (newGainDb, std::memory_order_relaxed);
+        panValue.store (newPan, std::memory_order_relaxed);
+        mute.store (muted, std::memory_order_relaxed);
+    }
+
+    float ClipLevel::gain() const noexcept
+    {
+        return std::pow (10.0f, gainDb.load (std::memory_order_relaxed) * (1.0f / 20.0f));
+    }
 }

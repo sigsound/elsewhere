@@ -867,6 +867,22 @@ namespace
 
         const Node* nodeOf (const juce::ValueTree& v) const     { return mirror != nullptr ? mirror->nodeFor (v) : nullptr; }
 
+        /** A clip's level as it plays, read from its node: kept by whoever plays the song live,
+            so it changes as the song plays; as it is now for a render. */
+        std::shared_ptr<const ClipLevel> clipLevelOf (const juce::ValueTree& clip) const
+        {
+            auto* node = nodeOf (clip);
+
+            if (node == nullptr)
+                return std::make_shared<ClipLevel>();
+
+            if (choices.clipLevel)
+                if (auto kept = choices.clipLevel (clip, *node))
+                    return kept;
+
+            return std::make_shared<ClipLevel> (*node);
+        }
+
         /** The tracks a render picks, with everything in a submix folder it picks (unless it
             picks something else in or around that folder too), as renders always have. */
         juce::Array<te::Track*> pickedTracks() const
@@ -1347,9 +1363,9 @@ namespace
                 clip.quantise.proportion = q.getProportion();
             }
 
-            clip.level = [level = mc.getLiveClipLevel()]
+            clip.level = [level = clipLevelOf (mc.state)]
             {
-                return Session::LoopingMidi::Level { level.getGain(), level.isMute() };
+                return Session::LoopingMidi::Level { level->gain(), level->muted() };
             };
 
             player = std::make_unique<Session::LoopingMidi> (std::move (clip), choices.session != nullptr ? choices.session->midi (mc.itemID.getRawID())
@@ -1509,9 +1525,9 @@ namespace
                 for (auto m : song::warpMarkersOf (*node))
                     clip.warp.push_back ({ m.source, m.warped });
 
-            clip.level = [level = ac.getLiveClipLevel()]
+            clip.level = [level = clipLevelOf (ac.state)]
             {
-                return BeatAudio::Level { level.getGainIncludingMute(), level.getPan() };
+                return BeatAudio::Level { level->gainIncludingMute(), level->pan() };
             };
 
             // What it plays, summed up: while it's the same, it carries on from one graph to the next
@@ -1856,9 +1872,9 @@ namespace
                 return fail ("an audio clip with no channels");
             }
 
-            c.level = [level = ac.getLiveClipLevel()]
+            c.level = [level = clipLevelOf (ac.state)]
             {
-                return Clips::Audio::Level { level.getGainIncludingMute(), level.getPan() };
+                return Clips::Audio::Level { level->gainIncludingMute(), level->pan() };
             };
 
             if (timing.fadeIn > 0.0 || timing.fadeOut > 0.0)

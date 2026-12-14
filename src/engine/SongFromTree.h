@@ -6,6 +6,7 @@
 #include "Song.h"
 #include "SongGraph.h"
 
+#include <atomic>
 #include <optional>
 #include <vector>
 
@@ -63,4 +64,36 @@ namespace elsewhere::engine
     };
 
     AudioClipPlaying audioClipPlayingOf (const Node& clip, int fileChannels);
+
+    //==============================================================================
+    /**
+        A clip's level, pan and whether it's muted, as it plays: read from its node, and set
+        afresh as they're changed while the song plays (so a level dragged is heard without a
+        new graph). Read on the audio thread, set on any other.
+
+        An audio clip keeps its level as "gain" and has a pan; a MIDI or step clip keeps its
+        level as "volDb" and has none.
+    */
+    class ClipLevel
+    {
+    public:
+        ClipLevel() = default;
+        explicit ClipLevel (const Node& clip)               { set (clip); }
+
+        /** Reads it from the clip's node. */
+        void set (const Node& clip);
+        void set (float gainDb, float pan, bool muted) noexcept;
+
+        /** Whether a clip of this kind keeps its level as "gain" (with a pan). */
+        static bool levelIsGain (const Node& clip) noexcept;
+
+        float gain() const noexcept;                         ///< as a factor, ignoring mute
+        float gainIncludingMute() const noexcept            { return muted() ? 0.0f : gain(); }
+        float pan() const noexcept                          { return panValue.load (std::memory_order_relaxed); }
+        bool muted() const noexcept                         { return mute.load (std::memory_order_relaxed); }
+
+    private:
+        std::atomic<float> gainDb { 0.0f }, panValue { 0.0f };
+        std::atomic<bool> mute { false };
+    };
 }
