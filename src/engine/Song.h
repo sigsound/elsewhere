@@ -247,9 +247,9 @@ namespace song
             `bankFor` gives the bank to select for a program change's bank number (the number
             itself for an instrument; a MIDI output can map them).
 
-            A clip played with a groove (Grooves.h) has its notes moved by it.
-
-            False, with the reason, for a clip it can't say this for yet: a comp.
+            A clip played with a groove (Grooves.h) has its notes moved by it. A comp plays the
+            notes it was made of, as they were kept when it was made (in its own list, the take
+            it's on), like any other take.
         */
         bool playback (const TempoMap&, const std::function<int (int bank)>& bankFor,
                        std::vector<MidiEvent>& events, std::string& whyNot) const;
@@ -258,8 +258,8 @@ namespace song
             (from a slot, say) plays it: everything it has, each at its own beat, a note cut
             short by the next of the same pitch (unless it plays with expression of its own,
             when each note has a channel to itself), not quantised and without its groove
-            (whoever plays it does those). `seconds` holds the beat. False, with the reason,
-            for a comp. */
+            (whoever plays it does those). `seconds` holds the beat. A comp plays as any other
+            take does. */
         bool playbackInBeats (const std::function<int (int bank)>& bankFor,
                               std::vector<MidiEvent>& events, std::string& whyNot) const;
 

@@ -3417,6 +3417,15 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's (they can now be run alone, ELSEWHERE_ENGINE_TEST_ONLY="MIDI clips against
     Tracktion"); the full suites.
 
+    15h-1g: comped MIDI clips played from the song's tree. A MIDI clip whose take is a comp
+    (sections of its other takes) was left to Tracktion. A comp keeps the notes it's made of
+    in its own list, the take it's on, written when it's made; Tracktion plays that list as
+    it plays any take, and so does the engine now, in the Arrangement and in beats. Making a
+    comp is Tracktion's still (Elsewhere makes none of MIDI; they come with songs brought in).
+    Test: a core check of a comp's kept notes played; a comp of two takes made by Tracktion
+    from three sections, played the same as Tracktion plays it, each message within a
+    picosecond; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

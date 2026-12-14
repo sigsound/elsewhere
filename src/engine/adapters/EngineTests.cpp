@@ -12120,6 +12120,44 @@ namespace
                    "and quantising",
                  rawEvents > 500 && rawSame == (int) clips.size(), rawDifferent);
 
+        // A comp of two takes, made by Tracktion: played from the notes it keeps, as Tracktion plays it
+        if (auto* m = addClip (1, 34.0, 3.0))
+        {
+            juce::MidiMessageSequence none;
+            m->addTake (none, te::MidiList::NoteAutomationType::none);
+            m->addTake (none, te::MidiList::NoteAutomationType::none);
+
+            for (int take = 0; take < 2; ++take)
+                if (auto* list = m->getTakeSequence (take))
+                    for (int i = 0; i < 10; ++i)
+                        list->addNote (take == 0 ? 48 + i : 72 - i, te::BeatPosition::fromBeats (i * 0.5 + 0.1 * take), te::BeatDuration::fromBeats (0.4),
+                                       60 + 5 * i, 0, nullptr);
+
+            auto& comps = m->getCompManager();
+            comps.addSection (0, 1.75);
+            comps.addSection (1, 3.5);
+            comps.addSection (0, 6.0);
+            comps.triggerCompRender();
+
+            std::vector<engine::song::MidiEvent> ours, theirs;
+            std::string whyNot;
+            auto* node = mirror.nodeFor (m->state);
+
+            for (auto* e : m->getSequenceLooped().exportToPlaybackMidiSequence (*m, te::MidiList::TimeBase::seconds, false))
+                theirs.push_back ({ e->message.getTimeStamp(), { e->message.getRawData(), e->message.getRawData() + e->message.getRawDataSize() } });
+
+            const bool isComp = m->getSequence().isCompList();
+            const bool played = node != nullptr && engine::song::MidiClip { { *node } }.playback (tempoMap, {}, ours, whyNot);
+            bool same = played && isComp && ours.size() == theirs.size() && theirs.size() >= 12;
+
+            for (size_t i = 0; same && i < ours.size(); ++i)
+                same = ours[i].bytes == theirs[i].bytes && std::abs (ours[i].seconds - theirs[i].seconds) <= 1.0e-12;
+
+            c.check ("MIDI clips: a comp of two takes plays its notes as Tracktion plays them",
+                     same, juce::String ((int) ours.size()) + " against " + juce::String ((int) theirs.size())
+                             + (isComp ? "" : ", not a comp") + " " + juce::String (whyNot));
+        }
+
         // Played with a groove: its notes where Tracktion's groove puts them
         if (auto* m = addClip (0, 30.0, 2.0))
         {

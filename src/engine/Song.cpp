@@ -966,12 +966,6 @@ bool MidiClip::playback (const TempoMap& tempo, const std::function<int (int)>& 
 {
     events.clear();
 
-    if (comped())
-    {
-        whyNot = "a comped MIDI clip";
-        return false;
-    }
-
     const auto* seq = sequence();
     Sequence source = seq != nullptr ? read (*seq) : Sequence();
 
@@ -1165,12 +1159,6 @@ double MidiClip::offsetInBeats (const TempoMap& tempo) const noexcept
 bool MidiClip::playbackInBeats (const std::function<int (int bank)>& bankFor, std::vector<MidiEvent>& events, std::string& whyNot) const
 {
     events.clear();
-
-    if (comped())
-    {
-        whyNot = "a comped MIDI clip";
-        return false;
-    }
 
     const auto* seq = sequence();
     const Sequence source = seq != nullptr ? read (*seq) : Sequence();
