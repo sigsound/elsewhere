@@ -1448,8 +1448,7 @@ namespace
             if (ac.getAutoPitch())
                 return fail ("an audio clip that follows the song's key as it plays");
 
-            if ((ac.getFadeInBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeIn() > te::TimeDuration())
-                 || (ac.getFadeOutBehaviour() == te::AudioClipBase::speedRamp && ac.getFadeOut() > te::TimeDuration()))
+            if (const auto timing = timingOf (ac, tempo); (timing.fadeInSlows && timing.fadeIn > 0.0) || (timing.fadeOutSlows && timing.fadeOut > 0.0))
                 return fail ("a fade that slows a clip down");
 
             if (ac.getResamplingQuality() != te::ResamplingQuality::lagrange)
@@ -1724,21 +1723,8 @@ namespace
             return true;
         }
 
-        static Clips::Curve curveOf (te::AudioFadeCurve::Type t)
-        {
-            switch (t)
-            {
-                case te::AudioFadeCurve::convex:   return Clips::Curve::convex;
-                case te::AudioFadeCurve::concave:  return Clips::Curve::concave;
-                case te::AudioFadeCurve::sCurve:   return Clips::Curve::sCurve;
-                case te::AudioFadeCurve::linear:
-                default:                           return Clips::Curve::linear;
-            }
-        }
-
-        /** Where an audio clip is and how it plays: read by the engine from its own tree of the
-            song when it can, and from Tracktion's clip otherwise (with the engine off, or a clip
-            whose fades are worked out from the clips either side of it). */
+        /** Where an audio clip is and how it plays, its fades included (those worked out from
+            the clips either side of it too): read from its node in the song's tree. */
         struct AudioTiming
         {
             double start = 0.0, end = 0.0, offset = 0.0, speed = 1.0;
@@ -1764,50 +1750,28 @@ namespace
         AudioTiming timingOf (te::AudioClipBase& ac, const TempoMap& tempo)
         {
             AudioTiming t;
+            auto* node = nodeOf (ac.state);
 
-            {
-                if (auto* node = nodeOf (ac.state))
-                {
-                    const song::AudioClip clip { { *node } };
+            if (node == nullptr)
+                return t;
 
-                    if (! clip.autoCrossfade())
-                    {
-                        const auto loop = clip.loopRange (tempo);
-                        t.start = clip.startSeconds();
-                        t.end = clip.endSeconds();
-                        t.offset = clip.offsetSeconds();
-                        t.speed = clip.speed();
-                        t.startBeat = tempo.toBeats (t.start);
-                        t.endBeat = tempo.toBeats (t.end);
-                        t.loopStart = loop.start;
-                        t.loopEnd = loop.end;
-                        t.fadeIn = clip.fadeInSeconds();
-                        t.fadeOut = clip.fadeOutSeconds();
-                        t.fadeInCurve = curveOf (clip.fadeInCurve());
-                        t.fadeOutCurve = curveOf (clip.fadeOutCurve());
-                        t.fadeInSlows = clip.fadeInSlows();
-                        t.fadeOutSlows = clip.fadeOutSlows();
-                        return t;
-                    }
-                }
-            }
-
-            const auto position = ac.getPosition();
-            const auto loop = ac.getLoopRange();
-            t.start = position.getStart().inSeconds();
-            t.end = position.getEnd().inSeconds();
-            t.offset = position.getOffset().inSeconds();
-            t.speed = ac.getSpeedRatio();
-            t.startBeat = ac.getStartBeat().inBeats();
-            t.endBeat = ac.getEndBeat().inBeats();
-            t.loopStart = loop.getStart().inSeconds();
-            t.loopEnd = loop.getEnd().inSeconds();
-            t.fadeIn = ac.getFadeIn().inSeconds();
-            t.fadeOut = ac.getFadeOut().inSeconds();
-            t.fadeInCurve = curveOf (ac.getFadeInType());
-            t.fadeOutCurve = curveOf (ac.getFadeOutType());
-            t.fadeInSlows = ac.getFadeInBehaviour() == te::AudioClipBase::speedRamp;
-            t.fadeOutSlows = ac.getFadeOutBehaviour() == te::AudioClipBase::speedRamp;
+            const song::AudioClip clip { { *node } };
+            const auto loop = clip.loopRange (tempo);
+            const auto fades = fadesOf (*node);
+            t.start = clip.startSeconds();
+            t.end = clip.endSeconds();
+            t.offset = clip.offsetSeconds();
+            t.speed = clip.speed();
+            t.startBeat = tempo.toBeats (t.start);
+            t.endBeat = tempo.toBeats (t.end);
+            t.loopStart = loop.start;
+            t.loopEnd = loop.end;
+            t.fadeIn = fades.in;
+            t.fadeOut = fades.out;
+            t.fadeInCurve = curveOf (clip.fadeInCurve());
+            t.fadeOutCurve = curveOf (clip.fadeOutCurve());
+            t.fadeInSlows = clip.fadeInSlows();
+            t.fadeOutSlows = clip.fadeOutSlows();
             return t;
         }
 

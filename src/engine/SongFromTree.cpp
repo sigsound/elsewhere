@@ -3,6 +3,7 @@
 
 #include "SongFromTree.h"
 
+#include <algorithm>
 #include <map>
 #include <string_view>
 #include <optional>
@@ -203,6 +204,69 @@ namespace elsewhere::engine
             p.channels = std::vector<int>();
 
         return p;
+    }
+
+    //==============================================================================
+    PlayedFades fadesOf (const Node& node)
+    {
+        const song::AudioClip clip { { node } };
+
+        if (! clip.autoCrossfade() || node.parent() == nullptr)
+            return { clip.fadeInSeconds(), clip.fadeOutSeconds() };
+
+        // The audio clips beside it, in the order they start
+        struct Placed { const Node* node; double start, end; };
+        std::vector<Placed> beside;
+        const auto& parent = *node.parent();
+
+        for (size_t i = 0; i < parent.numChildren(); ++i)
+        {
+            const auto& n = parent.child (i);
+            song::Clip::Kind kind;
+
+            if (song::Clip::kindOf (n, kind)
+                 && (kind == song::Clip::Kind::audio || kind == song::Clip::Kind::edit || kind == song::Clip::Kind::container))
+            {
+                const song::Clip c { n };
+                beside.push_back ({ &n, c.startSeconds(), c.endSeconds() });
+            }
+        }
+
+        std::stable_sort (beside.begin(), beside.end(), [] (const Placed& a, const Placed& b) { return a.start < b.start; });
+
+        const auto start = clip.startSeconds(), end = clip.endSeconds(), length = end - start;
+        auto within = [&] (double t) { return t >= start && t < end; };
+        const auto at = (size_t) (std::find_if (beside.begin(), beside.end(), [&] (const Placed& p) { return p.node == &node; }) - beside.begin());
+
+        const Placed* before = nullptr;
+        const Placed* after = nullptr;
+
+        for (size_t i = at; i-- > 0 && at < beside.size();)
+            if (within (beside[i].end - 0.001) && ! within (beside[i].start))
+            {
+                before = &beside[i];
+                break;
+            }
+
+        for (size_t i = at + 1; i < beside.size(); ++i)
+            if (within (beside[i].start + 0.001) && ! within (beside[i].end))
+            {
+                after = &beside[i];
+                break;
+            }
+
+        auto autoIn = before != nullptr ? before->end - start : Values::getDouble (node, "fadeIn", 0.0);
+        auto autoOut = after != nullptr ? end - after->start : Values::getDouble (node, "fadeOut", 0.0);
+
+        if (autoIn + autoOut > length)
+        {
+            const auto scale = length / (autoIn + autoOut);
+            autoIn *= scale;
+            autoOut *= scale;
+        }
+
+        return { before != nullptr ? autoIn : clip.fadeInSeconds(),
+                 after != nullptr ? autoOut : clip.fadeOutSeconds() };
     }
 
     //==============================================================================

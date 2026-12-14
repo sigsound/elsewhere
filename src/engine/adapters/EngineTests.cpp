@@ -2272,7 +2272,61 @@ namespace
             if (clips.front().second->getWaveInfo().numChannels != 2)
                 wrongAudio.add ("Tracktion doesn't know the files");
 
-            c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, their channels and level ("
+            // Fades across the clips either side, as the engine works them out from the tree,
+            // against Tracktion's own: clips overlapping, one wholly inside another, one only
+            // touching, fades of their own on a side with nothing overlapping, and overlaps
+            // longer than the clip between them
+            {
+                auto place = [&] (double start, double end, double fadeIn, double fadeOut, bool crossfades)
+                {
+                    auto ac = kick->insertWaveClip ("faded", stereo, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) } }, false);
+                    ac->setFadeIn (te::TimeDuration::fromSeconds (fadeIn));
+                    ac->setFadeOut (te::TimeDuration::fromSeconds (fadeOut));
+                    ac->setAutoCrossfade (crossfades);
+                    return ac;
+                };
+
+                std::vector<te::WaveAudioClip::Ptr> faded {
+                    place (40.0, 41.5, 0.2, 0.1, true),
+                    place (41.0, 42.5, 0.0, 0.3, true),     // over the first's end
+                    place (41.6, 41.8, 0.05, 0.05, true),   // wholly inside the second
+                    place (42.4, 43.0, 0.1, 0.4, true),     // over the second's end, fades of its own too long
+                    place (43.0, 44.0, 0.25, 0.0, true),    // only touching the one before
+                    place (44.8, 45.2, 0.0, 0.0, true),
+                    place (44.9, 45.6, 0.0, 0.0, false),    // overlapping, but its own fades
+                    place (45.1, 45.3, 0.0, 0.0, true),     // overlapped either side by more than it lasts
+                    place (45.25, 46.0, 0.0, 0.5, true),
+                };
+
+                int numFaded = 0;
+
+                for (auto& ac : faded)
+                {
+                    auto* node = history.getMirror().nodeFor (ac->state);
+
+                    if (node == nullptr)
+                    {
+                        wrongAudio.add ("a faded clip not in the tree");
+                        continue;
+                    }
+
+                    const auto own = engine::fadesOf (*node);
+                    const auto theirIn = ac->getFadeIn().inSeconds(), theirOut = ac->getFadeOut().inSeconds();
+
+                    if (std::abs (own.in - theirIn) > 1.0e-9 || std::abs (own.out - theirOut) > 1.0e-9)
+                        wrongAudio.add ("fades of the clip at " + juce::String (ac->getPosition().getStart().inSeconds()) + ": "
+                                        + juce::String (own.in, 4) + "/" + juce::String (own.out, 4) + " against "
+                                        + juce::String (theirIn, 4) + "/" + juce::String (theirOut, 4));
+
+                    if (theirIn > 0.0 || theirOut > 0.0)
+                        ++numFaded;
+                }
+
+                if (numFaded < 6)
+                    wrongAudio.add ("only " + juce::String (numFaded) + " clips faded");
+            }
+
+            c.check ("tracks from the song's tree: audio clips played in beats or from a stretched file, their channels, level and crossfades ("
                        + juce::String ((int) clips.size()) + " clips)",
                      wrongAudio.isEmpty(), wrongAudio.joinIntoString ("; "));
         }
@@ -5392,6 +5446,25 @@ namespace
             }
         }, 4.5, 0.0, 0.0, 44100.0, 300 });
 
+        cases.push_back ({ "audio: clips crossfading into the ones either side of them", [&] (te::Edit& e)
+        {
+            auto t = tracks (e, 1)[0];
+            std::vector<te::WaveAudioClip::Ptr> placed;
+
+            for (auto [from, to, offset] : { std::tuple { 0.2, 1.6, 0.0 }, { 1.2, 2.7, 0.3 }, { 1.9, 2.1, 0.1 }, { 2.4, 3.3, 0.5 }, { 3.3, 4.0, 0.2 } })
+                if (auto c = wave (*t, stereo48, from, to, offset))
+                    placed.push_back (c);
+
+            for (auto& c : placed)
+            {
+                c->setFadeIn (te::TimeDuration::fromSeconds (0.15));
+                c->setFadeOut (te::TimeDuration::fromSeconds (0.1));
+                c->setFadeInType (te::AudioFadeCurve::sCurve);
+                c->setFadeOutType (te::AudioFadeCurve::convex);
+                c->setAutoCrossfade (true);
+            }
+        } });
+
         cases.push_back ({ "audio: beside MIDI on a track, through effects, in a submix, sent to a return, from partway in with the tempo changing", [&] (te::Edit& e)
         {
             e.tempoSequence.getTempos()[0]->setBpm (100.0);
@@ -6198,7 +6271,7 @@ namespace
             auto& k = cases[index];
             const auto label = "song " + k.name;
 
-            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! k.name.contains (only))
+            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! ("song: " + k.name).contains (only))
                 continue;
             const auto stem = "song-" + juce::String ((int) index + 1);
 
@@ -23444,6 +23517,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     {
         // The songs with hosted plug-ins, each block they play checked for where they're told
         // the song is (as the full run checks every block from its songs on)
+        // Any of the songs compared with Tracktion's, alone ("song: " and part of its name)
+        if (juce::String (only).startsWith ("song: ") && ! juce::String ("a hosted effect").contains (only))
+            songsAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("a hosted effect").contains (only))
         {
             HostedTransport::setChecking (true);

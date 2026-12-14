@@ -67,6 +67,18 @@ namespace elsewhere::engine
 
     //==============================================================================
     /**
+        How long an audio clip's fades are as it plays, in seconds. A clip that fades across
+        the clips either side of it (autoCrossfade) fades in over the one before it overlaps
+        (one ending inside it, not wholly within it) and out over the one after; on a side with
+        no such clip it keeps its own fade. Fades that together would be longer than the clip
+        are shortened in proportion.
+    */
+    struct PlayedFades { double in = 0.0, out = 0.0; };
+
+    PlayedFades fadesOf (const Node& audioClip);
+
+    //==============================================================================
+    /**
         A clip's level, pan and whether it's muted, as it plays: read from its node, and set
         afresh as they're changed while the song plays (so a level dragged is heard without a
         new graph). Read on the audio thread, set on any other.

@@ -3383,6 +3383,22 @@ nothing that plays sound depends on Tracktion's objects.
     messages handled in between (the group can now be run alone,
     ELSEWHERE_ENGINE_TEST_ONLY="live changes"); the full suites.
 
+    15h-1e: crossfades worked out from the song's tree. An audio clip that fades across the
+    clips either side of it took its fades, and with them all its timing, from Tracktion's
+    clip. The engine works them out itself (fadesOf, SongFromTree.h, plain C++): among the
+    audio clips on its track in the order they start, the one before that ends inside it
+    (and doesn't start inside it) sets its fade in, the one after that starts inside it (and
+    doesn't end inside it) its fade out; a side with no such clip keeps its own fade, and
+    fades together longer than the clip are shortened in proportion. Every audio clip's
+    timing is now read from the tree alone.
+    Test: the tracks from the song's tree checks, now with nine clips fading into each other
+    (overlapping, one wholly inside another, one only touching, its own fades too long, one
+    not crossfading, one overlapped either side by more than it lasts) against Tracktion's
+    fades; a new song compared with Tracktion's render, the same to the bit: five clips
+    crossfading, with S-curve and convex fades. Any one song compared with Tracktion's can
+    now be run alone (ELSEWHERE_ENGINE_TEST_ONLY="song: " and part of its name). The full
+    suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
