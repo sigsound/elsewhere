@@ -51,6 +51,9 @@ namespace ClipFiles
         one made from it, how it's reversed, warped and its clip effects. */
     uint64_t sourceKeyOf (const Node& clip, const Context&);
 
+    /** Its source: the file it's played from before any stretching, as playedFileOf names it. */
+    std::string sourceOf (const Node& clip, const Context&);
+
     /** Whether it plays a stretched copy of its source. */
     bool playsStretched (const Node& clip, const Context&);
 

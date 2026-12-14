@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "StretchPlan.h"
+#include "Song.h"
+#include "Values.h"
 
 #include <algorithm>
 #include <cmath>
@@ -410,4 +412,108 @@ std::vector<Stretch::Segment> segmentsFor (const Clip& clip, const TempoMap& tem
 
     return std::move (p.segments);
 }
+
+//==============================================================================
+namespace
+{
+    constexpr int ownMethod = 15, cheaperMethod = 16, editedInPlugin = 5;
 }
+
+Method methodOf (const Node& clip) noexcept
+{
+    const auto m = Values::getInt (clip, "elastiqueMode", 0);
+
+    if (m == 0 || m == editedInPlugin || m == ownMethod)
+        return Method::own;
+
+    return m == cheaperMethod ? Method::cheaper : Method::other;
+}
+
+Clip clipOf (const Node& node, const AudioFileInfo& file, const TempoMap& tempo)
+{
+    const song::AudioClip a { { node } };
+    Clip c;
+    c.sampleRate = file.sampleRate;
+    c.fileLength = file.lengthInSamples;
+
+    // What it says of itself, kept with the clip
+    if (auto* li = node.firstChild ("LOOPINFO"))
+    {
+        c.inMarker = (int64_t) Values::getDouble (*li, "inMarker", 0.0);
+        c.outMarker = (int64_t) Values::getDouble (*li, "outMarker", -1.0);
+        c.numBeats = Values::getDouble (*li, "numBeats", 0.0);
+        c.rootNote = Values::getInt (*li, "rootNote", -1);
+
+        if (auto* points = li->firstChild ("LOOPPOINTS"))
+            for (size_t i = 0; i < points->numChildren(); ++i)
+                if (auto& p = points->child (i); p.hasType ("LOOPPOINT"))
+                    c.beatPoints.push_back ((int64_t) Values::getDouble (p, "value", 0.0));
+    }
+
+    c.start = a.startSeconds();
+    c.length = a.lengthSeconds();
+    c.offset = a.offsetSeconds();
+    c.speedRatio = a.speed();
+    c.followsTempo = a.autoTempo();
+
+    // Its loop: in beats if it follows the tempo, otherwise in seconds; each the other way at
+    // the tempo where it starts
+    const auto beatsPerSecond = tempo.beatsPerSecondAt (c.start);
+    const auto loopStartSeconds = Values::getDouble (node, "loopStart", 0.0), loopLengthSeconds = Values::getDouble (node, "loopLength", 0.0);
+    const auto loopStartBeats = a.loopStartBeats(), loopLengthBeats = a.loopLengthBeats();
+    c.looping = c.followsTempo ? loopLengthBeats > 0.0 : loopLengthSeconds > 0.0;
+    const bool inBeats = c.looping && c.followsTempo;
+    c.loopStart = inBeats ? loopStartBeats / beatsPerSecond : loopStartSeconds;
+    c.loopLength = inBeats ? loopLengthBeats / beatsPerSecond : loopLengthSeconds;
+    c.loopStartBeats = inBeats ? loopStartBeats : loopStartSeconds * beatsPerSecond;
+    c.loopLengthBeats = inBeats ? loopLengthBeats : loopLengthSeconds * beatsPerSecond;
+
+    c.startBeat = tempo.toBeats (c.start);
+    c.lengthBeats = tempo.toBeats (c.start + c.length) - c.startBeat;
+    c.offsetBeats = c.offset * beatsPerSecond;
+
+    c.followsKey = a.autoPitch();
+    c.transpose = Values::getInt (node, "transpose", 0);
+    c.pitchChange = (float) a.pitchChange();
+    return c;
+}
+
+Keys keysOf (const Node& song, const TempoMap& tempo)
+{
+    Keys keys;
+
+    if (auto* pitches = song.firstChild ("PITCHSEQUENCE"))
+        for (size_t i = 0; i < pitches->numChildren(); ++i)
+            if (auto& p = pitches->child (i); p.hasType ("PITCH"))
+                keys.push_back ({ tempo.toSeconds (Values::getDouble (p, "startBeat", 0.0)), Values::getInt (p, "pitch", 60) });
+
+    return keys;
+}
+
+std::optional<Stretch::Job> jobFor (const Node& node, const Node& song, const TempoMap& tempo,
+                                    const AudioFileInfo* file, double crossfadeSeconds)
+{
+    const auto method = methodOf (node);
+    constexpr int chordTrackMono = 1;
+
+    if (method == Method::other || method == Method::none
+         || (song::AudioClip { { node } }.autoPitch() && Values::getInt (node, "autoPitchMode", 0) == chordTrackMono))
+        return {};
+
+    Stretch::Job job;
+    job.cheaper = method == Method::cheaper;
+    job.crossfadeSeconds = crossfadeSeconds;
+    job.lengthSeconds = song::AudioClip { { node } }.lengthSeconds();
+
+    // Nothing to stretch without a file
+    if (file == nullptr || ! file->valid)
+        return job;
+
+    auto c = clipOf (node, *file, tempo);
+    c.crossfadeSeconds = crossfadeSeconds;
+    job.segments = segmentsFor (c, tempo, keysOf (song, tempo));
+    return job;
+}
+
+} // namespace elsewhere::engine::StretchPlan
+

@@ -122,17 +122,20 @@ bool ClipFiles::playsStretched (const Node& clip, const Context&)
     return audioClipPlayingOf (clip, 0, {}).stretched;
 }
 
+std::string ClipFiles::sourceOf (const Node& clip, const Context& c)
+{
+    if (makesSource (clip, c))
+        return inFolder (c, "render_" + std::to_string ((int64_t) sourceKeyOf (clip, c)) + ".wav");
+
+    return c.file;
+}
+
 ClipFiles::Played ClipFiles::playedFileOf (const Node& clip, const Context& c)
 {
     if (c.file.empty())
         return {};
 
-    Played source;
-
-    if (makesSource (clip, c))
-        source = { inFolder (c, "render_" + std::to_string ((int64_t) sourceKeyOf (clip, c)) + ".wav"), true };
-    else
-        source = { c.file, false };
+    const Played source { sourceOf (clip, c), makesSource (clip, c) };
 
     if (! mayPlayCopy (clip, c))
         return source;

@@ -5,6 +5,10 @@
 
 #include "Stretch.h"
 #include "TempoMap.h"
+#include "AudioFiles.h"
+#include "Tree.h"
+
+#include <optional>
 
 #include <utility>
 #include <vector>
@@ -62,6 +66,28 @@ namespace StretchPlan
 
     /** The segments, their times from the first one's start. */
     std::vector<Stretch::Segment> segmentsFor (const Clip&, const TempoMap&, const Keys&);
+
+    //==============================================================================
+    /** The ways a clip can be set to stretch that the engine does (the song keeps them by
+        number): its own, and its own made cheaper. A clip set to none that needs stretching
+        is stretched its own way. */
+    enum class Method { none, own, cheaper, other };
+
+    /** How a clip's set to stretch, as it would be stretched. */
+    Method methodOf (const Node& clip) noexcept;
+
+    /** What's needed of a clip to plan its stretch, from its node in the song's tree and the
+        file it's stretched from (what it says of itself is the clip's own, kept with it). */
+    Clip clipOf (const Node& clip, const AudioFileInfo& file, const TempoMap&);
+
+    /** The song's key from each time on, from its tree. */
+    Keys keysOf (const Node& song, const TempoMap&);
+
+    /** A clip's whole job, from the song's tree: what to stretch over how long, the way it's
+        set to. Nothing if it isn't one the engine stretches (another way, or following the
+        song's chords); no segments if it has no file to stretch. */
+    std::optional<Stretch::Job> jobFor (const Node& clip, const Node& song, const TempoMap&,
+                                        const AudioFileInfo* file, double crossfadeSeconds);
 }
 
 } // namespace elsewhere::engine

@@ -3459,6 +3459,21 @@ nothing that plays sound depends on Tracktion's objects.
     names, once Tracktion's made its copies; the song comparisons, renders, file reading,
     Session view, bounce and freeze, Arrangement and live changes groups; the full suites.
 
+    15h-1j: what to stretch, planned from the song's tree. A clip's stretch is worked out
+    from its node (StretchPlan::jobFor, clipOf, keysOf, methodOf; plain C++): where it is
+    and its speed, its loop (in beats if it follows the tempo, otherwise in seconds, each
+    the other way at the tempo where it starts), what it says of itself (its LOOPINFO: beats,
+    markers, beat points and root note, kept with the clip), how it's set to stretch, the
+    song's tempo and its keys (PITCHSEQUENCE), and the file it's stretched from (its source,
+    as ClipFiles names it, or its own file while that's being made). Tracktion's clip is no
+    longer read for it; the stretched copy's name follows from the same plan and source.
+    Tracktion still plans alongside, and the two are compared as before.
+    Test: the stretch plans checks, now thirteen kinds of clip (a reversed one following the
+    tempo among them; a clip's source is waited for before comparing); the stretched clips
+    against Tracktion, the same to the bit; the tracks from the song's tree, song
+    comparisons, renders, file reading, Session view, bounce and freeze, Arrangement and
+    live changes groups; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

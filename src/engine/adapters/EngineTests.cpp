@@ -23560,6 +23560,12 @@ namespace
             e.tempoSequence.insertTempo (beats (7.0), 110.0, 0.0f);
             follow (k, 110.0);
         } });
+        cases.push_back ({ "reversed, following the tempo", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
+        {
+            e.tempoSequence.getTempo (0)->setBpm (112.0);
+            k.setIsReversed (true);
+            follow (k, 100.0);
+        } });
         cases.push_back ({ "following the tempo in 6/8", stereo48, [&] (te::Edit& e, te::WaveAudioClip& k)
         {
             e.tempoSequence.getTimeSig (0)->setStringTimeSig ("6/8");
@@ -23631,6 +23637,11 @@ namespace
             }
 
             k.make (*edit, *clip);
+
+            // (A clip that plays a source made from its file, reversed say, once it's made)
+            for (int wait = 0; wait < 200 && ! clip->getAudioFile().isValid(); ++wait)
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
             const auto before = engine::StretchedClips::getNumPlannedDifferently();
             const auto plannedBefore = engine::StretchedClips::getNumPlanned();
             auto info = clip->createProxyRenderingInfo();
@@ -23881,6 +23892,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("stretch plans").contains (only))
             stretchPlansAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("stretched clips against Tracktion").contains (only))
+            stretchedClipsAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("track states").contains (only))
             trackStatesAgainstTracktion (c, engine, outDir);

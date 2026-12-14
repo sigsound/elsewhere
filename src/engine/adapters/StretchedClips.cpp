@@ -85,76 +85,25 @@ std::vector<Stretch::Segment> StretchedClips::tracktionSegmentsOf (const te::Aud
 
 std::optional<Stretch::Job> StretchedClips::planFor (te::AudioClipBase& clip)
 {
-    const auto mode = modeOf (clip);
-
-    if (! signalsmith (mode) || (clip.getAutoPitch() && clip.getAutoPitchMode() == te::AudioClipBase::chordTrackMono))
-        return {};
+    static_assert (te::TimeStretcher::defaultMode == te::TimeStretcher::signalsmithDefault,
+                   "a clip set to no stretching is stretched the engine's own way");
 
     auto& edit = clip.edit;
-    Stretch::Job job;
-    job.cheaper = mode == te::TimeStretcher::signalsmithCheaper;
-    job.crossfadeSeconds = static_cast<double> (edit.engine.getPropertyStorage().getProperty (te::SettingID::crossfadeBlock, 12.0 / 1000.0));
-    job.lengthSeconds = clip.getEditTimeRange().getLength().inSeconds();
+    auto& mirror = mirrorOf (edit);
+    auto* node = mirror.nodeFor (clip.state);
 
-    // Nothing to stretch without a file
-    auto anyTake = [&]
-    {
-        for (auto m : clip.getTakes())
-            if (edit.engine.getProjectManager().findSourceFile (m).existsAsFile())
-                return true;
+    if (node == nullptr || dynamic_cast<te::WaveAudioClip*> (&clip) == nullptr)
+        return {};
 
-        return false;
-    };
+    // The file it's stretched from: its source, or (for one still to be made) its own file
+    const auto context = filesContextOf (clip, *node);
+    auto info = FileInfo::of (edit.engine, juce::File (juce::String::fromUTF8 (ClipFiles::sourceOf (*node, context).c_str())));
 
-    if (! (clip.getCurrentSourceFile().existsAsFile() || anyTake()))
-        return job;
+    if (info == nullptr || ! info->valid)
+        info = context.fileInfo;
 
-    // The file it plays (or, for one still to be rendered, the one it's rendered from)
-    auto info = FileInfo::of (edit.engine, clip.getAudioFile().getFile());
-
-    if (! info->valid)
-        info = FileInfo::of (edit.engine, clip.getOriginalFile());
-    auto& li = clip.getLoopInfo();
-    const auto pos = clip.getPosition();
-
-    StretchPlan::Clip c;
-    c.sampleRate = info->sampleRate;
-    c.fileLength = info->lengthInSamples;
-    c.inMarker = li.getInMarker();
-    c.outMarker = li.getOutMarker();
-    c.numBeats = li.getNumBeats();
-    c.rootNote = li.getRootNote();
-
-    for (int i = 0; i < li.getNumLoopPoints(); ++i)
-        c.beatPoints.push_back (li.getLoopPoint (i).pos);
-
-    c.start = pos.getStart().inSeconds();
-    c.length = pos.getLength().inSeconds();
-    c.offset = pos.getOffset().inSeconds();
-    c.speedRatio = clip.getSpeedRatio();
-    c.looping = clip.isLooping();
-    c.loopStart = clip.getLoopStart().inSeconds();
-    c.loopLength = clip.getLoopLength().inSeconds();
-    c.followsTempo = clip.getAutoTempo();
-    c.startBeat = clip.getStartBeat().inBeats();
-    c.lengthBeats = clip.getLengthInBeats().inBeats();
-    c.offsetBeats = clip.getOffsetInBeats().inBeats();
-    c.loopStartBeats = clip.getLoopStartBeats().inBeats();
-    c.loopLengthBeats = clip.getLoopLengthBeats().inBeats();
-    c.followsKey = clip.getAutoPitch();
-    c.transpose = clip.getTransposeSemiTones (false);
-    c.pitchChange = clip.getPitchChange();
-    c.crossfadeSeconds = job.crossfadeSeconds;
-
-    StretchPlan::Keys keys;
-    auto& ps = edit.pitchSequence;
-
-    for (int i = 0; i < ps.getNumPitches(); ++i)
-        if (auto* p = ps.getPitch (i))
-            keys.push_back ({ p->getPosition().getStart().inSeconds(), p->getPitch() });
-
-    job.segments = StretchPlan::segmentsFor (c, songTempoOf (edit), keys);
-    return job;
+    const auto crossfade = static_cast<double> (edit.engine.getPropertyStorage().getProperty (te::SettingID::crossfadeBlock, 12.0 / 1000.0));
+    return StretchPlan::jobFor (*node, mirror.tree().root(), songTempoOf (edit), info.get(), crossfade);
 }
 
 bool StretchedClips::jobFor (const te::AudioClipBase::ProxyRenderingInfo& info, Stretch::Job& job)
@@ -292,13 +241,20 @@ std::optional<te::HashCode> StretchedClips::keyFor (te::AudioClipBase& clip)
     if (! isOwn())
         return {};
 
-    Stretch::Job job;
+    const auto plan = planFor (clip);
 
-    if (auto info = clip.createProxyRenderingInfo(); info == nullptr || ! jobFor (*info, job))
+    if (! plan)
         return {};
 
+    const auto& job = *plan;
+
     // And the file it's made from, as it is now: one recorded over is a new file
-    const auto source = clip.getAudioFile().getFile();
+    auto* node = mirrorOf (clip.edit).nodeFor (clip.state);
+
+    if (node == nullptr)
+        return {};
+
+    const auto source = juce::File (juce::String::fromUTF8 (ClipFiles::sourceOf (*node, filesContextOf (clip, *node)).c_str()));
     auto key = Stretch::keyOf (job);
 
     for (auto part : { (uint64_t) source.getFullPathName().hashCode64(), (uint64_t) source.getLastModificationTime().toMilliseconds(),
@@ -308,7 +264,7 @@ std::optional<te::HashCode> StretchedClips::keyFor (te::AudioClipBase& clip)
     return (te::HashCode) key;
 }
 
-ClipFiles::Context StretchedClips::contextOf (te::AudioClipBase& clip, const Node& node)
+ClipFiles::Context StretchedClips::filesContextOf (te::AudioClipBase& clip, const Node& node)
 {
     ClipFiles::Context c;
     const auto file = clip.getOriginalFile();
@@ -325,6 +281,12 @@ ClipFiles::Context StretchedClips::contextOf (te::AudioClipBase& clip, const Nod
     c.songPlays = clip.edit.shouldPlay();
     c.songMakesCopies = clip.edit.canRenderProxies();
     c.clipId = std::string (node.get ("id"));
+    return c;
+}
+
+ClipFiles::Context StretchedClips::contextOf (te::AudioClipBase& clip, const Node& node)
+{
+    auto c = filesContextOf (clip, node);
 
     // (The stretched copy's name: the engine's, for a stretch it plans; Tracktion's still,
     // for one it does)

@@ -23,9 +23,9 @@ namespace StretchedClips
         being made. */
     void install (te::Engine&);
 
-    /** The engine's job for a clip: what to stretch, worked out by the engine. Nothing if it
-        isn't one the engine does (a stretching method other than Signalsmith's, or following
-        a chord track). */
+    /** The engine's job for a clip: what to stretch, worked out by the engine from the clip's
+        node in the song's tree (StretchPlan::jobFor). Nothing if it isn't one the engine does
+        (a stretching method other than its own, or following the song's chords). */
     std::optional<Stretch::Job> planFor (te::AudioClipBase&);
 
     /** The engine's job for a clip's rendering info: the engine's plan, if it made one when
@@ -45,6 +45,9 @@ namespace StretchedClips
     /** What the engine needs to know to name a clip's files (ClipFiles.h): its file and the
         song's folder for copies, and the name of its stretched copy, if it plays one. */
     ClipFiles::Context contextOf (te::AudioClipBase&, const Node&);
+
+    /** The same, without the stretched copy's name (for working out what's stretched). */
+    ClipFiles::Context filesContextOf (te::AudioClipBase&, const Node&);
 
     /** The file a clip plays, as the engine names it from its node. */
     ClipFiles::Played playedFileOf (te::AudioClipBase&, const Node&);
