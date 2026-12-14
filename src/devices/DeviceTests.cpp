@@ -24,6 +24,7 @@
 #include "ReferenceDevice.h"
 #include "SomewhereControlDevice.h"
 #include "../Modulators.h"
+#include "../engine/adapters/TracktionModulation.h"
 #include "../SessionRecorder.h"
 #include "../engine/adapters/OwnEngine.h"
 #include "../drums/DrumTrack.h"
@@ -5730,11 +5731,11 @@ int run (te::Engine& engine, const juce::File& outDir)
             lfo->waveParam->setParameter ((float) te::LFOModifier::waveSquare, juce::sendNotification);
             lfo->rateTypeParam->setParameter ((float) te::ModifierCommon::hertz, juce::sendNotification);
             lfo->rateParam->setParameter (2.0f, juce::sendNotification);
-            check (r, Modulators::canTarget (*track, *lfo, syn.pCutoff.param()), "can target the synth's cutoff");
-            check (r, ! Modulators::canTarget (*track, *lfo, *lfo->rateParam), "can't target itself");
+            check (r, TracktionModulation::canTarget (*track, *lfo, syn.pCutoff.param()), "can target the synth's cutoff");
+            check (r, ! TracktionModulation::canTarget (*track, *lfo, *lfo->rateParam), "can't target itself");
 
             syn.pCutoff.param().addModifier (*lfo, 0.5f);
-            check (r, Modulators::getTargets (*track, *lfo).size() == 1, "target listed");
+            check (r, TracktionModulation::getTargets (*track, *lfo).size() == 1, "target listed");
 
             auto out = outDir.getChildFile ("lfo-render.wav");
             out.deleteFile();

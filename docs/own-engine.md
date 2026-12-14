@@ -3543,6 +3543,16 @@ nothing that plays sound depends on Tracktion's objects.
     mapping kept with its control's id, its name changed, still moves its control; the full
     suites.
 
+    15h-3c: modulation picking by control id. In an LFO's Map mode the knob clicked is handed
+    over as a control known by its device's id and its own (ModulationMap::pick takes a
+    SongControl), and the LFO is set to move it by those ids; nothing of Tracktion's parameter
+    is passed. Tracktion's way of finding and choosing an LFO's targets, which only the tests
+    still used, moves into them (TracktionModulation.h), kept to compare with until Tracktion
+    goes.
+    Test: the modulators comparison, each mapping now made by starting Map mode and picking
+    the knob by id, as a click does (39 of 39), the song changed just as Tracktion's way
+    changed it; the devices suite; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

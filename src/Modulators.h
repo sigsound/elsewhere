@@ -64,46 +64,6 @@ namespace Modulators
 
         return lfo;
     }
-
-    struct Target
-    {
-        te::AutomatableParameter::Ptr param;
-        te::AutomatableParameter::ModifierAssignment::Ptr assignment;
-    };
-
-    /** Everything on the track this LFO is moving. */
-    inline std::vector<Target> getTargets (te::Track& track, te::Modifier& mod)
-    {
-        std::vector<Target> result;
-
-        for (auto p : track.pluginList)
-            for (auto param : p->getAutomatableParameters())
-                for (auto a : param->getAssignments())
-                    if (a->isForModifierSource (mod))
-                        result.push_back ({ param, a });
-
-        return result;
-    }
-
-    inline juce::String describe (te::AutomatableParameter& p)
-    {
-        auto plugin = p.getPlugin();
-        return (plugin != nullptr ? plugin->getName().replace ("Elsewhere ", "") + ": " : juce::String()) + p.getParameterName();
-    }
-
-    /** True if the modifier is allowed to drive this parameter (same track, not itself). */
-    inline bool canTarget (te::Track& track, te::Modifier& mod, te::AutomatableParameter& p)
-    {
-        auto plugin = p.getPlugin();
-        if (plugin == nullptr || plugin->getOwnerTrack() != &track)
-            return false;
-
-        for (auto own : mod.getAutomatableParameters())
-            if (own == &p)
-                return false;
-
-        return true;
-    }
 }
 
 //==============================================================================
@@ -271,6 +231,14 @@ public:
             modulator.control ("rate").change (1.0f);
 
         refresh();
+    }
+
+    /** Starts mapping, as its Map button does: the next knob clicked (ModulationMap::pick) is
+        one it moves. */
+    void beginMapping()
+    {
+        if (! mapping)
+            toggleMapping();
     }
 
     /** Has it move a control: what a mapping does with the knob clicked. */
@@ -474,16 +442,14 @@ private:
         }
 
         mapping = true;
-        ModulationMap::begin ("LFO", [sp = SafePointer<LfoPanel> (this)] (te::AutomatableParameter& p)
+        ModulationMap::begin ("LFO", [sp = SafePointer<LfoPanel> (this)] (const SongControl& picked)
         {
             if (sp == nullptr) return;
             sp->mapping = false;
 
-            // (the knob clicked is Tracktion's parameter, until 15h)
-            const auto* device = p.getPlugin();
-
-            if (device != nullptr && sp->modulator.canMove (device->itemID.getRawID()))
-                sp->mapTo (device->itemID.getRawID(), p.paramID.toStdString());
+            // The knob clicked, by its device's id and its own
+            if (picked && sp->modulator.canMove (picked.device()))
+                sp->mapTo (picked.device(), picked.id());
             else
             {
                 juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::InfoIcon, "LFO",

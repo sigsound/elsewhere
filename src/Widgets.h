@@ -255,29 +255,30 @@ namespace FaderScale
 }
 
 //==============================================================================
-/** "Map" mode for modulators: while active, clicking a knob picks it as a target. */
+/** "Map" mode for modulators: while active, clicking a knob picks it (a SongControl) as a target. */
 namespace ModulationMap
 {
     struct State
     {
-        std::function<void (te::AutomatableParameter&)> onPick;
+        std::function<void (const SongControl&)> onPick;
         juce::String sourceName;
     };
 
     inline State& get()                 { static State s; return s; }
     inline bool isActive()              { return get().onPick != nullptr; }
-    inline void begin (const juce::String& source, std::function<void (te::AutomatableParameter&)> f)
+    inline void begin (const juce::String& source, std::function<void (const SongControl&)> f)
     {
         get().sourceName = source;
         get().onPick = std::move (f);
     }
     inline void cancel()                { get().onPick = nullptr; }
 
-    inline void pick (te::AutomatableParameter& p)
+    /** The control clicked, known by its device's id and its own. */
+    inline void pick (const SongControl& c)
     {
         auto f = std::move (get().onPick);
         get().onPick = nullptr;
-        if (f) f (p);
+        if (f) f (c);
     }
 }
 
@@ -538,7 +539,7 @@ public:
         // Modulator "Map" mode: this knob becomes the target
         if (ModulationMap::isActive() && ! e.mods.isPopupMenu())
         {
-            ModulationMap::pick (control.tracktion());
+            ModulationMap::pick (control);
             repaint();
             return;
         }

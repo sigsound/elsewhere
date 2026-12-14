@@ -46,6 +46,7 @@
 #include "HostedPlugin.h"
 #include "SongDevices.h"
 #include "SongControl.h"
+#include "TracktionModulation.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
@@ -1421,6 +1422,7 @@ namespace
         auto editB = te::loadEditFromState (engine, state.createCopy());
         int same = 0, differing = 0, songsDiffer = 0, steps = 300;
         int waves = 0, rates = 0, syncs = 0, switched = 0, mapped = 0, refused = 0, amounts = 0, unmapped = 0, added = 0, deleted = 0, depths = 0, undone = 0;
+        int pickedById = 0;
         juce::String first, firstSong;
         {
             engine::EditHistory historyA (*editA), historyB (*editB);
@@ -1449,8 +1451,8 @@ namespace
             // What an LFO moves, in the order the panel lists them: each device's in turn, in the order they were mapped
             auto targetsA = [&] (te::LFOModifier& l)
             {
-                auto t = Modulators::getTargets (*te::getAudioTracks (*editA)[0], l);
-                auto key = [] (const Modulators::Target& x)
+                auto t = TracktionModulation::getTargets (*te::getAudioTracks (*editA)[0], l);
+                auto key = [] (const TracktionModulation::Target& x)
                 {
                     auto* p = x.param->getPlugin();
                     return std::pair { p->getOwnerList()->indexOf (p), x.assignment->state.getParent().indexOf (x.assignment->state) };
@@ -1471,7 +1473,7 @@ namespace
                              + " depth " + juce::String (l->depthParam->getCurrentBaseValue(), 3) + " offset " + juce::String (l->offsetParam->getCurrentBaseValue(), 3));
 
                     for (auto& t : targetsA (*l))
-                        out.add ("  " + Modulators::describe (*t.param) + " " + juce::String (juce::roundToInt (t.assignment->value.get() * 100.0f)) + " %");
+                        out.add ("  " + TracktionModulation::describe (*t.param) + " " + juce::String (juce::roundToInt (t.assignment->value.get() * 100.0f)) + " %");
                 }
 
                 return out.joinIntoString ("\n");
@@ -1604,9 +1606,9 @@ namespace
                             break;
 
                         // Tracktion's way, as the panel's mapping was
-                        if (Modulators::canTarget (*te::getAudioTracks (*editA)[0], *lA, *a))
+                        if (TracktionModulation::canTarget (*te::getAudioTracks (*editA)[0], *lA, *a))
                         {
-                            if (Modulators::getTargets (*te::getAudioTracks (*editA)[0], *lA).size() < 16)
+                            if (TracktionModulation::getTargets (*te::getAudioTracks (*editA)[0], *lA).size() < 16)
                             {
                                 bool already = false;
                                 for (auto as : a->getAssignments())
@@ -1622,7 +1624,19 @@ namespace
                         else
                             ++refused;
 
-                        pB->mapTo (b->getPlugin()->itemID.getRawID(), b->paramID.toStdString());
+                        // The panel's way: mapping, and the knob clicked picked, known by id
+                        // (one it may not move is refused with a message, so isn't clicked here)
+                        if (TracktionModulation::canTarget (*te::getAudioTracks (*editA)[0], *lA, *a))
+                        {
+                            pB->beginMapping();
+                            ModulationMap::pick (SongControl (*b));
+                            pickedById += ModulationMap::isActive() ? 0 : 1;
+                        }
+                        else
+                        {
+                            pB->mapTo (b->getPlugin()->itemID.getRawID(), b->paramID.toStdString());
+                        }
+
                         break;
                     }
                     case 5:
@@ -1720,10 +1734,10 @@ namespace
         c.check ("modulators: the LFOs' panels show what Tracktion has (wave, rate, sync, on, depth, centre, what each moves and how far) through "
                    + juce::String (steps) + " steps (" + juce::String (same) + " the same)", differing == 0, first);
         c.check ("modulators: changed on the song just as Tracktion's way changed it (" + juce::String (waves) + " waves, " + juce::String (rates) + " rates, "
-                   + juce::String (syncs) + " syncs, " + juce::String (switched) + " turned on or off, " + juce::String (mapped) + " mapped, " + juce::String (refused)
+                   + juce::String (syncs) + " syncs, " + juce::String (switched) + " turned on or off, " + juce::String (mapped) + " mapped (" + juce::String (pickedById) + " picked by id, as a click on a knob picks it), " + juce::String (refused)
                    + " refused, " + juce::String (amounts) + " amounts, " + juce::String (unmapped) + " unmapped, " + juce::String (added) + " added, "
                    + juce::String (deleted) + " deleted, " + juce::String (depths) + " depths, " + juce::String (undone) + " undone or redone)",
-                 songsDiffer == 0 && mapped > 20 && amounts > 10 && unmapped > 3 && deleted > 0 && refused > 0, firstSong);
+                 songsDiffer == 0 && mapped > 20 && pickedById == mapped && amounts > 10 && unmapped > 3 && deleted > 0 && refused > 0, firstSong);
     }
 
     /** The device chain and devices' windows on the song, against Tracktion's way: devices
