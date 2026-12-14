@@ -356,6 +356,7 @@ std::shared_ptr<const AudioFileInfo> AudioFiles::get (const std::string& path)
             info->bitsPerSample = probe->bitsPerSample;
             info->floatingPoint = probe->floatingPoint;
             info->metadata = std::move (probe->metadata);
+            info->speakers = std::move (probe->speakers);
             info->loopInfo = loopInfoFrom (info->kind, info->metadata, info->sampleRate, info->lengthInSamples,
                                            std::filesystem::path (path).stem().string());
         }

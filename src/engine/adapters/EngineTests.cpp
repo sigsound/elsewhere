@@ -1980,8 +1980,54 @@ namespace
         others, a device keyed by a track, and as tracks are muted, soloed, isolated, switched
         off, comped and frozen: the same tracks in the same order, with the same folders,
         outputs, hearing and playing, and the same tracks kept playing for what they key. */
+    /** The speaker a channel of JUCE's is for, as the engine has always heard it. */
+    engine::Speaker speakerOfType (juce::AudioChannelSet::ChannelType t)
+    {
+        using C = juce::AudioChannelSet;
+        using engine::Speaker;
+
+        switch (t)
+        {
+            case C::left: case C::leftCentre: case C::wideLeft:     return Speaker::left;
+            case C::right: case C::rightCentre: case C::wideRight:  return Speaker::right;
+            case C::centre:                                         return Speaker::centre;
+            case C::LFE: case C::LFE2:                              return Speaker::lfe;
+            case C::leftSurround: case C::leftSurroundSide: case C::leftSurroundRear:       return Speaker::leftBack;
+            case C::rightSurround: case C::rightSurroundSide: case C::rightSurroundRear:    return Speaker::rightBack;
+            case C::centreSurround:                                 return Speaker::centreBack;
+            case C::topFrontLeft: case C::topRearLeft: case C::topSideLeft:     return Speaker::leftHigh;
+            case C::topFrontRight: case C::topRearRight: case C::topSideRight:  return Speaker::rightHigh;
+            case C::topMiddle: case C::topFrontCentre: case C::topRearCentre:   return Speaker::centreHigh;
+            case C::ambisonicACN0:                                  return Speaker::ambisonicW;
+            case C::ambisonicACN1:                                  return Speaker::ambisonicY;
+            default: break;
+        }
+
+        if (t >= C::ambisonicACN2 && t <= C::ambisonicACN35 && t != C::topSideLeft && t != C::topSideRight)
+            return Speaker::ambisonicOther;
+
+        return Speaker::unknown;
+    }
+
     void tracksFromTheTree (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        // Every kind of channel JUCE names: the engine knows it by its name as it was heard
+        {
+            juce::StringArray wrongNames;
+
+            for (int t = 0; t < juce::AudioChannelSet::discreteChannel0 + 4; ++t)
+            {
+                const auto type = (juce::AudioChannelSet::ChannelType) t;
+                const auto name = juce::AudioChannelSet::getAbbreviatedChannelTypeName (type);
+
+                if (engine::speakerNamed (name.toStdString()) != speakerOfType (type))
+                    wrongNames.add (name.isEmpty() ? juce::String (t) : name);
+            }
+
+            c.check ("tracks from the song's tree: each speaker a channel's name says, as it's always been heard",
+                     wrongNames.isEmpty(), wrongNames.joinIntoString (", "));
+        }
+
         auto folder = outDir.getChildFile ("tracks from the tree");
         folder.createDirectory();
 
@@ -2221,6 +2267,37 @@ namespace
             inBeatsClip->setUsesProxy (false);
             clips.push_back ({ "played in beats", inBeatsClip });
 
+            // Files of more than two channels: surround (the file says which speaker each is
+            // for), four that don't say, and some of the surround picked as a list
+            const auto surround = writeTone (folder.getChildFile ("surround.wav"), 44100.0, 6, 24, 2.0, 13, juce::AudioChannelSet::create5point1());
+            const auto four = writeTone (folder.getChildFile ("four.wav"), 44100.0, 4, 16, 2.0, 14);
+            clips.push_back ({ "a 5.1 file", audio (*pad, surround) });
+            clips.push_back ({ "four channels that don't say", audio (*pad, four) });
+
+            auto someOfSurround = audio (*keys, surround);
+            {
+                te::ChannelConfiguration picked;
+                picked.addChannel (te::ChannelIndex (0, juce::AudioChannelSet::left));
+                picked.addChannel (te::ChannelIndex (2, juce::AudioChannelSet::centre));
+                picked.addChannel (te::ChannelIndex (4, juce::AudioChannelSet::leftSurround));
+                someOfSurround->state.setProperty (te::IDs::channels, juce::String (picked.toString()), nullptr);
+            }
+            clips.push_back ({ "three of a 5.1 file, as a list", someOfSurround });
+
+            auto tooManyOfFour = audio (*keys, four);
+            {
+                te::ChannelConfiguration picked;
+                for (int i = 0; i < 6; ++i)
+                    picked.addChannel (te::ChannelIndex::createMono (i));
+                tooManyOfFour->state.setProperty (te::IDs::channels, juce::String (picked.toString()), nullptr);
+            }
+            clips.push_back ({ "six of a four-channel file", tooManyOfFour });
+
+            auto surroundMono = audio (*vox, surround);
+            te::ClipEffect::createEffectAndAddToValueTree (e, surroundMono->state.getOrCreateChildWithName (te::IDs::EFFECTS, nullptr),
+                                                           te::ClipEffect::EffectType::makeMono, 0);
+            clips.push_back ({ "a 5.1 file made mono", surroundMono });
+
             auto reversed = audio (*bus, stereo);
             reversed->setIsReversed (true);
             reversed->setMuted (true);
@@ -2241,11 +2318,25 @@ namespace
 
                 const auto info = engine::FileInfo::of (engine, ac->getOriginalFile());
                 const auto channels = info != nullptr ? info->numChannels : 0;
-                const auto p = engine::audioClipPlayingOf (*node, channels);
-                std::vector<int> theirs;
+                const auto p = engine::audioClipPlayingOf (*node, channels, info != nullptr ? info->speakers : std::vector<engine::Speaker>());
+                const auto before = engine::channelsPlayedOf (*node, channels, info != nullptr ? info->speakers : std::vector<engine::Speaker>(), false);
+                std::vector<int> theirs, theirsBefore;
+                std::vector<engine::Speaker> theirSpeakers, theirSpeakersBefore;
 
                 for (auto& ch : ac->getOutputChannelConfiguration())
+                {
                     theirs.push_back (ch.indexInDevice);
+                    theirSpeakers.push_back (speakerOfType (ch.channel));
+                }
+
+                for (auto& ch : ac->getActiveChannelConfiguration())
+                {
+                    theirsBefore.push_back (ch.indexInDevice);
+                    theirSpeakersBefore.push_back (speakerOfType (ch.channel));
+                }
+
+                if (before.channels != theirsBefore || before.speakers != theirSpeakersBefore)
+                    wrongAudio.add (name + ": channels before its effects");
 
                 const engine::ClipLevel level (*node);
                 const auto theirLevel = ac->getLiveClipLevel();
@@ -2261,11 +2352,11 @@ namespace
                     wrongAudio.add (name + ": edited in a plug-in");
                 if (p.stretched != ac->usesTimeStretchedProxy())
                     wrongAudio.add (name + ": stretched " + juce::String ((int) p.stretched));
-                if (! p.channels || *p.channels != theirs)
+                if (p.channels.channels != theirs || p.channels.speakers != theirSpeakers)
                 {
                     juce::StringArray mine, its;
-                    if (p.channels) for (auto ch : *p.channels) mine.add (juce::String (ch));
-                    for (auto ch : theirs) its.add (juce::String (ch));
+                    for (size_t i = 0; i < p.channels.channels.size(); ++i) mine.add (juce::String (p.channels.channels[i]) + ":" + juce::String ((int) p.channels.speakers[i]));
+                    for (size_t i = 0; i < theirs.size(); ++i) its.add (juce::String (theirs[i]) + ":" + juce::String ((int) theirSpeakers[i]));
                     wrongAudio.add (name + ": channels " + mine.joinIntoString (",") + " against " + its.joinIntoString (","));
                 }
             }

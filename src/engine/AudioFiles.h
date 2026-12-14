@@ -12,6 +12,8 @@
 #include <string>
 #include <vector>
 
+#include "FoldDown.h"
+
 namespace elsewhere::engine
 {
 //==============================================================================
@@ -73,6 +75,10 @@ struct AudioFileInfo
     std::map<std::string, std::string> metadata;
     LoopInfo loopInfo;
 
+    /** The speaker each of its channels is for, in order, if the file says (a surround file,
+        say); empty if it doesn't (its channels are just numbered). */
+    std::vector<Speaker> speakers;
+
     // When it was read: the file as it was then
     int64_t fileSize = -1;
     int64_t modified = 0;                   ///< nanoseconds since the epoch
@@ -104,6 +110,7 @@ public:
         int bitsPerSample = 0;
         bool floatingPoint = false;
         std::map<std::string, std::string> metadata;
+        std::vector<Speaker> speakers;      ///< what each channel's for, if the file says
     };
 
     using Prober = std::function<std::optional<Probe> (const std::string& path)>;

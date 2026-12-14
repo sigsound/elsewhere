@@ -55,6 +55,11 @@ AudioFiles& files (te::Engine&)
         for (auto& key : reader->metadataValues.getAllKeys())
             p.metadata[key.toStdString()] = reader->metadataValues[key].toStdString();
 
+        // What each channel's for, if the file says
+        if (const auto layout = reader->getChannelLayout(); layout.size() > 0 && ! layout.isDiscreteLayout())
+            for (int i = 0; i < layout.size(); ++i)
+                p.speakers.push_back (speakerNamed (juce::AudioChannelSet::getAbbreviatedChannelTypeName (layout.getTypeOfChannel (i)).toStdString()));
+
         return p;
     });
 

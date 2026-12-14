@@ -5,6 +5,7 @@
 
 #include "Song.h"
 #include "SongGraph.h"
+#include "FoldDown.h"
 
 #include <atomic>
 #include <optional>
@@ -42,6 +43,23 @@ namespace elsewhere::engine
     std::vector<PlayedTrack> playedTracksOf (const Node& edit);
 
     //==============================================================================
+    /** Channels of a file a clip plays: each one's index in the file, and the speaker it's for. */
+    struct PlayedChannels
+    {
+        std::vector<int> channels;
+        std::vector<Speaker> speakers;
+    };
+
+    /**
+        Which of its file's channels an audio clip plays: those it's set to (by speaker, or as a
+        list of channels and the speakers they're for; all the file's channels if it's set to
+        more than the file has), or all of them if it's set to none, each for the speaker the
+        file says (or, for a file that doesn't, one in the centre, two left and right, or more
+        for none in particular). With its effects, the first alone, in the centre, if a clip
+        effect makes it mono. None if what it's set to can't be read.
+    */
+    PlayedChannels channelsPlayedOf (const Node& clip, int fileChannels, const std::vector<Speaker>& fileSpeakers, bool withEffects);
+
     /**
         How an audio clip is played, read from its node in the song's tree:
 
@@ -50,20 +68,17 @@ namespace elsewhere::engine
           doesn't play);
         - whether the file it plays from is one stretched for it (it follows the tempo or the
           key, is transposed, or plays at another speed with a way to stretch it);
-        - and which of its file's channels it plays, for a file of one or two: those it's set
-          to (as many as the file has at most), all of them if it's set to none, the first
-          alone if a clip effect makes it mono. Nothing for a file of more, whose channels
-          are named by the speakers the file says they're for.
+        - and which of its file's channels it plays, with its effects (channelsPlayedOf).
     */
     struct AudioClipPlaying
     {
         bool inBeats = false;
         bool editedInPlugin = false;
         bool stretched = false;
-        std::optional<std::vector<int>> channels;
+        PlayedChannels channels;
     };
 
-    AudioClipPlaying audioClipPlayingOf (const Node& clip, int fileChannels);
+    AudioClipPlaying audioClipPlayingOf (const Node& clip, int fileChannels, const std::vector<Speaker>& fileSpeakers);
 
     //==============================================================================
     /**

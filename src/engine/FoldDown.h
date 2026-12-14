@@ -6,6 +6,7 @@
 #include "AudioReader.h"
 
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace elsewhere::engine
@@ -22,6 +23,11 @@ enum class Speaker
     ambisonicY,     ///< left against right (ACN 1)
     ambisonicOther  ///< front against back, up against down, and higher orders
 };
+
+/** The speaker a channel's abbreviated name says it's for, as files and songs name them ("L",
+    "R", "C", "Lfe", "Ls", "Tfl", "ACN0" and so on); unknown for one that doesn't say, or a
+    channel named by its number. */
+Speaker speakerNamed (std::string_view abbreviation) noexcept;
 
 /** How much of a channel goes to each side of a stereo pair. */
 struct Fold

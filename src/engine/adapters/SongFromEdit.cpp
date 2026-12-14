@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "SongFromEdit.h"
+#include "FileInfo.h"
 #include "../Grooves.h"
 #include "../SongFromTree.h"
 #include "FileReader.h"
@@ -1376,64 +1377,42 @@ namespace
             return true;
         }
 
-        /** An audio clip played in beats, stretched to the song's tempo as it plays (or at its
-            own speed, if it doesn't follow the tempo): a Session clip (with no range, from where
-            it's launched), or one in the Arrangement whose stretched file is switched off.
-            `nothingToPlay` if it has no file to play. */
-        static Speaker speakerOf (juce::AudioChannelSet::ChannelType t)
+        /** The channels of the file it plays that an audio clip plays, as the song's tree says
+            (with its effects, or as it's set before them). */
+        PlayedChannels playedChannelsOf (te::AudioClipBase& ac, const juce::File& file, bool withEffects)
         {
-            using C = juce::AudioChannelSet;
+            auto* node = nodeOf (ac.state);
 
-            switch (t)
-            {
-                case C::left: case C::leftCentre: case C::wideLeft:     return Speaker::left;
-                case C::right: case C::rightCentre: case C::wideRight:  return Speaker::right;
-                case C::centre:                                         return Speaker::centre;
-                case C::LFE: case C::LFE2:                              return Speaker::lfe;
-                case C::leftSurround: case C::leftSurroundSide: case C::leftSurroundRear:       return Speaker::leftBack;
-                case C::rightSurround: case C::rightSurroundSide: case C::rightSurroundRear:    return Speaker::rightBack;
-                case C::centreSurround:                                 return Speaker::centreBack;
-                case C::topFrontLeft: case C::topRearLeft: case C::topSideLeft:     return Speaker::leftHigh;
-                case C::topFrontRight: case C::topRearRight: case C::topSideRight:  return Speaker::rightHigh;
-                case C::topMiddle: case C::topFrontCentre: case C::topRearCentre:   return Speaker::centreHigh;
-                case C::ambisonicACN0:                                  return Speaker::ambisonicW;
-                case C::ambisonicACN1:                                  return Speaker::ambisonicY;
-                default: break;
-            }
+            if (node == nullptr)
+                return {};
 
-            if (t >= C::ambisonicACN2 && t <= C::ambisonicACN35 && t != C::topSideLeft && t != C::topSideRight)
-                return Speaker::ambisonicOther;
-
-            return Speaker::unknown;
+            const auto info = FileInfo::of (edit.engine, file);
+            return channelsPlayedOf (*node, info != nullptr ? info->numChannels : 0,
+                                     info != nullptr ? info->speakers : std::vector<Speaker>(), withEffects);
         }
 
         /** The file's channels a clip plays: one or two as they are, more folded into stereo
             (FoldDown.h) through a reader of their own. False for none. */
-        static bool channelsOf (const te::ChannelConfiguration& config, std::shared_ptr<AudioReader>& reader, std::vector<int>& channels)
+        static bool channelsOf (const PlayedChannels& played, std::shared_ptr<AudioReader>& reader, std::vector<int>& channels)
         {
-            std::vector<int> picked;
-            std::vector<Speaker> speakers;
-
-            for (auto& channel : config)
-            {
-                picked.push_back (channel.indexInDevice);
-                speakers.push_back (speakerOf (channel.channel));
-            }
-
-            if (picked.empty())
+            if (played.channels.empty())
                 return false;
 
-            if (picked.size() <= 2)
+            if (played.channels.size() <= 2)
             {
-                channels = std::move (picked);
+                channels = played.channels;
                 return true;
             }
 
-            reader = std::make_shared<FoldedReader> (reader, std::move (picked), std::move (speakers));
+            reader = std::make_shared<FoldedReader> (reader, played.channels, played.speakers);
             channels = { 0, 1 };
             return true;
         }
 
+        /** An audio clip played in beats, stretched to the song's tempo as it plays (or at its
+            own speed, if it doesn't follow the tempo): a Session clip (with no range, from where
+            it's launched), or one in the Arrangement whose stretched file is switched off.
+            `nothingToPlay` if it has no file to play. */
         bool beatAudio (te::AudioClipBase& ac, std::optional<BeatAudio::Beats> range, const TempoMap& tempo,
                         std::unique_ptr<BeatAudio>& player, bool& nothingToPlay)
         {
@@ -1487,7 +1466,7 @@ namespace
             BeatAudio::Clip clip;
             std::shared_ptr<AudioReader> fileReader = reader;
 
-            if (! channelsOf (ac.getActiveChannelConfiguration(), fileReader, clip.channels))
+            if (! channelsOf (playedChannelsOf (ac, file.getFile(), false), fileReader, clip.channels))
                 return fail ("an audio clip with no channels");
 
             const auto beatLength = edit.engine.getEngineBehaviour().lengthOfOneBeatDependsOnTimeSignature()
@@ -1788,10 +1767,10 @@ namespace
             if (node == nullptr)
                 return fail ("an audio clip not in the song's tree");
 
-            if (audioClipPlayingOf (*node, 0).inBeats)
+            if (audioClipPlayingOf (*node, 0, {}).inBeats)
                 return audioClipInBeats (ac, clips, tempo);
 
-            if (audioClipPlayingOf (*node, 0).editedInPlugin)
+            if (audioClipPlayingOf (*node, 0, {}).editedInPlugin)
                 return fail ("an audio clip edited in a plug-in");
 
             const auto timing = timingOf (ac, tempo);
@@ -1809,7 +1788,9 @@ namespace
             if (reader == nullptr)
                 return fail ("an audio clip whose sound isn't ready (" + file.getFile().getFullPathName() + ")");
 
-            const auto playing = audioClipPlayingOf (*node, reader->getNumChannels());
+            const auto info = FileInfo::of (edit.engine, file.getFile());
+            const auto playing = audioClipPlayingOf (*node, info != nullptr ? info->numChannels : reader->getNumChannels(),
+                                                     info != nullptr ? info->speakers : std::vector<Speaker>());
             const auto stretched = playing.stretched;
 
             // (Only a clip edited in a plug-in has a head or tail to play, and those aren't played)
@@ -1827,17 +1808,8 @@ namespace
 
             std::shared_ptr<AudioReader> fileReader = reader;
 
-            if (playing.channels)
-            {
-                if (playing.channels->empty())
-                    return fail ("an audio clip with no channels");
-
-                c.channels = *playing.channels;
-            }
-            else if (! channelsOf (ac.getOutputChannelConfiguration(), fileReader, c.channels))
-            {
+            if (! channelsOf (playing.channels, fileReader, c.channels))
                 return fail ("an audio clip with no channels");
-            }
 
             c.level = [level = clipLevelOf (ac.state)]
             {
@@ -1877,8 +1849,7 @@ namespace
             c.startSeconds = timing.start;
             c.endSeconds = timing.end;
 
-            for (auto& channel : ac.getActiveChannelConfiguration())
-                c.channels.push_back (channel.indexInDevice);
+            c.channels = playedChannelsOf (ac, te::AudioFile (ac.getPlaybackFile()).getFile(), false).channels;
 
             // Its fades, where its beats fall in the song's seconds
             if (timing.fadeIn > 0.0 || timing.fadeOut > 0.0)

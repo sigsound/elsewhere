@@ -3426,6 +3426,21 @@ nothing that plays sound depends on Tracktion's objects.
     from three sections, played the same as Tracktion plays it, each message within a
     picosecond; the full suites.
 
+    15h-1h: files of more than two channels without Tracktion. Which speaker each of a
+    file's channels is for is read with the file (AudioFileInfo::speakers, by the names the
+    file's layout gives them, speakerNamed in FoldDown.h), and which of them a clip plays,
+    each with its speaker, is worked out from the clip's node (channelsPlayedOf,
+    SongFromTree.h): those it's set to by speaker or as a list of channels and speakers,
+    all of them for none, no more than the file has, the first alone if a clip effect makes
+    it mono. Tracktion's channel configurations are no longer asked, for clips in seconds
+    or in beats; a file of more than two folds into stereo as before (FoldDown.h).
+    Test: the tracks from the song's tree checks, now with seventeen clips (a 5.1 file, four
+    channels that don't say, three of a 5.1 file picked as a list, six of a four-channel
+    file, a 5.1 file made mono) against Tracktion's channels and speakers, with and without
+    their effects; every channel JUCE names heard as the same speaker as before; the song
+    comparisons with Tracktion's renders (a 5.1 file heard in stereo among them); the full
+    suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

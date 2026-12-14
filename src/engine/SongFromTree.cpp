@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 
+#include "FoldDown.h"
 #include "Values.h"
 
 namespace elsewhere::engine
@@ -90,9 +91,9 @@ namespace elsewhere::engine
         constexpr int noStretching = 0, stretchedInPlugin = 5;
 
         /** The channels a clip's set to play: "l", "r" or "L R", or a list of each one's index
-            in the file (and the speaker it's for) as {"index": 0, "type": "L"}, ... Nothing if
+            in the file and the speaker it's for, as [{"index": 0, "type": "L"}, ...]. None if
             it can't be read. */
-        std::optional<std::vector<int>> setChannels (std::string_view s)
+        PlayedChannels setChannels (std::string_view s)
         {
             auto trim = [] (std::string_view v)
             {
@@ -111,37 +112,63 @@ namespace elsewhere::engine
             s = trim (s);
             const auto l = lower (s);
 
-            if (l == "r")      return std::vector<int> { 1 };
-            if (l == "l")      return std::vector<int> { 0 };
-            if (l == "l r")    return std::vector<int> { 0, 1 };
+            if (l == "r")      return { { 1 }, { Speaker::right } };
+            if (l == "l")      return { { 0 }, { Speaker::left } };
+            if (l == "l r")    return { { 0, 1 }, { Speaker::left, Speaker::right } };
 
             if (s.empty() || s.front() != '[' || s.back() != ']')
                 return {};
 
-            std::vector<int> picked;
-            size_t at = 0;
-            constexpr std::string_view key = "\"index\"";
+            // Each {...}: its "index" (-1 if it has none) and its "type"
+            PlayedChannels picked;
+            size_t at = 1;
 
-            while ((at = s.find (key, at)) != std::string_view::npos)
+            auto valueAfter = [] (std::string_view object, std::string_view key) -> std::optional<std::string_view>
             {
-                at += key.size();
+                const auto quoted = "\"" + std::string (key) + "\"";
+                auto k = object.find (quoted);
 
-                while (at < s.size() && (std::isspace ((unsigned char) s[at]) || s[at] == ':'))
-                    ++at;
-
-                size_t end = at;
-
-                if (end < s.size() && s[end] == '-')
-                    ++end;
-
-                while (end < s.size() && std::isdigit ((unsigned char) s[end]))
-                    ++end;
-
-                if (end == at)
+                if (k == std::string_view::npos)
                     return {};
 
-                picked.push_back (Values::toInt (s.substr (at, end - at)));
-                at = end;
+                k += quoted.size();
+
+                while (k < object.size() && (std::isspace ((unsigned char) object[k]) || object[k] == ':'))
+                    ++k;
+
+                if (k < object.size() && object[k] == '"')
+                {
+                    const auto end = object.find ('"', k + 1);
+                    return end == std::string_view::npos ? std::optional<std::string_view>() : object.substr (k + 1, end - k - 1);
+                }
+
+                auto end = k;
+
+                while (end < object.size() && (object[end] == '-' || std::isdigit ((unsigned char) object[end])))
+                    ++end;
+
+                return object.substr (k, end - k);
+            };
+
+            while (true)
+            {
+                const auto open = s.find ('{', at);
+
+                if (open == std::string_view::npos)
+                    break;
+
+                const auto close = s.find ('}', open);
+
+                if (close == std::string_view::npos)
+                    return {};
+
+                const auto object = s.substr (open, close - open + 1);
+                const auto index = valueAfter (object, "index");
+                const auto type = valueAfter (object, "type");
+
+                picked.channels.push_back (index && ! index->empty() ? Values::toInt (*index) : -1);
+                picked.speakers.push_back (type ? speakerNamed (*type) : Speaker::unknown);
+                at = close + 1;
             }
 
             return picked;
@@ -168,7 +195,55 @@ namespace elsewhere::engine
         }
     }
 
-    AudioClipPlaying audioClipPlayingOf (const Node& node, int fileChannels)
+    PlayedChannels channelsPlayedOf (const Node& node, int fileChannels, const std::vector<Speaker>& fileSpeakers, bool withEffects)
+    {
+        // All the file's channels, each for the speaker the file says, or if it doesn't, one
+        // in the centre, two left and right, or more unknown
+        PlayedChannels all;
+
+        if (! fileSpeakers.empty())
+        {
+            for (size_t i = 0; i < fileSpeakers.size(); ++i)
+            {
+                all.channels.push_back ((int) i);
+                all.speakers.push_back (fileSpeakers[i]);
+            }
+        }
+        else if (fileChannels == 1)
+        {
+            all = { { 0 }, { Speaker::centre } };
+        }
+        else if (fileChannels == 2)
+        {
+            all = { { 0, 1 }, { Speaker::left, Speaker::right } };
+        }
+        else
+        {
+            for (int i = 0; i < fileChannels; ++i)
+            {
+                all.channels.push_back (i);
+                all.speakers.push_back (Speaker::unknown);
+            }
+        }
+
+        if (withEffects && madeMono (node))
+            return { { 0 }, { Speaker::centre } };
+
+        const auto set = node.get ("channels");
+
+        if (set.find_first_not_of (" \t\r\n") == std::string_view::npos)
+            return all;
+
+        auto picked = setChannels (set);
+
+        // (No more than the file has, if it's known how many it has)
+        if (! all.channels.empty() && picked.channels.size() > all.channels.size())
+            return all;
+
+        return picked;
+    }
+
+    AudioClipPlaying audioClipPlayingOf (const Node& node, int fileChannels, const std::vector<Speaker>& fileSpeakers)
     {
         const song::AudioClip clip { { node } };
         const auto mode = Values::getInt (node, "elastiqueMode", noStretching);
@@ -179,30 +254,7 @@ namespace elsewhere::engine
         p.stretched = clip.proxyAllowed()
                        && (clip.autoTempo() || clip.autoPitch() || clip.pitchChange() != 0.0 || p.editedInPlugin
                             || (std::abs (clip.speed() - 1.0) > 0.00001 && mode != noStretching));
-
-        if (fileChannels < 1 || fileChannels > 2)
-            return p;
-
-        std::vector<int> all;
-
-        for (int c = 0; c < fileChannels; ++c)
-            all.push_back (c);
-
-        if (madeMono (node))
-        {
-            p.channels = std::vector<int> { 0 };
-            return p;
-        }
-
-        const auto set = node.get ("channels");
-
-        if (set.find_first_not_of (" \t\r\n") == std::string_view::npos)
-            p.channels = all;
-        else if (auto picked = setChannels (set))
-            p.channels = picked->size() > all.size() ? all : *picked;
-        else
-            p.channels = std::vector<int>();
-
+        p.channels = channelsPlayedOf (node, fileChannels, fileSpeakers, true);
         return p;
     }
 
