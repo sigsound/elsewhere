@@ -22208,6 +22208,9 @@ namespace
         int64_t reference = 0;
         double clock = 100.0;
         int compared = 0, messages = 0, differences = 0, programs = 0, rebuilds = 0, pauses = 0;
+        int stalls = 0;
+        juce::uint32 lastBlockAt[2] {};
+        const juce::uint32 dropAfterMs = (juce::uint32) ((blockSize * 1000) / rate * 2 + 100);
         juce::String firstDifference;
 
         auto describe = [] (const tracktion::graph::Node::AudioAndMidiBuffer& out)
@@ -22295,14 +22298,32 @@ namespace
             const juce::Range<int64_t> range (reference, reference + blockSize);
             reference += blockSize;
             juce::String said[2];
+            juce::uint32 gap[2] {};
 
             for (int side = 0; side < 2; ++side)
             {
                 auto& s = sides[side];
                 choc::buffer::ChannelArrayBuffer<float> audio (0, (choc::buffer::FrameCount) blockSize);
                 te::MidiMessageArray midi;
+
+                // Each side drops what's waiting after a long gap since its own last block, by
+                // the computer's clock: timed here as each side times it
+                const auto now = juce::Time::getApproximateMillisecondCounter();
+                gap[side] = now - lastBlockAt[side];
+                lastBlockAt[side] = now;
+
                 s.player.process ({ (choc::buffer::FrameCount) blockSize, range, { audio.getView(), midi } });
                 said[side] = describe (s.player.getNode()->getProcessedOutput());
+            }
+
+            // The computer stalling between the two sides can put one gap past where what's
+            // waiting is dropped and not the other: the two sides weren't given the same, so
+            // that block isn't compared
+            // (Within a few milliseconds of it either side, as the clock each reads moves in steps)
+            if (block > 0 && std::max (gap[0], gap[1]) + 3 >= dropAfterMs && std::min (gap[0], gap[1]) <= dropAfterMs + 3)
+            {
+                ++stalls;
+                continue;
             }
 
             programs += said[0].startsWith ("c") ? 1 : 0;
@@ -22317,8 +22338,9 @@ namespace
 
         c.check ("live MIDI input: the engine's node plays the same as Tracktion's, block by block ("
                    + juce::String (compared) + " blocks, " + juce::String (messages) + " messages, " + juce::String (rebuilds) + " rebuilds, "
-                   + juce::String (pauses) + " pauses, " + juce::String (programs) + " programs sent)",
-                 differences == 0 && messages > 500 && rebuilds > 3 && programs > 0,
+                   + juce::String (pauses) + " pauses, " + juce::String (programs) + " programs sent"
+                   + (stalls > 0 ? ", " + juce::String (stalls) + " blocks not compared as the computer stalled between the two" : juce::String()) + ")",
+                 differences == 0 && messages > 500 && rebuilds > 3 && programs > 0 && stalls < 20,
                  juce::String (differences) + " differ" + (firstDifference.isEmpty() ? juce::String() : "; " + firstDifference));
 
         // Both let go of before the song
@@ -23975,6 +23997,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("MIDI clips against Tracktion").contains (only))
             midiClipsAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("live MIDI input against Tracktion").contains (only))
+            liveMidiInputAgainstTracktion (c, engine, outDir);
 
         if (juce::String ("transients in files").contains (only))
             transientsAgainstTracktion (c, engine, outDir);
