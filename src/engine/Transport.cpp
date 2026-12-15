@@ -91,7 +91,10 @@ int64_t Transport::referenceSamplePositionToTimelinePosition (int64_t reference)
     const auto sync = syncPositions.load();
 
     if (userDragging)
-        return sync.playout + ((reference - sync.reference) % getScrubbingBlockLength());
+    {
+        const auto length = getScrubbingBlockLength();
+        return length > 0 ? sync.playout + ((reference - sync.reference) % length) : sync.playout;
+    }
 
     if (looping && ! rollInToLoop)
         return linearPositionToLoopPosition (referenceSamplePositionToTimelinePositionUnlooped (reference), playRange.load());
@@ -114,6 +117,9 @@ SampleRange Transport::referenceSampleRangeToSourceRangeUnlooped (SampleRange re
 
 int64_t Transport::linearPositionToLoopPosition (int64_t position, SampleRange loop)
 {
+    if (loop.length() <= 0)     // a loop of no length leaves the position be
+        return position;
+
     auto into = (position - loop.start) % loop.length();
 
     if (into < 0)
