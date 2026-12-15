@@ -8,6 +8,7 @@
 #include "engine/TimeRange.h"
 #include "engine/Tree.h"
 #include "engine/Values.h"
+#include "engine/BeatClock.h"
 
 namespace elsewhere::engine
 {
@@ -16,6 +17,7 @@ namespace elsewhere::engine
 }
 
 namespace elsewhere::engine::AudioDevices { void muteWhenLate (te::Engine&, bool); }   // (AudioDevices.h)
+namespace elsewhere::engine::LivePlayback { std::optional<SyncPoint> syncPointOf (te::Edit&); }   // (LivePlayback.h)
 
 namespace elsewhere::engine::Recording
 {
@@ -139,21 +141,49 @@ public:
 
     //==============================================================================
     /** The beat that's playing now, as the audio thread last saw it (for launching clips in
-        time), if the song is connected. */
-    std::optional<te::SyncPoint> getSyncPoint() const
+        time), if the song is connected: the engine's clock's, or Tracktion's while the
+        engine isn't keeping it (switched off, or the song not played by the engine). */
+    std::optional<engine::SyncPoint> getSyncPoint() const
     {
+        if (auto own = engine::LivePlayback::syncPointOf (edit))
+            return own;
+
         if (auto epc = transport().getCurrentPlaybackContext())
-            return epc->getSyncPoint();
+        {
+            if (auto p = epc->getSyncPoint())
+            {
+                engine::SyncPoint s;
+                s.referenceSample = p->referenceSamplePosition;
+                s.monotonicBeat = p->monotonicBeat.v.inBeats();
+                s.unloopedTime = p->unloopedTime.inSeconds();
+                s.time = p->time.inSeconds();
+                s.beat = p->beat.inBeats();
+                return s;
+            }
+        }
 
         return {};
     }
 
     /** Waits until the audio thread has played another block, so the next sync point reflects
-        a move of the playhead. */
+        a move of the playhead (or a tenth of a second, if the device has stopped). */
     void waitForSyncPointChange()
     {
-        if (auto epc = transport().getCurrentPlaybackContext())
-            epc->blockUntilSyncPointChange();
+        const auto first = getSyncPoint();
+
+        if (! first)
+            return;
+
+        for (const auto began = std::chrono::steady_clock::now();;)
+        {
+            const auto now = getSyncPoint();
+
+            if (! now || now->referenceSample != first->referenceSample
+                 || std::chrono::steady_clock::now() - began > std::chrono::milliseconds (100))
+                break;
+
+            std::this_thread::sleep_for (std::chrono::microseconds (1));
+        }
     }
 
     //==============================================================================

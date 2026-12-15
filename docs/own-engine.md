@@ -3784,6 +3784,17 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: every live case's splits the same as Tracktion's, with what plays the same to the
     bit (`EngineTests.cpp`); the full suites.
 
+    15h-5d-3d is done. The beat clips launch on (`Playback::getSyncPoint`) is read from the
+    engine's own clock (`BeatClock`), and waiting for the next block (to launch after moving
+    the play head) watches it: Tracktion's playback context is read only while the engine
+    isn't keeping the clock. Launching, stopping clips and recording from the Session work
+    in the engine's terms (`engine::SyncPoint`). Tracktion's process state is still updated
+    with each block, as its context still reads it (the punch-in's beat, and its inputs);
+    it goes with the context, when the edit does (15h-6), since the inputs' instances, which
+    say which inputs record into which tracks, live in it. Tests: as every live case plays,
+    the beat read from the engine's clock is the same as Tracktion's context's
+    (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -5363,6 +5363,7 @@ namespace
             std::vector<engine::LevelMeter::Reader> inputMeters;
             const auto inputBlocksBefore = engine::Meters::getNumInputBlocksMetered();
             inputPeak = engine::LevelMeter::silence;
+            syncPointsCompared = syncPointsDiffering = 0;
 
             for (auto* wave : engine::AudioDevices::getAudioInputs (edit->engine))
                 inputMeters.emplace_back (engine::Meters::inputOf (*wave));
@@ -5379,6 +5380,22 @@ namespace
 
                 for (auto& r : inputMeters)
                     inputPeak = std::max (inputPeak, r.takeLevel (0));
+
+                // The beat for launching, from the engine's clock, as Tracktion's context has it
+                if (auto* epc = edit->getCurrentPlaybackContext())
+                {
+                    if (auto theirs = epc->getSyncPoint(); theirs && engine::LivePlayback::syncPointOf (*edit))
+                    {
+                        const auto ours = Playback (*edit).getSyncPoint();
+                        ++syncPointsCompared;
+
+                        if (! ours || ours->referenceSample != theirs->referenceSamplePosition
+                             || std::abs (ours->monotonicBeat - theirs->monotonicBeat.v.inBeats()) > 1.0e-9
+                             || std::abs (ours->beat - theirs->beat.inBeats()) > 1.0e-9
+                             || std::abs (ours->time - theirs->time.inSeconds()) > 1.0e-9)
+                            ++syncPointsDiffering;
+                    }
+                }
 
                 for (auto m : midi)
                     sentMidi.push_back ({ b * blockSize + m.samplePosition,
@@ -5501,6 +5518,7 @@ namespace
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
         int64_t inputBlocksMetered = 0;
+        int syncPointsCompared = 0, syncPointsDiffering = 0;   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
         int64_t statesCompared = 0, statesDiffering = 0;   ///< pieces of blocks the engine worked out where they play, and how many differed from Tracktion's, the last time
         int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
         int startsPlanned = 0;              ///< how many times the engine decided where playing or recording started, the last time     ///< how many blocks the engine metered the inputs for, the last time
@@ -10186,6 +10204,8 @@ namespace
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": the engine decides where it starts playing or recording", rig.startsPlanned > 0, juce::String (rig.startsPlanned));
+            c.check (label + ": the beat clips launch on, read from the engine's clock as Tracktion's context has it",
+                     rig.syncPointsDiffering == 0, juce::String (rig.syncPointsDiffering) + " of " + juce::String (rig.syncPointsCompared) + " differ");
             c.check (label + ": where each piece of a block plays, worked out by the engine as Tracktion does",
                      (rig.statesCompared > 0 || rig.hostedBlocks == 0) && rig.statesDiffering == 0,
                      juce::String (rig.statesDiffering) + " of " + juce::String (rig.statesCompared) + " differ");

@@ -188,8 +188,8 @@ std::optional<double> launchBeatOf (te::Clip& c)
     }
 
     const auto wait = Launcher::launchOffset ([&] (double b) { return Launcher::nextLaunchBeat (q, tempo, b); },
-                                              sync->beat.inBeats(), loop);
-    return sync->monotonicBeat.v.inBeats() + wait;
+                                              sync->beat, loop);
+    return sync->monotonicBeat + wait;
 }
 
 void stop (te::Clip& c)
