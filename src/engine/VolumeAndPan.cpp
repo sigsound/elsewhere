@@ -129,6 +129,11 @@ static std::string decibelText (float position)
 {
     // As the mixer has always shown it: two places, with a sign
     const auto db = Fader::decibelsFromPosition (position) + 0.001;
+
+    // Silence, all the way down (anything at or below -100 dB)
+    if (db <= -100.0)
+        return "-INF dB";
+
     char text[32];
     std::snprintf (text, sizeof (text), "%s%.2f dB", db >= 0.0 ? "+" : "", db);
     return text;

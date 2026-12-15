@@ -3589,6 +3589,16 @@ nothing that plays sound depends on Tracktion's objects.
     Test: each of the 20 devices says by id what it is from the engine just as Tracktion's
     plug-in does; the devices suite; the full suites.
 
+    15h-3h: the faders' controls are the engine's. A track's or the song's volume and pan,
+    known by the fader's id and their own, say what they are (name, range, default, text,
+    where they are) from the engine's fader (VolumeAndPan), kept while it plays, as a
+    device's controls already did; Tracktion's parameter is still what sets them and keeps
+    their automation (until 15h-6). A folder's fader and the sends are still Tracktion's.
+    A fader all the way down (at or below -100 dB) reads "-INF dB", as the mixer and the
+    surfaces have always shown it; the engine's fader read the number.
+    Test: four tracks' and the song's output's volume and pan, each set three ways (30 in
+    all), say what they are by id from the engine's just as Tracktion's do; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -4493,11 +4493,53 @@ namespace
         if (byId.current() != p.getCurrentValue())                      return "current " + juce::String (byId.current()) + " / " + juce::String (p.getCurrentValue());
         if (byId.currentText() != p.getCurrentValueAsString())          return "current text " + byId.currentText() + " / " + p.getCurrentValueAsString();
 
-        for (auto n : { 0.0f, 0.13f, 0.5f, 0.77f, 1.0f })
+        for (auto n : { 0.0f, 0.0001f, 0.001f, 0.01f, 0.13f, 0.5f, 0.77f, 1.0f })
             if (const auto v = t.convertFrom0to1 (n); byId.text (v) != p.valueToString (v))
                 return "text at " + juce::String (v) + ": " + byId.text (v) + " / " + p.valueToString (v);
 
         return {};
+    }
+
+    /** 15h-3h: the faders' volume and pan, on each track and the song's output, known by id
+        and saying what they are from the engine's controls as Tracktion's parameters do. */
+    void fadersKnownById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        if (! engine::isOwn())
+        {
+            c.check ("faders by id: the engine's faders are used here (not with --tracktion-engine)", true);
+            return;
+        }
+
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("faders-by-id.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (4);
+        juce::Random random (4242);
+        int controls = 0, same = 0;
+        juce::String differs;
+
+        juce::Array<te::VolumeAndPanPlugin*> faders;
+
+        for (auto t : te::getAudioTracks (*edit))
+            if (auto f = t->getVolumePlugin())
+                faders.add (f);
+
+        if (auto master = edit->getMasterVolumePlugin())
+            faders.add (master.get());
+
+        for (auto* f : faders)
+            for (auto* p : { f->volParam.get(), f->panParam.get() })
+                for (int i = 0; i < 3; ++i)
+                {
+                    ++controls;
+                    p->setParameter (p->valueRange.convertFrom0to1 (random.nextFloat()), juce::sendNotificationSync);
+
+                    if (auto why = songControlDiffers (*p, false); why.isEmpty())
+                        ++same;
+                    else if (differs.length() < 300)
+                        differs << " " << p->getFullName() << " (" << why << ")";
+                }
+
+        c.check ("faders by id: " + juce::String (same) + " of " + juce::String (controls) + " volumes and pans (four tracks' and the song's output's, each set three ways) known by id say what they are from the engine's, as Tracktion's do",
+                 same == controls && controls == 30, differs);
     }
 
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -24284,6 +24326,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     parametersAgainstTracktion (c, engine, outDir);
     outputsAgainstTracktion (c, engine, outDir);
     midiLearnAgainstTracktion (c, engine, outDir);
+    fadersKnownById (c, engine, outDir);
     mackieAgainstTracktion (c, engine, outDir);
     deskAgainstTracktion (c, engine, outDir);
     liveMidiInputAgainstTracktion (c, engine, outDir);

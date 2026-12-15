@@ -6,6 +6,7 @@
 #include "EditSongWriter.h"
 #include "LivePlayback.h"
 #include "SongDevices.h"
+#include "VolumeAndPanPlugin.h"
 #include "../Processor.h"
 #include "../Values.h"
 
@@ -210,8 +211,23 @@ private:
 
     void findOwn()
     {
-        if (param != nullptr && param->getPlugin() != nullptr)
-            own = SongDevices::of (param->getEdit()).controlOf (device(), id());
+        if (param == nullptr || param->getPlugin() == nullptr)
+            return;
+
+        // A track's or the song's fader: the engine's volume and pan, kept while it plays
+        if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (param->getPlugin()))
+        {
+            auto& faderProcessor = fader->getProcessor();
+            const std::shared_ptr<engine::Processor> kept (&faderProcessor, [keep = te::Plugin::Ptr (fader)] (engine::Processor*) {});
+
+            for (auto* control : { &faderProcessor.volume, &faderProcessor.pan })
+                if (control->getId() == id())
+                    own = { kept, control, false };
+
+            return;
+        }
+
+        own = SongDevices::of (param->getEdit()).controlOf (device(), id());
     }
 
     static uint64_t ownerOf (const te::AutomatableParameter& p)
