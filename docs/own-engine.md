@@ -3553,6 +3553,15 @@ nothing that plays sound depends on Tracktion's objects.
     the knob by id, as a click does (39 of 39), the song changed just as Tracktion's way
     changed it; the devices suite; the full suites.
 
+    15h-3d: knobs ask the song whether they're modulated. A control is modulated when its
+    device (or modulator) keeps an assignment for it in the song (SongControl::isModulated),
+    not when Tracktion's parameter has a modulator; where a knob shows it now
+    (SongControl::shownValue) is the engine's control for a device the engine keeps, and
+    Tracktion's only for what's still Tracktion's (the mixer's, a Tracktion-hosted plug-in's).
+    Test: through the modulators comparison's 300 steps, every control asked after each one
+    (58,080 asks, 1,804 of them modulated) is modulated as the song has it just when Tracktion
+    has it so; the devices suite; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

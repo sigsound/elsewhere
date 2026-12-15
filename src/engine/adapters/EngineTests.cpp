@@ -1422,7 +1422,8 @@ namespace
         auto editB = te::loadEditFromState (engine, state.createCopy());
         int same = 0, differing = 0, songsDiffer = 0, steps = 300;
         int waves = 0, rates = 0, syncs = 0, switched = 0, mapped = 0, refused = 0, amounts = 0, unmapped = 0, added = 0, deleted = 0, depths = 0, undone = 0;
-        int pickedById = 0;
+        int pickedById = 0, modulatedAsked = 0, modulatedDiffer = 0, modulatedSeen = 0;
+        juce::String firstModulated;
         juce::String first, firstSong;
         {
             engine::EditHistory historyA (*editA), historyB (*editB);
@@ -1722,6 +1723,23 @@ namespace
                 else if (differing++ == 0)
                     first = "step " + juce::String (step) + " (" + kinds[kind] + "):\nTracktion's:\n" + want + "\nthe song's:\n" + got;
 
+                // 15h-3d: every control (the devices' and the LFOs' own) modulated as the song
+                // has it just when Tracktion's parameter has a modulator on it
+                for (auto* p : editB->getAllAutomatableParams (true))
+                {
+                    ++modulatedAsked;
+                    const bool tracktionHas = p->hasActiveModifierAssignments();
+
+                    if (SongControl (*p).isModulated() != tracktionHas)
+                    {
+                        if (modulatedDiffer++ == 0)
+                            firstModulated = "step " + juce::String (step) + " (" + kinds[kind] + "): " + p->getFullName()
+                                               + (tracktionHas ? " is" : " isn't") + " modulated by Tracktion's";
+                    }
+                    else if (tracktionHas)
+                        ++modulatedSeen;
+                }
+
                 if (const auto xa = songXml (*editA), xb = songXml (*editB); xa != xb && songsDiffer++ == 0)
                 {
                     firstSong = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + folder.getFullPathName() + ")";
@@ -1738,6 +1756,8 @@ namespace
                    + " refused, " + juce::String (amounts) + " amounts, " + juce::String (unmapped) + " unmapped, " + juce::String (added) + " added, "
                    + juce::String (deleted) + " deleted, " + juce::String (depths) + " depths, " + juce::String (undone) + " undone or redone)",
                  songsDiffer == 0 && mapped > 20 && pickedById == mapped && amounts > 10 && unmapped > 3 && deleted > 0 && refused > 0, firstSong);
+        c.check ("modulators: each control's modulated as the song has it just when Tracktion has it so (" + juce::String (modulatedAsked) + " asked, "
+                   + juce::String (modulatedSeen) + " modulated)", modulatedDiffer == 0 && modulatedSeen > 50, firstModulated);
     }
 
     /** The device chain and devices' windows on the song, against Tracktion's way: devices

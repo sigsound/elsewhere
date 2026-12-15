@@ -502,7 +502,7 @@ public:
         }
 
         // Modulated: show where a modulator is moving it right now
-        if (control.tracktion().hasActiveModifierAssignments() && isRotary())
+        if (control.isModulated() && isRotary())
         {
             auto rp = getRotaryParameters();
             auto bounds = getLocalBounds().toFloat().reduced (3.0f);
@@ -677,7 +677,7 @@ private:
         auto learning = getEdit() != nullptr && engine::midiLearn::isActive (getEdit()->engine);
         auto mapped = isMidiMapped();
         auto modMapping = ModulationMap::isActive();
-        auto modulated = control.tracktion().hasActiveModifierAssignments();
+        auto modulated = control.isModulated();
 
         if (! isMouseButtonDown())
             refresh();
@@ -700,7 +700,7 @@ private:
     /** Where it is now: as the engine plays it, when the engine moves it. */
     float shownValue() const
     {
-        return engine::LivePlayback::shownValue (control.tracktion()).value_or (control.current());
+        return control.shownValue();
     }
 };
 

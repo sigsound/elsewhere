@@ -4,6 +4,7 @@
 #pragma once
 
 #include "EditSongWriter.h"
+#include "LivePlayback.h"
 #include "SongDevices.h"
 #include "../Processor.h"
 #include "../Values.h"
@@ -100,6 +101,46 @@ public:
 
     /** Where it is as it plays now: automation and modulation included. */
     float current() const                           { return own.control != nullptr ? own.control->get() : param->getCurrentValue(); }
+
+    /** Where a view shows it now: the engine's control, for a device the engine keeps; for the
+        rest, where the engine plays it when it moves it, else where it is. */
+    float shownValue() const
+    {
+        if (own.control != nullptr)
+            return own.control->get();
+
+        return engine::LivePlayback::shownValue (*param).value_or (current());
+    }
+
+    /** Whether a modulator moves it, as the song has it: its device (or modulator) keeps an
+        assignment for it. */
+    bool isModulated() const
+    {
+        if (param == nullptr)
+            return false;
+
+        auto& edit = param->getEdit();
+        juce::ValueTree owner;
+
+        if (auto* d = param->getPlugin())
+            owner = d->state;
+        else
+            for (auto m : te::getAllModifiers (edit))
+                if (m->itemID.getRawID() == device())
+                    owner = m->state;
+
+        auto* node = owner.isValid() ? engine::EditSongWriter (edit).nodeFor (owner) : nullptr;
+
+        if (node == nullptr)
+            return false;
+
+        if (auto* list = node->firstChild ("MODIFIERASSIGNMENTS"))
+            for (size_t i = 0; i < list->numChildren(); ++i)
+                if (list->child (i).get ("paramID") == id())
+                    return true;
+
+        return false;
+    }
 
     /** A gesture (a drag, a click) starts, on its own step to undo, named for the control
         unless it's given a name; it ends with end(). */
