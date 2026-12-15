@@ -7,7 +7,7 @@
 #include "LivePlayback.h"
 #include "SongDevices.h"
 #include "VolumeAndPanPlugin.h"
-#include "../ModulatorControls.h"
+#include "../ControlDescriptions.h"
 #include "../Processor.h"
 #include "../Values.h"
 
@@ -19,11 +19,12 @@ namespace elsewhere
     drag, a click) at a time, each one step to undo.
 
     Two are the same control when they're the same device's in the same song with the same
-    id. For a device the engine keeps (one of Elsewhere's, or a hosted plug-in), what it is
-    (its name, units, range, default, how its value reads) and where it is as it plays are the
-    engine's control's. For the rest (the mixer's, the modulators'), and to set it (through
-    gestures Tracktion still records), it finds Tracktion's parameter for it; what's still
-    Tracktion's gets that from tracktion().
+    id. For a device the engine keeps (one of Elsewhere's, a hosted plug-in, a track's or the
+    song's fader), what it is (its name, units, range, default, how its value reads) and where
+    it is as it plays are the engine's control's. A modulator's, a send's and a folder's
+    fader's say what they are from the engine's descriptions (engine/ControlDescriptions.h).
+    To set it (through gestures Tracktion still records) it finds Tracktion's parameter for
+    it; what's still Tracktion's gets that from tracktion().
 */
 class SongControl
 {
@@ -215,9 +216,9 @@ public:
 private:
     te::AutomatableParameter::Ptr param;
     SongDevices::FoundControl own;      // the engine's, for a device it keeps
-    const engine::Parameter* described = nullptr;   // what it is, for a modulator's (engine/ModulatorControls.h)
+    const engine::Parameter* described = nullptr;   // what it is, for a modulator's, a send's or a folder's fader (engine/ControlDescriptions.h)
 
-    /** What says what it is: the engine's control, or a modulator's control's description. */
+    /** What says what it is: the engine's control, or the engine's description of it. */
     const engine::Parameter* about() const noexcept     { return own.control != nullptr ? own.control : described; }
 
     static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
@@ -232,7 +233,7 @@ private:
         {
             for (auto m : te::getAllModifiers (param->getEdit()))
                 if (m->itemID.getRawID() == device())
-                    described = engine::ModulatorControls::find (m->state.getType().toString().toStdString(), id());
+                    described = engine::ControlDescriptions::find (m->state.getType().toString().toStdString(), id());
 
             return;
         }
@@ -247,6 +248,19 @@ private:
                 if (control->getId() == id())
                     own = { kept, control, false };
 
+            return;
+        }
+
+        // A send, or a folder's fader (Tracktion's still): described by its kind
+        if (dynamic_cast<te::AuxSendPlugin*> (param->getPlugin()) != nullptr)
+        {
+            described = engine::ControlDescriptions::find ("auxsend", id());
+            return;
+        }
+
+        if (dynamic_cast<te::VolumeAndPanPlugin*> (param->getPlugin()) != nullptr)
+        {
+            described = engine::ControlDescriptions::find ("volume", id());
             return;
         }
 

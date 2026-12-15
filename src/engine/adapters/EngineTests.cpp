@@ -4543,7 +4543,7 @@ namespace
     }
 
     /** 15h-3i: an LFO's and an envelope follower's controls, known by id, say what they are
-        from the engine's descriptions (engine/ModulatorControls.h) as Tracktion's parameters
+        from the engine's descriptions (engine/ControlDescriptions.h) as Tracktion's parameters
         do: ids, ranges, defaults, units and their values' text, with two things better: a
         setting that steps reads as its name ("Triangle", where Tracktion's read "1.000"), and
         the bipolar switch is spelt right. */
@@ -4566,7 +4566,7 @@ namespace
                 continue;
             }
 
-            const auto described = engine::ModulatorControls::of (type.toString().toStdString()).size();
+            const auto described = engine::ControlDescriptions::of (type.toString().toStdString()).size();
 
             if (described != (size_t) m->getAutomatableParameters().size())
                 differs << " " << type.toString() << " has " << m->getAutomatableParameters().size() << ", " << (int) described << " described";
@@ -4610,6 +4610,77 @@ namespace
 
         c.check ("modulators by id: " + juce::String (same) + " of " + juce::String (controls) + " controls of an LFO and an envelope follower (each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
                  same == controls && controls == 60, differs);
+    }
+
+    /** 15h-3j: sends' levels and folders' volume and pan, known by id, say what they are
+        from the engine's descriptions of them as Tracktion's parameters do. */
+    void sendsAndFoldersKnownById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("sends-by-id.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (2);
+        juce::Random random (6161);
+        int controls = 0, same = 0, sends = 0, folders = 0;
+        juce::String differs;
+        juce::Array<te::AutomatableParameter*> params;
+
+        for (auto t : te::getAudioTracks (*edit))
+            for (int bus : { 0, 1 })
+            {
+                auto send = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
+                t->pluginList.insertPlugin (send, -1, nullptr);
+
+                if (auto* s = dynamic_cast<te::AuxSendPlugin*> (send.get()))
+                {
+                    s->busNumber = bus;
+                    params.add (s->gain.get());
+                    ++sends;
+                }
+            }
+
+        for (int i = 0; i < 2; ++i)
+            if (auto folder = edit->insertNewFolderTrack (te::TrackInsertPoint (nullptr, te::getAllTracks (*edit).getLast()), nullptr, true))
+                if (auto vp = folder->getVolumePlugin())
+                {
+                    params.add (vp->volParam.get());
+                    params.add (vp->panParam.get());
+                    ++folders;
+                }
+
+        for (auto* p : params)
+            for (int i = 0; i < 3; ++i)
+            {
+                ++controls;
+                p->setParameter (p->valueRange.convertFrom0to1 (i == 0 ? 0.0f : random.nextFloat()), juce::sendNotificationSync);
+
+                const SongControl byId (*edit, p->getPlugin()->itemID.getRawID(), p->paramID.toStdString());
+                const auto r = byId.range();
+                const auto& t = p->valueRange;
+                juce::String why;
+
+                if (! byId || ! (byId == SongControl (*p)))                    why = "not found by id";
+                else if (byId.name() != p->getParameterName())                  why = "name " + byId.name();
+                else if (byId.label() != p->getLabel())                         why = "label " + byId.label();
+                else if (r.start != t.start || r.end != t.end || r.interval != t.interval || r.skew != t.skew || r.symmetricSkew != t.symmetricSkew)
+                                                                                why = "range";
+                else if (byId.defaultValue() != p->getDefaultValue())           why = "default " + juce::String (byId.defaultValue().value_or (-1)) + " / " + juce::String (p->getDefaultValue().value_or (-1));
+                else if (byId.currentText() != p->getCurrentValueAsString())    why = "current text " + byId.currentText() + " / " + p->getCurrentValueAsString();
+                else
+                    for (auto n : { 0.0f, 0.0001f, 0.001f, 0.01f, 0.13f, 0.5f, 0.77f, 1.0f })
+                        if (const auto v = t.convertFrom0to1 (n); byId.text (v) != p->valueToString (v))
+                        {
+                            why = "text at " + juce::String (v) + ": " + byId.text (v) + " / " + p->valueToString (v);
+                            break;
+                        }
+
+                if (why.isEmpty())
+                    ++same;
+                else if (differs.length() < 400)
+                    differs << " " << p->getFullName() << " (" << why << ")";
+            }
+
+        c.check ("sends and folders by id: " + juce::String (same) + " of " + juce::String (controls) + " send levels and folders' volumes and pans ("
+                   + juce::String (sends) + " sends, " + juce::String (folders) + " folders, each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
+                 same == controls && sends == 4 && folders == 2, differs);
     }
 
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -24398,6 +24469,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     midiLearnAgainstTracktion (c, engine, outDir);
     fadersKnownById (c, engine, outDir);
     modulatorsKnownById (c, engine, outDir);
+    sendsAndFoldersKnownById (c, engine, outDir);
     mackieAgainstTracktion (c, engine, outDir);
     deskAgainstTracktion (c, engine, outDir);
     liveMidiInputAgainstTracktion (c, engine, outDir);

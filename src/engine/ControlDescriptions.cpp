@@ -1,14 +1,15 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-#include "ModulatorControls.h"
+#include "ControlDescriptions.h"
+#include "VolumeAndPan.h"
 
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <string>
 
-namespace elsewhere::engine::ModulatorControls
+namespace elsewhere::engine::ControlDescriptions
 {
 namespace
 {
@@ -83,6 +84,41 @@ namespace
         return c;
     }
 
+    // How loud a send is, as a fader position (0 dB a little over three quarters up)
+    Controls send()
+    {
+        Controls c;
+        c.push_back (std::make_unique<Parameter> ("send level", "Send level", Fader::positionFromDecibels (0.0f), Parameter::Range { 0.0f, 1.0f },
+                                                  [] (float position) -> std::string
+                                                  {
+                                                      const auto db = Fader::decibelsFromPosition (position);
+
+                                                      if (db <= -100.0f)
+                                                          return "-INF dB";
+
+                                                      char text[32];
+                                                      std::snprintf (text, sizeof (text), "%s%.2f dB", db >= 0.0f ? "+" : "", (double) db);
+                                                      return text;
+                                                  }));
+        return c;
+    }
+
+    // A fader's volume and pan, as the engine's fader says them
+    Controls fader()
+    {
+        static const VolumeAndPan described (false);
+        Controls c;
+
+        for (auto* p : { &described.volume, &described.pan })
+        {
+            const auto* control = p;
+            c.push_back (std::make_unique<Parameter> (control->getId(), control->getName(), control->getDefault(), control->getRange(),
+                                                      [control] (float v) { return control->toText (v); }));
+        }
+
+        return c;
+    }
+
     Controls envelopeFollower()
     {
         Controls c;
@@ -108,6 +144,8 @@ const std::vector<std::unique_ptr<Parameter>>& of (std::string_view kind)
         std::map<std::string, Controls, std::less<>> m;
         m["LFO"] = lfo();
         m["ENVELOPEFOLLOWER"] = envelopeFollower();
+        m["auxsend"] = send();
+        m["volume"] = fader();
         return m;
     }();
 

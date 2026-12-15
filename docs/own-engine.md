@@ -3600,7 +3600,7 @@ nothing that plays sound depends on Tracktion's objects.
     all), say what they are by id from the engine's just as Tracktion's do; the full suites.
 
     15h-3i: modulators' controls described by the engine. The engine describes each kind of
-    modulator's controls (engine/ModulatorControls.h: an LFO's and an envelope follower's,
+    modulator's controls (engine/ControlDescriptions.h: an LFO's and an envelope follower's,
     by the ids, ranges and defaults projects have always saved), and a modulator's control
     known by id says what it is from that description, not from Tracktion's parameter. Two
     things read better than Tracktion's: a setting that steps reads as its name ("Triangle",
@@ -3608,6 +3608,16 @@ nothing that plays sound depends on Tracktion's objects.
     (Tracktion's misspelt it). Where they're set and moved is still Tracktion's (15h-6).
     Test: each control of an LFO and an envelope follower, set three ways (60 in all), says by
     id what it is from the engine's description as Tracktion's does, those two aside; the
+    full suites.
+
+    15h-3j: sends and folders' faders described by the engine. The engine's control
+    descriptions (now engine/ControlDescriptions.h, as they're no longer only modulators')
+    cover a send's level and a fader the engine doesn't play (a folder's volume and pan, as
+    the engine's fader says them), and those controls known by id say what they are from
+    them. With that, every control the app shows says what it is from the engine; Tracktion's
+    parameters are left only setting them and keeping their automation, until 15h-6.
+    Test: four sends' levels and two folders' volume and pan, each set three ways (24 in
+    all), say what they are by id from the engine's descriptions as Tracktion's do; the
     full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
