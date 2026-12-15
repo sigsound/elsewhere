@@ -115,4 +115,28 @@ inline Start record (const Song& s)
     p.position = p.preroll;
     return p;
 }
+
+/** Moving the play head: while playing in a loop, kept within the loop; otherwise kept from
+    half a second before a count-in's beats before the start to the song's longest. */
+inline double moveTo (const Song& s, bool playing, double requested)
+{
+    auto within = [] (double lo, double hi, double v) { return v < lo ? lo : (hi < v ? hi : v); };
+
+    if (playing && s.looping)
+        return within (s.loopStart, s.loopEnd, requested);
+
+    const double earliest = (s.toTime ? s.toTime (-s.countInBeats) : 0.0) - 0.5;
+    return within (earliest, longestSong, requested);
+}
+
+/** Where the play head goes when recording stops: back where it started if what was
+    recorded is thrown away; in a loop, where it is in the loop; otherwise where the
+    recording ended. */
+inline double afterRecording (const Song& s, double startedAt, double stoppedAt, double loopedAt, bool discarded)
+{
+    if (discarded)
+        return startedAt;
+
+    return s.looping ? loopedAt : stoppedAt;
+}
 }

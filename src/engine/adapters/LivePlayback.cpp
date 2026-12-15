@@ -47,7 +47,41 @@ namespace elsewhere::engine
 namespace
 {
     std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 }, blocksStepped { 0 };
-    std::atomic<int> startsPlanned { 0 };
+    std::atomic<int> startsPlanned { 0 }, movesPlanned { 0 };
+
+    /** What the engine's transport plan reads of a song. */
+    TransportPlan::Song transportSongOf (te::TransportControl& tc)
+    {
+        auto& edit = tc.edit;
+        auto& tempo = edit.tempoSequence;
+        TransportPlan::Song song;
+        song.position = tc.getPosition().inSeconds();
+        song.looping = tc.looping.get();
+        song.punching = edit.recordingPunchInOut.get();
+        song.loopStart = tc.getLoopRange().getStart().inSeconds();
+        song.loopEnd = tc.getLoopRange().getEnd().inSeconds();
+        song.countInBeats = edit.getNumCountInBeats();
+        song.toBeats = [&tempo] (double t) { return tempo.toBeats (te::TimePosition::fromSeconds (t)).inBeats(); };
+        song.toTime = [&tempo] (double b) { return tempo.toTime (te::BeatPosition::fromBeats (b)).inSeconds(); };
+        return song;
+    }
+
+    /** Where the play head moves, as the engine decides. */
+    struct EngineMoves final : te::TransportControl::HostMoves
+    {
+        te::TimePosition moveTo (te::TransportControl& tc, te::TimePosition requested) override
+        {
+            movesPlanned.fetch_add (1, std::memory_order_relaxed);
+            return te::TimePosition::fromSeconds (TransportPlan::moveTo (transportSongOf (tc), tc.isPlaying(), requested.inSeconds()));
+        }
+
+        te::TimePosition afterRecording (te::TransportControl& tc, te::TimePosition stoppedAt, te::TimePosition loopedAt, bool discarded) override
+        {
+            movesPlanned.fetch_add (1, std::memory_order_relaxed);
+            return te::TimePosition::fromSeconds (TransportPlan::afterRecording (transportSongOf (tc), tc.getTimeWhenStarted().inSeconds(),
+                                                                                 stoppedAt.inSeconds(), loopedAt.inSeconds(), discarded));
+        }
+    };
     std::atomic<int64_t> declinedNotLive { 0 }, declinedNoGraph { 0 }, declinedOther { 0 };
 
     /** Why each graph the engine couldn't play was so (main thread, for tests). */
@@ -2693,6 +2727,11 @@ int LivePlayback::getNumStartsPlanned() noexcept
     return startsPlanned.load();
 }
 
+int LivePlayback::getNumMovesPlanned() noexcept
+{
+    return movesPlanned.load();
+}
+
 void LivePlayback::install (te::Engine& engine)
 {
     Recording::install (engine);     // and records what comes in
@@ -2786,24 +2825,13 @@ void LivePlayback::install (te::Engine& engine)
         return std::make_unique<EnginePlayHead>();
     };
 
-    // Where playing and recording start, decided by the engine
+    // Where playing and recording start, and where the play head moves, decided by the engine
     te::TransportControl::hostStart = [] (te::TransportControl& tc, bool recording) -> std::optional<te::TransportControl::HostStart>
     {
         if (! isOwn())
             return std::nullopt;
 
-        auto& edit = tc.edit;
-        auto& tempo = edit.tempoSequence;
-        TransportPlan::Song song;
-        song.position = tc.getPosition().inSeconds();
-        song.looping = tc.looping.get();
-        song.punching = edit.recordingPunchInOut.get();
-        song.loopStart = tc.getLoopRange().getStart().inSeconds();
-        song.loopEnd = tc.getLoopRange().getEnd().inSeconds();
-        song.countInBeats = edit.getNumCountInBeats();
-        song.toBeats = [&tempo] (double t) { return tempo.toBeats (te::TimePosition::fromSeconds (t)).inBeats(); };
-        song.toTime = [&tempo] (double b) { return tempo.toTime (te::BeatPosition::fromBeats (b)).inSeconds(); };
-
+        const auto song = transportSongOf (tc);
         const auto plan = recording ? TransportPlan::record (song) : TransportPlan::play (song);
         startsPlanned.fetch_add (1, std::memory_order_relaxed);
 
@@ -2818,6 +2846,12 @@ void LivePlayback::install (te::Engine& engine)
             start.click = te::TimeRange (te::TimePosition::fromSeconds (plan.click->first), te::TimePosition::fromSeconds (plan.click->second));
 
         return start;
+    };
+
+    te::TransportControl::hostMoves = [] (te::TransportControl&) -> te::TransportControl::HostMoves*
+    {
+        static EngineMoves moves;
+        return isOwn() ? &moves : nullptr;
     };
 
     te::EditPlaybackContext::makeTiming = [] (te::EditPlaybackContext& context, tracktion::graph::PlayHead& playHead) -> std::shared_ptr<te::EditPlaybackContext::HostTiming>

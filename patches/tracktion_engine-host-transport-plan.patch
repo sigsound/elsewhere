@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.h
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.h
-@@ -311,7 +311,19 @@
+@@ -311,7 +311,31 @@
  
      /** Stops all TransportControl[s] in the Engine playing. @see stop. */
      static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
@@ -14,21 +14,33 @@
 +        TimePosition position, start, end, preroll;
 +        std::optional<TimeRange> click;
 +    };
- 
++
 +    static inline std::function<std::optional<HostStart> (TransportControl&, bool recording)> hostStart;
++
++    /** Where a host puts the play head when asked to move it (`requested`), and when recording
++        stops (`stoppedAt`, where the recording ended, as if it hadn't looped, and `loopedAt`,
++        where the play head was in the loop), in place of the transport's own rules. */
++    struct HostMoves
++    {
++        virtual ~HostMoves() = default;
++        virtual TimePosition moveTo (TransportControl&, TimePosition requested) = 0;
++        virtual TimePosition afterRecording (TransportControl&, TimePosition stoppedAt, TimePosition loopedAt, bool discarded) = 0;
++    };
+ 
++    static inline std::function<HostMoves* (TransportControl&)> hostMoves;
 +
      /** Restarts all TransportControl[s] in the Edit. @see stop. */
      static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
  
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
-@@ -1358,8 +1358,20 @@
+@@ -1358,7 +1358,19 @@
          if (transportState->justSendMMCIfEnabled && sendMMCStartPlay())
              return;
  
 -        if (looping)
 +        if (auto host = hostStart ? hostStart (*this, false) : std::nullopt)
-         {
++        {
 +            if (host->whyNot.isNotEmpty())
 +            {
 +                engine.getUIBehaviour().showWarningMessage (host->whyNot);
@@ -40,11 +52,10 @@
 +            transportState->endTime   = host->end;
 +        }
 +        else if (looping)
-+        {
+         {
              const auto cursorPos = position.get();
              const auto loopRange = getLoopRange();
- 
-@@ -1459,8 +1471,20 @@
+@@ -1459,9 +1471,21 @@
                  const auto loopRange = getLoopRange();
                  transportState->startTime   = position.get();
                  transportState->endTime     = Edit::getMaximumEditEnd();
@@ -52,7 +63,7 @@
  
 -                if (looping)
 +                if (host)
-+                {
+                 {
 +                    if (host->whyNot.isNotEmpty())
 +                    {
 +                        engine.getUIBehaviour().showWarningMessage (host->whyNot);
@@ -63,9 +74,10 @@
 +                    transportState->endTime   = host->end;
 +                }
 +                else if (looping)
-                 {
++                {
                      if (loopRange.getLength() < 2s)
                      {
+                         engine.getUIBehaviour().showWarningMessage (TRANS("To record in loop mode, the length of loop must be greater than 2 seconds."));
 @@ -1487,8 +1511,8 @@
                          transportState->startTime = 0s;
                  }
@@ -77,16 +89,47 @@
                  const auto& ts = edit.tempoSequence;
  
                  if (numCountInBeats > 0)
-@@ -1567,7 +1591,11 @@
+@@ -1567,8 +1591,12 @@
  
                      playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
  
 -                    if (edit.getNumCountInBeats() > 0)
 +                    if (host)
-+                    {
+                     {
 +                        edit.setClickTrackRange (host->click.value_or (TimeRange()));
 +                    }
 +                    else if (edit.getNumCountInBeats() > 0)
-                     {
++                    {
                          // As the pre-roll will be "num count in beats - 0.5" we have to add that back on before our calculation
                          // We also roll back 0.5 beats the end time to avoid hearing a block that starts directly or just before a beat
+                         const auto clickStartBeat = ts.toBeats (prerollStart);
+@@ -1670,9 +1698,12 @@
+         playbackContext->stopRecording (recEndTime, transportState->discardRecordings)
+             .map_error ([this] (auto err) { engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err); });
+ 
+-        position = transportState->discardRecordings ? transportState->startTime.get()
+-                                                     : (looping ? recEndPos
+-                                                                : recEndTime);
++        if (auto* host = hostMoves ? hostMoves (*this) : nullptr)
++            position = host->afterRecording (*this, recEndTime, recEndPos, transportState->discardRecordings);
++        else
++            position = transportState->discardRecordings ? transportState->startTime.get()
++                                                         : (looping ? recEndPos
++                                                                    : recEndTime);
+ 
+         listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, transportState->discardRecordings);
+     }
+@@ -1708,8 +1739,12 @@
+ 
+     auto newPos = TimePosition::fromSeconds (static_cast<double> (state[IDs::position]));
+ 
+-    if (isPlaying() && looping)
++    if (auto* host = hostMoves ? hostMoves (*this) : nullptr)
+     {
++        newPos = host->moveTo (*this, newPos);
++    }
++    else if (isPlaying() && looping)
++    {
+         auto range = getLoopRange();
+         newPos = juce::jlimit (range.getStart(), range.getEnd(), newPos);
+     }

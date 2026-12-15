@@ -3741,6 +3741,18 @@ nothing that plays sound depends on Tracktion's objects.
     starts decided by the engine, and none with the engine off, with their recordings, clicks
     and count-ins still the same as Tracktion's (`EngineTests.cpp`); the full suites.
 
+    15h-5d-2a is done. Where the play head moves is the engine's decision too
+    (`TransportPlan::moveTo`, `TransportPlan::afterRecording`): moved while playing in a
+    loop, it stays in the loop; otherwise it goes anywhere from half a second before a
+    count-in's beats before the start to the song's longest; and when recording stops, it
+    goes back where it started if what was recorded is thrown away, stays where it is in the
+    loop when looping, and otherwise stays where the recording ended. The transport patch
+    (now `patches/tracktion_engine-host-transport-plan.patch`, which replaces
+    `host-starts`) hands Tracktion's transport these too. Tests: the rules
+    (`CoreTests.cpp`); in every live recording case the play head's place after stopping
+    is the engine's, and the takes, clips and what plays after are still the same as
+    Tracktion's (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

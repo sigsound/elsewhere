@@ -5326,6 +5326,7 @@ namespace
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto steppedBefore = engine::LivePlayback::getNumSteppedBlocks();
             const auto startsBefore = engine::LivePlayback::getNumStartsPlanned();
+            const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
@@ -5411,6 +5412,7 @@ namespace
             steppedBlocks = engine::LivePlayback::getNumSteppedBlocks() - steppedBefore;
             inputBlocksMetered = engine::Meters::getNumInputBlocksMetered() - inputBlocksBefore;
             startsPlanned = engine::LivePlayback::getNumStartsPlanned() - startsBefore;
+            movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
@@ -5496,6 +5498,7 @@ namespace
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
         int64_t inputBlocksMetered = 0;
+        int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
         int startsPlanned = 0;              ///< how many times the engine decided where playing or recording started, the last time     ///< how many blocks the engine metered the inputs for, the last time
         int64_t steppedBlocks = 0;  ///< how many blocks the engine moved the song's timing on for (LiveTiming), the last time
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
@@ -10120,7 +10123,8 @@ namespace
             folder.getChildFile (stem).deleteRecursively();
             auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
-            c.check (label + ": Tracktion decides where it starts when the engine's off", rig.startsPlanned == 0, juce::String (rig.startsPlanned));
+            c.check (label + ": Tracktion decides where it starts and moves when the engine's off", rig.startsPlanned == 0 && rig.movesPlanned == 0,
+                     juce::String (rig.startsPlanned) + " / " + juce::String (rig.movesPlanned));
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0 && rig.steppedBlocks == 0,
                      juce::String (rig.timedBlocks) + " / " + juce::String (rig.steppedBlocks));
             c.check (label + ": and its own beats", rig.clockedBlocks == 0 && ! rig.engineSyncPoint.has_value(), juce::String (rig.clockedBlocks));
@@ -10242,6 +10246,7 @@ namespace
                 c.check (label + ": its takes read what came in from the engine's own reading of the inputs",
                          engine::Recording::getNumTakeBlocksFed() > takeBlocksBefore,
                          juce::String (engine::Recording::getNumTakeBlocksFed() - takeBlocksBefore) + " blocks");
+                c.check (label + ": where the play head goes as recording stops, the engine's", rig.movesPlanned > 0, juce::String (rig.movesPlanned));
                 c.check (label + ": the input's meter the engine's, moving as it's recorded", rig.inputBlocksMetered > 0 && rig.inputPeak > -40.0f,
                          juce::String (rig.inputBlocksMetered) + " blocks, " + juce::String (rig.inputPeak, 1) + " dB");
                 c.check (label + ": fed a block at a time by the engine's own timing",

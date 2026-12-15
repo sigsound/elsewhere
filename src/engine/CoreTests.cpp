@@ -6485,6 +6485,21 @@ namespace
                  near (r.preroll, 0.75) && near (r.position, 0.75) && near (r.start, 3.0));
         c.check ("transport plan: and clicks from the first whole beat to half a beat before the start",
                  r.click.has_value() && near (r.click->first, 1.0) && near (r.click->second, 2.75));
+
+        // Moving the play head: within the loop while playing in it; otherwise from half a
+        // second before the count-in's beats before the start
+        s.looping = true;
+        c.check ("transport plan: moving while playing in a loop stays in it", near (moveTo (s, true, 9.0), 8.0) && near (moveTo (s, true, 1.0), 4.0));
+        c.check ("transport plan: stopped, it moves anywhere in the song", near (moveTo (s, false, 9.0), 9.0));
+        c.check ("transport plan: but no earlier than half a second before the count-in", near (moveTo (s, false, -10.0), -2.5));
+        s.countInBeats = 0.0;
+        c.check ("transport plan: or before the start, with none", near (moveTo (s, false, -10.0), -0.5) && near (moveTo (s, false, 1.0e9), longestSong));
+
+        // When recording stops
+        c.check ("transport plan: a recording thrown away goes back where it started", near (afterRecording (s, 2.0, 9.0, 5.0, true), 2.0));
+        c.check ("transport plan: one in a loop stays where it is in the loop", near (afterRecording (s, 2.0, 9.0, 5.0, false), 5.0));
+        s.looping = false;
+        c.check ("transport plan: otherwise it stays where the recording ended", near (afterRecording (s, 2.0, 9.0, 5.0, false), 9.0));
     }
 
     void liveTimingChecks (Checks& c)

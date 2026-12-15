@@ -117,6 +117,10 @@ namespace elsewhere::engine
             (engine/TransportPlan.h), for tests. */
         int getNumStartsPlanned() noexcept;
 
+        /** How many times the engine has decided where the play head moves to (when asked
+            to, or as recording stops), for tests. */
+        int getNumMovesPlanned() noexcept;
+
         /** How many blocks the engine's click has played so far, for tests. */
         int64_t getNumClickBlocksPlayed() noexcept;
     }
