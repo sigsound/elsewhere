@@ -112,10 +112,12 @@ std::optional<double> AutomationWriter::songTime() const
     if (clockForTests)
         return clockForTests();
 
-    if (! edit.getTransport().isPlaying())
+    Playback p (edit);
+
+    if (! p.isPlaying())
         return {};
 
-    return Playback (edit).getPosition();
+    return p.getPosition();
 }
 
 AutomationWriter::Control* AutomationWriter::playingControl (te::AutomatableParameter& p)

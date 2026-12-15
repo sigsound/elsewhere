@@ -728,7 +728,7 @@ private:
     {
         juce::String parts[4];
         const auto format = edit->getTimecodeFormat();
-        format.getPartStrings (te::TimecodeDuration::fromSecondsOnly (te::toDuration (edit->getTransport().getPosition())),
+        format.getPartStrings (te::TimecodeDuration::fromSecondsOnly (te::TimeDuration::fromSeconds (Playback (*edit).getPosition())),
                                edit->tempoSequence, false, parts);
 
         Timecode t;
@@ -1106,7 +1106,7 @@ private:
             case Command::createMarker:
                 if (ok)
                     if (auto* ed = editIfOnEditScreen())
-                        if (auto marker = ed->getMarkerManager().createMarker (-1, ed->getTransport().getPosition(), {}, nullptr))
+                        if (auto marker = ed->getMarkerManager().createMarker (-1, te::TimePosition::fromSeconds (Playback (*ed).getPosition()), {}, nullptr))
                             if (auto* sm = selection.get())
                                 sm->selectOnly (marker.get());
                 break;

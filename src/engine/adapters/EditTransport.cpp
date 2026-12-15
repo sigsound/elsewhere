@@ -3,6 +3,7 @@
 
 #include "../../Common.h"
 #include "EditTransport.h"
+#include "LivePlayback.h"
 
 #include <map>
 
@@ -60,9 +61,40 @@ namespace
         void record() override                          { tc().record (false, true); }
         void stopRecording() override                   { tc().stopRecording (false); }
         void setPosition (double s) override            { tc().setPosition (te::TimePosition::fromSeconds (s)); }
-        double getPosition() const override             { return tc().getPosition().inSeconds(); }
+        /** Where the play head is: while the song plays, the time being heard, as the engine
+            has it (unless the play head's being dragged, or was moved or let go less than a
+            fifth of a second ago, when it's where it was put); otherwise where it was put. */
+        double getPosition() const override
+        {
+            const double put = tc().getPosition().inSeconds();
+
+            if (auto own = LivePlayback::playHeadOf (edit))
+            {
+                if (own->playing && own->audible.has_value() && ! own->dragging && own->sinceTouched > 0.2)
+                {
+                    // Where it was put, exactly, while it's still on the sample it was put on
+                    const double rate = edit.engine.getDeviceManager().getSampleRate();
+
+                    if (rate > 0.0 && std::llround (*own->audible * rate) == std::llround (put * rate))
+                        return put;
+
+                    return *own->audible;
+                }
+            }
+
+            return put;
+        }
         bool isUserDragging() const override            { return tc().isUserDragging(); }
-        bool isPlaying() const override                 { return tc().isPlaying(); }
+        /** Whether it's playing: the engine's transport, while the song's connected. */
+        bool isPlaying() const override
+        {
+            const bool theirs = tc().isPlaying();
+
+            if (auto own = LivePlayback::playHeadOf (edit, theirs))
+                return own->playing;
+
+            return theirs;
+        }
         bool isRecording() const override               { return tc().isRecording(); }
 
         // Song

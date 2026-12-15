@@ -5364,6 +5364,8 @@ namespace
             const auto inputBlocksBefore = engine::Meters::getNumInputBlocksMetered();
             inputPeak = engine::LevelMeter::silence;
             syncPointsCompared = syncPointsDiffering = 0;
+            positionGap = 0.0;
+            playingReadsAtStart = engine::LivePlayback::getPlayingReads();
 
             for (auto* wave : engine::AudioDevices::getAudioInputs (edit->engine))
                 inputMeters.emplace_back (engine::Meters::inputOf (*wave));
@@ -5380,6 +5382,14 @@ namespace
 
                 for (auto& r : inputMeters)
                     inputPeak = std::max (inputPeak, r.takeLevel (0));
+
+                // Whether it's playing and where it is, from the engine, as Tracktion's transport has it
+                if (engine::LivePlayback::playHeadOf (*edit, edit->getTransport().isPlaying()).has_value()
+                     && edit->getTransport().isPlaying() && ! edit->getTransport().isUserDragging())
+                {
+                    const double gap = std::abs (Playback (*edit).getPosition() - edit->getTransport().getPosition().inSeconds());
+                    positionGap = std::max (positionGap, gap);
+                }
 
                 // The beat for launching, from the engine's clock, as Tracktion's context has it
                 if (auto* epc = edit->getCurrentPlaybackContext())
@@ -5518,7 +5528,9 @@ namespace
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
         int64_t inputBlocksMetered = 0;
-        int syncPointsCompared = 0, syncPointsDiffering = 0;   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
+        int syncPointsCompared = 0, syncPointsDiffering = 0;
+        double positionGap = 0.0;                           ///< the furthest the play head read from the engine was from Tracktion's position, while playing
+        std::pair<int64_t, int64_t> playingReadsAtStart;    ///< the engine's count of whether-it's-playing reads (and differences) as the case began   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
         int64_t statesCompared = 0, statesDiffering = 0;   ///< pieces of blocks the engine worked out where they play, and how many differed from Tracktion's, the last time
         int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
         int startsPlanned = 0;              ///< how many times the engine decided where playing or recording started, the last time     ///< how many blocks the engine metered the inputs for, the last time
@@ -10204,6 +10216,13 @@ namespace
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": the engine decides where it starts playing or recording", rig.startsPlanned > 0, juce::String (rig.startsPlanned));
+            {
+                const auto reads = engine::LivePlayback::getPlayingReads();
+                const auto n = reads.first - rig.playingReadsAtStart.first, differ = reads.second - rig.playingReadsAtStart.second;
+                c.check (label + ": whether it's playing read from the engine's transport, as Tracktion's has it, and where it is from what's heard",
+                         n > 0 && differ == 0 && rig.positionGap < 0.25,
+                         juce::String (differ) + " of " + juce::String (n) + " differ; play head at most " + juce::String (rig.positionGap * 1000.0, 1) + " ms from Tracktion's");
+            }
             c.check (label + ": the beat clips launch on, read from the engine's clock as Tracktion's context has it",
                      rig.syncPointsDiffering == 0, juce::String (rig.syncPointsDiffering) + " of " + juce::String (rig.syncPointsCompared) + " differ");
             c.check (label + ": where each piece of a block plays, worked out by the engine as Tracktion does",

@@ -3795,6 +3795,18 @@ nothing that plays sound depends on Tracktion's objects.
     the beat read from the engine's clock is the same as Tracktion's context's
     (`EngineTests.cpp`); the full suites.
 
+    15h-5d-2b is done. Whether the song's playing is read from the engine's transport (playing,
+    or about to as the next block starts), and while it plays, where the play head is from the
+    time the engine has being heard (`LivePlayback::playHeadOf`): not while it's dragged, nor
+    for a fifth of a second after it's moved or let go, as Tracktion's transport has it, but
+    fresh with every block rather than 25 times a second. Automation writing, the control
+    surface and the controls following their curves read it through the song's transport
+    (`Playback`). Whether it's recording, and carrying out playing, recording and stopping,
+    are still Tracktion's transport's (15h-5d-2c). Tests: as every live case plays, whether
+    it's playing is the same as Tracktion's transport has it, and where it is no further
+    than a quarter of a second from it (`EngineTests.cpp`); the song transport's cases still
+    the same as Tracktion's; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

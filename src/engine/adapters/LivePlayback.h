@@ -5,6 +5,7 @@
 
 #include "../../Common.h"
 
+#include <chrono>
 #include <optional>
 
 namespace elsewhere::engine
@@ -60,6 +61,25 @@ namespace elsewhere::engine
         /** How many threads help the audio thread play a song live, and how many of them the
             system agreed to run as real-time audio work, for tests. */
         std::pair<int, int> getWorkers (te::Edit&);
+
+        /** Where a song's play head is now, as the engine has it: whether its transport's
+            playing, how long since the play head was moved or let go, whether it's being
+            dragged, and the time being heard (while the engine plays the song's block). */
+        struct PlayHeadNow
+        {
+            bool playing = false, dragging = false;
+            double sinceTouched = 0.0;
+            std::optional<double> audible;
+        };
+
+        /** The song's play head, if it's connected and the engine keeps its transport; given
+            whether Tracktion's transport says it's playing, counts whether the two differ.
+            Main thread. */
+        std::optional<PlayHeadNow> playHeadOf (te::Edit&, std::optional<bool> tracktionPlaying = std::nullopt);
+
+        /** How many times whether a song's playing has been read from the engine, and how many
+            of those Tracktion's transport said otherwise, for tests. */
+        std::pair<int64_t, int64_t> getPlayingReads() noexcept;
 
         /** Where a song is now by the engine's clock (the end of the block last played), if the
             engine's keeping it. Any thread. */

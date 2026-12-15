@@ -1182,7 +1182,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             if (! live || ! arm.isReadingAutomation() || arm.isWritingAutomation())
                 return;
 
-            const auto at = edit.getTransport().getPosition();
+            const auto at = te::TimePosition::fromSeconds (Playback (edit).getPosition());
 
             for (auto& [p, kept] : automations)
                 if (kept.automation->get() != nullptr && ! isHeld (*kept.param))
@@ -2095,11 +2095,46 @@ namespace
 
     std::atomic<int64_t> blockStatesCompared { 0 }, blockStateDifferences { 0 }, splitsCompared { 0 }, splitDifferences { 0 };
 
+    /** Where a song's play head is, as the engine has it: its transport (while the song's
+        connected) and the time being heard (while the engine plays the song's block). */
+    struct SongPlayHead
+    {
+        std::atomic<Transport*> transport { nullptr };
+        std::atomic<const LiveTiming*> timing { nullptr };     // its play waiting for the next block
+        std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
+    };
+
+    std::map<te::Edit*, std::weak_ptr<SongPlayHead>>& songPlayHeads()
+    {
+        static std::map<te::Edit*, std::weak_ptr<SongPlayHead>> m;
+        return m;
+    }
+
+    /** The song's play head, made if it hasn't one. Main thread. */
+    std::shared_ptr<SongPlayHead> songPlayHeadFor (te::Edit& edit)
+    {
+        auto& m = songPlayHeads();
+
+        for (auto i = m.begin(); i != m.end();)
+            i = i->second.expired() ? m.erase (i) : std::next (i);
+
+        if (auto i = m.find (&edit); i != m.end())
+            if (auto existing = i->second.lock())
+                return existing;
+
+        auto made = std::make_shared<SongPlayHead>();
+        m[&edit] = made;
+        return made;
+    }
+
+    std::atomic<int64_t> playingReads { 0 }, playingDifferences { 0 };
+
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
     public:
         EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s)
-            : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit))
+            : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit)),
+              playHead (songPlayHeadFor (context.edit))
         {
             for (auto& c : scratch)
                 c.resize (maxSamples);
@@ -2185,6 +2220,7 @@ namespace
         te::EditPlaybackContext& playbackContext;
         std::shared_ptr<LiveSong> song;
         std::shared_ptr<LevelMeter> master;     // the song's output's meter (the engine's)
+        std::shared_ptr<SongPlayHead> playHead; // where it is, for the app
         std::array<std::vector<float>, 2> scratch, clickScratch;
 
         // The click, late by the song's latency so it's heard with it, as Tracktion's graph has it
@@ -2202,6 +2238,7 @@ namespace
         {
             why.fetch_add (1, std::memory_order_relaxed);
             hosting = false;
+            playHead->audible.store (std::numeric_limits<double>::quiet_NaN(), std::memory_order_relaxed);
             return false;
         }
 
@@ -2514,6 +2551,7 @@ namespace
 
             const auto timeline = ownTransport->referenceSamplePositionToTimelinePosition (referenceSamplePosition);
             audibleTime = tracktion::graph::sampleToTime (timeline, plan->sampleRate);
+            playHead->audible.store (audibleTime.load (std::memory_order_relaxed), std::memory_order_relaxed);
             updateReferencePositionOnJump = false;
         }
     };
@@ -2671,14 +2709,22 @@ namespace
     {
     public:
         EngineTiming (Transport& t, te::EditPlaybackContext& c)
-            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c))
+            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit))
         {
             Recording::setFedByEngine (*feed, true);
+            playHead->transport.store (&transport);
+            playHead->timing.store (&timing);
         }
 
         ~EngineTiming() override
         {
             Recording::setFedByEngine (*feed, false);
+
+            if (playHead->transport.load() == &transport)
+            {
+                playHead->transport.store (nullptr);
+                playHead->timing.store (nullptr);
+            }
         }
 
         void postPlay() override                                    { timing.postPlay(); }
@@ -2734,6 +2780,7 @@ namespace
         te::EditPlaybackContext& context;
         LiveTiming timing;
         std::shared_ptr<Recording::TakeFeed> feed;
+        std::shared_ptr<SongPlayHead> playHead;
         std::optional<int64_t> feedFrom;
     };
 }
@@ -2754,6 +2801,46 @@ juce::String LivePlayback::whyNotWhole (te::Edit& edit)
             return song->whyNotHosted();
 
     return "no song";
+}
+
+std::optional<LivePlayback::PlayHeadNow> LivePlayback::playHeadOf (te::Edit& edit, std::optional<bool> tracktionPlaying)
+{
+    auto& m = songPlayHeads();
+    const auto i = m.find (&edit);
+
+    if (i == m.end())
+        return std::nullopt;
+
+    const auto head = i->second.lock();
+    auto* transport = head != nullptr ? head->transport.load() : nullptr;
+
+    if (transport == nullptr)
+        return std::nullopt;
+
+    PlayHeadNow now;
+    // Playing, or about to as the next block starts
+    const auto* timing = head->timing.load();
+    now.playing = transport->isPlaying() || (timing != nullptr && timing->isPlayPending());
+    now.sinceTouched = std::chrono::duration<double> (std::chrono::system_clock::now() - transport->getLastUserInteractionTime()).count();
+    now.dragging = transport->isUserDragging();
+
+    if (const double a = head->audible.load (std::memory_order_relaxed); ! std::isnan (a))
+        now.audible = a;
+
+    if (tracktionPlaying.has_value())
+    {
+        playingReads.fetch_add (1, std::memory_order_relaxed);
+
+        if (*tracktionPlaying != now.playing)
+            playingDifferences.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    return now;
+}
+
+std::pair<int64_t, int64_t> LivePlayback::getPlayingReads() noexcept
+{
+    return { playingReads.load(), playingDifferences.load() };
 }
 
 std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
