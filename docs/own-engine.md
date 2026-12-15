@@ -3753,6 +3753,16 @@ nothing that plays sound depends on Tracktion's objects.
     is the engine's, and the takes, clips and what plays after are still the same as
     Tracktion's (`EngineTests.cpp`); the full suites.
 
+    15h-5d-3a is done. The engine works out where each piece of a block plays from its own
+    transport (`engine/BlockState.h`): the song's samples and seconds, and whether the play
+    head jumped before it or it starts or ends a pass round the loop. It's worked out
+    alongside Tracktion's process state, which the engine's player still reads, and compared
+    with it piece by piece, so the next step can read the engine's alone. (Tracktion means to
+    split a block where the tempo changes, but its tempo position is left at the block's
+    end by then, so it never does: the engine plays each block whole, as it always has.)
+    Tests: in every live case each piece is placed by the engine just as by Tracktion
+    (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

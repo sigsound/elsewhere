@@ -23,6 +23,7 @@
 #include "../LiveTiming.h"
 #include "Meters.h"
 #include "../TransportPlan.h"
+#include "../BlockState.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../InputRouting.h"
 #include "../SongGraph.h"
@@ -2089,6 +2090,11 @@ namespace
         it sends to other outputs into theirs, each as late as the graph would have it, and the
         audible time kept up. Otherwise Tracktion's graph plays the block, the song in it,
         carrying on from the same song. Audio thread. */
+    /** The engine's transport behind a play head, if it's the engine's. */
+    Transport* engineTransportOf (tracktion::graph::PlayHead&);
+
+    std::atomic<int64_t> blockStatesCompared { 0 }, blockStateDifferences { 0 };
+
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
     public:
@@ -2210,6 +2216,7 @@ namespace
             ps.playHeadState.playHead.setReferenceSampleRange (range);
             ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
             const auto timeRange = ps.editTimeRange;
+            compareState (ps, range, false);
 
             auto piece = [&] (double from, double to)
             {
@@ -2254,11 +2261,40 @@ namespace
             }
         }
 
+        /** The engine's own reading of where a range plays (engine/BlockState.h), worked out
+            alongside Tracktion's and compared with it. */
+        void compareState (te::ProcessState& ps, juce::Range<int64_t> range, bool continuity)
+        {
+            if (ownTransport == nullptr)
+                ownTransport = engineTransportOf (ps.playHeadState.playHead);
+
+            if (ownTransport == nullptr)
+                return;
+
+            state.update (*ownTransport, plan->sampleRate, { range.getStart(), range.getEnd() }, continuity);
+            blockStatesCompared.fetch_add (1, std::memory_order_relaxed);
+
+            const auto& phs = ps.playHeadState;
+            const bool same = state.timeline == SampleRange { ps.timelineSampleRange.getStart(), ps.timelineSampleRange.getEnd() }
+                               && state.startSeconds == ps.editTimeRange.getStart().inSeconds()
+                               && state.endSeconds == ps.editTimeRange.getEnd().inSeconds()
+                               && (! continuity || (state.jumped == const_cast<tracktion::graph::PlayHeadState&> (phs).didPlayheadJump()
+                                                     && state.firstOfLoop == const_cast<tracktion::graph::PlayHeadState&> (phs).isFirstBlockOfLoop()
+                                                     && state.lastOfLoop == const_cast<tracktion::graph::PlayHeadState&> (phs).isLastBlockOfLoop()));
+
+            if (! same)
+                blockStateDifferences.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        BlockState state;
+        Transport* ownTransport = nullptr;
+
         /** One piece: the song, metered, into the main output's channels. */
         void playPiece (const Block& pc, te::ProcessState& ps, juce::Range<int64_t> ref,
                         choc::buffer::FrameCount from, choc::buffer::FrameCount to, std::atomic<double>& audibleTime)
         {
             ps.update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
+            compareState (ps, ref, true);
             const auto n = (int) (to - from);
             float* channels[2] = { scratch[0].data(), scratch[1].data() };
 
@@ -2590,6 +2626,12 @@ namespace
         static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
     };
 
+    Transport* engineTransportOf (tracktion::graph::PlayHead& p)
+    {
+        auto* own = dynamic_cast<EnginePlayHead*> (&p);
+        return own != nullptr ? &own->getTransport() : nullptr;
+    }
+
     /** A song's timing from block to block, as far as Tracktion's concerned: every call goes to
         the engine's LiveTiming, on the song's Transport. */
     class EngineTiming final : public te::EditPlaybackContext::HostTiming
@@ -2720,6 +2762,11 @@ int64_t LivePlayback::getNumTimedBlocks() noexcept
 int64_t LivePlayback::getNumSteppedBlocks() noexcept
 {
     return blocksStepped.load();
+}
+
+std::pair<int64_t, int64_t> LivePlayback::getBlockStatesCompared() noexcept
+{
+    return { blockStatesCompared.load(), blockStateDifferences.load() };
 }
 
 int LivePlayback::getNumStartsPlanned() noexcept

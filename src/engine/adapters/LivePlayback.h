@@ -117,6 +117,11 @@ namespace elsewhere::engine
             (engine/TransportPlan.h), for tests. */
         int getNumStartsPlanned() noexcept;
 
+        /** How many pieces of blocks the engine has worked out where they play
+            (engine/BlockState.h) alongside Tracktion's process state, and how many differed,
+            for tests. */
+        std::pair<int64_t, int64_t> getBlockStatesCompared() noexcept;
+
         /** How many times the engine has decided where the play head moves to (when asked
             to, or as recording stops), for tests. */
         int getNumMovesPlanned() noexcept;
