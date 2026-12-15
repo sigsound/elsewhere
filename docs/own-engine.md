@@ -3571,6 +3571,15 @@ nothing that plays sound depends on Tracktion's objects.
     Test: the automation writing checks, each asking whether the control's held by its ids;
     the full suites.
 
+    15h-3f: the surface's device controls known by id. The Mackie surface keeps the shown
+    device's controls as controls known by its id and their own (SongControl), in the order
+    Tracktion lists them; what each shows (its name, a hosted plug-in's cut to fit; where
+    it's set; how it reads now) is the control's, and a V-Pot sets it as the views do
+    (setNormalised). A press does nothing, as before: none of the devices' controls step
+    through states.
+    Test: the Mackie desk comparison (300 steps against Tracktion's surface, byte for byte,
+    with devices on tracks and picked); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -56,6 +56,9 @@ public:
     uint64_t device() const                         { return ownerOf (*param); }
     std::string id() const                          { return param->paramID.toStdString(); }
 
+    /** Whether it's a hosted plug-in's (whose name is cut short where it's shown short). */
+    bool isHosted() const noexcept                  { return own.hosted; }
+
     /** The engine's control, for a device the engine keeps; null for one it doesn't. */
     engine::Parameter* engineControl() const noexcept   { return own.control; }
 

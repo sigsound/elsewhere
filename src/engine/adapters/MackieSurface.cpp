@@ -6,6 +6,7 @@
 #include "EditSelection.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
+#include "SongControl.h"
 #include "../MackieDesk.h"
 #include "../../Playback.h"
 #include "../../io/adapters/DeviceLayer.h"
@@ -607,7 +608,12 @@ private:
     juce::WeakReference<engine::EditSelection> selection;
     std::function<bool (const te::Track&)> isVisible;
     te::Selectable::WeakRef shownPlugin;
-    te::AutomatableParameter::Array shownParameters;
+    std::vector<SongControl> shownParameters;      // the shown device's controls, known by id
+
+    const SongControl* shownParameter (int index) const
+    {
+        return juce::isPositiveAndBelow (index, (int) shownParameters.size()) ? &shownParameters[(size_t) index] : nullptr;
+    }
 
     std::unique_ptr<DeviceLayer::OwnMidiInput> input;
     std::unique_ptr<DeviceLayer::OwnMidiOutput> output;
@@ -766,10 +772,14 @@ private:
 
         if (auto* p = currentPlugin())
         {
-            shownParameters = p->getFlattenedParameterTree();
+            // (the list in the order Tracktion shows them, each known by its device's id and its own)
+            for (auto* param : p->getFlattenedParameterTree())
+                if (const SongControl control (*param); control)
+                    shownParameters.push_back (control);
+
             d.id = p->itemID.getRawID();
             d.name = p->getName().toStdString();
-            d.numParameters = shownParameters.size();
+            d.numParameters = (int) shownParameters.size();
 
             if (auto* t = p->getOwnerTrack())
                 d.trackName = t->getName().toStdString();
@@ -782,17 +792,13 @@ private:
     {
         Parameter result;
 
-        if (auto p = shownParameters[index])
+        if (auto* control = shownParameter (index))
         {
-            const auto base = p->getCurrentBaseValue();
-            result.shortName = p->getParameterShortName (Desk::numLabelChars).toStdString();
-            result.value = juce::jlimit (0.0f, 1.0f, p->valueRange.convertTo0to1 (base));
-            auto text = p->getLabelForValue (base);
-
-            if (text.isEmpty())
-                text = p->getCurrentValueAsString();
-
-            result.valueText = text.toStdString();
+            // Its name (a hosted plug-in's cut to fit), where it's set, and how it reads now
+            const auto name = control->name();
+            result.shortName = (control->isHosted() ? name.substring (0, Desk::numLabelChars) : name).toStdString();
+            result.value = juce::jlimit (0.0f, 1.0f, control->range().convertTo0to1 (control->value()));
+            result.valueText = control->currentText().toStdString();
         }
 
         return result;
@@ -982,14 +988,12 @@ private:
 
             case Command::parameter:
                 if (ok)
-                    if (auto p = shownParameters[ch])
-                        p->midiControllerMoved (v);
+                    if (auto* control = shownParameter (ch))
+                        control->setNormalised (v);
                 break;
 
             case Command::pressParameter:
-                if (ok)
-                    if (auto p = shownParameters[ch])
-                        p->midiControllerPressed();
+                // (a press steps a control through its states; none of the devices' do)
                 break;
 
             case Command::aux:
