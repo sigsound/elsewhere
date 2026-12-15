@@ -1,0 +1,92 @@
+--- a/modules/tracktion_engine/playback/tracktion_TransportControl.h
++++ b/modules/tracktion_engine/playback/tracktion_TransportControl.h
+@@ -311,7 +311,19 @@
+ 
+     /** Stops all TransportControl[s] in the Engine playing. @see stop. */
+     static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
++
++    /** Where a host starts playing or recording, in place of the transport's own rules: what
++        it sets the play head to, what plays, where recording runs up from and when a count-in
++        clicks, or why it can't start. Nothing: the transport's own. */
++    struct HostStart
++    {
++        juce::String whyNot;
++        TimePosition position, start, end, preroll;
++        std::optional<TimeRange> click;
++    };
+ 
++    static inline std::function<std::optional<HostStart> (TransportControl&, bool recording)> hostStart;
++
+     /** Restarts all TransportControl[s] in the Edit. @see stop. */
+     static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
+ 
+--- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
++++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
+@@ -1358,8 +1358,20 @@
+         if (transportState->justSendMMCIfEnabled && sendMMCStartPlay())
+             return;
+ 
+-        if (looping)
++        if (auto host = hostStart ? hostStart (*this, false) : std::nullopt)
+         {
++            if (host->whyNot.isNotEmpty())
++            {
++                engine.getUIBehaviour().showWarningMessage (host->whyNot);
++                return;
++            }
++
++            position = host->position;
++            transportState->startTime = host->start;
++            transportState->endTime   = host->end;
++        }
++        else if (looping)
++        {
+             const auto cursorPos = position.get();
+             const auto loopRange = getLoopRange();
+ 
+@@ -1459,8 +1471,20 @@
+                 const auto loopRange = getLoopRange();
+                 transportState->startTime   = position.get();
+                 transportState->endTime     = Edit::getMaximumEditEnd();
++                const auto host = hostStart ? hostStart (*this, true) : std::nullopt;
+ 
+-                if (looping)
++                if (host)
++                {
++                    if (host->whyNot.isNotEmpty())
++                    {
++                        engine.getUIBehaviour().showWarningMessage (host->whyNot);
++                        return std::nullopt;
++                    }
++
++                    transportState->startTime = host->start;
++                    transportState->endTime   = host->end;
++                }
++                else if (looping)
+                 {
+                     if (loopRange.getLength() < 2s)
+                     {
+@@ -1487,8 +1511,8 @@
+                         transportState->startTime = 0s;
+                 }
+ 
+-                auto prerollStart = transportState->startTime.get();
+-                double numCountInBeats = edit.getNumCountInBeats();
++                auto prerollStart = host ? host->preroll : transportState->startTime.get();
++                double numCountInBeats = host ? 0.0 : edit.getNumCountInBeats();
+                 const auto& ts = edit.tempoSequence;
+ 
+                 if (numCountInBeats > 0)
+@@ -1567,7 +1591,11 @@
+ 
+                     playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
+ 
+-                    if (edit.getNumCountInBeats() > 0)
++                    if (host)
++                    {
++                        edit.setClickTrackRange (host->click.value_or (TimeRange()));
++                    }
++                    else if (edit.getNumCountInBeats() > 0)
+                     {
+                         // As the pre-roll will be "num count in beats - 0.5" we have to add that back on before our calculation
+                         // We also roll back 0.5 beats the end time to avoid hearing a block that starts directly or just before a beat

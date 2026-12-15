@@ -5325,6 +5325,7 @@ namespace
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto steppedBefore = engine::LivePlayback::getNumSteppedBlocks();
+            const auto startsBefore = engine::LivePlayback::getNumStartsPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
@@ -5409,6 +5410,7 @@ namespace
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             steppedBlocks = engine::LivePlayback::getNumSteppedBlocks() - steppedBefore;
             inputBlocksMetered = engine::Meters::getNumInputBlocksMetered() - inputBlocksBefore;
+            startsPlanned = engine::LivePlayback::getNumStartsPlanned() - startsBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
@@ -5493,7 +5495,8 @@ namespace
         std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
         float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
-        int64_t inputBlocksMetered = 0;     ///< how many blocks the engine metered the inputs for, the last time
+        int64_t inputBlocksMetered = 0;
+        int startsPlanned = 0;              ///< how many times the engine decided where playing or recording started, the last time     ///< how many blocks the engine metered the inputs for, the last time
         int64_t steppedBlocks = 0;  ///< how many blocks the engine moved the song's timing on for (LiveTiming), the last time
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
         juce::String whyNotWhole;   ///< and why it didn't, if it didn't
@@ -10117,6 +10120,7 @@ namespace
             folder.getChildFile (stem).deleteRecursively();
             auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
+            c.check (label + ": Tracktion decides where it starts when the engine's off", rig.startsPlanned == 0, juce::String (rig.startsPlanned));
             c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0 && rig.steppedBlocks == 0,
                      juce::String (rig.timedBlocks) + " / " + juce::String (rig.steppedBlocks));
             c.check (label + ": and its own beats", rig.clockedBlocks == 0 && ! rig.engineSyncPoint.has_value(), juce::String (rig.clockedBlocks));
@@ -10173,6 +10177,7 @@ namespace
                      juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips");
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+            c.check (label + ": the engine decides where it starts playing or recording", rig.startsPlanned > 0, juce::String (rig.startsPlanned));
             c.check (label + ": the engine moves the song on each block, and plays, jumps and rolls in as asked", steppedBlocks >= rig.blocksPlayed,
                      juce::String (steppedBlocks) + " of " + juce::String (rig.blocksPlayed));
             c.check (label + ": and the song's beats, as its clock has them", rig.clockedBlocks >= rig.blocksPlayed && rig.engineSyncPoint.has_value()

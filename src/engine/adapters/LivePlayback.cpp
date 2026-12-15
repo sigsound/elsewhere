@@ -22,6 +22,7 @@
 #include "../LiveCallback.h"
 #include "../LiveTiming.h"
 #include "Meters.h"
+#include "../TransportPlan.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../InputRouting.h"
 #include "../SongGraph.h"
@@ -46,6 +47,7 @@ namespace elsewhere::engine
 namespace
 {
     std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 }, blocksStepped { 0 };
+    std::atomic<int> startsPlanned { 0 };
     std::atomic<int64_t> declinedNotLive { 0 }, declinedNoGraph { 0 }, declinedOther { 0 };
 
     /** Why each graph the engine couldn't play was so (main thread, for tests). */
@@ -2686,6 +2688,11 @@ int64_t LivePlayback::getNumSteppedBlocks() noexcept
     return blocksStepped.load();
 }
 
+int LivePlayback::getNumStartsPlanned() noexcept
+{
+    return startsPlanned.load();
+}
+
 void LivePlayback::install (te::Engine& engine)
 {
     Recording::install (engine);     // and records what comes in
@@ -2777,6 +2784,40 @@ void LivePlayback::install (te::Engine& engine)
             return {};
 
         return std::make_unique<EnginePlayHead>();
+    };
+
+    // Where playing and recording start, decided by the engine
+    te::TransportControl::hostStart = [] (te::TransportControl& tc, bool recording) -> std::optional<te::TransportControl::HostStart>
+    {
+        if (! isOwn())
+            return std::nullopt;
+
+        auto& edit = tc.edit;
+        auto& tempo = edit.tempoSequence;
+        TransportPlan::Song song;
+        song.position = tc.getPosition().inSeconds();
+        song.looping = tc.looping.get();
+        song.punching = edit.recordingPunchInOut.get();
+        song.loopStart = tc.getLoopRange().getStart().inSeconds();
+        song.loopEnd = tc.getLoopRange().getEnd().inSeconds();
+        song.countInBeats = edit.getNumCountInBeats();
+        song.toBeats = [&tempo] (double t) { return tempo.toBeats (te::TimePosition::fromSeconds (t)).inBeats(); };
+        song.toTime = [&tempo] (double b) { return tempo.toTime (te::BeatPosition::fromBeats (b)).inSeconds(); };
+
+        const auto plan = recording ? TransportPlan::record (song) : TransportPlan::play (song);
+        startsPlanned.fetch_add (1, std::memory_order_relaxed);
+
+        te::TransportControl::HostStart start;
+        start.whyNot = plan.whyNot;
+        start.position = te::TimePosition::fromSeconds (plan.position);
+        start.start = te::TimePosition::fromSeconds (plan.start);
+        start.end = te::TimePosition::fromSeconds (plan.end);
+        start.preroll = te::TimePosition::fromSeconds (plan.preroll);
+
+        if (plan.click)
+            start.click = te::TimeRange (te::TimePosition::fromSeconds (plan.click->first), te::TimePosition::fromSeconds (plan.click->second));
+
+        return start;
     };
 
     te::EditPlaybackContext::makeTiming = [] (te::EditPlaybackContext& context, tracktion::graph::PlayHead& playHead) -> std::shared_ptr<te::EditPlaybackContext::HostTiming>

@@ -3720,6 +3720,27 @@ nothing that plays sound depends on Tracktion's objects.
     recording case records, the input's meter, read from the engine's alone, moves with what
     comes in (`EngineTests.cpp`); the full suites.
 
+    15h-5d goes in these steps:
+    - 15h-5d-1, where playing and recording start decided by the engine
+      (`engine/TransportPlan.h`), Tracktion's transport only carrying it out.
+    - 15h-5d-2, playing, recording and stopping carried out by the engine on its own
+      transport and the song's inputs (the `SongTransport` driver the engine's), and what
+      reads whether the song's playing or recording reading the engine's.
+    - 15h-5d-3, the device callback the engine's: the song played straight from the engine's
+      callback (`LiveCallback`), the inputs and MIDI devices read by it, and Tracktion's
+      playback context gone.
+
+    15h-5d-1 is done. Where playing and recording start is the engine's decision
+    (`TransportPlan::play`, `TransportPlan::record`, plain C++): playing in a loop from its
+    top when the play head's outside it; recording in a loop from its top (not in a loop of
+    2 seconds or less, nor looping and punching at once), punching from the play head (or a
+    second before the punch-in once past the punch-out), otherwise from the play head; and
+    a count-in's run-up and the beats its clicks fall on. Tracktion's transport is handed the
+    plan (`TransportControl::hostStart`, in `patches/tracktion_engine-host-starts.patch`)
+    and only carries it out. Tests: the plan's rules (`CoreTests.cpp`); every live case's
+    starts decided by the engine, and none with the engine off, with their recordings, clicks
+    and count-ins still the same as Tracktion's (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

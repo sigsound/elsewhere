@@ -22,6 +22,7 @@
 #include "SongTransport.h"
 #include "Transport.h"
 #include "LiveTiming.h"
+#include "TransportPlan.h"
 #include "LevelMeter.h"
 #include "Launcher.h"
 #include "BeatClock.h"
@@ -6427,6 +6428,65 @@ namespace
                    && t.getPosition() == 700);
     }
 
+    void transportPlanChecks (Checks& c)
+    {
+        using namespace TransportPlan;
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+
+        // 120 bpm: two beats a second
+        Song s;
+        s.toBeats = [] (double t) { return t * 2.0; };
+        s.toTime = [] (double b) { return b * 0.5; };
+
+        // Playing: from the play head, on to the song's longest
+        s.position = 3.0;
+        auto p = play (s);
+        c.check ("transport plan: plays from the play head", p.whyNot.empty() && near (p.position, 3.0) && near (p.start, 3.0) && near (p.end, longestSong));
+
+        // In a loop: from its top when outside it, or within a tenth of a second of its end
+        s.looping = true;
+        s.loopStart = 4.0;
+        s.loopEnd = 8.0;
+        c.check ("transport plan: a loop plays from its top when the play head's before it", near (play (s).position, 4.0) && near (play (s).end, 8.0));
+        s.position = 7.95;
+        c.check ("transport plan: or near its end", near (play (s).position, 4.0));
+        s.position = 6.0;
+        c.check ("transport plan: and from the play head inside it", near (play (s).position, 6.0));
+        s.loopEnd = 4.005;
+        c.check ("transport plan: a loop too short to play says so", ! play (s).whyNot.empty());
+
+        // Recording in a loop: from its top; not if it's short, or punching too
+        s.loopEnd = 8.0;
+        auto r = record (s);
+        c.check ("transport plan: recording in a loop starts at its top", r.whyNot.empty() && near (r.start, 4.0) && near (r.position, 4.0) && ! r.click);
+        s.loopEnd = 5.5;
+        c.check ("transport plan: but not in a loop of 2 seconds or less", ! record (s).whyNot.empty());
+        s.loopEnd = 8.0;
+        s.punching = true;
+        c.check ("transport plan: nor looping and punching at once", ! record (s).whyNot.empty());
+
+        // Punching: from the play head, or a second before the punch-in once past the punch-out
+        s.looping = false;
+        s.position = 2.0;
+        c.check ("transport plan: punching records from the play head", near (record (s).start, 2.0));
+        s.position = 8.1;
+        c.check ("transport plan: or, past the punch-out, a second before the punch-in", near (record (s).start, 3.0));
+
+        // Otherwise from the play head, the very start within 5 ms of it
+        s.punching = false;
+        s.position = 0.004;
+        c.check ("transport plan: recording near the start starts at it", near (record (s).start, 0.0));
+
+        // A count-in of 4 beats before 3 s (beat 6): runs up from beat 1.5, clicks beats 2 to 5.5
+        s.position = 3.0;
+        s.countInBeats = 4.0;
+        r = record (s);
+        c.check ("transport plan: a count-in runs up from half a beat more than its beats before",
+                 near (r.preroll, 0.75) && near (r.position, 0.75) && near (r.start, 3.0));
+        c.check ("transport plan: and clicks from the first whole beat to half a beat before the start",
+                 r.click.has_value() && near (r.click->first, 1.0) && near (r.click->second, 2.75));
+    }
+
     void liveTimingChecks (Checks& c)
     {
         constexpr double rate = 48000.0;
@@ -7436,6 +7496,7 @@ int run (std::ostream& log)
     liveCallbackChecks (c);
     transportWrapChecks (c);
     liveTimingChecks (c);
+    transportPlanChecks (c);
     levelMeterChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);

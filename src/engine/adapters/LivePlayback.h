@@ -113,6 +113,10 @@ namespace elsewhere::engine
             in place of Tracktion's playback context, for tests. */
         int64_t getNumSteppedBlocks() noexcept;
 
+        /** How many times the engine has decided where playing and recording start
+            (engine/TransportPlan.h), for tests. */
+        int getNumStartsPlanned() noexcept;
+
         /** How many blocks the engine's click has played so far, for tests. */
         int64_t getNumClickBlocksPlayed() noexcept;
     }
