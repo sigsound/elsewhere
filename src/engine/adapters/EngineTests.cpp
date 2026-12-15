@@ -5356,6 +5356,14 @@ namespace
             juce::MidiBuffer midi;
             const auto numBlocks = (int) std::ceil (seconds * rate / blockSize);
 
+            // The inputs' meters, as the engine reads them alone
+            std::vector<engine::LevelMeter::Reader> inputMeters;
+            const auto inputBlocksBefore = engine::Meters::getNumInputBlocksMetered();
+            inputPeak = engine::LevelMeter::silence;
+
+            for (auto* wave : engine::AudioDevices::getAudioInputs (edit->engine))
+                inputMeters.emplace_back (engine::Meters::inputOf (*wave));
+
             for (int b = 0; b < numBlocks; ++b)
             {
                 buffer.clear();
@@ -5365,6 +5373,9 @@ namespace
                     extras.feed (b, buffer, midi);
 
                 hosted.processBlock (buffer, midi);
+
+                for (auto& r : inputMeters)
+                    inputPeak = std::max (inputPeak, r.takeLevel (0));
 
                 for (auto m : midi)
                     sentMidi.push_back ({ b * blockSize + m.samplePosition,
@@ -5397,6 +5408,7 @@ namespace
             workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
             steppedBlocks = engine::LivePlayback::getNumSteppedBlocks() - steppedBefore;
+            inputBlocksMetered = engine::Meters::getNumInputBlocksMetered() - inputBlocksBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
@@ -5480,6 +5492,8 @@ namespace
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
+        int64_t inputBlocksMetered = 0;     ///< how many blocks the engine metered the inputs for, the last time
         int64_t steppedBlocks = 0;  ///< how many blocks the engine moved the song's timing on for (LiveTiming), the last time
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
         juce::String whyNotWhole;   ///< and why it didn't, if it didn't
@@ -10223,6 +10237,8 @@ namespace
                 c.check (label + ": its takes read what came in from the engine's own reading of the inputs",
                          engine::Recording::getNumTakeBlocksFed() > takeBlocksBefore,
                          juce::String (engine::Recording::getNumTakeBlocksFed() - takeBlocksBefore) + " blocks");
+                c.check (label + ": the input's meter the engine's, moving as it's recorded", rig.inputBlocksMetered > 0 && rig.inputPeak > -40.0f,
+                         juce::String (rig.inputBlocksMetered) + " blocks, " + juce::String (rig.inputPeak, 1) + " dB");
                 c.check (label + ": fed a block at a time by the engine's own timing",
                          engine::Recording::getNumBlocksFedByEngine() > engineFedBefore,
                          juce::String (engine::Recording::getNumBlocksFedByEngine() - engineFedBefore) + " blocks");

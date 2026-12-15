@@ -3708,6 +3708,18 @@ nothing that plays sound depends on Tracktion's objects.
     live recording case's takes are fed by the engine's timing (`EngineTests.cpp`), and
     their files are still the same to the sample as Tracktion's; the full suites.
 
+    15h-5c, second part, is done. The inputs' meters are the engine's: each audio input's
+    meter is fed from the engine's own reading of the inputs, after the input's gain, for
+    every block the device hands over (`Meters::inputOf`, `Meters::feedInputs`). Starting a
+    recording with a trigger holds the meter still until something louder than the trigger
+    comes in, as Tracktion's gate did. The audio thread never waits for the meters: if
+    they're being changed as a block comes in, that block isn't metered. What reads an
+    input's level reads the louder of the engine's meter and Tracktion's
+    (`Meters::InputTap`), so it still moves with `--tracktion-engine`. Only the
+    retrospective buffer is still fed through Tracktion's input devices. Tests: as each live
+    recording case records, the input's meter, read from the engine's alone, moves with what
+    comes in (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

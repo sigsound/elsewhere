@@ -182,6 +182,9 @@ namespace
         void inputBlock (const float* const* channels, int numChannels, int numSamples) override
         {
             inputs.setBlock (channels, numChannels, numSamples);
+
+            if (channels != nullptr)
+                Meters::feedInputs (inputs);
         }
     };
 
@@ -255,6 +258,7 @@ namespace
                 pieces (ins, numIns, start, inPieces);
                 pieces (outs, numOuts, start, outPieces);
                 liveInputs->setBlock (inPieces.data(), numIns, num);
+                Meters::feedInputs (*liveInputs);
                 callback.audioDeviceIOCallbackWithContext (inPieces.data(), numIns, outPieces.data(), numOuts, num, context);
                 liveInputs->setBlock (nullptr, 0, 0);
             }

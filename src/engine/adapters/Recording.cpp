@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "Recording.h"
+#include "Meters.h"
 #include "FileWriting.h"
 #include "FileInfo.h"
 #include "../RecordedMidi.h"
@@ -940,8 +941,11 @@ namespace
             if (started)
             {
                 // The meter's gate closed, so it shows it's waiting for the trigger level
-                if (inputSettingsOf (device).triggerDb > -50.0f)
+                if (const auto trigger = inputSettingsOf (device).triggerDb; trigger > -50.0f)
+                {
                     device.setMeterGateClosed (true);
+                    Meters::holdInputMeter (device, trigger);
+                }
 
                 if (! edit.getTransport().isPlaying())
                     edit.getTransport().play (false);
