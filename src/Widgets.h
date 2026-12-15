@@ -7,19 +7,19 @@
 #include "Accessibility.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/LivePlayback.h"
+#include "engine/adapters/Meters.h"
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/SongControl.h"
 
 namespace elsewhere
 {
 //==============================================================================
-/** Peak meter fed by a track's LevelMeterPlugin (or any LevelMeasurer). */
+/** Peak meter showing a track's level meter device (the engine's meter for it). */
 class LevelMeter : public juce::Component, private juce::Timer
 {
 public:
-    LevelMeter (te::LevelMeasurer& m, bool vertical = true) : measurer (&m), isVertical (vertical)
+    LevelMeter (te::Plugin& levelMeterDevice, bool vertical = true) : tap (levelMeterDevice), isVertical (vertical)
     {
-        measurer->addClient (client);
         startTimerHz (30);
         setInterceptsMouseClicks (false, false);
     }
@@ -28,12 +28,6 @@ public:
     std::unique_ptr<juce::AccessibilityHandler> createAccessibilityHandler() override
     {
         return createIgnoredAccessibilityHandler (*this);
-    }
-
-    ~LevelMeter() override
-    {
-        if (measurer != nullptr)
-            measurer->removeClient (client);
     }
 
     void paint (juce::Graphics& g) override
@@ -76,8 +70,7 @@ public:
     }
 
 private:
-    te::LevelMeasurer* measurer;
-    te::LevelMeasurer::Client client;
+    engine::Meters::Tap tap;
     bool isVertical;
     float levels[2] { -100.0f, -100.0f }, peaks[2] { -100.0f, -100.0f };
     int peakHoldFrames[2] {};
@@ -95,7 +88,7 @@ private:
 
         for (int ch = 0; ch < 2; ++ch)
         {
-            auto newLevel = client.getAndClearAudioLevel (ch).dB;
+            auto newLevel = tap.takeLevel (ch);
             // Smooth decay
             auto decayed = levels[ch] - 1.5f;
             auto l = juce::jmax (newLevel, decayed);

@@ -24,6 +24,7 @@
 #include "HostedPlugin.h"
 #include "SongDevices.h"
 #include "../../host/HostPlugin.h"
+#include "Meters.h"
 
 #include <optional>
 #include <set>
@@ -1199,6 +1200,8 @@ namespace
                                                               EngineDevice::Controls { { fader->volParam.get(), &fader->getProcessor().volume },
                                                                                        { fader->panParam.get(), &fader->getProcessor().pan } },
                                                               choices, modulation);
+            else if (dynamic_cast<te::LevelMeterPlugin*> (&p) != nullptr)
+                d.processor = Meters::processorFor (p);
             else if (auto* hosted = dynamic_cast<te::ExternalPlugin*> (&p); hosted != nullptr && engineMovesControlsOf (*hosted))
                 d.processor = hostedDevice (ptr, *hosted);
             else

@@ -1,0 +1,113 @@
+// Copyright (C) 2026 Fuzz LLC
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+#include "Meters.h"
+
+#include <map>
+
+namespace elsewhere::engine::Meters
+{
+namespace
+{
+    using Key = std::pair<const void*, uint64_t>;
+
+    std::map<Key, std::weak_ptr<LevelMeter>>& all()
+    {
+        static std::map<Key, std::weak_ptr<LevelMeter>> m;
+        return m;
+    }
+
+    std::shared_ptr<LevelMeter> meterFor (const Key& key)
+    {
+        JUCE_ASSERT_MESSAGE_THREAD
+        auto& m = all();
+
+        // Let go of those nothing holds any more
+        for (auto it = m.begin(); it != m.end();)
+            it = it->second.expired() ? m.erase (it) : std::next (it);
+
+        if (auto existing = m[key].lock())
+            return existing;
+
+        auto made = std::make_shared<LevelMeter>();
+        m[key] = made;
+        return made;
+    }
+
+    /** A track's level meter device, played by the engine: its meter fed with each block,
+        and the loudest note played when it shows notes. The audio goes through untouched. */
+    struct MeterProcessor final : Processor
+    {
+        MeterProcessor (te::Plugin::Ptr p, std::shared_ptr<LevelMeter> m)
+            : plugin (std::move (p)), meter (std::move (m)),
+              levelMeter (dynamic_cast<te::LevelMeterPlugin*> (plugin.get()))
+        {
+        }
+
+        void process (ProcessContext& ctx) override
+        {
+            if (ctx.audio)
+                meter->addBlock (ctx.audio.channels, ctx.audio.numChannels, ctx.numSamples);
+
+            if (ctx.midi != nullptr)
+            {
+                meter->setShowsNotes (levelMeter != nullptr && levelMeter->showMidiActivity.get());
+                float loudest = 0.0f;
+
+                for (auto m : *ctx.midi)
+                    if (m.isNoteOn())
+                        loudest = std::max (loudest, m.byte (2) * (1.0f / 127.0f));
+
+                meter->addNoteLevel (loudest);
+            }
+        }
+
+        te::Plugin::Ptr plugin;
+        std::shared_ptr<LevelMeter> meter;
+        te::LevelMeterPlugin* levelMeter;
+    };
+}
+
+std::shared_ptr<LevelMeter> of (te::Plugin& levelMeter)
+{
+    return meterFor ({ &levelMeter.edit, levelMeter.itemID.getRawID() });
+}
+
+std::shared_ptr<LevelMeter> masterOf (te::Edit& edit)
+{
+    return meterFor ({ &edit, 0 });
+}
+
+std::shared_ptr<Processor> processorFor (te::Plugin& levelMeter)
+{
+    return std::make_shared<MeterProcessor> (te::Plugin::Ptr (&levelMeter), of (levelMeter));
+}
+
+//==============================================================================
+Tap::Tap (te::Plugin& p) : reader (of (p))
+{
+    if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (&p))
+    {
+        measurer = &lm->measurer;
+        lm->measurer.addClient (client);
+    }
+}
+
+Tap::~Tap()
+{
+    if (auto* m = measurer.get())
+        m->removeClient (client);
+}
+
+float Tap::takeLevel (int channel)
+{
+    const auto ours = reader.takeLevel (channel);
+    const auto theirs = measurer.get() != nullptr ? client.getAndClearAudioLevel (channel).dB : LevelMeter::silence;
+    return std::max (ours, theirs);
+}
+
+int Tap::getNumChannels() const
+{
+    return std::max (reader.getMeter() != nullptr ? reader.getMeter()->getNumChannels() : 0, client.getNumChannelsUsed());
+}
+}

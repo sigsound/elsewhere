@@ -43,6 +43,7 @@
 #include "devices/SomewhereControlDevice.h"
 #include "io/adapters/AudioMidiSettings.h"
 #include "io/adapters/DeviceLayerTests.h"
+#include "engine/adapters/Meters.h"
 #include "engine/adapters/EngineTests.h"
 #include "engine/adapters/StretchedClips.h"
 #include "engine/adapters/LivePlayback.h"
@@ -433,9 +434,9 @@ public:
                 wave->levelMeasurer.addClient (*clients.back());
             }
 
-            te::LevelMeasurer::Client trackClient;
+            std::unique_ptr<engine::Meters::Tap> trackTap;
             if (auto meter = track->getLevelMeterPlugin())
-                meter->measurer.addClient (trackClient);
+                trackTap = std::make_unique<engine::Meters::Tap> (*meter);
 
             std::vector<float> peak (clients.size(), -200.0f);
             float trackPeak = -200.0f;
@@ -445,7 +446,8 @@ public:
                 wait (50);
                 for (size_t c = 0; c < clients.size(); ++c)
                     peak[c] = juce::jmax (peak[c], clients[c]->getAndClearAudioLevel (0).dB);
-                trackPeak = juce::jmax (trackPeak, trackClient.getAndClearAudioLevel (0).dB);
+                if (trackTap != nullptr)
+                    trackPeak = juce::jmax (trackPeak, trackTap->takeLevel (0));
             }
 
             for (size_t c = 0; c < clients.size(); ++c)
@@ -454,8 +456,7 @@ public:
 
             for (size_t c = 0; c < clients.size(); ++c)
                 waves[(int) c]->levelMeasurer.removeClient (*clients[c]);
-            if (auto meter = track->getLevelMeterPlugin())
-                meter->measurer.removeClient (trackClient);
+            trackTap.reset();
 
             edit.reset();
             quit();
@@ -657,7 +658,8 @@ public:
 
                 struct Listening
                 {
-                    juce::OwnedArray<te::LevelMeasurer::Client> inputs, tracks;
+                    juce::OwnedArray<te::LevelMeasurer::Client> inputs;
+                    juce::OwnedArray<engine::Meters::Tap> tracks;
                     juce::Array<te::WaveInputDevice*> waves;
                     juce::Array<te::AudioTrack*> audioTracks;
                     std::vector<float> inputPeak, trackPeak;
@@ -675,7 +677,7 @@ public:
                     if (auto meter = t->getLevelMeterPlugin())
                     {
                         l->audioTracks.add (t);
-                        meter->measurer.addClient (*l->tracks.add (new te::LevelMeasurer::Client()));
+                        l->tracks.add (new engine::Meters::Tap (*meter));
                     }
 
                 l->inputPeak.assign ((size_t) l->inputs.size(), -200.0f);
@@ -687,7 +689,7 @@ public:
                         for (int c = 0; c < l->inputs.size(); ++c)
                             l->inputPeak[(size_t) c] = juce::jmax (l->inputPeak[(size_t) c], l->inputs[c]->getAndClearAudioLevel (0).dB);
                         for (int c = 0; c < l->tracks.size(); ++c)
-                            l->trackPeak[(size_t) c] = juce::jmax (l->trackPeak[(size_t) c], l->tracks[c]->getAndClearAudioLevel (0).dB);
+                            l->trackPeak[(size_t) c] = juce::jmax (l->trackPeak[(size_t) c], l->tracks[c]->takeLevel (0));
 
                         if (i < 40)
                             return;
@@ -708,9 +710,7 @@ public:
 
                         for (int c = 0; c < l->inputs.size(); ++c)
                             l->waves[c]->levelMeasurer.removeClient (*l->inputs[c]);
-                        for (int c = 0; c < l->tracks.size(); ++c)
-                            if (auto meter = l->audioTracks[c]->getLevelMeterPlugin())
-                                meter->measurer.removeClient (*l->tracks[c]);
+                        l->tracks.clear();
                         quit();
                     });
             });
@@ -3643,7 +3643,7 @@ private:
         // Optional: per-track meters while playing (ELSEWHERE_TEST_METERS=1), to find silent tracks
         if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_METERS", {}).isNotEmpty())
         {
-            static std::map<juce::String, std::unique_ptr<te::LevelMeasurer::Client>> meters;
+            static std::map<juce::String, std::unique_ptr<engine::Meters::Tap>> meters;
 
             juce::Timer::callAfterDelay (2500, [this]
             {
@@ -3653,9 +3653,8 @@ private:
 
                 for (auto t : te::getAudioTracks (mainComponent->getProject().getEdit()))
                 {
-                    auto& c = meters[t->getName()];
-                    c = std::make_unique<te::LevelMeasurer::Client>();
-                    t->getLevelMeterPlugin()->measurer.addClient (*c);
+                    if (auto meter = t->getLevelMeterPlugin())
+                        meters[t->getName()] = std::make_unique<engine::Meters::Tap> (*meter);
                 }
             });
 
@@ -3664,7 +3663,7 @@ private:
                 {
                     std::cout << "METERS T+" << t / 1000 << "s";
                     for (auto& [name, c] : meters)
-                        std::cout << " | " << name << "=" << juce::roundToInt (juce::jmax (c->getAndClearAudioLevel (0).dB, c->getAndClearAudioLevel (1).dB));
+                        std::cout << " | " << name << "=" << juce::roundToInt (juce::jmax (c->takeLevel (0), c->takeLevel (1)));
                     std::cout << std::endl;
                 });
         }

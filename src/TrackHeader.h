@@ -674,7 +674,7 @@ public:
             }
 
             if (auto lm = Mixing::findMeter (t))
-                meter = std::make_unique<LevelMeter> (lm->measurer);
+                meter = std::make_unique<LevelMeter> (*lm);
         }
 
         if (audioTrack != nullptr && ! isReturn())
@@ -715,7 +715,7 @@ public:
             }
 
             if (auto lm = getMasterMeterPlugin (t.edit))
-                meter = std::make_unique<LevelMeter> (lm->measurer);
+                meter = std::make_unique<LevelMeter> (*lm);
         }
 
         if (volume != nullptr)

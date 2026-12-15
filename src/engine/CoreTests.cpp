@@ -22,6 +22,7 @@
 #include "SongTransport.h"
 #include "Transport.h"
 #include "LiveTiming.h"
+#include "LevelMeter.h"
 #include "Launcher.h"
 #include "BeatClock.h"
 #include "LiveMidiInput.h"
@@ -6504,6 +6505,65 @@ namespace
                                                                          && scaled.reference == SampleRange (202, 327));
     }
 
+    void levelMeterChecks (Checks& c)
+    {
+        auto meter = std::make_shared<LevelMeter>();
+        std::vector<float> left (256, 0.0f), right (256, 0.0f);
+        const float* block[] = { left.data(), right.data() };
+
+        // Nobody reading: nothing kept
+        left[3] = 0.5f;
+        meter->addBlock (block, 2, 256);
+        LevelMeter::Reader a (meter);
+        c.check ("level meter: a meter starts from silence", a.isReading() && a.takeLevel (0) == LevelMeter::silence);
+
+        // Each channel's peak, negative or positive, in dB; taken once
+        left[10] = -0.5f;
+        right[200] = 0.25f;
+        meter->addBlock (block, 2, 256);
+        const auto l = a.takeLevel (0), r = a.takeLevel (1);
+        c.check ("level meter: each channel's peak in dB", std::abs (l - 20.0f * std::log10 (0.5f)) < 1e-4f && std::abs (r - 20.0f * std::log10 (0.25f)) < 1e-4f
+                                                             && a.takeLevel (0) == LevelMeter::silence && meter->getNumChannels() == 2);
+
+        // Two meters read on their own: one taking doesn't take the other's
+        LevelMeter::Reader b (meter);
+        meter->addBlock (block, 2, 256);
+        const auto first = a.takeLevel (1);
+        c.check ("level meter: meters read on their own", first > -13.0f && b.takeLevel (1) == first && b.takeLevel (1) == LevelMeter::silence);
+
+        // The loudest since last asked, over many blocks
+        std::fill (left.begin(), left.end(), 0.0f);
+        left[0] = 0.9f;
+        meter->addBlock (block, 1, 256);
+        left[0] = 0.1f;
+        meter->addBlock (block, 1, 256);
+        c.check ("level meter: the loudest since last asked", std::abs (a.takeLevel (0) - 20.0f * std::log10 (0.9f)) < 1e-4f);
+
+        // Notes, only when it shows them
+        meter->addNoteLevel (1.0f);
+        const bool hidden = a.takeNoteLevel() == LevelMeter::silence;
+        meter->setShowsNotes (true);
+        meter->addNoteLevel (100.0f / 127.0f);
+        meter->addNoteLevel (0.2f);
+        c.check ("level meter: the loudest note, when it shows notes", hidden && std::abs (a.takeNoteLevel() - 20.0f * std::log10 (100.0f / 127.0f)) < 1e-4f);
+
+        // A meter gone frees its place; more than it has room for read nothing
+        std::vector<LevelMeter::Reader> many;
+
+        for (int i = 0; i < LevelMeter::maxReaders; ++i)
+            many.emplace_back (meter);
+
+        int reading = 0;
+
+        for (auto& m : many)
+            reading += m.isReading() ? 1 : 0;
+
+        many.clear();
+        LevelMeter::Reader after (meter);
+        c.check ("level meter: as many meters as it has room for, and room again when they go",
+                 reading == LevelMeter::maxReaders - 2 && after.isReading(), std::to_string (reading));
+    }
+
     void songTransportChecks (Checks& c)
     {
         // What plays the song, pretended: it does as it's told, unless told to refuse
@@ -7376,6 +7436,7 @@ int run (std::ostream& log)
     liveCallbackChecks (c);
     transportWrapChecks (c);
     liveTimingChecks (c);
+    levelMeterChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);

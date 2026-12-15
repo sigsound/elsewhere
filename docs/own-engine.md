@@ -3634,12 +3634,12 @@ nothing that plays sound depends on Tracktion's objects.
     - 15h-4b, each playing song's timing from block to block the engine's: which of the
       device's samples a block is, and the play, jumps and roll-ins asked for since the last
       block.
-    - 15h-4c, the device's block handed by the engine's guest straight to each song, in place
-      of Tracktion's device manager callback.
-    - 15h-4d, the transport the engine's: `SongTransport`'s driver tells the engine's timing
-      and play head, not Tracktion's transport.
-    - 15h-4e, the click, count-in and level meters the engine's own; Tracktion's playback
-      context out of the live path (kept behind `--tracktion-engine` until 15h-8).
+    - 15h-4c, the meters the engine's: each track's level meter device and each song's output
+      measured by the engine, and read from it by every meter on screen and the control
+      surface.
+    The click and count-in have been the engine's since step 9. Tracktion's transport and its device manager's callback go after recording is the
+    engine's alone (15h-5): stopping is what finishes a take, and the callback is what feeds
+    the inputs' meters and the recordings.
 
     15h-4b is done. With the engine on, each playing song's timing from block to block is the
     engine's (`engine/LiveTiming.h`, on the song's `Transport`), in place of Tracktion's
@@ -3652,6 +3652,18 @@ nothing that plays sound depends on Tracktion's objects.
     keeps it. Tests: its rules (`CoreTests.cpp`); every live case through the pretend
     interface, the same to the bit as before, has the engine move the song on every block it
     plays, and none with the engine off (`EngineTests.cpp`); the full suites.
+
+    15h-4c is done. With the engine on, the meters are the engine's (`engine/LevelMeter.h`):
+    each track's level meter device is played by the engine, which measures each channel's
+    peak and the loudest note played (when it shows notes), and each song's output is
+    measured the same way (`engine/adapters/Meters.cpp`). Every meter on screen, the control
+    surface's channel meters and the app's own checks read the engine's. Nothing locks: the
+    audio thread never waits for a meter (Tracktion's took a lock for every block), and each
+    meter reading one gets the loudest since it last looked, on its own. With Tracktion
+    playing the song (`--tracktion-engine`), the same meters read Tracktion's. The inputs' meters are still Tracktion's,
+    until recording is the engine's (15h-5). Tests: the meter's rules (`CoreTests.cpp`);
+    as a song plays live, its track's meter and its output's move with it, read from the
+    engine (`EngineTests.cpp`); the full suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and

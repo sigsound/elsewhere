@@ -716,7 +716,7 @@ struct SessionMixer
             // (its level as it plays is Tracktion's meter's, until 15h)
             if (auto* lm = Mixing::findMeter (*t))
             {
-                meter = std::make_unique<LevelMeter> (lm->measurer);
+                meter = std::make_unique<LevelMeter> (*lm);
                 parent.addAndMakeVisible (*meter);
             }
         }

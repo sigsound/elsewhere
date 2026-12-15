@@ -3,6 +3,7 @@
 
 #include "AutomationWriting.h"
 #include "MackieSurface.h"
+#include "Meters.h"
 #include "EditSelection.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
@@ -526,10 +527,8 @@ struct EngineSurface::Impl final : private Mixer,
 
         for (auto& m : meters)
         {
-            if (auto* measurer = m.measurer.get())
-                measurer->removeClient (m.client);
-
-            m.measurer = nullptr;
+            m.tap.reset();
+            m.device = nullptr;
         }
 
         edit = nullptr;
@@ -601,8 +600,8 @@ private:
 
     struct Meter
     {
-        juce::WeakReference<te::LevelMeasurer> measurer;
-        te::LevelMeasurer::Client client;
+        te::Plugin::Ptr device;                     // the track's level meter device
+        std::unique_ptr<engine::Meters::Tap> tap;
     };
 
     juce::WeakReference<engine::EditSelection> selection;
@@ -811,34 +810,32 @@ private:
         if (slot < 0 || slot >= Desk::numFaders)
             return;
 
-        te::LevelMeasurer* measurer = nullptr;
+        te::Plugin* device = nullptr;
 
         if (auto* t = track (index))
             for (auto* p : t->pluginList)
-                if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (p))
+                if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
                 {
-                    measurer = &lm->measurer;
+                    device = p;
                     break;
                 }
 
         auto& m = meters[(size_t) slot];
 
-        if (m.measurer.get() != measurer)
+        if (m.device.get() != device)
         {
-            if (auto* old = m.measurer.get())
-                old->removeClient (m.client);
+            m.tap.reset();
+            m.device = device;
 
-            m.measurer = measurer;
-
-            if (measurer != nullptr)
-                measurer->addClient (m.client);
+            if (device != nullptr)
+                m.tap = std::make_unique<engine::Meters::Tap> (*device);
         }
 
-        if (measurer == nullptr)
+        if (m.tap == nullptr)
             return;
 
-        for (int i = 0; i < m.client.getNumChannelsUsed(); ++i)
-            out.push_back (te::dbToGain (m.client.getAndClearAudioLevel (i).dB));
+        for (int i = 0; i < m.tap->getNumChannels(); ++i)
+            out.push_back (te::dbToGain (m.tap->takeLevel (i)));
     }
 
     //==============================================================================

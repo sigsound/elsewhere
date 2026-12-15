@@ -47,6 +47,7 @@
 #include "SongDevices.h"
 #include "SongControl.h"
 #include "TracktionModulation.h"
+#include "Meters.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
@@ -10480,38 +10481,28 @@ namespace
 
         auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (100); };
 
-        // The track's level meter, as the mixer reads it
-        te::LevelMeasurer::Client meter;
+        // The track's level meter, as the mixer reads it (the engine's meter for it)
         auto* meterPlugin = track->getLevelMeterPlugin();
+        std::unique_ptr<engine::Meters::Tap> meter;
 
         if (meterPlugin != nullptr)
-            meterPlugin->measurer.addClient (meter);
+            meter = std::make_unique<engine::Meters::Tap> (*meterPlugin);
 
-        // The song's master levels, as Tracktion's context keeps them
-        te::LevelMeasurer::Client masterMeter;
-        auto* liveContext = edit->getCurrentPlaybackContext();
-
-        if (liveContext != nullptr)
-            liveContext->masterLevels.addClient (masterMeter);
+        // The song's master levels, the engine's
+        engine::LevelMeter::Reader masterMeter (engine::Meters::masterOf (*edit));
 
         const auto blocks0 = engine::LivePlayback::getNumBlocksPlayed();
         const auto hosted0 = engine::LivePlayback::getNumHostedBlocks();
         const auto playing = pump (40);
         c.check ("live changes: the engine plays the whole block", engine::LivePlayback::getNumHostedBlocks() - hosted0 >= 40,
                  engine::LivePlayback::whyNotWhole (*edit));
-        const auto masterDb = masterMeter.getAndClearAudioLevel (0).dB;
-        c.check ("live changes: and the master levels move with it", liveContext != nullptr && masterDb > -40.0f, juce::String (masterDb, 1) + " dB");
-
-        if (liveContext != nullptr)
-            liveContext->masterLevels.removeClient (masterMeter);
+        const auto masterDb = masterMeter.takeLevel (0);
+        c.check ("live changes: and the master levels move with it (the engine's meter)", masterDb > -40.0f, juce::String (masterDb, 1) + " dB");
         c.check ("live changes: plays on the engine", engine::LivePlayback::getNumBlocksPlayed() - blocks0 >= 40
                                                         && playing > 0.01f, juce::String (playing));
 
-        const auto meterDb = meter.getAndClearAudioLevel (0).dB;
+        const auto meterDb = meter != nullptr ? meter->takeLevel (0) : engine::LevelMeter::silence;
         c.check ("live changes: the track's level meter moves", meterPlugin != nullptr && meterDb > -40.0f, juce::String (meterDb, 1) + " dB");
-
-        if (meterPlugin != nullptr)
-            meterPlugin->measurer.removeClient (meter);
 
         track->setMute (true);
         settle();

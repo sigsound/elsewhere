@@ -259,7 +259,7 @@ public:
 
         if (lm != nullptr)
         {
-            meter = std::make_unique<LevelMeter> (lm->measurer);
+            meter = std::make_unique<LevelMeter> (*lm);
             addAndMakeVisible (*meter);
         }
 

@@ -21,6 +21,7 @@
 #include "../LiveInputs.h"
 #include "../LiveCallback.h"
 #include "../LiveTiming.h"
+#include "Meters.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../InputRouting.h"
 #include "../SongGraph.h"
@@ -2052,7 +2053,7 @@ namespace
     {
     public:
         EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s)
-            : edit (context.edit), playbackContext (context), song (std::move (s)), levels (&context.masterLevels)
+            : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit))
         {
             for (auto& c : scratch)
                 c.resize (maxSamples);
@@ -2130,7 +2131,7 @@ namespace
         te::Edit& edit;
         te::EditPlaybackContext& playbackContext;
         std::shared_ptr<LiveSong> song;
-        te::LevelMeasurer* levels;
+        std::shared_ptr<LevelMeter> master;     // the song's output's meter (the engine's)
         std::array<std::vector<float>, 2> scratch, clickScratch;
 
         // The click, late by the song's latency so it's heard with it, as Tracktion's graph has it
@@ -2239,11 +2240,7 @@ namespace
                            ps.getSyncRange().start.monotonicBeat.v.inBeats(), plan->tapArgs.data(), (int) plan->tapArgs.size());
             song->endInputPiece (n);
 
-            if (levels != nullptr)
-            {
-                juce::AudioBuffer<float> b (channels, 2, n);
-                levels->processBuffer (b, 0, n);
-            }
+            master->addBlock (channels, 2, n);
 
             // The click, after the meter, as Tracktion's graph has it
             if (plan->clickHere)
