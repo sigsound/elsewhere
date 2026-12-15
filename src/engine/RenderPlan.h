@@ -182,6 +182,18 @@ namespace RenderPlan
     /** Plans a spec that's passed check. */
     Plan plan (const Scene&, const Spec&);
 
+    /** A render ready for the queue: what was asked for, and how it's planned. */
+    struct Job
+    {
+        std::string name;                       ///< what it's called while it renders
+        Spec spec;
+        Plan plan;
+
+        /** Tracks muted while it renders as they're silent when playing (one with no output),
+            beyond those the plan mutes; unlike those, not kept playing for what they feed. */
+        std::vector<std::uint64_t> alsoMuted;
+    };
+
     //==============================================================================
     /** The tracks a set of tracks needs played to sound as they do, other than themselves
         and what's in them: what keys their devices, what sends to their returns, and what

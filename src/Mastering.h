@@ -870,7 +870,7 @@ namespace Mastering
                 p.problems.add (what + ": " + problem);
             else
             {
-                job->name = what;
+                job->job.name = what.toStdString();
                 p.jobs.push_back (std::move (*job));
             }
         };
@@ -1381,7 +1381,7 @@ namespace Mastering
 
                 if (auto job = engine::RenderPlanning::plan (edit, spec, problem))
                     {
-                        job->name = t->itemID.toString();
+                        job->job.name = t->itemID.toString().toStdString();
                         measureQueue->addJob (std::move (*job));
                         ++n;
                     }

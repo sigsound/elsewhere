@@ -847,14 +847,14 @@ RenderQueue::~RenderQueue()
     }
 }
 
-RenderQueue::JobPtr RenderQueue::addJob (te::PlannedRenderJob planned)
+RenderQueue::JobPtr RenderQueue::addJob (RenderPlanning::SongRender planned)
 {
     JUCE_ASSERT_MESSAGE_THREAD
     jobs.push_back (JobPtr (new Job (std::move (planned))));
     return jobs.back();
 }
 
-void RenderQueue::addJobs (std::vector<te::PlannedRenderJob> planned)
+void RenderQueue::addJobs (std::vector<RenderPlanning::SongRender> planned)
 {
     for (auto& p : planned)
         addJob (std::move (p));
@@ -1074,7 +1074,8 @@ bool RenderQueue::renderNow (te::Edit& edit, const RenderPlan::Spec& spec, const
     if (! job.has_value())
         return false;
 
-    const auto& r = job->params;
+    const auto planned = RenderPlanning::tracktionJobFor (*job);
+    const auto& r = planned.params;
     te::Track::Array tracks;
 
     for (auto bit = r.tracksToDo.findNextSetBit (0); bit != -1; bit = r.tracksToDo.findNextSetBit (bit + 1))
@@ -1151,7 +1152,7 @@ int RenderQueue::getNumFileRendersByEngine()
     return FileRenderTask::numByEngine;
 }
 
-int RenderQueue::renderAndWait (const std::vector<te::PlannedRenderJob>& planned, int timeoutMs)
+int RenderQueue::renderAndWait (const std::vector<RenderPlanning::SongRender>& planned, int timeoutMs)
 {
     RenderQueue queue;
     queue.addJobs (planned);

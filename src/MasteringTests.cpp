@@ -252,7 +252,7 @@ namespace
         auto plan = Mastering::planExport (edit, s, folder, true, true);
         juce::StringArray names;
         for (auto& job : plan.jobs)
-            names.add (job.params.destFile.getFileName());
+            names.add (job.destination().getFileName());
         log.check (plan.problems.isEmpty() && names.joinIntoString ("|") == "01 Loud Song.wav|02 Quiet Song.wav|Test Album (Full Album).wav",
                    "one file per song in order, and one for the album (" + names.joinIntoString ("|") + plan.problems.joinIntoString ("; ") + ")");
 

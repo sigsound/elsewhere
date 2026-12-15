@@ -5,6 +5,7 @@
 
 #include "../../Common.h"
 #include "../RenderPlan.h"
+#include "RenderPlanning.h"
 
 #include <atomic>
 #include <functional>
@@ -19,7 +20,9 @@ namespace elsewhere::engine
     Runs renders (an export's mix and stems, a batch, mastering's renders) one after another,
     playing each through the engine when it can.
 
-    Jobs are planned by the engine (RenderPlanning::plan from a RenderPlan::Spec). A job the
+    Jobs are planned by the engine (RenderPlanning::plan from a RenderPlan::Spec) and carried
+    in its terms (RenderPlanning::SongRender); Tracktion's render parameters are made from
+    them inside, for what still takes them. A job the
     engine can play is played by it, on a thread of its own, and written as renders always have
     been (the same file formats, dither, normalising and loudness), but for a mono file (the
     song's two sides averaged) and trimmed silence (keeping the last sample of sound). A job it
@@ -47,7 +50,8 @@ public:
 
         State getState() const                                  { return state; }
         juce::String getName() const                            { return planned.name; }
-        const te::Renderer::Parameters& getParameters() const   { return planned.params; }
+        /** What it renders, as the engine planned it. */
+        const RenderPlanning::SongRender& getRender() const     { return render; }
 
         /** 0 to 1. From any thread. */
         float getProgress() const;
@@ -66,9 +70,11 @@ public:
 
     private:
         friend class RenderQueue;
-        explicit Job (te::PlannedRenderJob p) : planned (std::move (p)) {}
+        explicit Job (RenderPlanning::SongRender r)
+            : render (std::move (r)), planned (RenderPlanning::tracktionJobFor (render)) {}
 
-        te::PlannedRenderJob planned;
+        RenderPlanning::SongRender render;
+        te::PlannedRenderJob planned;       // Tracktion's parameters for it, for what still takes them
         std::atomic<State> state { State::pending };
         juce::File resultFile;
         juce::String error, whyNot;
@@ -92,8 +98,8 @@ public:
     /** Cancels whatever's pending or rendering, and waits for it to stop. */
     ~RenderQueue();
 
-    JobPtr addJob (te::PlannedRenderJob);
-    void addJobs (std::vector<te::PlannedRenderJob>);
+    JobPtr addJob (RenderPlanning::SongRender);
+    void addJobs (std::vector<RenderPlanning::SongRender>);
 
     /** Starts on the jobs in order. Safe to call again after adding more. */
     void start();
@@ -109,7 +115,7 @@ public:
 
     /** Renders some jobs and waits for them, keeping the message thread turning (for tests).
         Returns how many were played by the engine. */
-    static int renderAndWait (const std::vector<te::PlannedRenderJob>&, int timeoutMs = 60000);
+    static int renderAndWait (const std::vector<RenderPlanning::SongRender>&, int timeoutMs = 60000);
 
     /** Has the engine do Tracktion's blocking renders to a file (a track's bounce and freeze,
         and the like) when it can play them, behind the same progress bar; the rest are left to

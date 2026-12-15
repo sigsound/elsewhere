@@ -11348,7 +11348,7 @@ namespace
 
             if (! own.has_value() || ! theirs.has_value())
                 wrong.add (k.name + ": " + (own.has_value() ? juce::String ("Tracktion refused it") : "refused, " + error));
-            else if (auto d = differences (*own, *theirs, true); d.isNotEmpty())
+            else if (auto d = differences (engine::RenderPlanning::tracktionJobFor (*own), *theirs, true); d.isNotEmpty())
                 wrong.add (k.name + ": " + d);
         }
 
@@ -11380,7 +11380,7 @@ namespace
             juce::String error;
             auto own = engine::RenderPlanning::plan (e, s, error);
             auto theirs = te::createRenderJob (e, toTracktion (s));
-            return std::pair { own.has_value() ? own->params.endAllowance.inSeconds() : -1.0,
+            return std::pair { own.has_value() ? own->job.plan.endAllowance : -1.0,
                                theirs.has_value() ? theirs->params.endAllowance.inSeconds() : -1.0 };
         };
 

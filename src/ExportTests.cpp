@@ -124,7 +124,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     auto plan = Export::plan (edit, s, exports, "Song");
     juce::StringArray names;
     for (auto& job : plan.jobs)
-        names.add (job.params.destFile.getFileName());
+        names.add (job.destination().getFileName());
 
     log.check (plan.problems.isEmpty(), "no problems planning (" + plan.problems.joinIntoString ("; ") + ")");
     log.check (plan.numStems == 3, "3 stems: the empty and muted tracks are left out (" + juce::String (plan.numStems) + ")");
@@ -147,10 +147,10 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     for (auto& job : plan.jobs)
     {
-        if (job.params.destFile == plan.mixFile)
+        if (job.destination() == plan.mixFile)
             continue;
 
-        auto stem = readAll (job.params.destFile);
+        auto stem = readAll (job.destination());
         sameLengths = sameLengths && stem.getNumSamples() == mix.getNumSamples();
 
         for (int ch = 0; ch < juce::jmin (sum.getNumChannels(), stem.getNumChannels()); ++ch)
@@ -189,7 +189,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     {
         auto again = Export::plan (edit, s, exports, "Again");
         render (edit, again);
-        auto a = readAll (plan.jobs.back().params.destFile), b = readAll (again.jobs.back().params.destFile);
+        auto a = readAll (plan.jobs.back().destination()), b = readAll (again.jobs.back().destination());
         float diff = 0.0f;
         for (int ch = 0; ch < juce::jmin (a.getNumChannels(), b.getNumChannels()); ++ch)
             for (int i = 0; i < juce::jmin (a.getNumSamples(), b.getNumSamples()); ++i)
@@ -201,7 +201,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto keysMix = Export::plan (edit, [&] { auto k = s; k.what = Export::What::mix; return k; }(), exports, "KeysMix");
         render (edit, keysMix);
         tracks[0]->setMute (false);
-        auto km = readAll (keysMix.mixFile), keys = readAll (plan.jobs[2].params.destFile);
+        auto km = readAll (keysMix.mixFile), keys = readAll (plan.jobs[2].destination());
         float rdiff = 0.0f;
         for (int ch = 0; ch < 2; ++ch)
             for (int i = 0; i < km.getNumSamples(); ++i)
@@ -209,7 +209,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         log.check (rdiff < 1.0e-5f, "the return in the mix is its stem (difference " + juce::String (juce::Decibels::gainToDecibels (rdiff), 1) + " dB)");
     }
 
-    auto retStem = readAll (plan.jobs.back().params.destFile);
+    auto retStem = readAll (plan.jobs.back().destination());
     log.check (retStem.getMagnitude (0, 48000) < 1.0e-6f && retStem.getMagnitude (48000, 96000) > 0.05f,
                "the return's stem has only the Keys' send in it");
 
@@ -310,7 +310,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
             for (auto& job : marked.jobs)
             {
-                auto f = job.params.destFile;
+                auto f = job.destination();
                 auto before = readAll (f);
 
                 if (auto problem = Export::finishFile (marked, f); problem.isNotEmpty())
@@ -501,7 +501,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         bool allCancelled = finished;
 
         for (auto& job : queue.getJobs())
-            allCancelled = allCancelled && job->getState() == engine::RenderQueue::Job::State::cancelled && ! job->getParameters().destFile.exists();
+            allCancelled = allCancelled && job->getState() == engine::RenderQueue::Job::State::cancelled && ! job->getRender().destination().exists();
 
         log.check (allCancelled, "a cancelled export finishes, leaving no files");
 
@@ -521,7 +521,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         bool onlyFinished = finished;
 
         for (auto& job : running.getJobs())
-            onlyFinished = onlyFinished && job->getParameters().destFile.exists() == (job->getState() == engine::RenderQueue::Job::State::completed);
+            onlyFinished = onlyFinished && job->getRender().destination().exists() == (job->getState() == engine::RenderQueue::Job::State::completed);
 
         log.check (onlyFinished, "an export stopped partway leaves only the files it finished");
         log.check (onEngine == engine::isOwn(), juce::String ("the engine plays the export when it's on (")

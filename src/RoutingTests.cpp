@@ -229,7 +229,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     auto plan = Export::plan (edit, s, renders, "Song");
     juce::StringArray names;
     for (auto& job : plan.jobs)
-        names.add (job.params.destFile.getFileNameWithoutExtension());
+        names.add (job.destination().getFileNameWithoutExtension());
     log.check (names.joinIntoString (", ") == "01 Bass, 02 Bus, 03 A Reverb", "stems: " + names.joinIntoString (", "));
 
     render (edit, plan);

@@ -16,8 +16,8 @@ namespace elsewhere::engine
     engine against the song, and handed to the render queue as jobs.
 
     The song's read into a RenderPlan::Scene here; the formats' writers are asked what they can
-    do. The job still carries Tracktion's render parameters, for the renders the engine leaves
-    to Tracktion's renderer (see RenderQueue.h), made from the engine's plan.
+    do. A job is the engine's (RenderPlan::Job) with the song it renders; Tracktion's render
+    parameters are made from it only where they're still needed (tracktionJobFor).
 */
 namespace RenderPlanning
 {
@@ -37,8 +37,21 @@ namespace RenderPlanning
     /** Why a spec can't be rendered from this song, or nothing. */
     juce::String check (te::Edit&, const Spec&);
 
+    /** A render of a song, ready for the queue. */
+    struct SongRender
+    {
+        te::Edit* edit = nullptr;
+        RenderPlan::Job job;
+
+        juce::File destination() const      { return juce::File (juce::String (job.spec.destination)); }
+    };
+
     /** Checks and plans one, ready for the queue; or nothing, with why in `error`. */
-    std::optional<te::PlannedRenderJob> plan (te::Edit&, const Spec&, juce::String& error);
+    std::optional<SongRender> plan (te::Edit&, const Spec&, juce::String& error);
+
+    /** Tracktion's render parameters for one (for what still renders through them, and
+        Tracktion's renderer while the engine's switched off). */
+    te::PlannedRenderJob tracktionJobFor (const SongRender&);
 
     /** The tags turned into the keys the format's writer takes (RIFF INFO for WAV; none for
         AIFF and FLAC, which can't carry them). Anything that isn't a tag is passed on as it is. */

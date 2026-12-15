@@ -3665,6 +3665,27 @@ nothing that plays sound depends on Tracktion's objects.
     as a song plays live, its track's meter and its output's move with it, read from the
     engine (`EngineTests.cpp`); the full suites.
 
+    15h-5, recording, renders and exports the engine's alone, goes in these steps:
+    - 15h-5a, renders asked for and queued in the engine's terms: a job is the engine's
+      (`RenderPlan::Job`, with its song), not Tracktion's render parameters.
+    - 15h-5b, the engine's render played and written from the engine's job alone, Tracktion's
+      parameters made only for Tracktion's renderer (`--tracktion-engine`) and the renders
+      Tracktion asks for itself (a track's freeze and bounce, until the edit goes).
+    - 15h-5c, the inputs fed by the engine's callback: their meters, the retrospective
+      buffer and the takes, with nothing passed through Tracktion's input devices.
+    - 15h-5d, stopping, and the takes it finishes, the engine's; then the transport and
+      the device callback (15h-4's last pieces).
+
+    15h-5a is done. A render is asked for, planned and queued in the engine's terms
+    (`RenderPlan::Job`: what was asked for, how it's planned, and any tracks muted only while
+    it renders, with the song it renders in `RenderPlanning::SongRender`). Exports, stems,
+    batches, mastering and the tests hand the queue the engine's jobs and read back where
+    each was written from them. Tracktion's render parameters are made from a job in one
+    place (`RenderPlanning::tracktionJobFor`), for what still takes them. Tests: renders
+    planned by the engine as Tracktion plans them, through that one place; every export,
+    stem, batch and mastering render as before (`EngineTests.cpp`, `ExportTests.cpp`,
+    `MasteringTests.cpp`, `RoutingTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

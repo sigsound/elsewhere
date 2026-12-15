@@ -160,7 +160,7 @@ namespace Export
     /** What an export would write, and the engine's jobs to write it. */
     struct Plan
     {
-        std::vector<te::PlannedRenderJob> jobs;
+        std::vector<engine::RenderPlanning::SongRender> jobs;
         juce::File folder;              // where the files go (the stems folder, for stems)
         juce::File mixFile;
         int numStems = 0;
@@ -213,7 +213,7 @@ namespace Export
                 // compressor: the engine takes that before the mute)
                 for (auto t : te::getAudioTracks (edit))
                     if (t->getOutput().outputsToNone())
-                        job->tracksToMute.addIfNotAlreadyThere (t->itemID);
+                        job->job.alsoMuted.push_back (engine::RenderPlanning::idOf (t->itemID));
 
                 p.jobs.push_back (std::move (*job));
             }

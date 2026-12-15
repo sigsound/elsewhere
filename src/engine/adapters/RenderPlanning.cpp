@@ -156,7 +156,7 @@ juce::StringPairArray metadataFor (const std::vector<std::pair<std::string, std:
     return result;
 }
 
-std::optional<te::PlannedRenderJob> plan (te::Edit& edit, const Spec& spec, juce::String& error)
+std::optional<SongRender> plan (te::Edit& edit, const Spec& spec, juce::String& error)
 {
     error = check (edit, spec);
 
@@ -164,7 +164,19 @@ std::optional<te::PlannedRenderJob> plan (te::Edit& edit, const Spec& spec, juce
         return {};
 
     const auto scene = sceneOf (edit, spec.clips);
-    const auto p = RenderPlan::plan (scene, spec);
+    SongRender r;
+    r.edit = &edit;
+    r.job.spec = spec;
+    r.job.plan = RenderPlan::plan (scene, spec);
+    r.job.name = r.job.plan.name;
+    return r;
+}
+
+te::PlannedRenderJob tracktionJobFor (const SongRender& r)
+{
+    auto& edit = *r.edit;
+    const auto& spec = r.job.spec;
+    const auto& p = r.job.plan;
 
     te::Renderer::Parameters params (edit);
     params.audioFormat = p.midi ? nullptr : writerFor (edit.engine, spec.format);
@@ -215,6 +227,9 @@ std::optional<te::PlannedRenderJob> plan (te::Edit& edit, const Spec& spec, juce
     if (! p.tracksToDo.empty())
         params.tracksToProcessWhileMuted = muted;
 
-    return te::PlannedRenderJob { juce::String (p.name), std::move (params), muted };
+    for (auto id : r.job.alsoMuted)
+        muted.addIfNotAlreadyThere (itemIdOf (id));
+
+    return te::PlannedRenderJob { juce::String (r.job.name), std::move (params), muted };
 }
 }
