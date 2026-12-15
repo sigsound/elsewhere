@@ -4542,6 +4542,76 @@ namespace
                  same == controls && controls == 30, differs);
     }
 
+    /** 15h-3i: an LFO's and an envelope follower's controls, known by id, say what they are
+        from the engine's descriptions (engine/ModulatorControls.h) as Tracktion's parameters
+        do: ids, ranges, defaults, units and their values' text, with two things better: a
+        setting that steps reads as its name ("Triangle", where Tracktion's read "1.000"), and
+        the bipolar switch is spelt right. */
+    void modulatorsKnownById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("modulators-by-id.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto& track = *te::getAudioTracks (*edit)[0];
+        juce::Random random (5151);
+        int controls = 0, same = 0;
+        juce::String differs;
+
+        for (auto type : { te::IDs::LFO, te::IDs::ENVELOPEFOLLOWER })
+        {
+            auto m = engine::edits::insertModulator (track, juce::ValueTree (type), -1, nullptr);
+
+            if (m == nullptr)
+            {
+                differs << " no " << type.toString();
+                continue;
+            }
+
+            const auto described = engine::ModulatorControls::of (type.toString().toStdString()).size();
+
+            if (described != (size_t) m->getAutomatableParameters().size())
+                differs << " " << type.toString() << " has " << m->getAutomatableParameters().size() << ", " << (int) described << " described";
+
+            for (auto* p : m->getAutomatableParameters())
+                for (int i = 0; i < 3; ++i)
+                {
+                    ++controls;
+                    p->setParameter (p->snapToState (p->valueRange.convertFrom0to1 (random.nextFloat())), juce::sendNotificationSync);
+
+                    const SongControl byId (*edit, m->itemID.getRawID(), p->paramID.toStdString());
+                    const auto r = byId.range();
+                    const auto& t = p->valueRange;
+                    const bool steps = p->isDiscrete();
+                    juce::String why;
+
+                    if (! byId || ! (byId == SongControl (*p)))                    why = "not found by id";
+                    else if (byId.name() != (p->paramID == "biopolar" ? juce::String ("Bipolar") : p->getParameterName()))
+                                                                                    why = "name " + byId.name();
+                    else if (byId.label() != p->getLabel())                         why = "label " + byId.label();
+                    else if (r.start != t.start || r.end != t.end || r.interval != t.interval || r.skew != t.skew || r.symmetricSkew != t.symmetricSkew)
+                                                                                    why = "range " + juce::String (r.skew, 6) + " / " + juce::String (t.skew, 6);
+                    else if (byId.defaultValue() != p->getDefaultValue())           why = "default " + juce::String (byId.defaultValue().value_or (-1)) + " / " + juce::String (p->getDefaultValue().value_or (-1));
+                    else if (byId.currentText() != (steps ? p->getLabelForValue (p->getCurrentValue()) : p->getCurrentValueAsString()))
+                                                                                    why = "current text " + byId.currentText();
+                    else
+                        for (auto n : { 0.0f, 0.001f, 0.13f, 0.5f, 0.77f, 1.0f })
+                            if (const auto v = steps ? p->snapToState (t.convertFrom0to1 (n)) : t.convertFrom0to1 (n);
+                                byId.text (v) != (steps ? p->getLabelForValue (v) : p->valueToString (v)))
+                            {
+                                why = "text at " + juce::String (v) + ": " + byId.text (v);
+                                break;
+                            }
+
+                    if (why.isEmpty())
+                        ++same;
+                    else if (differs.length() < 400)
+                        differs << " " << type.toString() << " " << p->paramID << " (" << why << ")";
+                }
+        }
+
+        c.check ("modulators by id: " + juce::String (same) + " of " + juce::String (controls) + " controls of an LFO and an envelope follower (each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
+                 same == controls && controls == 60, differs);
+    }
+
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         // A device's saved attributes, without its id (each edit gives its own)
@@ -24327,6 +24397,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     outputsAgainstTracktion (c, engine, outDir);
     midiLearnAgainstTracktion (c, engine, outDir);
     fadersKnownById (c, engine, outDir);
+    modulatorsKnownById (c, engine, outDir);
     mackieAgainstTracktion (c, engine, outDir);
     deskAgainstTracktion (c, engine, outDir);
     liveMidiInputAgainstTracktion (c, engine, outDir);

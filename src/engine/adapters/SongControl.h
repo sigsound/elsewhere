@@ -7,6 +7,7 @@
 #include "LivePlayback.h"
 #include "SongDevices.h"
 #include "VolumeAndPanPlugin.h"
+#include "../ModulatorControls.h"
 #include "../Processor.h"
 #include "../Values.h"
 
@@ -63,25 +64,33 @@ public:
     /** The engine's control, for a device the engine keeps; null for one it doesn't. */
     engine::Parameter* engineControl() const noexcept   { return own.control; }
 
-    juce::String name() const                       { return own.control != nullptr ? str (own.control->getName()) : param->getParameterName(); }
-    juce::String label() const                      { return own.control != nullptr ? str (own.control->getLabel()) : param->getLabel(); }
+    juce::String name() const                       { auto* a = about(); return a != nullptr ? str (a->getName()) : param->getParameterName(); }
+    juce::String label() const                      { auto* a = about(); return a != nullptr ? str (a->getLabel()) : param->getLabel(); }
 
     juce::NormalisableRange<float> range() const
     {
-        if (own.control == nullptr)
+        auto* a = about();
+
+        if (a == nullptr)
             return param->valueRange;
 
-        const auto& r = own.control->getRange();
+        const auto& r = a->getRange();
         return { r.start, r.end, r.interval, r.skew, r.symmetricSkew };
     }
 
-    std::optional<float> defaultValue() const       { return own.control != nullptr ? std::optional<float> (own.control->getDefault()) : param->getDefaultValue(); }
-    juce::String text (float v) const               { return own.control != nullptr ? str (own.control->toText (v)) : param->valueToString (v); }
+    std::optional<float> defaultValue() const       { auto* a = about(); return a != nullptr ? std::optional<float> (a->getDefault()) : param->getDefaultValue(); }
+    juce::String text (float v) const               { auto* a = about(); return a != nullptr ? str (a->toText (v)) : param->valueToString (v); }
 
     /** How it reads where it is now. (A hosted plug-in's, as the plug-in has it, in full.) */
     juce::String currentText() const
     {
-        return own.control != nullptr && ! own.hosted ? str (own.control->toText (current())) : param->getCurrentValueAsString();
+        if (own.control != nullptr && ! own.hosted)
+            return str (own.control->toText (current()));
+
+        if (described != nullptr)
+            return str (described->toText (current()));
+
+        return param->getCurrentValueAsString();
     }
 
     /** Where it's set, as the song keeps it (automation included, modulation not): one the
@@ -206,13 +215,27 @@ public:
 private:
     te::AutomatableParameter::Ptr param;
     SongDevices::FoundControl own;      // the engine's, for a device it keeps
+    const engine::Parameter* described = nullptr;   // what it is, for a modulator's (engine/ModulatorControls.h)
+
+    /** What says what it is: the engine's control, or a modulator's control's description. */
+    const engine::Parameter* about() const noexcept     { return own.control != nullptr ? own.control : described; }
 
     static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
 
     void findOwn()
     {
-        if (param == nullptr || param->getPlugin() == nullptr)
+        if (param == nullptr)
             return;
+
+        // A modulator's: described by its kind
+        if (param->getPlugin() == nullptr)
+        {
+            for (auto m : te::getAllModifiers (param->getEdit()))
+                if (m->itemID.getRawID() == device())
+                    described = engine::ModulatorControls::find (m->state.getType().toString().toStdString(), id());
+
+            return;
+        }
 
         // A track's or the song's fader: the engine's volume and pan, kept while it plays
         if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (param->getPlugin()))

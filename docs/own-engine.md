@@ -3599,6 +3599,17 @@ nothing that plays sound depends on Tracktion's objects.
     Test: four tracks' and the song's output's volume and pan, each set three ways (30 in
     all), say what they are by id from the engine's just as Tracktion's do; the full suites.
 
+    15h-3i: modulators' controls described by the engine. The engine describes each kind of
+    modulator's controls (engine/ModulatorControls.h: an LFO's and an envelope follower's,
+    by the ids, ranges and defaults projects have always saved), and a modulator's control
+    known by id says what it is from that description, not from Tracktion's parameter. Two
+    things read better than Tracktion's: a setting that steps reads as its name ("Triangle",
+    "1/4 T"), where Tracktion's read a number ("1.000"), and the bipolar switch is "Bipolar"
+    (Tracktion's misspelt it). Where they're set and moved is still Tracktion's (15h-6).
+    Test: each control of an LFO and an envelope follower, set three ways (60 in all), says by
+    id what it is from the engine's description as Tracktion's does, those two aside; the
+    full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
