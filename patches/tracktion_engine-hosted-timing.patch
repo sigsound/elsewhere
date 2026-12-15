@@ -1,0 +1,175 @@
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -178,6 +178,31 @@
+     /** @see tracktion::graph::ThreadPoolStrategy */
+     static int getThreadPoolStrategy();
+ 
++    /** Elsewhere: a host that keeps an edit's timing from block to block itself: which of the
++        device's samples each block is, and the play, jumps and roll-ins asked for since the last
++        block, done to the play head as the block starts. Positions in seconds. */
++    struct HostTiming
++    {
++        virtual ~HostTiming() = default;
++        virtual void postPlay() = 0;
++        virtual bool isPlayPending() const = 0;
++        virtual void postPosition (double seconds, std::optional<double> whenToJump) = 0;
++        virtual void postRollInToLoop (double seconds) = 0;
++        virtual std::optional<double> getPendingPosition() const = 0;
++        virtual void setSpeedCompensation (double plusOrMinusPercent) = 0;
++        virtual void setTempoAdjustment (double plusOrMinusProportion) = 0;
++        virtual void blockStarted() = 0;
++        /** Moves the reference on a block; the samples to play for it and the speed ratio. */
++        virtual juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) = 0;
++        virtual void resync (juce::Range<int64_t> reference, double sampleRate) = 0;
++        virtual void applyPending (double sampleRate) = 0;
++        virtual juce::Range<int64_t> getReferenceSampleRange() const = 0;
++    };
++
++    /** Elsewhere: makes what keeps an edit's timing, given the play head it plays from; null
++        (or no function) to keep it here. */
++    static inline std::function<std::shared_ptr<HostTiming> (EditPlaybackContext&, tracktion::graph::PlayHead&)> makeTiming;
++
+     /** Enables reusing of audio buffers during graph processing
+         which may reduce the memory use at the cost of some additional overhead.
+     */
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -233,16 +233,25 @@
+ 
+     void postPlay()
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->postPlay();
++
+         playPending.store (true, std::memory_order_release);
+     }
+ 
+     bool isPlayPending() const
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->isPlayPending();
++
+         return playPending.load (std::memory_order_acquire);
+     }
+ 
+     void postPosition (TimePosition positionToJumpTo, std::optional<TimePosition> whenToJump)
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->postPosition (positionToJumpTo.inSeconds(), whenToJump ? std::optional<double> (whenToJump->inSeconds()) : std::nullopt);
++
+         pendingPosition.store (positionToJumpTo.inSeconds(), std::memory_order_release);
+ 
+         if (whenToJump)
+@@ -261,6 +270,14 @@
+ 
+     std::optional<TimePosition> getPendingPositionChange() const
+     {
++        if (hostTiming != nullptr)
++        {
++            if (auto p = hostTiming->getPendingPosition())
++                return TimePosition::fromSeconds (*p);
++
++            return {};
++        }
++
+         if (! positionUpdatePending.load (std::memory_order_relaxed))
+             return {};
+ 
+@@ -269,6 +286,9 @@
+ 
+     void postRollInToLoop (double newPosition)
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->postRollInToLoop (newPosition);
++
+         pendingPosition.store (newPosition, std::memory_order_release);
+         pendingRollInToLoop.store (true, std::memory_order_release);
+         positionUpdatePending = true;
+@@ -276,11 +296,17 @@
+ 
+     void setSpeedCompensation (double plusOrMinus)
+     {
++        if (hostTiming != nullptr)
++            hostTiming->setSpeedCompensation (plusOrMinus);
++
+         speedCompensation = juce::jlimit (-10.0, 10.0, plusOrMinus);
+     }
+ 
+     void setTempoAdjustment (double plusOrMinusProportion)
+     {
++        if (hostTiming != nullptr)
++            hostTiming->setTempoAdjustment (plusOrMinusProportion);
++
+         blockLengthScaleFactor = 1.0 + std::clamp (plusOrMinusProportion, -0.5, 0.5);
+     }
+ 
+@@ -298,6 +324,9 @@
+ 
+     void nextBlockStarted()
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->blockStarted();
++
+         // Dispatch pending play
+         if (playPending.exchange (false, std::memory_order_acquire))
+             playHead.play();
+@@ -305,6 +334,17 @@
+ 
+     void updateReferenceSampleRange (int numSamples)
+     {
++        if (hostTiming != nullptr)
++        {
++            int numToPlay = numSamples;
++            double speedRatio = 1.0;
++            hostTiming->nextBlock (numSamples, numToPlay, speedRatio);
++            numSamplesToProcess = static_cast<choc::buffer::FrameCount> (numToPlay);
++            processState.setPlaybackSpeedRatio (speedRatio);
++            checkForTempoSequenceChanges();
++            return;
++        }
++
+         if (speedCompensation != 0.0)
+             numSamples = juce::roundToInt (numSamples * (1.0 + (speedCompensation * 0.01)));
+ 
+@@ -324,6 +364,9 @@
+ 
+     void resyncToReferenceSampleRange (juce::Range<int64_t> newReferenceSampleRange)
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->resync (newReferenceSampleRange, getSampleRate());
++
+         const double sampleRate = getSampleRate();
+         const auto currentPos = tracktion::graph::sampleToTime (playHead.getPosition(), sampleRate);
+         referenceStreamRange = juce::Range<double> (static_cast<double> (newReferenceSampleRange.getStart()),
+@@ -336,7 +379,9 @@
+     {
+         const auto referenceSampleRange = getReferenceSampleRange();         // Distpatch pending positions
+ 
+-        if (positionUpdatePending.load (std::memory_order_acquire))
++        if (hostTiming != nullptr)
++            hostTiming->applyPending (getSampleRate());
++        else if (positionUpdatePending.load (std::memory_order_acquire))
+         {
+             const double sampleRate = getSampleRate();
+             bool shouldPerformPositionChange = true;
+@@ -450,6 +495,10 @@
+ 
+     int latencySamples = 0;
+     choc::buffer::FrameCount numSamplesToProcess = 0;
++
++    // Elsewhere: what keeps the timing from block to block, if the host keeps it
++    std::shared_ptr<EditPlaybackContext::HostTiming> hostTiming { EditPlaybackContext::makeTiming ? EditPlaybackContext::makeTiming (editPlaybackContext, playHead)
++                                                                                                 : nullptr };
+     juce::Range<double> referenceStreamRange;
+     std::atomic<double> pendingPosition { 0.0 }, pendingPositionJumpTime { 0.0 };
+     std::atomic<bool> positionUpdatePending { false }, pendingRollInToLoop { false }, pendingPositionJumpTimeValid { false }, playPending { false };
+@@ -478,6 +527,9 @@
+ 
+     juce::Range<int64_t> getReferenceSampleRange() const
+     {
++        if (hostTiming != nullptr)
++            return hostTiming->getReferenceSampleRange();
++
+         return { static_cast<int64_t> (std::llround (referenceStreamRange.getStart())),
+                  static_cast<int64_t> (std::llround (referenceStreamRange.getEnd())) };
+     }

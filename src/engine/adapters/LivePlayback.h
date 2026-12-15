@@ -109,6 +109,10 @@ namespace elsewhere::engine
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 
+        /** How many blocks the engine has moved a song's timing on for (engine/LiveTiming.h),
+            in place of Tracktion's playback context, for tests. */
+        int64_t getNumSteppedBlocks() noexcept;
+
         /** How many blocks the engine's click has played so far, for tests. */
         int64_t getNumClickBlocksPlayed() noexcept;
     }

@@ -5323,6 +5323,7 @@ namespace
             const auto blocksBefore = engine::LivePlayback::getNumBlocksPlayed();
             const auto clicksBefore = engine::LivePlayback::getNumClickBlocksPlayed();
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
+            const auto steppedBefore = engine::LivePlayback::getNumSteppedBlocks();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
@@ -5394,6 +5395,7 @@ namespace
             clickBlocks = engine::LivePlayback::getNumClickBlocksPlayed() - clicksBefore;
             workers = engine::LivePlayback::getWorkers (*edit);
             timedBlocks = engine::LivePlayback::getNumTimedBlocks() - timedBefore;
+            steppedBlocks = engine::LivePlayback::getNumSteppedBlocks() - steppedBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
@@ -5477,6 +5479,7 @@ namespace
         int64_t clickBlocks = 0;    ///< how many blocks the engine's click played, the last time
         std::vector<std::pair<int, std::vector<std::uint8_t>>> sentMidi;   ///< what the MIDI output sent, the last time: each message's sample from the start
         int64_t timedBlocks = 0;    ///< how many blocks the engine kept time for, the last time
+        int64_t steppedBlocks = 0;  ///< how many blocks the engine moved the song's timing on for (LiveTiming), the last time
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
         juce::String whyNotWhole;   ///< and why it didn't, if it didn't
         int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
@@ -10099,7 +10102,8 @@ namespace
             folder.getChildFile (stem).deleteRecursively();
             auto expected = rig.play (k.make, folder.getChildFile (stem).getChildFile ("tracktion").getChildFile ("song.tracktionedit"),
                                       folder.getChildFile ("audio"), 1.0, 5.0, false, tracktionUsedEngine, ignored, k.extras);
-            c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0, juce::String (rig.timedBlocks));
+            c.check (label + ": Tracktion keeps its own time when the engine's off", rig.timedBlocks == 0 && rig.steppedBlocks == 0,
+                     juce::String (rig.timedBlocks) + " / " + juce::String (rig.steppedBlocks));
             c.check (label + ": and its own beats", rig.clockedBlocks == 0 && ! rig.engineSyncPoint.has_value(), juce::String (rig.clockedBlocks));
             c.check (label + ": and plays its own blocks", rig.hostedBlocks == 0, juce::String (rig.hostedBlocks));
             c.check (label + ": Tracktion keeps its own launch handles when the engine's off", rig.launchBlocks == 0, juce::String ((int) rig.launchBlocks));
@@ -10129,6 +10133,7 @@ namespace
                          engine::getNumLiveMidiInputBlocksPlayed() > midiPlayerBlocksBefore);
             const auto clickBlocks = rig.clickBlocks;
             const auto timedBlocks = rig.timedBlocks;
+            const auto steppedBlocks = rig.steppedBlocks;
             const auto workers = rig.workers;
 
             if (k.shouldBe)
@@ -10152,6 +10157,8 @@ namespace
                      juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips");
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
+            c.check (label + ": the engine moves the song on each block, and plays, jumps and rolls in as asked", steppedBlocks >= rig.blocksPlayed,
+                     juce::String (steppedBlocks) + " of " + juce::String (rig.blocksPlayed));
             c.check (label + ": and the song's beats, as its clock has them", rig.clockedBlocks >= rig.blocksPlayed && rig.engineSyncPoint.has_value()
                        && rig.engineSyncPoint->monotonicBeat > 0.0,
                      juce::String (rig.clockedBlocks) + " blocks, at beat " + juce::String (rig.engineSyncPoint ? rig.engineSyncPoint->monotonicBeat : -1.0));

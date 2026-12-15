@@ -3630,6 +3630,29 @@ nothing that plays sound depends on Tracktion's objects.
     no length leaves the position be, where Tracktion's divides by nothing. Test: that
     (`CoreTests.cpp`); the full suites.
 
+    15h-4 goes on in these steps:
+    - 15h-4b, each playing song's timing from block to block the engine's: which of the
+      device's samples a block is, and the play, jumps and roll-ins asked for since the last
+      block.
+    - 15h-4c, the device's block handed by the engine's guest straight to each song, in place
+      of Tracktion's device manager callback.
+    - 15h-4d, the transport the engine's: `SongTransport`'s driver tells the engine's timing
+      and play head, not Tracktion's transport.
+    - 15h-4e, the click, count-in and level meters the engine's own; Tracktion's playback
+      context out of the live path (kept behind `--tracktion-engine` until 15h-8).
+
+    15h-4b is done. With the engine on, each playing song's timing from block to block is the
+    engine's (`engine/LiveTiming.h`, on the song's `Transport`), in place of Tracktion's
+    playback context: which of the device's samples each block is (a touch longer or shorter
+    to follow another clock, or scaled to play the song faster or slower), and what the main
+    thread has asked since the last block, done as the block starts: play, a jump now, a
+    jump once the song reaches a time (dropped if the loop goes round first), rolling into
+    the loop from before it, and lining up with another clock while keeping the song where
+    it is. `tracktion_engine-hosted-timing.patch` hands it all to the host when the host
+    keeps it. Tests: its rules (`CoreTests.cpp`); every live case through the pretend
+    interface, the same to the bit as before, has the engine move the song on every block it
+    plays, and none with the engine off (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -21,6 +21,7 @@
 #include "InputRouting.h"
 #include "SongTransport.h"
 #include "Transport.h"
+#include "LiveTiming.h"
 #include "Launcher.h"
 #include "BeatClock.h"
 #include "LiveMidiInput.h"
@@ -6425,6 +6426,84 @@ namespace
                    && t.getPosition() == 700);
     }
 
+    void liveTimingChecks (Checks& c)
+    {
+        constexpr double rate = 48000.0;
+
+        // Play's done as the next block starts, and the song moves on a block at a time
+        Transport t;
+        LiveTiming timing (t);
+        timing.postPlay();
+        c.check ("live timing: play waits for the next block", timing.isPlayPending() && t.isStopped());
+        timing.blockStarted();
+        auto b = timing.nextBlock (512);
+        timing.applyPending (rate);
+        c.check ("live timing: plays as the block starts", t.isPlaying() && ! timing.isPlayPending() && b.reference == SampleRange (0, 512) && b.numSamples == 512);
+        timing.blockStarted();
+        timing.nextBlock (512);
+        c.check ("live timing: the song moves on with the blocks", t.getPosition() == 512);
+
+        // A jump now happens as the next block starts
+        timing.postPosition (2.0, std::nullopt);
+        c.check ("live timing: a jump waits for the block", timing.getPendingPosition() == 2.0 && t.getPosition() == 512);
+        timing.blockStarted();
+        timing.nextBlock (512);
+        timing.applyPending (rate);
+        c.check ("live timing: and happens as it starts", t.getPosition() == 96000 && ! timing.getPendingPosition());
+
+        // A jump when the song reaches a time waits for the block that time's in
+        timing.postPosition (10.0, 96000.0 / rate + 0.02);
+        int blocks = 0;
+
+        while (timing.getPendingPosition() && blocks < 20)
+        {
+            timing.blockStarted();
+            timing.nextBlock (256);
+            timing.applyPending (rate);
+            ++blocks;
+        }
+
+        c.check ("live timing: a jump at a time waits for the block it falls in", blocks == 2 && t.getPosition() == 480000, std::to_string (blocks));
+
+        // A jump due as the loop goes round is dropped
+        Transport looped;
+        LiveTiming loopTiming (looped);
+        looped.play ({ 0, 1000 }, true);
+        loopTiming.blockStarted();
+        loopTiming.nextBlock (900);
+        loopTiming.applyPending (rate);
+        loopTiming.postPosition (3.0, 950.0 / rate);
+        loopTiming.blockStarted();
+        loopTiming.nextBlock (200);
+        loopTiming.applyPending (rate);
+        c.check ("live timing: a jump due as the loop goes round is dropped", ! loopTiming.getPendingPosition() && looped.getPosition() == 900);
+
+        // Rolling into the loop from before it
+        Transport rolled;
+        LiveTiming rollTiming (rolled);
+        rolled.setLoopRange (true, { 48000, 96000 });
+        rolled.play();
+        rollTiming.postRollInToLoop (0.5);
+        rollTiming.blockStarted();
+        rollTiming.nextBlock (512);
+        rollTiming.applyPending (rate);
+        c.check ("live timing: rolls into the loop from before it", rolled.isRollingIntoLoop() && rolled.getPosition() == 24000);
+
+        // Following another clock: a block a touch longer, halves rounded to even
+        Transport followed;
+        LiveTiming follow (followed);
+        follow.setSpeedCompensation (2.0);
+        const auto faster = follow.nextBlock (100);
+        follow.setSpeedCompensation (0.5);
+        const auto even = follow.nextBlock (100);
+        follow.setSpeedCompensation (0.0);
+        follow.setTempoAdjustment (0.25);
+        const auto scaled = follow.nextBlock (100);
+        c.check ("live timing: sped up a touch, or played faster whole", faster.numSamples == 102 && even.numSamples == 100
+                                                                         && scaled.numSamples == 100 && scaled.speedRatio == 1.25
+                                                                         && scaled.reference == SampleRange (202, 327));
+    }
+
     void songTransportChecks (Checks& c)
     {
         // What plays the song, pretended: it does as it's told, unless told to refuse
@@ -7296,6 +7375,7 @@ int run (std::ostream& log)
     noteTransposeChecks (c);
     liveCallbackChecks (c);
     transportWrapChecks (c);
+    liveTimingChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);

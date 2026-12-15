@@ -20,6 +20,7 @@
 #include "../Graph.h"
 #include "../LiveInputs.h"
 #include "../LiveCallback.h"
+#include "../LiveTiming.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../InputRouting.h"
 #include "../SongGraph.h"
@@ -43,7 +44,7 @@ namespace elsewhere::engine
 {
 namespace
 {
-    std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 };
+    std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 }, blocksStepped { 0 };
     std::atomic<int64_t> declinedNotLive { 0 }, declinedNoGraph { 0 }, declinedOther { 0 };
 
     /** Why each graph the engine couldn't play was so (main thread, for tests). */
@@ -2543,11 +2544,50 @@ namespace
             blocksTimed.fetch_add (1, std::memory_order_relaxed);
         }
 
+        Transport& getTransport() noexcept      { return transport; }
+
     private:
         Transport transport;
 
         static SampleRange to (Range r) noexcept        { return { r.getStart(), r.getEnd() }; }
         static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
+    };
+
+    /** A song's timing from block to block, as far as Tracktion's concerned: every call goes to
+        the engine's LiveTiming, on the song's Transport. */
+    class EngineTiming final : public te::EditPlaybackContext::HostTiming
+    {
+    public:
+        explicit EngineTiming (Transport& t) : timing (t) {}
+
+        void postPlay() override                                    { timing.postPlay(); }
+        bool isPlayPending() const override                         { return timing.isPlayPending(); }
+        void postPosition (double s, std::optional<double> when) override { timing.postPosition (s, when); }
+        void postRollInToLoop (double s) override                   { timing.postRollInToLoop (s); }
+        std::optional<double> getPendingPosition() const override   { return timing.getPendingPosition(); }
+        void setSpeedCompensation (double p) override               { timing.setSpeedCompensation (p); }
+        void setTempoAdjustment (double p) override                 { timing.setTempoAdjustment (p); }
+        void blockStarted() override                                { timing.blockStarted(); }
+        void resync (juce::Range<int64_t> r, double rate) override  { timing.resync ({ r.getStart(), r.getEnd() }, rate); }
+        void applyPending (double rate) override                    { timing.applyPending (rate); }
+
+        juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) override
+        {
+            const auto block = timing.nextBlock (numSamples);
+            numToPlay = block.numSamples;
+            speedRatio = block.speedRatio;
+            blocksStepped.fetch_add (1, std::memory_order_relaxed);
+            return { block.reference.start, block.reference.end };
+        }
+
+        juce::Range<int64_t> getReferenceSampleRange() const override
+        {
+            const auto r = timing.currentReference();
+            return { r.start, r.end };
+        }
+
+    private:
+        LiveTiming timing;
     };
 }
 
@@ -2603,6 +2643,11 @@ int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDiffer
 int64_t LivePlayback::getNumTimedBlocks() noexcept
 {
     return blocksTimed.load();
+}
+
+int64_t LivePlayback::getNumSteppedBlocks() noexcept
+{
+    return blocksStepped.load();
 }
 
 void LivePlayback::install (te::Engine& engine)
@@ -2696,6 +2741,17 @@ void LivePlayback::install (te::Engine& engine)
             return {};
 
         return std::make_unique<EnginePlayHead>();
+    };
+
+    te::EditPlaybackContext::makeTiming = [] (te::EditPlaybackContext&, tracktion::graph::PlayHead& playHead) -> std::shared_ptr<te::EditPlaybackContext::HostTiming>
+    {
+        if (! isOwn())
+            return {};
+
+        if (auto* own = dynamic_cast<EnginePlayHead*> (&playHead))
+            return std::make_shared<EngineTiming> (own->getTransport());
+
+        return {};
     };
 
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)
