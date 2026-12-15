@@ -11355,6 +11355,27 @@ namespace
         c.check ("render plans: " + juce::String ((int) cases.size()) + " renders planned by the engine as Tracktion plans them", wrong.isEmpty(),
                  wrong.joinIntoString ("; "));
 
+        // 15h-5b: how the engine plays and writes each, made from its own job alone, is what
+        // it made from Tracktion's parameters for it before
+        wrong.clear();
+        int settled = 0;
+
+        for (auto& k : cases)
+        {
+            juce::String error;
+
+            if (auto own = engine::RenderPlanning::plan (e, k.spec, error))
+            {
+                ++settled;
+
+                if (auto d = engine::RenderQueue::differencesFromTracktion (*own); d.isNotEmpty())
+                    wrong.add (k.name + ": " + d);
+            }
+        }
+
+        c.check ("render settings: " + juce::String (settled) + " renders set up from the engine's own job just as from Tracktion's parameters",
+                 wrong.isEmpty() && settled == (int) cases.size(), wrong.joinIntoString ("; "));
+
         wrong.clear();
 
         for (auto& k : refused)

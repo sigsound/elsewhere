@@ -116,14 +116,20 @@ namespace
 
     /** One ditherer a channel, as renders have always dithered. */
     /** Why the engine can't play a render like this yet, or nothing if it can. */
-    juce::String whyNotForRender (const te::Renderer::Parameters& p)
+    juce::String whyNotForRender (const RenderQueue::Settings& p)
     {
         if (! isOwn())                                  return "the engine is switched off";
-        if (p.edit == nullptr || p.engine == nullptr)   return "no song";
-        if (p.audioFormat == nullptr && ! p.createMidiFile) return "no file format";
-        if (p.time.getLength() <= te::TimeDuration())   return "nothing to render";
+        if (p.edit == nullptr)                          return "no song";
+        if (p.format == nullptr && ! p.midi)            return "no file format";
+        if (p.end - p.start <= 0.0)                     return "nothing to render";
 
         return {};
+    }
+
+    /** Seconds to samples, rounded as renders have always been placed. */
+    juce::int64 samplesOf (double seconds, double sampleRate) noexcept
+    {
+        return static_cast<juce::int64> ((seconds * sampleRate) + (seconds >= 0.0 ? 0.5 : -0.5));
     }
 }
 
@@ -137,7 +143,7 @@ struct EngineRender
     using Done = std::function<void (bool ok, juce::String error)>;
 
     /** Starts one, or returns nothing with the reason it can't. */
-    static std::unique_ptr<EngineRender> start (const te::Renderer::Parameters& p, Done done, juce::String& whyNot)
+    static std::unique_ptr<EngineRender> start (const RenderQueue::Settings& p, Done done, juce::String& whyNot)
     {
         whyNot = whyNotForRender (p);
 
@@ -146,13 +152,21 @@ struct EngineRender
 
         SongChoices choices;
 
-        if (! p.tracksToDo.isZero())
-            choices.tracks = te::toTrackArray (*p.edit, p.tracksToDo);
+        // The tracks asked for, in the song's order
+        if (! p.tracks.empty())
+            for (auto* t : te::getAllTracks (*p.edit))
+                if (std::find (p.tracks.begin(), p.tracks.end(), t->itemID.getRawID()) != p.tracks.end())
+                    choices.tracks.add (t);
 
-        choices.keepPlaying = p.tracksToProcessWhileMuted;
-        choices.outputDevices = p.useMasterPlugins;
-        choices.devices = p.usePlugins;
-        choices.clips = p.allowedClips;
+        for (auto id : p.keepPlaying)
+            choices.keepPlaying.add (te::EditItemID::fromRawID (id));
+
+        choices.outputDevices = p.master;
+        choices.devices = p.devices;
+
+        for (auto id : p.clips)
+            if (auto* c = te::findClipForID (*p.edit, te::EditItemID::fromRawID (id)))
+                choices.clips.add (c);
 
         std::map<int, te::Track*> tracksById;
         choices.tracksById = &tracksById;
@@ -164,7 +178,7 @@ struct EngineRender
             return {};
 
         // A MIDI file: the parts the tracks' clips play, written on a thread of its own
-        if (p.createMidiFile)
+        if (p.midi)
         {
             auto r = std::unique_ptr<EngineRender> (new EngineRender (p));
             r->done = std::move (done);
@@ -218,12 +232,12 @@ struct EngineRender
         te::Renderer::Statistics s;
         s.peak = peak;
         s.average = rmsNum > 0 ? (float) (rmsTotal / (double) rmsNum) : 0.0f;
-        s.audioDuration = (float) ((double) written / r.sampleRateForAudio);
+        s.audioDuration = (float) ((double) written / r.sampleRate);
         return s;
     }
 
 private:
-    te::Renderer::Parameters target, r;
+    RenderQueue::Settings target, r;
     std::unique_ptr<te::Edit::ScopedRenderStatus> renderStatus;
     std::unique_ptr<HostedPluginsRendering> hosted;     // (made before the session, so it goes after it)
     Render::Session session;
@@ -251,17 +265,17 @@ private:
     TempoMap midiTempo;
     std::map<int, std::string> trackNames;
 
-    explicit EngineRender (const te::Renderer::Parameters& p) : target (p), r (p) {}
+    explicit EngineRender (const RenderQueue::Settings& p) : target (p), r (p) {}
 
     /** Writes a MIDI file of what the tracks' clips play over the time: a part for each track
         with anything in it, named after the track, in the song's order. */
     void runMidi()
     {
         Render::Options o;
-        o.sampleRate = r.sampleRateForAudio;
-        o.blockSize = r.blockSizeForAudio;
-        o.startSeconds = r.time.getStart().inSeconds();
-        o.endSeconds = r.time.getEnd().inSeconds();
+        o.sampleRate = r.sampleRate;
+        o.blockSize = r.blockSize;
+        o.startSeconds = r.start;
+        o.endSeconds = r.end;
 
         std::vector<MidiFile::Part> parts;
         std::map<int, size_t> partOf;
@@ -287,9 +301,9 @@ private:
         if (MidiFile::countNotes (parts, o.startSeconds, o.endSeconds) == 0)
             return done (false, "There are no notes in it, so no file was written");
 
-        const auto bytes = MidiFile::write (parts, midiTempo, o.startSeconds, o.endSeconds, r.destFile.getFileNameWithoutExtension().toStdString());
+        const auto bytes = MidiFile::write (parts, midiTempo, o.startSeconds, o.endSeconds, r.destination.getFileNameWithoutExtension().toStdString());
 
-        if (! r.destFile.replaceWithData (bytes.data(), bytes.size()))
+        if (! r.destination.replaceWithData (bytes.data(), bytes.size()))
             return done (false, "Couldn't write to target file");
 
         progress = 1.0f;
@@ -303,38 +317,31 @@ private:
         renderStatus = std::make_unique<te::Edit::ScopedRenderStatus> (*r.edit, false);
 
         Render::Options o;
-        o.sampleRate = r.sampleRateForAudio;
-        o.blockSize = r.blockSizeForAudio;
-        o.startSeconds = r.time.getStart().inSeconds();
-        o.endSeconds = r.time.getEnd().inSeconds();
-        o.tailSeconds = r.endAllowance.inSeconds();
+        o.sampleRate = r.sampleRate;
+        o.blockSize = r.blockSize;
+        o.startSeconds = r.start;
+        o.endSeconds = r.end;
+        o.tailSeconds = r.endAllowance;
         o.numChannels = 2;
         o.transport = transportStateOf (*r.edit);
 
         // The file's channels. Mono is the song's two sides averaged (Tracktion's took the
         // left alone, losing whatever was on the right); a file wider than stereo has the
         // song's left and right where its layout puts them, and silence in the rest
-        if (r.mustRenderInMono)
+        if (r.mono)
         {
             mono = true;
             channelSources = { 0 };
             layout = juce::AudioChannelSet::mono();
         }
-        else if (! r.channelConfig.isEmpty())
+        else if (! r.channelSources.empty())
         {
-            channelSources.clear();
-
-            for (size_t i = 0; i < r.channelConfig.getNumChannels(); ++i)
-            {
-                const auto from = r.channelConfig[i].indexInDevice;
-                channelSources.push_back (from == 0 || from == 1 ? from : -1);
-            }
-
-            layout = r.channelConfig.toChannelSet();
+            channelSources = r.channelSources;
+            layout = r.layout;
         }
 
         std::string error;
-        hosted = std::make_unique<HostedPluginsRendering> (song, r.realTimeRender);
+        hosted = std::make_unique<HostedPluginsRendering> (song, r.realTime);
 
         if (! session.prepare (song, tempo, o, error))
         {
@@ -344,26 +351,26 @@ private:
 
         hosted->flush (o.sampleRate, o.blockSize);
 
-        rangeSamples = te::toSamples (r.time.getLength(), r.sampleRateForAudio) + session.getLatencySamples();
+        rangeSamples = samplesOf (r.end - r.start, r.sampleRate) + session.getLatencySamples();
 
         // Only measuring: nothing's written
-        if (r.destFile == juce::File())
+        if (r.destination == juce::File())
             return true;
 
         // Normalising, trimming the silence or wrapping the tail round renders to a float file
         // first, then finishes the file asked for from it, rounded and dithered once, there
-        if (r.shouldNormalise || r.shouldNormaliseByLUFS || r.shouldNormaliseByRMS || r.trimSilenceAtEnds || r.wrapRemainder)
+        if (r.normalise || r.normaliseByLUFS || r.normaliseByRMS || r.trimSilence || r.wrapRemainder)
         {
             finishing = true;
-            r.audioFormat = r.engine->getAudioFileFormatManager().getWavFormat();
+            r.format = r.edit->engine.getAudioFileFormatManager().getWavFormat();
             r.bitDepth = 32;
-            r.ditheringEnabled = false;
-            intermediate = std::make_unique<juce::TemporaryFile> (r.destFile.withFileExtension ("wav"));
-            r.destFile = intermediate->getFile();
-            r.shouldNormalise = r.shouldNormaliseByLUFS = r.shouldNormaliseByRMS = r.trimSilenceAtEnds = r.wrapRemainder = false;
+            r.dither = false;
+            intermediate = std::make_unique<juce::TemporaryFile> (r.destination.withFileExtension ("wav"));
+            r.destination = intermediate->getFile();
+            r.normalise = r.normaliseByLUFS = r.normaliseByRMS = r.trimSilence = r.wrapRemainder = false;
         }
 
-        te::AudioFileUtils::addBWAVStartToMetadata (r.metadata, te::toSamples (r.time.getStart(), r.sampleRateForAudio));
+        te::AudioFileUtils::addBWAVStartToMetadata (r.metadata, samplesOf (r.start, r.sampleRate));
 
         juce::String error2;
         writer = openWriter (r, getNumOutputChannels(), layout, error2);
@@ -382,40 +389,40 @@ private:
 
     /** The writer for a render's file: rounded and dithered (if asked) by the engine as it's
         written. In its layout if the format can, else without one. */
-    static std::unique_ptr<AudioWriter> openWriter (const te::Renderer::Parameters& p, int numChannels,
+    static std::unique_ptr<AudioWriter> openWriter (const RenderQueue::Settings& p, int numChannels,
                                                     const juce::AudioChannelSet& channelLayout, juce::String& error)
     {
         FileWriting::Request request;
-        request.format = p.audioFormat;
-        request.file = p.destFile;
+        request.format = p.format;
+        request.file = p.destination;
         request.numChannels = numChannels;
-        request.sampleRate = p.sampleRateForAudio;
+        request.sampleRate = p.sampleRate;
         request.bitDepth = p.bitDepth;
         request.quality = p.quality;
         request.layout = channelLayout;
-        request.dither = p.ditheringEnabled && p.bitDepth < 32;
+        request.dither = p.dither && p.bitDepth < 32;
         request.metadata = p.metadata;
 
-        auto w = FileWriting::open (*p.engine, request, error);
+        auto w = FileWriting::open (p.edit->engine, request, error);
 
         if (w == nullptr && ! request.layout.isDisabled())
         {
             request.layout = {};
             error = {};
-            w = FileWriting::open (*p.engine, request, error);
+            w = FileWriting::open (p.edit->engine, request, error);
         }
 
         return w;
     }
 
     /** A meter for what's written, if it's a WAV (whose broadcast chunk keeps the loudness). */
-    static std::unique_ptr<Loudness> meterFor (const te::Renderer::Parameters& p, int numChannels, const juce::AudioChannelSet& channelLayout)
+    static std::unique_ptr<Loudness> meterFor (const RenderQueue::Settings& p, int numChannels, const juce::AudioChannelSet& channelLayout)
     {
-        if (dynamic_cast<juce::WavAudioFormat*> (p.audioFormat) == nullptr)
+        if (dynamic_cast<juce::WavAudioFormat*> (p.format) == nullptr)
             return {};
 
         auto m = std::make_unique<Loudness>();
-        m->prepare (p.sampleRateForAudio, Loudness::weightsFor (numChannels, FileWriting::channelMaskOf (channelLayout)));
+        m->prepare (p.sampleRate, Loudness::weightsFor (numChannels, FileWriting::channelMaskOf (channelLayout)));
         return m;
     }
 
@@ -438,7 +445,7 @@ private:
         const auto numOut = getNumOutputChannels();
         bool writeFailed = false;
         std::string error;
-        juce::AudioBuffer<float> out (numOut, std::max (r.blockSizeForAudio, 512) + 256);
+        juce::AudioBuffer<float> out (numOut, std::max (r.blockSize, 512) + 256);
         const auto started = juce::Time::getMillisecondCounterHiRes();
         std::unique_ptr<Outlet> outlet;
 
@@ -491,9 +498,9 @@ private:
             progress = juce::jlimit (0.0f, 1.0f, finishing ? p * 0.9f : p);
 
             // In real time: no sooner than it would have played
-            if (r.realTimeRender)
+            if (r.realTime)
             {
-                const auto due = started + 1000.0 * (double) written / r.sampleRateForAudio;
+                const auto due = started + 1000.0 * (double) written / r.sampleRate;
 
                 for (auto now = juce::Time::getMillisecondCounterHiRes(); now < due && ! cancelled; now = juce::Time::getMillisecondCounterHiRes())
                     std::this_thread::sleep_for (std::chrono::microseconds ((long long) std::min (5000.0, (due - now) * 1000.0)));
@@ -521,7 +528,7 @@ private:
         if (cancelled)
         {
             if (writer != nullptr)
-                r.destFile.deleteFile();
+                r.destination.deleteFile();
 
             return done (false, "Cancelled");
         }
@@ -618,7 +625,7 @@ private:
         silence trimmed, then brought to its level. */
     bool finish (juce::String& problem)
     {
-        std::unique_ptr<juce::AudioFormatReader> reader (te::AudioFileUtils::createReaderFor (*target.engine, r.destFile));
+        std::unique_ptr<juce::AudioFormatReader> reader (te::AudioFileUtils::createReaderFor (target.edit->engine, r.destination));
 
         if (reader == nullptr)
         {
@@ -629,7 +636,7 @@ private:
         Finished section { *reader };
         section.length = reader->lengthInSamples;
 
-        if (target.trimSilenceAtEnds)
+        if (target.trimSilence)
         {
             progress = 0.94f;
             auto sound = soundIn (*reader);
@@ -645,7 +652,7 @@ private:
         }
         else if (target.wrapRemainder)
         {
-            const auto region = te::toSamples (target.time.getLength(), target.sampleRateForAudio);
+            const auto region = samplesOf (target.end - target.start, target.sampleRate);
 
             if (region > 0 && reader->lengthInSamples > region)
             {
@@ -656,7 +663,7 @@ private:
         }
 
         auto metadata = target;
-        te::AudioFileUtils::addBWAVStartToMetadata (metadata.metadata, te::toSamples (target.time.getStart(), target.sampleRateForAudio));
+        te::AudioFileUtils::addBWAVStartToMetadata (metadata.metadata, samplesOf (target.start, target.sampleRate));
         juce::String why;
         auto out = openWriter (metadata, (int) reader->numChannels, layout, why);
 
@@ -671,7 +678,7 @@ private:
         progress = 0.96f;
         float gain = 1.0f;
 
-        if (target.shouldNormaliseByLUFS)
+        if (target.normaliseByLUFS)
         {
             const auto readings = measureLoudness (section);
             progress = 0.98f;
@@ -687,12 +694,12 @@ private:
                 gain = juce::jlimit (0.0f, 100.0f, te::dbToGain ((float) gainDb));
             }
         }
-        else if (target.shouldNormaliseByRMS)
+        else if (target.normaliseByRMS)
         {
             const auto rms = rmsNum > 0 ? (float) (rmsTotal / (double) rmsNum) : 0.0f;
             gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) / (rms + 2.0f / 32768.0f));
         }
-        else if (target.shouldNormalise)
+        else if (target.normalise)
         {
             gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) * (1.0f / (peak * 1.005f + 2.0f / 32768.0f)));
         }
@@ -847,6 +854,159 @@ RenderQueue::~RenderQueue()
     }
 }
 
+namespace
+{
+    /** A file's channels for a layout asked for by name (or, with none named, by how many):
+        the song's left and right first, silence in the rest. */
+    void channelsFor (const std::string& name, int numChannels, RenderQueue::Settings& s)
+    {
+        if (name == "stereo" || (name.empty() && numChannels == 2))   s.layout = juce::AudioChannelSet::stereo();
+        else if (name == "5.1" || (name.empty() && numChannels == 6)) s.layout = juce::AudioChannelSet::create5point1();
+        else if (name == "7.1" || (name.empty() && numChannels == 8)) s.layout = juce::AudioChannelSet::create7point1();
+        else if (numChannels == 1)                                      s.layout = juce::AudioChannelSet::mono();
+        else                                                            s.layout = juce::AudioChannelSet::discreteChannels (numChannels);
+
+        s.channelSources.clear();
+
+        for (int i = 0; i < s.layout.size(); ++i)
+            s.channelSources.push_back (i < 2 ? i : -1);
+    }
+}
+
+RenderQueue::Settings RenderQueue::settingsFor (const RenderPlanning::SongRender& job)
+{
+    const auto& spec = job.job.spec;
+    const auto& p = job.job.plan;
+    Settings s;
+    s.edit = job.edit;
+
+    if (s.edit == nullptr)
+        return s;
+
+    // The tracks to do, in the song's order (the plan has their places in it)
+    const auto all = te::getAllTracks (*s.edit);
+
+    for (int i = 0; i < all.size(); ++i)
+        if (std::find (p.tracksToDo.begin(), p.tracksToDo.end(), i) != p.tracksToDo.end())
+            s.tracks.push_back (all[i]->itemID.getRawID());
+
+    if (! p.tracksToDo.empty())
+        s.keepPlaying = p.tracksToMute;
+
+    s.clips = p.clips;
+    s.devices = spec.usePlugins;
+    s.master = spec.useMasterPlugins;
+    s.start = p.start;
+    s.end = p.end;
+    s.sampleRate = spec.sampleRate;
+    s.realTime = spec.realTime;
+    s.destination = juce::File (juce::String (spec.destination));
+    s.midi = p.midi;
+    s.format = p.midi ? nullptr : RenderPlanning::writerFor (s.edit->engine, spec.format);
+
+    if (! p.midi)
+    {
+        s.endAllowance = p.endAllowance;
+        s.bitDepth = spec.bitDepth;
+        s.quality = spec.quality;
+        s.normalise = spec.normalise;
+        s.normaliseByRMS = spec.normaliseByRMS;
+        s.normaliseByLUFS = spec.normaliseByLUFS;
+        s.normaliseToLevelDb = spec.normaliseToLevelDb;
+        s.limitTruePeak = spec.limitTruePeak;
+        s.truePeakCeilingDb = spec.truePeakCeilingDb;
+        s.trimSilence = p.trimSilence;
+        s.dither = spec.dither;
+        s.metadata = RenderPlanning::metadataFor (spec.metadata, spec.format);
+        s.wrapRemainder = p.wrapRemainder;
+
+        if (p.mono)
+            s.mono = true;
+        else
+            channelsFor (spec.channelLayout, p.numChannels, s);
+    }
+
+    return s;
+}
+
+RenderQueue::Settings RenderQueue::settingsFor (const te::Renderer::Parameters& r)
+{
+    Settings s;
+    s.edit = r.edit;
+
+    if (r.edit != nullptr && ! r.tracksToDo.isZero())
+        for (auto* t : te::toTrackArray (*r.edit, r.tracksToDo))
+            s.tracks.push_back (t->itemID.getRawID());
+
+    for (auto id : r.tracksToProcessWhileMuted)
+        s.keepPlaying.push_back (id.getRawID());
+
+    for (auto* c : r.allowedClips)
+        s.clips.push_back (c->itemID.getRawID());
+
+    s.devices = r.usePlugins;
+    s.master = r.useMasterPlugins;
+    s.start = r.time.getStart().inSeconds();
+    s.end = r.time.getEnd().inSeconds();
+    s.endAllowance = r.endAllowance.inSeconds();
+    s.sampleRate = r.sampleRateForAudio;
+    s.blockSize = r.blockSizeForAudio;
+    s.destination = r.destFile;
+    s.format = r.audioFormat;
+    s.midi = r.createMidiFile;
+    s.bitDepth = r.bitDepth;
+    s.quality = r.quality;
+    s.dither = r.ditheringEnabled;
+    s.normalise = r.shouldNormalise;
+    s.normaliseByRMS = r.shouldNormaliseByRMS;
+    s.normaliseByLUFS = r.shouldNormaliseByLUFS;
+    s.normaliseToLevelDb = r.normaliseToLevelDb;
+    s.limitTruePeak = r.limitTruePeak;
+    s.truePeakCeilingDb = r.truePeakCeilingDb;
+    s.trimSilence = r.trimSilenceAtEnds;
+    s.wrapRemainder = r.wrapRemainder;
+    s.realTime = r.realTimeRender;
+    s.mono = r.mustRenderInMono;
+    s.metadata = r.metadata;
+
+    if (! r.mustRenderInMono && ! r.channelConfig.isEmpty())
+    {
+        for (size_t i = 0; i < r.channelConfig.getNumChannels(); ++i)
+        {
+            const auto from = r.channelConfig[i].indexInDevice;
+            s.channelSources.push_back (from == 0 || from == 1 ? from : -1);
+        }
+
+        s.layout = r.channelConfig.toChannelSet();
+    }
+
+    return s;
+}
+
+juce::String RenderQueue::differencesFromTracktion (const RenderPlanning::SongRender& job)
+{
+    const auto a = settingsFor (job);
+    const auto b = settingsFor (RenderPlanning::tracktionJobFor (job).params);
+    juce::StringArray d;
+    auto same = [&] (const char* what, bool ok) { if (! ok) d.add (what); };
+
+    same ("edit", a.edit == b.edit);
+    same ("tracks", a.tracks == b.tracks);
+    same ("kept playing", a.keepPlaying == b.keepPlaying);
+    same ("clips", a.clips == b.clips);
+    same ("devices", a.devices == b.devices && a.master == b.master);
+    same ("time", a.start == b.start && a.end == b.end && a.endAllowance == b.endAllowance);
+    same ("rate", a.sampleRate == b.sampleRate && a.blockSize == b.blockSize);
+    same ("file", a.destination == b.destination && a.format == b.format && a.midi == b.midi);
+    same ("bits", a.bitDepth == b.bitDepth && a.quality == b.quality && a.dither == b.dither);
+    same ("normalising", a.normalise == b.normalise && a.normaliseByRMS == b.normaliseByRMS && a.normaliseByLUFS == b.normaliseByLUFS
+                           && a.normaliseToLevelDb == b.normaliseToLevelDb && a.limitTruePeak == b.limitTruePeak && a.truePeakCeilingDb == b.truePeakCeilingDb);
+    same ("finishing", a.trimSilence == b.trimSilence && a.wrapRemainder == b.wrapRemainder && a.realTime == b.realTime);
+    same ("channels", a.mono == b.mono && a.channelSources == b.channelSources && a.layout == b.layout);
+    same ("metadata", a.metadata == b.metadata);
+    return d.joinIntoString (", ");
+}
+
 RenderQueue::JobPtr RenderQueue::addJob (RenderPlanning::SongRender planned)
 {
     JUCE_ASSERT_MESSAGE_THREAD
@@ -951,7 +1111,7 @@ void RenderQueue::startNextJob()
 
         auto running = std::make_shared<Job::Running>();
         juce::String whyNot;
-        running->engine = EngineRender::start (params, done, whyNot);
+        running->engine = EngineRender::start (settingsFor (job.render), done, whyNot);
         job.byEngine = running->engine != nullptr;
         job.whyNot = whyNot;
 
@@ -1026,7 +1186,7 @@ namespace
         FileRenderTask task (name);
         juce::String whyNot;
 
-        task.render = EngineRender::start (p, [&task] (bool ok, juce::String problem)
+        task.render = EngineRender::start (RenderQueue::settingsFor (p), [&task] (bool ok, juce::String problem)
         {
             if (! ok)
                 task.error = problem;

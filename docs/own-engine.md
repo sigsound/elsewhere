@@ -3686,6 +3686,18 @@ nothing that plays sound depends on Tracktion's objects.
     stem, batch and mastering render as before (`EngineTests.cpp`, `ExportTests.cpp`,
     `MasteringTests.cpp`, `RoutingTests.cpp`); the full suites.
 
+    15h-5b is done. The engine plays and writes a render from settings of its own
+    (`RenderQueue::Settings`: what plays, over what time, and how the file's written), made
+    from the engine's job alone: the tracks, clips and devices, the time and tail, the rate,
+    format and bits, normalising, trimming and wrapping, the channels (their layout worked out
+    by the engine, where Tracktion's channel configuration made it) and the tags. Tracktion's
+    render parameters are read only for the renders Tracktion asks for itself (a track's
+    freeze and bounce, and measuring, until the edit goes), turned into the same settings at
+    the edge; and they're still made for Tracktion's renderer while the engine's switched
+    off. Tests: every planned render's settings, made from the engine's job, are the same as
+    those made from Tracktion's parameters for it (`EngineTests.cpp`); every export, stem,
+    batch and mastering render as before; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

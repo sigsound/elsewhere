@@ -93,6 +93,48 @@ public:
 
     using JobPtr = std::shared_ptr<Job>;
 
+    /** How the engine plays and writes a render: made from its job (or, for the renders
+        Tracktion asks for itself, from Tracktion's parameters), and nothing else read. */
+    struct Settings
+    {
+        te::Edit* edit = nullptr;
+
+        std::vector<std::uint64_t> tracks;      ///< mixed into it: none for the whole song
+        std::vector<std::uint64_t> keepPlaying; ///< muted, but played for what they feed
+        std::vector<std::uint64_t> clips;       ///< only these play, if any
+        bool devices = true, master = true;     ///< the tracks' devices; the song's own chain
+
+        double start = 0.0, end = 0.0, endAllowance = 0.0;     ///< seconds
+        double sampleRate = 44100.0;
+        int blockSize = 512;
+
+        juce::File destination;                 ///< none: only measured
+        juce::AudioFormat* format = nullptr;
+        bool midi = false;
+        int bitDepth = 16, quality = 0;
+        bool dither = false;
+        bool normalise = false, normaliseByRMS = false, normaliseByLUFS = false;
+        float normaliseToLevelDb = 0.0f;
+        bool limitTruePeak = true;
+        float truePeakCeilingDb = -1.0f;
+        bool trimSilence = false, wrapRemainder = false, realTime = false;
+
+        bool mono = false;
+        std::vector<int> channelSources;        ///< each file channel's source (the song's left 0, right 1, or none -1); none: stereo
+        juce::AudioChannelSet layout;
+        juce::StringPairArray metadata;
+    };
+
+    /** The settings for a job, from the engine's plan alone. */
+    static Settings settingsFor (const RenderPlanning::SongRender&);
+
+    /** The settings for one of Tracktion's renders. */
+    static Settings settingsFor (const te::Renderer::Parameters&);
+
+    /** How a job's settings differ from those made from Tracktion's parameters for it, or
+        nothing (for tests). */
+    static juce::String differencesFromTracktion (const RenderPlanning::SongRender&);
+
     RenderQueue() = default;
 
     /** Cancels whatever's pending or rendering, and waits for it to stop. */
