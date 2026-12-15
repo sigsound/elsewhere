@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../../devices/DeviceHost.h"
+#include <optional>
 
 namespace elsewhere
 {
@@ -90,6 +91,13 @@ public:
     /** The same, if it's one of Elsewhere's devices, or a hosted plug-in. */
     std::shared_ptr<ElsewhereDevice> findDevice (const juce::ValueTree& state) const;
     std::shared_ptr<HostedSound> findSound (const juce::ValueTree& state) const;
+    std::shared_ptr<ElsewhereDevice> findDevice (uint64_t id) const;
+    std::shared_ptr<HostedSound> findSound (uint64_t id) const;
+
+    /** What a kept device is, by its id, as the views ask: its name (a hosted plug-in's own,
+        or the device's kind), and whether it plays notes. Nothing for one not kept here. */
+    std::optional<juce::String> nameOf (uint64_t id) const;
+    std::optional<bool> isInstrument (uint64_t id) const;
 
     /** A plug-in that showed a node's device has gone: the device is let go of if none other
         shows it. */

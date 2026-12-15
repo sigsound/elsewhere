@@ -37,9 +37,22 @@ public:
         return p.get();
     }
 
-    /** Its name, as the device playing gives it (a hosted plug-in's own, or the device's kind). */
+    /** The engine's device for it, if it's one of Elsewhere's (null for any other). Ask what
+        kind it is with is<EqDevice>() and the like. */
+    std::shared_ptr<ElsewhereDevice> elsewhereDevice() const
+    {
+        return SongDevices::of (song->tracktionEdit()).findDevice (id);
+    }
+
+    template <typename Kind>
+    bool is() const                                 { return dynamic_cast<Kind*> (elsewhereDevice().get()) != nullptr; }
+
+    /** Its name, as the engine has it (a hosted plug-in's own, or the device's kind). */
     juce::String name() const
     {
+        if (auto kept = SongDevices::of (song->tracktionEdit()).nameOf (id))
+            return *kept;
+
         if (auto* p = tracktion())
             return p->getName();
 
@@ -61,7 +74,14 @@ public:
         return n != nullptr && engine::Values::getBool (*n, "gainMatch", false);
     }
 
-    bool isInstrument() const                       { auto* p = tracktion(); return p != nullptr && p->isSynth(); }
+    bool isInstrument() const
+    {
+        if (auto kept = SongDevices::of (song->tracktionEdit()).isInstrument (id))
+            return *kept;
+
+        auto* p = tracktion();
+        return p != nullptr && p->isSynth();
+    }
     bool canBeTurnedOff() const                     { auto* p = tracktion(); return p == nullptr || p->canBeDisabled(); }
 
     /** Turns it on or off, a step to undo. */

@@ -620,6 +620,28 @@ int run (te::Engine& engine, const juce::File& outDir)
                                                                + " controls known by id say what they are from the engine's, as Tracktion's do" + (differs.isEmpty() ? juce::String() : ":" + differs));
             }
 
+            // 15h-3g: what each is, by its id, from the engine (its name, whether it plays
+            // notes, which device it is), as Tracktion's plug-in says
+            {
+                int same = 0;
+                juce::String differs;
+
+                for (auto& p : shown)
+                {
+                    const auto id = p->itemID.getRawID();
+                    const auto name = devices.nameOf (id);
+                    const auto instrument = devices.isInstrument (id);
+
+                    if (name && *name == p->getName() && instrument && *instrument == p->isSynth() && devices.findDevice (id).get() == deviceOf (p))
+                        ++same;
+                    else if (differs.length() < 300)
+                        differs << " " << p->getName();
+                }
+
+                check (r, same == shown.size() && ! devices.nameOf (12345678).has_value(),
+                       juce::String (same) + " of " + juce::String (shown.size()) + " devices say by id what they are from the engine, as Tracktion's plug-ins do" + (differs.isEmpty() ? juce::String() : ":" + differs));
+            }
+
             // Taken out and let go: the engine lets go of each with the last plug-in that shows it
             for (auto& p : shown)
                 p->deleteFromParent();

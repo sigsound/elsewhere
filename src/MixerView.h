@@ -692,7 +692,7 @@ private:
     void openDevice (uint64_t id)
     {
         // Elsewhere's own devices show in the panel below; plug-ins open their window
-        if (deviceOf<ElsewhereDevice> (SongDevice (song, id).tracktion()) != nullptr)
+        if (SongDevice (song, id).elsewhereDevice() != nullptr)
             showDevices();
         else
             PluginWindows::show (song, id);
@@ -720,7 +720,7 @@ private:
         juce::PopupMenu m;
         m.addItem ("Open", [this, id]
         {
-            if (deviceOf<EqDevice> (SongDevice (song, id).tracktion()) != nullptr)
+            if (SongDevice (song, id).is<EqDevice>())
                 PluginWindows::show (song, id);
             else
                 openDevice (id);

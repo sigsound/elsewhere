@@ -3580,6 +3580,15 @@ nothing that plays sound depends on Tracktion's objects.
     Test: the Mackie desk comparison (300 steps against Tracktion's surface, byte for byte,
     with devices on tracks and picked); the full suites.
 
+    15h-3g: the views ask the engine what a device is. SongDevice says from the device the
+    engine keeps, by its id, what it is: its name (a hosted plug-in's own, or the device's
+    kind), whether it plays notes, and which of Elsewhere's devices it is
+    (elsewhereDevice(), is<EqDevice>()); Tracktion's plug-in is asked only for a device the
+    engine doesn't keep. The mixer opens a device, and picks the EQ's window, by these; the
+    device panel's Delete takes the device out through SongDevice.
+    Test: each of the 20 devices says by id what it is from the engine just as Tracktion's
+    plug-in does; the devices suite; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

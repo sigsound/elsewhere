@@ -370,14 +370,7 @@ private:
         }
 
         m.addSeparator();
-        m.addItem ("Delete", [d = device]
-        {
-            if (auto* tp = d.tracktion())
-            {
-                d.getSong().newStep ("Delete Device");
-                engine::edits::deleteDevice (*tp);
-            }
-        });
+        m.addItem ("Delete", [d = device] { d.remove ("Delete Device"); });
         m.showMenuAsync ({});
     }
 };

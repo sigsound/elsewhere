@@ -185,6 +185,38 @@ std::shared_ptr<HostedSound> SongDevices::findSound (const juce::ValueTree& stat
     return std::dynamic_pointer_cast<HostedSound> (find (state));
 }
 
+std::shared_ptr<ElsewhereDevice> SongDevices::findDevice (uint64_t id) const
+{
+    return std::dynamic_pointer_cast<ElsewhereDevice> (find (id));
+}
+
+std::shared_ptr<HostedSound> SongDevices::findSound (uint64_t id) const
+{
+    return std::dynamic_pointer_cast<HostedSound> (find (id));
+}
+
+std::optional<juce::String> SongDevices::nameOf (uint64_t id) const
+{
+    if (auto d = findDevice (id))
+        return d->getName();
+
+    if (auto s = findSound (id))
+        return s->getDescription().name;
+
+    return {};
+}
+
+std::optional<bool> SongDevices::isInstrument (uint64_t id) const
+{
+    if (auto d = findDevice (id))
+        return d->kind().isInstrument();
+
+    if (auto s = findSound (id))
+        return s->getDescription().isInstrument;
+
+    return {};
+}
+
 std::shared_ptr<engine::Processor> SongDevices::find (uint64_t id) const
 {
     const Kept* found = nullptr;
