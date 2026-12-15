@@ -2127,6 +2127,13 @@ namespace
             if (pc.numSamples > maxSamples || pc.numSamples == 0)
                 return decline (declinedOther);
 
+            // Where the song is, read from the engine's own transport
+            if (ownTransport == nullptr)
+                ownTransport = engineTransportOf (ps.playHeadState.playHead);
+
+            if (ownTransport == nullptr)
+                return decline (declinedOther);
+
             plan = song->getHostGraph();
 
             if (plan == nullptr || plan->sampleRate <= 0.0)
@@ -2215,7 +2222,6 @@ namespace
 
             ps.playHeadState.playHead.setReferenceSampleRange (range);
             ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
-            const auto timeRange = ps.editTimeRange;
             compareState (ps, range, false);
 
             auto piece = [&] (double from, double to)
@@ -2228,6 +2234,9 @@ namespace
                 if (s1 > s0)
                     playPiece (pc, ps, ref, s0, s1, audibleTime);
             };
+
+            // Split where the tempo changes (as Tracktion's graph finds the changes, for now)
+            const auto timeRange = songTime();
 
             if (auto tempoPosition = ps.getTempoSequencePosition())
             {
@@ -2289,6 +2298,12 @@ namespace
         BlockState state;
         Transport* ownTransport = nullptr;
 
+        /** Where the piece plays in the song, in seconds, as Tracktion's calls want it. */
+        te::TimeRange songTime() const
+        {
+            return { te::TimePosition::fromSeconds (state.startSeconds), te::TimePosition::fromSeconds (state.endSeconds) };
+        }
+
         /** One piece: the song, metered, into the main output's channels. */
         void playPiece (const Block& pc, te::ProcessState& ps, juce::Range<int64_t> ref,
                         choc::buffer::FrameCount from, choc::buffer::FrameCount to, std::atomic<double>& audibleTime)
@@ -2301,7 +2316,6 @@ namespace
             for (auto* c : channels)
                 std::fill (c, c + n, 0.0f);
 
-            auto& state = ps.playHeadState;
             song->beginBlock();
             song->beginInputPiece();
             for (size_t t = 0; t < plan->taps.size(); ++t)
@@ -2311,8 +2325,8 @@ namespace
                 plan->tapArgs[t].audio.numSamples = tap.numSamples;
             }
 
-            song->process (channels, 2, n, ps.timelineSampleRange.getStart(), ps.editTimeRange,
-                           state.playHead.isPlaying(), state.didPlayheadJump(), state.isFirstBlockOfLoop(), state.isLastBlockOfLoop(),
+            song->process (channels, 2, n, state.timeline.start, songTime(),
+                           ownTransport->isPlaying(), state.jumped, state.firstOfLoop, state.lastOfLoop,
                            ps.getSyncRange().start.monotonicBeat.v.inBeats(), plan->tapArgs.data(), (int) plan->tapArgs.size());
             song->endInputPiece (n);
 
@@ -2381,8 +2395,7 @@ namespace
                 return;
             }
 
-            auto& playHead = ps.playHeadState.playHead;
-            tap.midiOut->addMidiClockMessagesToCurrentBlock (playHead.isPlaying(), playHead.isUserDragging(), ps.editTimeRange);
+            tap.midiOut->addMidiClockMessagesToCurrentBlock (ownTransport->isPlaying(), ownTransport->isUserDragging(), songTime());
 
             if (buffer.midi.empty() && ! buffer.midi.allNotesOff)
                 return;
@@ -2393,7 +2406,7 @@ namespace
             for (auto m : buffer.midi)
                 tap.midi.addMidiMessage (juce::MidiMessage (m.data, (int) m.size, m.time), m.time, (te::MPESourceID) m.source);
 
-            tap.midiOut->mergeInMidiMessages (tap.midi, ps.editTimeRange.getStart());
+            tap.midiOut->mergeInMidiMessages (tap.midi, songTime().getStart());
         }
 
         /** Delays the click's channels by the song's latency, in place. */
@@ -2434,9 +2447,7 @@ namespace
         {
             auto* click = song->getHostClick();
             const auto* tempo = song->getTempo();
-            auto& playHead = ps.playHeadState.playHead;
-
-            if (click == nullptr || tempo == nullptr || playHead.isUserDragging() || ! playHead.isPlaying())
+            if (click == nullptr || tempo == nullptr || ownTransport->isUserDragging() || ! ownTransport->isPlaying())
                 return false;
 
             const auto range = edit.getClickTrackRange();
@@ -2454,7 +2465,7 @@ namespace
             for (auto* c : channels)
                 std::fill (c, c + n, 0.0f);
 
-            click->process (channels, 2, n, plan->sampleRate, ps.editTimeRange.getStart().inSeconds(), ps.editTimeRange.getEnd().inSeconds(),
+            click->process (channels, 2, n, plan->sampleRate, state.startSeconds, state.endSeconds,
                             *tempo, settings);
             clickBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
             return true;
@@ -2462,10 +2473,9 @@ namespace
 
         void updateAudibleTime (te::ProcessState& ps, int64_t numSamples, std::atomic<double>& audibleTime)
         {
-            auto& state = ps.playHeadState;
-            auto referenceSamplePosition = ps.referenceSampleRange.getStart();
+            auto referenceSamplePosition = state.reference.start;
 
-            if (state.didPlayheadJump() || updateReferencePositionOnJump)
+            if (state.jumped || updateReferencePositionOnJump)
             {
                 latencyToCountDown = plan->latency;
                 referencePositionOnJump = referenceSamplePosition;
@@ -2474,12 +2484,12 @@ namespace
             if (latencyToCountDown > 0)
                 latencyToCountDown -= std::min (latencyToCountDown, numSamples);
 
-            if (state.playHead.isPlaying() && latencyToCountDown <= 0)
+            if (ownTransport->isPlaying() && latencyToCountDown <= 0)
                 referenceSamplePosition -= plan->latency;
             else
                 referenceSamplePosition = referencePositionOnJump;
 
-            const auto timeline = state.playHead.referenceSamplePositionToTimelinePosition (referenceSamplePosition);
+            const auto timeline = ownTransport->referenceSamplePositionToTimelinePosition (referenceSamplePosition);
             audibleTime = tracktion::graph::sampleToTime (timeline, plan->sampleRate);
             updateReferencePositionOnJump = false;
         }

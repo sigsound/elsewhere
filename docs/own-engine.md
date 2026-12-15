@@ -3757,11 +3757,20 @@ nothing that plays sound depends on Tracktion's objects.
     transport (`engine/BlockState.h`): the song's samples and seconds, and whether the play
     head jumped before it or it starts or ends a pass round the loop. It's worked out
     alongside Tracktion's process state, which the engine's player still reads, and compared
-    with it piece by piece, so the next step can read the engine's alone. (Tracktion means to
-    split a block where the tempo changes, but its tempo position is left at the block's
-    end by then, so it never does: the engine plays each block whole, as it always has.)
+    with it piece by piece, so the next step can read the engine's alone.
     Tests: in every live case each piece is placed by the engine just as by Tracktion
     (`EngineTests.cpp`); the full suites.
+
+    15h-5d-3b is done. The engine's player reads where each piece plays from the engine
+    alone: the song's samples and seconds, whether it's playing or being dragged, jumps and
+    the loop's ends for the song's devices; the click's range; the MIDI clock and the MIDI
+    sent out; and the audible time. Tracktion's process state is still updated beside it
+    (the beat still comes through it from the engine's clock) and still compared with the
+    engine's, piece by piece. Where a range is split at a tempo change is still found
+    through Tracktion's tempo position, until the engine's tempo map finds it (a first try
+    at playing each range whole changed what ten songs with tempo changes played). Tests: every live case as before, each piece placed by the engine
+    just as by Tracktion, with what plays the same to the bit (`EngineTests.cpp`); the full
+    suites.
 
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
