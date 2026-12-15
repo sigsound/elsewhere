@@ -3620,6 +3620,35 @@ nothing that plays sound depends on Tracktion's objects.
     all), say what they are by id from the engine's descriptions as Tracktion's do; the
     full suites.
 
+    15h-3 is done: everything that names a control does it by its device's id and its own,
+    and every control the app shows says what it is from the engine.
+
+    15h-4, playing without Tracktion's graph, goes in these steps:
+    - 15h-4a, the engine's play head (`engine/PlayHead.h`): the device's samples turned into
+      the song's, playing or stopped, round a loop, rolling into one, scrubbing.
+    - 15h-4b, the engine's block player plays from the engine's play head, each block split
+      round the loop by it; Tracktion's play head is set from it, for what still reads
+      Tracktion's.
+    - 15h-4c, the transport the engine's: `SongTransport`'s driver plays, stops, records and
+      jumps the engine's play head, and Tracktion's transport follows it.
+    - 15h-4d, the click, count-in and level meters the engine's own.
+    - 15h-4e, the song played through the device by the engine alone: its guest of the
+      callback plays each live song's block itself, and Tracktion's device manager callback
+      and graph are out of the live path (kept behind `--tracktion-engine` until 15h-8).
+
+    15h-4a: the engine's play head. `engine/PlayHead.h` (plain C++) is where a song is as it
+    plays: each block the device plays moves its reference on, and it turns the device's
+    samples into the song's from the last place it was put, playing or stopped, round a loop
+    (a block over the loop's end split in two), rolling into a loop from before it (a
+    count-in to a loop recording) and scrubbing a short stretch over and over while the play
+    head is dragged. It keeps Tracktion's play head's rules exactly, so songs play where they
+    always have, with one thing better: a loop or scrub of no length leaves the position be
+    rather than dividing by nothing. Nothing plays from it yet (15h-4b).
+    Test: its rules (`CoreTests.cpp`); and 20,000 random steps (playing, stopping, jumping,
+    looping, rolling in, scrubbing, the device running on) told to it and to Tracktion's side
+    by side, every reading and the next block's stretches of the song the same
+    (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

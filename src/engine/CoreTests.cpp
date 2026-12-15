@@ -20,6 +20,7 @@
 #include "LiveInputs.h"
 #include "InputRouting.h"
 #include "SongTransport.h"
+#include "PlayHead.h"
 #include "Launcher.h"
 #include "BeatClock.h"
 #include "LiveMidiInput.h"
@@ -6409,6 +6410,62 @@ namespace
                  live.addInto (last, bigTrack, 1, 8192, bigScratch.data()) == 8192 && big[8191] == 0.75f && big[0] == 0.25f);
     }
 
+    void playHeadChecks (Checks& c)
+    {
+        // Stopped, it stays where it's put as the device runs on
+        PlayHead p;
+        p.setReferenceSampleRange ({ 1000, 1512 });
+        p.setPosition (44100);
+        p.setReferenceSampleRange ({ 5000, 5512 });
+        c.check ("play head: stopped, it stays where it's put", p.getPosition() == 44100 && p.isStopped());
+
+        // Playing, the song moves on with the device
+        p.play();
+        p.setReferenceSampleRange ({ 5512, 6024 });
+        const auto split = p.splitTimelineRange ({ 5512, 6024 });
+        c.check ("play head: playing, the song moves with the device", p.getPosition() == 44100 + 512 && ! split.isSplit
+                                                                       && split.first == PlayHead::Range (44612, 45124));
+
+        // Round a loop: a block over its end is two stretches, and the position wraps
+        p.play ({ 1000, 2000 }, true);
+        const auto at = p.getReferenceSampleRange().start;
+        p.setReferenceSampleRange ({ at + 900, at + 1100 });
+        const auto round = p.splitTimelineRange ({ at + 900, at + 1100 });
+        c.check ("play head: a block over the loop's end plays its end then its start", p.isLooping() && round.isSplit
+                                                                                        && round.first == PlayHead::Range (1900, 2000)
+                                                                                        && round.second == PlayHead::Range (1000, 1100));
+        p.setReferenceSampleRange ({ at + 1100, at + 1300 });
+        c.check ("play head: and wraps", p.getPosition() == 1100 && p.getUnloopedPosition() == 2100);
+
+        // A loop of 50 samples or fewer isn't looped
+        PlayHead shortLoop;
+        shortLoop.play ({ 0, 50 }, true);
+        c.check ("play head: a loop of 50 samples or fewer plays straight on", ! shortLoop.isLooping());
+
+        // Rolling into a loop from before it: no wrapping until it's there
+        PlayHead roll;
+        roll.setLoopRange (true, { 10000, 20000 });
+        roll.play();
+        roll.setRollInToLoop (5000);
+        roll.setReferenceSampleRange ({ 0, 512 });
+        const bool rollingBefore = roll.isRollingIntoLoop() && roll.getPosition() == 5000;
+        roll.setReferenceSampleRange ({ 5000, 5512 });
+        c.check ("play head: rolls into a loop from before it, then loops", rollingBefore && ! roll.isRollingIntoLoop() && roll.getPosition() == 10000);
+
+        // Scrubbing: the same short stretch over and over
+        PlayHead scrub;
+        scrub.setScrubbingBlockLength (100);
+        scrub.setPosition (500);
+        scrub.play();
+        scrub.setUserIsDragging (true);
+        scrub.setReferenceSampleRange ({ 250, 300 });
+        const auto scrubbed = scrub.splitTimelineRange ({ 250, 300 });
+        c.check ("play head: scrubbing plays a short stretch over and over", scrub.getPosition() == 550 && scrubbed.first == PlayHead::Range (550, 600));
+
+        // A loop of no length leaves the position be (Tracktion's divides by nothing)
+        c.check ("play head: a loop of no length leaves the position be", PlayHead::wrap (1234, { 50, 50 }) == 1234 && PlayHead::wrap (-5, { 0, 10 }) == 5);
+    }
+
     void songTransportChecks (Checks& c)
     {
         // What plays the song, pretended: it does as it's told, unless told to refuse
@@ -7279,6 +7336,7 @@ int run (std::ostream& log)
     pluginListChecks (c);
     noteTransposeChecks (c);
     liveCallbackChecks (c);
+    playHeadChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);

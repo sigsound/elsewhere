@@ -47,6 +47,7 @@
 #include "SongDevices.h"
 #include "SongControl.h"
 #include "TracktionModulation.h"
+#include "../PlayHead.h"
 #include "StretchedClips.h"
 #include "LivePlayback.h"
 #include "AudioDevices.h"
@@ -4681,6 +4682,87 @@ namespace
         c.check ("sends and folders by id: " + juce::String (same) + " of " + juce::String (controls) + " send levels and folders' volumes and pans ("
                    + juce::String (sends) + " sends, " + juce::String (folders) + " folders, each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
                  same == controls && sends == 4 && folders == 2, differs);
+    }
+
+    /** 15h-4a: the engine's play head (engine/PlayHead.h) against Tracktion's, side by side:
+        told the same things (playing, stopping, jumping, looping, rolling into a loop,
+        scrubbing) as the device runs on a block at a time, every reading the same. */
+    void playHeadAgainstTracktion (Checks& c)
+    {
+        engine::PlayHead ours;
+        tracktion::graph::PlayHead theirs;
+        juce::Random random (7171);
+        constexpr int steps = 20000;
+        int same = 0, splits = 0, loopsRound = 0, scrubs = 0, rolls = 0;
+        juce::String first;
+        int64_t device = 0;
+
+        auto range = [] (int64_t a, int64_t b) { return juce::Range<int64_t> (a, b); };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            const int what = random.nextInt (20);
+            const auto at = (int64_t) random.nextInt (400000) - 20000;
+            const auto length = (int64_t) random.nextInt (120000);
+            juce::String did;
+
+            switch (what)
+            {
+                case 0:  ours.setPosition (at); theirs.setPosition (at); did = "set position"; break;
+                case 1:  ours.play(); theirs.play(); did = "play"; break;
+                case 2:  ours.stop(); theirs.stop(); did = "stop"; break;
+                case 3:  { const bool loop = random.nextBool(); ours.play ({ at, at + length }, loop); theirs.play (range (at, at + length), loop); did = "play a stretch"; break; }
+                case 4:  { const bool loop = random.nextBool(); const bool keep = random.nextBool(); ours.setLoopRange (loop, { at, at + length }, keep); theirs.setLoopRange (loop, range (at, at + length), keep); did = "loop"; break; }
+                case 5:  ours.setRollInToLoop (at); theirs.setRollInToLoop (at); ++rolls; did = "roll into the loop"; break;
+                case 6:  { const bool d = random.nextInt (4) == 0; ours.setUserIsDragging (d); theirs.setUserIsDragging (d); scrubs += d ? 1 : 0; did = "drag"; break; }
+                case 7:  { const auto n = (int64_t) 1 + random.nextInt (8000); ours.setScrubbingBlockLength (n); theirs.setScrubbingBlockLength (n); did = "scrub length"; break; }
+                case 8:  ours.overridePosition (at); theirs.overridePosition (at); did = "override position"; break;
+                default:
+                {
+                    // The device plays a block on
+                    const auto n = (int64_t) (64 << random.nextInt (5));
+                    ours.setReferenceSampleRange ({ device, device + n });
+                    theirs.setReferenceSampleRange (range (device, device + n));
+                    device += n;
+                    did = "a block";
+                    break;
+                }
+            }
+
+            // Every reading, and how the next block's samples fall in the song
+            const auto block = engine::PlayHead::Range (device, device + 512);
+            const auto a = ours.splitTimelineRange (block);
+            const auto b = tracktion::graph::referenceSampleRangeToSplitTimelineRange (theirs, range (device, device + 512));
+            const auto loop = ours.getLoopRange();
+            const auto ref = ours.getReferenceSampleRange();
+
+            const bool alike = ours.getPosition() == theirs.getPosition()
+                            && ours.getUnloopedPosition() == theirs.getUnloopedPosition()
+                            && ours.isPlaying() == theirs.isPlaying()
+                            && ours.isLooping() == theirs.isLooping()
+                            && ours.isRollingIntoLoop() == theirs.isRollingIntoLoop()
+                            && ours.isUserDragging() == theirs.isUserDragging()
+                            && loop.start == theirs.getLoopRange().getStart() && loop.end == theirs.getLoopRange().getEnd()
+                            && ref.start == theirs.getReferenceSampleRange().getStart() && ref.end == theirs.getReferenceSampleRange().getEnd()
+                            && ours.getPlayoutSyncPosition() == theirs.getPlayoutSyncPosition()
+                            && ours.toTimeline (device + 77) == theirs.referenceSamplePositionToTimelinePosition (device + 77)
+                            && a.isSplit == b.isSplit
+                            && a.first.start == b.timelineRange1.getStart() && a.first.end == b.timelineRange1.getEnd()
+                            && (! a.isSplit || (a.second.start == b.timelineRange2.getStart() && a.second.end == b.timelineRange2.getEnd()));
+
+            splits += a.isSplit ? 1 : 0;
+            loopsRound += ours.isLooping() && ours.isPlaying() ? 1 : 0;
+
+            if (alike)
+                ++same;
+            else if (first.isEmpty())
+                first = "step " + juce::String (step) + " (" + did + "): ours at " + juce::String (ours.getPosition()) + ", Tracktion's at " + juce::String (theirs.getPosition())
+                          + "; split " + juce::String (a.first.start) + "-" + juce::String (a.first.end) + " / " + juce::String (b.timelineRange1.getStart()) + "-" + juce::String (b.timelineRange1.getEnd());
+        }
+
+        c.check ("play head: " + juce::String (steps) + " steps (playing, stopping, jumping, looping, rolling into a loop, scrubbing, the device running on) read the same as Tracktion's ("
+                   + juce::String (splits) + " blocks round a loop's end, " + juce::String (loopsRound) + " steps looping, " + juce::String (scrubs) + " drags, " + juce::String (rolls) + " roll-ins)",
+                 same == steps && splits > 50 && scrubs > 50 && rolls > 50, first);
     }
 
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -24283,6 +24365,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("modulators").contains (only))
             modulatorsAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("play head").contains (only))
+            playHeadAgainstTracktion (c);
 
         if (juce::String ("mixer").contains (only))
             mixerAgainstTracktion (c, engine, outDir);
