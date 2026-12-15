@@ -292,7 +292,7 @@ namespace
         return std::make_unique<Unwritable> (engine);
     }
 
-    std::atomic<int64_t> blocksFed { 0 };
+    std::atomic<int64_t> blocksFed { 0 }, blocksFedByEngine { 0 };
     std::atomic<int> stoppedByEngine { 0 };
 
     /** An audio take the engine records: what it keeps, read from the engine's own reading of
@@ -846,24 +846,52 @@ namespace
                                                       [] (const std::string& path) { return juce::File (path).exists(); }));
     }
 
+    class EngineInputRecording;
+}
+
+/** A song's audio takes, as the engine's timing feeds them. */
+class TakeFeed
+{
+public:
+    std::shared_mutex lock;     // the recordings: changed on the message thread, read on the audio thread
+    std::vector<EngineInputRecording*> recordings;
+    std::atomic<int> engineTimers { 0 };
+
+    bool isFedByEngine() const noexcept     { return engineTimers.load (std::memory_order_acquire) > 0; }
+};
+
+namespace
+{
+    std::map<const te::EditPlaybackContext*, std::weak_ptr<TakeFeed>>& takeFeeds()
+    {
+        static std::map<const te::EditPlaybackContext*, std::weak_ptr<TakeFeed>> m;
+        return m;
+    }
+
     //==============================================================================
     /** An audio input recorded by the engine: in place of Tracktion's instance keeping its own
         recordings, the engine prepares, starts, keeps, stops and puts in each take itself,
         and answers what's asked of the input about recording. Tracktion's input still hands
         over each block that comes in while playing, with where it is in the song (until the
-        engine's own callback takes over, 15d-6). */
+        engine's own callback takes over, 15d-6). With the engine keeping the song's timing,
+        the engine feeds the takes itself as each block starts (TakeFeed), and what Tracktion's
+        input hands over is let go. */
     class EngineInputRecording final : public te::WaveInputDevice::HostRecording,
                                        private juce::Timer
     {
     public:
         EngineInputRecording (te::InputDeviceInstance& i, te::EditPlaybackContext& c, te::WaveInputDevice& d)
-            : instance (i), context (c), edit (c.edit), device (d)
+            : instance (i), context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
         {
+            const std::unique_lock sl (feed->lock);
+            feed->recordings.push_back (this);
         }
 
         ~EngineInputRecording() override
         {
             stopTimer();
+            const std::unique_lock sl (feed->lock);
+            feed->recordings.erase (std::remove (feed->recordings.begin(), feed->recordings.end(), this), feed->recordings.end());
         }
 
         //==============================================================================
@@ -923,6 +951,14 @@ namespace
         }
 
         void addBlock (te::TimePosition blockStart, int numSamples) override
+        {
+            // The engine's timing feeds the takes itself
+            if (! feed->isFedByEngine())
+                feedBlock (blockStart, numSamples);
+        }
+
+        /** A block that's come in, starting this far into the song. Audio thread. */
+        void feedBlock (te::TimePosition blockStart, int numSamples)
         {
             const std::shared_lock sl (lock);
 
@@ -1056,6 +1092,7 @@ namespace
         te::Edit& edit;
         te::WaveInputDevice& device;
 
+        std::shared_ptr<TakeFeed> feed;
         mutable std::shared_mutex lock;     // the takes: changed on the message thread, read on the audio thread
         std::vector<std::unique_ptr<Take>> takes;
 
@@ -1900,6 +1937,41 @@ void install (te::Engine&)
 
 int getNumTakesStarted()    { return takesStarted.load(); }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
+int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }
+
+std::shared_ptr<TakeFeed> takeFeedFor (te::EditPlaybackContext& context)
+{
+    JUCE_ASSERT_MESSAGE_THREAD
+    auto& m = takeFeeds();
+
+    for (auto it = m.begin(); it != m.end();)
+        it = it->second.expired() ? m.erase (it) : std::next (it);
+
+    if (auto existing = m[&context].lock())
+        return existing;
+
+    auto made = std::make_shared<TakeFeed>();
+    m[&context] = made;
+    return made;
+}
+
+void setFedByEngine (TakeFeed& feed, bool fed)
+{
+    feed.engineTimers.fetch_add (fed ? 1 : -1, std::memory_order_acq_rel);
+}
+
+void feedTakes (TakeFeed& feed, double songSeconds, int numSamples)
+{
+    const std::shared_lock sl (feed.lock);
+
+    if (feed.recordings.empty())
+        return;
+
+    blocksFedByEngine.fetch_add (1, std::memory_order_relaxed);
+
+    for (auto* r : feed.recordings)
+        r->feedBlock (te::TimePosition::fromSeconds (songSeconds), numSamples);
+}
 int getNumTakesStoppedByEngine()    { return stoppedByEngine.load(); }
 int getNumTakePlansMade()   { return plansMade.load(); }
 int getNumTakeFilesWritten()    { return filesWritten.load(); }

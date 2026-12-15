@@ -3698,6 +3698,16 @@ nothing that plays sound depends on Tracktion's objects.
     those made from Tracktion's parameters for it (`EngineTests.cpp`); every export, stem,
     batch and mastering render as before; the full suites.
 
+    15h-5c, first part, is done. A song's audio takes are fed by the engine's own timing:
+    as each block starts, the engine works out where the song is (as if it hadn't looped)
+    from its own transport and hands the block that's come in to every take recording in
+    that song (`Recording::TakeFeed`). What Tracktion's input instances hand over while the
+    engine keeps the song's timing is let go, so each block is fed once, by the engine. The
+    inputs' meters and the retrospective buffer are still fed by Tracktion's input devices,
+    from the device callback; they move with the callback itself (15h-5d). Tests: every
+    live recording case's takes are fed by the engine's timing (`EngineTests.cpp`), and
+    their files are still the same to the sample as Tracktion's; the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

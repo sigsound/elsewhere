@@ -10125,6 +10125,7 @@ namespace
                          juce::String (rig.engineMidiTakes) + " takes, " + juce::String (rig.engineMidiKept) + " kept");
             const auto midiPlayerBlocksBefore = engine::getNumLiveMidiInputBlocksPlayed();
             const auto takeBlocksBefore = engine::Recording::getNumTakeBlocksFed();
+            const auto engineFedBefore = engine::Recording::getNumBlocksFedByEngine();
             auto got = rig.play (k.make, folder.getChildFile (stem).getChildFile ("engine").getChildFile ("song.tracktionedit"),
                                  folder.getChildFile ("audio"), 1.0, 5.0, true, engineUsedEngine, whyNot, k.extras);
 
@@ -10222,6 +10223,9 @@ namespace
                 c.check (label + ": its takes read what came in from the engine's own reading of the inputs",
                          engine::Recording::getNumTakeBlocksFed() > takeBlocksBefore,
                          juce::String (engine::Recording::getNumTakeBlocksFed() - takeBlocksBefore) + " blocks");
+                c.check (label + ": fed a block at a time by the engine's own timing",
+                         engine::Recording::getNumBlocksFedByEngine() > engineFedBefore,
+                         juce::String (engine::Recording::getNumBlocksFedByEngine() - engineFedBefore) + " blocks");
                 // The same, but for Tracktion listing a loop recording's file twice among its takes
                 auto withoutRepeats = [] (juce::StringArray clips)
                 {

@@ -23,6 +23,21 @@ namespace elsewhere::engine::Recording
     /** How many blocks the engine's takes have read from its own reading of the inputs, for tests. */
     int64_t getNumTakeBlocksFed();
 
+    /** A song's audio takes, fed a block at a time by the engine's own timing as each block
+        starts (where the song is, as if it hadn't looped): in place of Tracktion's input
+        devices handing each block over. Made on the message thread, fed on the audio thread. */
+    class TakeFeed;
+    std::shared_ptr<TakeFeed> takeFeedFor (te::EditPlaybackContext&);
+
+    /** The engine's timing takes over feeding the song's takes (or lets go). */
+    void setFedByEngine (TakeFeed&, bool);
+
+    /** A block that's come in, starting this far into the song (seconds). Audio thread. */
+    void feedTakes (TakeFeed&, double songSeconds, int numSamples);
+
+    /** How many blocks the engine's timing has fed songs' takes, for tests. */
+    int64_t getNumBlocksFedByEngine();
+
     /** How many takes the engine's said were complete, to be stopped, for tests. */
     int getNumTakesStoppedByEngine();
 

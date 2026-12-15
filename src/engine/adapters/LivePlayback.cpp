@@ -2555,7 +2555,16 @@ namespace
     class EngineTiming final : public te::EditPlaybackContext::HostTiming
     {
     public:
-        explicit EngineTiming (Transport& t) : timing (t) {}
+        EngineTiming (Transport& t, te::EditPlaybackContext& c)
+            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c))
+        {
+            Recording::setFedByEngine (*feed, true);
+        }
+
+        ~EngineTiming() override
+        {
+            Recording::setFedByEngine (*feed, false);
+        }
 
         void postPlay() override                                    { timing.postPlay(); }
         bool isPlayPending() const override                         { return timing.isPlayPending(); }
@@ -2564,12 +2573,34 @@ namespace
         std::optional<double> getPendingPosition() const override   { return timing.getPendingPosition(); }
         void setSpeedCompensation (double p) override               { timing.setSpeedCompensation (p); }
         void setTempoAdjustment (double p) override                 { timing.setTempoAdjustment (p); }
-        void blockStarted() override                                { timing.blockStarted(); }
+        void blockStarted() override
+        {
+            timing.blockStarted();
+
+            // Where the song is as the block that's come in starts (as if it hadn't looped),
+            // from the device's time for it: once a pending play's begun, before a pending
+            // jump moves it
+            feedFrom.reset();
+
+            if (transport.isPlaying())
+            {
+                const auto streamTime = context.edit.engine.getDeviceManager().getCurrentStreamTime();
+                const auto streamSample = static_cast<int64_t> (streamTime * context.getSampleRate() + 0.5);
+                feedFrom = transport.referenceSamplePositionToTimelinePositionUnlooped (streamSample);
+            }
+        }
         void resync (juce::Range<int64_t> r, double rate) override  { timing.resync ({ r.getStart(), r.getEnd() }, rate); }
         void applyPending (double rate) override                    { timing.applyPending (rate); }
 
         juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) override
         {
+            // The song's takes are fed the block that's come in, from where the song was as it
+            // started
+            if (feedFrom.has_value())
+                Recording::feedTakes (*feed, (double) *feedFrom / context.getSampleRate(), numSamples);
+
+            feedFrom.reset();
+
             const auto block = timing.nextBlock (numSamples);
             numToPlay = block.numSamples;
             speedRatio = block.speedRatio;
@@ -2584,7 +2615,11 @@ namespace
         }
 
     private:
+        Transport& transport;
+        te::EditPlaybackContext& context;
         LiveTiming timing;
+        std::shared_ptr<Recording::TakeFeed> feed;
+        std::optional<int64_t> feedFrom;
     };
 }
 
@@ -2740,13 +2775,13 @@ void LivePlayback::install (te::Engine& engine)
         return std::make_unique<EnginePlayHead>();
     };
 
-    te::EditPlaybackContext::makeTiming = [] (te::EditPlaybackContext&, tracktion::graph::PlayHead& playHead) -> std::shared_ptr<te::EditPlaybackContext::HostTiming>
+    te::EditPlaybackContext::makeTiming = [] (te::EditPlaybackContext& context, tracktion::graph::PlayHead& playHead) -> std::shared_ptr<te::EditPlaybackContext::HostTiming>
     {
         if (! isOwn())
             return {};
 
         if (auto* own = dynamic_cast<EnginePlayHead*> (&playHead))
-            return std::make_shared<EngineTiming> (own->getTransport());
+            return std::make_shared<EngineTiming> (own->getTransport(), context);
 
         return {};
     };
