@@ -2598,6 +2598,13 @@ namespace
             if (param == nullptr && ! p->isDiscrete())
                 param = p;
 
+        // Held or not, asked by the control's device's id and its own (15h-3e)
+        const auto heldById = [&edit = device->edit] (te::AutomatableParameter& p)
+        {
+            const SongControl control (p);
+            return engine::AutomationWriting::isHeld (edit, control.device(), control.id());
+        };
+
         if (param == nullptr)
         {
             c.check ("automation writing: a control to write", false);
@@ -2642,14 +2649,14 @@ namespace
         control.set (at (0.5f));
         clock = 2.0;
         control.set (at (0.8f));
-        const bool held = engine::AutomationWriting::isHeld (*param);
+        const bool held = heldById (*param);
         clock = 2.2;
         control.end();
 
         const auto curve = curveNow();
         c.check ("automation writing: Tracktion's own writing left off, the engine's on", tracktionOff);
         c.check ("automation writing: a control moved as the song plays is held while it's moved, then let go",
-                 held && ! engine::AutomationWriting::isHeld (*param));
+                 held && ! heldById (*param));
         c.check ("automation writing: its moves written in, held to where it's let go, gliding back to where it was set",
                  curve.points.size() >= 4 && curve.points.front().time == 1.0 && near (valueAt (0.5), before)
                    && near (valueAt (1.5), at (0.5f)) && near (valueAt (2.1), at (0.8f)) && near (valueAt (2.2), at (0.8f))
@@ -2658,7 +2665,7 @@ namespace
                  juce::String ((int) curve.points.size()) + " points");
 
         const auto undoName = edit->getUndoManager().getUndoDescription();
-        const bool heldBeforeUndo = engine::AutomationWriting::isHeld (*param);
+        const bool heldBeforeUndo = heldById (*param);
         clock.reset();
         edit->getUndoManager().undo();
         juce::MessageManager::getInstance()->runDispatchLoopUntil (50);     // (Tracktion's parameter follows its value later)
@@ -2695,10 +2702,10 @@ namespace
         control.set (at (0.9f));
         clock = 3.4;
         control.set (at (0.7f));
-        const bool heldWithout = engine::AutomationWriting::isHeld (*param);
+        const bool heldWithout = heldById (*param);
         writer.finishAll();
         c.check ("automation writing: a control moved without a gesture written once it's let go",
-                 heldWithout && ! engine::AutomationWriting::isHeld (*param) && writer.getNumPassesWritten() == 2
+                 heldWithout && ! heldById (*param) && writer.getNumPassesWritten() == 2
                    && near (valueAt (2.9), setBefore) && near (valueAt (3.2), at (0.8f)) && near (valueAt (3.4), at (0.7f))
                    && near (valueAt (3.4 + engine::AutomationWriting::glideSeconds), setBefore),
                  juce::String ((int) heldWithout) + " " + juce::String (writer.getNumPassesWritten()) + " at 2.9 " + juce::String (valueAt (2.9))

@@ -74,10 +74,16 @@ void AutomationWriter::setOn (bool shouldBeOn)
     }
 }
 
-bool AutomationWriter::isHeld (const te::AutomatableParameter& p) const
+bool AutomationWriter::isHeld (uint64_t device, const std::string& control) const
 {
-    auto it = controls.find (const_cast<te::AutomatableParameter*> (&p));
+    auto it = controls.find ({ device, control });
     return it != controls.end() && it->second.recorder.isHeld();
+}
+
+AutomationWriter::Key AutomationWriter::keyOf (const te::AutomatableParameter& p)
+{
+    const auto* d = p.getPlugin();
+    return { d != nullptr ? d->itemID.getRawID() : p.getOwnerID().getRawID(), p.paramID.toStdString() };
 }
 
 void AutomationWriter::listenToAll()
@@ -121,15 +127,15 @@ AutomationWriter::Control* AutomationWriter::playingControl (te::AutomatablePara
     if (p.getCurve().timeBase != te::AutomationCurve::TimeBase::time)
         return nullptr;
 
-    auto& c = controls[&p];
+    auto& c = controls[keyOf (p)];
     c.param = &p;
     return &c;
 }
 
-void AutomationWriter::hold (te::AutomatableParameter& p, bool held)
+void AutomationWriter::hold (const Key& key, bool held)
 {
     juce::ignoreUnused (held);
-    LivePlayback::controlHeldChanged (p);
+    LivePlayback::controlHeldChanged (edit, key.first, key.second);
 }
 
 void AutomationWriter::parameterChangeGestureBegin (te::AutomatableParameter& p)
@@ -142,7 +148,7 @@ void AutomationWriter::parameterChangeGestureBegin (te::AutomatableParameter& p)
         c->gesture = true;
         c->lastChange = now();
         c->recorder.touch (*songTime(), p.getCurrentBaseValue());
-        hold (p, true);
+        hold (keyOf (p), true);
     }
 }
 
@@ -167,13 +173,13 @@ void AutomationWriter::parameterChanged (te::AutomatableParameter& p, float valu
         write (*c);
 
         if (! wasHeld)
-            hold (p, true);
+            hold (keyOf (p), true);
     }
 }
 
 void AutomationWriter::parameterChangeGestureEnd (te::AutomatableParameter& p)
 {
-    auto it = controls.find (&p);
+    auto it = controls.find (keyOf (p));
 
     if (it == controls.end() || ! it->second.recorder.isHeld())
         return;
@@ -182,7 +188,7 @@ void AutomationWriter::parameterChangeGestureEnd (te::AutomatableParameter& p)
     c.gesture = false;
     c.recorder.release (songTime().value_or (0.0));
     write (c);
-    hold (p, false);
+    hold (it->first, false);
 }
 
 void AutomationWriter::timerCallback()
@@ -192,23 +198,23 @@ void AutomationWriter::timerCallback()
     const bool playing = songTime().has_value();
     const auto t = now();
 
-    for (auto& [p, c] : controls)
+    for (auto& [key, c] : controls)
         if (c.recorder.isHeld() && (! playing || (! c.gesture && t - c.lastChange > pause)))
         {
             c.recorder.release (songTime().value_or (0.0));
             write (c);
-            hold (*p, false);
+            hold (key, false);
         }
 }
 
 void AutomationWriter::finishAll()
 {
-    for (auto& [p, c] : controls)
+    for (auto& [key, c] : controls)
         if (c.recorder.isHeld())
         {
             c.recorder.release (songTime().value_or (0.0));
             write (c);
-            hold (*p, false);
+            hold (key, false);
         }
 }
 
@@ -277,10 +283,10 @@ namespace AutomationWriting
         edit.getAutomationRecordManager().setWritingAutomation (on);
     }
 
-    bool isHeld (const te::AutomatableParameter& p)
+    bool isHeld (te::Edit& edit, uint64_t device, const std::string& control)
     {
-        auto* w = writerFor (const_cast<te::AutomatableParameter&> (p).getEdit());
-        return w != nullptr && w->isHeld (p);
+        auto* w = writerFor (edit);
+        return w != nullptr && w->isHeld (device, control);
     }
 
     void finishAll (te::Edit& edit)

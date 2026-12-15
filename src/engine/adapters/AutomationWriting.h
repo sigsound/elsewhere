@@ -35,7 +35,9 @@ public:
 
     bool isOn() const noexcept                      { return on; }
     void setOn (bool);
-    bool isHeld (const te::AutomatableParameter&) const;
+
+    /** Whether a control, known by its device's (or modulator's) id and its own, is held. */
+    bool isHeld (uint64_t device, const std::string& control) const;
     void finishAll();
     int getNumPassesWritten() const noexcept        { return passesWritten; }
 
@@ -44,9 +46,12 @@ public:
     std::function<std::optional<double>()> clockForTests;
 
 private:
+    /** A control by its device's (or modulator's) id and its own. */
+    using Key = std::pair<uint64_t, std::string>;
+
     struct Control
     {
-        te::AutomatableParameter::Ptr param;
+        te::AutomatableParameter::Ptr param;    // (what hears its moves and keeps its curve, until 15h-6)
         AutomationRecorder recorder;
         float before = 0.0f;                // where it was set before the pass
         bool gesture = false;               // held by a gesture (else let go after a pause)
@@ -56,7 +61,7 @@ private:
     te::Edit& edit;
     bool on = false;
     int passesWritten = 0;
-    std::map<te::AutomatableParameter*, Control> controls;
+    std::map<Key, Control> controls;
     std::vector<te::AutomatableParameter::Ptr> listened;
     std::map<te::AutomatableParameter*, float> known;      // each control's value as last heard
 
@@ -64,7 +69,8 @@ private:
     void stopListening();
     std::optional<double> songTime() const;     // where the song is playing, or nothing
     Control* playingControl (te::AutomatableParameter&);
-    void hold (te::AutomatableParameter&, bool);
+    void hold (const Key&, bool);
+    static Key keyOf (const te::AutomatableParameter&);
     void write (Control&);
 
     void curveHasChanged (te::AutomatableParameter&) override {}
@@ -79,8 +85,9 @@ namespace AutomationWriting
     bool isOn (te::Edit&);
     void setOn (te::Edit&, bool);
 
-    /** Whether a control is held while automation's written, so it plays where it's set. */
-    bool isHeld (const te::AutomatableParameter&);
+    /** Whether a control, known by its device's (or modulator's) id and its own, is held
+        while automation's written, so it plays where it's set. */
+    bool isHeld (te::Edit&, uint64_t device, const std::string& control);
 
     /** Ends every pass under way now and writes them in (the song stopping does this too). */
     void finishAll (te::Edit&);

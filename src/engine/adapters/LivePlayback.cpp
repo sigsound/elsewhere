@@ -1076,14 +1076,27 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             written, so it plays where it's set. */
         static std::shared_ptr<const Automation> playedAutomationOf (te::AutomatableParameter& p)
         {
-            return AutomationWriting::isHeld (p) ? nullptr : automationOf (p);
+            return isHeld (p) ? nullptr : automationOf (p);
+        }
+
+        /** Whether a control's held as automation's written, by its device's id and its own. */
+        static bool isHeld (te::AutomatableParameter& p)
+        {
+            const auto* d = p.getPlugin();
+            return AutomationWriting::isHeld (p.getEdit(), d != nullptr ? d->itemID.getRawID() : p.getOwnerID().getRawID(),
+                                              p.paramID.toStdString());
         }
 
     public:
-        void controlHeldChanged (te::AutomatableParameter& p)
+        void controlHeldChanged (uint64_t device, const std::string& control)
         {
-            if (auto it = automations.find (&p); it != automations.end())
-                it->second.automation->set (playedAutomationOf (p));
+            for (auto& [p, kept] : automations)
+            {
+                const auto* d = p->getPlugin();
+
+                if ((d != nullptr ? d->itemID.getRawID() : p->getOwnerID().getRawID()) == device && p->paramID.toStdString() == control)
+                    kept.automation->set (playedAutomationOf (*p));
+            }
         }
 
     private:
@@ -1129,7 +1142,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             const auto at = edit.getTransport().getPosition();
 
             for (auto& [p, kept] : automations)
-                if (kept.automation->get() != nullptr && ! AutomationWriting::isHeld (*kept.param))
+                if (kept.automation->get() != nullptr && ! isHeld (*kept.param))
                     kept.param->updateToFollowCurve (at);
         }
 
@@ -2729,13 +2742,13 @@ std::optional<float> LivePlayback::shownValue (const te::AutomatableParameter& p
     return shownValueOf (p);
 }
 
-void LivePlayback::controlHeldChanged (te::AutomatableParameter& p)
+void LivePlayback::controlHeldChanged (te::Edit& edit, uint64_t device, const std::string& control)
 {
-    auto existing = liveSongs().find (&p.getEdit());
+    auto existing = liveSongs().find (&edit);
 
     if (existing != liveSongs().end())
         if (auto song = existing->second.lock())
-            song->controlHeldChanged (p);
+            song->controlHeldChanged (device, control);
 }
 
 std::optional<std::pair<float, float>> LivePlayback::shownModulator (const te::Modifier& m)

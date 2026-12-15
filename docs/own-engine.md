@@ -3562,6 +3562,15 @@ nothing that plays sound depends on Tracktion's objects.
     (58,080 asks, 1,804 of them modulated) is modulated as the song has it just when Tracktion
     has it so; the devices suite; the full suites.
 
+    15h-3e: held controls known by id. While automation's written, the writer keeps each
+    control it's writing by its device's (or modulator's) id and its own, and is asked
+    whether one's held that way (AutomationWriting::isHeld (edit, device, control)); live
+    playback is told a control's held or let go by those ids, and stops or starts playing
+    its automation. Moves are still heard from Tracktion's parameters, which still keep the
+    curves, until the engine keeps controls' values itself (15h-6).
+    Test: the automation writing checks, each asking whether the control's held by its ids;
+    the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

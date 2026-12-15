@@ -48,7 +48,7 @@ namespace elsewhere::engine
 
         /** A control has been taken hold of, or let go, while automation's written: held, it
             plays where it's set rather than its automation (AutomationWriting). Main thread. */
-        void controlHeldChanged (te::AutomatableParameter&);
+        void controlHeldChanged (te::Edit&, uint64_t device, const std::string& control);
 
         /** Where a modulator the engine plays live is now (its place in its cycle, and its
             output), for the views; nothing when the engine isn't playing it. Main thread. */
