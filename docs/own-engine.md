@@ -3772,6 +3772,18 @@ nothing that plays sound depends on Tracktion's objects.
     just as by Tracktion, with what plays the same to the bit (`EngineTests.cpp`); the full
     suites.
 
+    15h-5d-3c is done. Where a range is split at a tempo change is found from the engine's
+    own tempo map. Tracktion's graph means to split a block at each tempo change in it, but
+    its tempo position only ever finds the song's last section (on any other, the next change
+    it looks for is past the block's end): so a block is split only where the song's last
+    tempo section starts, if that's inside it and the first piece is at least 128 samples
+    (a song with no changes has one section, from the start, so the block over the start is
+    split there too). The engine does the same for now, so what plays stays the same to the
+    bit; splitting at every change is for when the comparisons become reference tests
+    (15h-7). Each range's split is still compared with where Tracktion's would have been.
+    Tests: every live case's splits the same as Tracktion's, with what plays the same to the
+    bit (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -2093,7 +2093,7 @@ namespace
     /** The engine's transport behind a play head, if it's the engine's. */
     Transport* engineTransportOf (tracktion::graph::PlayHead&);
 
-    std::atomic<int64_t> blockStatesCompared { 0 }, blockStateDifferences { 0 };
+    std::atomic<int64_t> blockStatesCompared { 0 }, blockStateDifferences { 0 }, splitsCompared { 0 }, splitDifferences { 0 };
 
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
@@ -2235,34 +2235,31 @@ namespace
                     playPiece (pc, ps, ref, s0, s1, audibleTime);
             };
 
-            // Split where the tempo changes (as Tracktion's graph finds the changes, for now)
-            const auto timeRange = songTime();
+            // Split where the song's last tempo section starts, if it's in the range and the
+            // first piece is at least 128 frames (as Tracktion's graph does: it means to split at
+            // every change, but only ever finds the last; kept for now so what plays is the same)
+            std::optional<double> split;
 
-            if (auto tempoPosition = ps.getTempoSequencePosition())
+            if (const auto* tempo = song->getTempo(); tempo != nullptr && ! tempo->sections().empty())
             {
-                double startProportion = 0.0;
-                auto lastEventPosition = timeRange.getStart();
+                const double last = tempo->sections().back().startSeconds;
+                const double length = state.endSeconds - state.startSeconds;
 
-                for (;;)
+                if (last > state.startSeconds && last < state.endSeconds && length > 0.0)
                 {
-                    const auto next = tempoPosition->getTimeOfNextChange();
+                    const double proportion = (last - state.startSeconds) / length;
 
-                    if (next == lastEventPosition || ! timeRange.contains (next))
-                        break;
-
-                    const double proportion = (next - timeRange.getStart()) / timeRange.getLength();
-                    const auto n = std::llround (numFrames * proportion);
-                    lastEventPosition = next;
-
-                    if (n < 128)
-                        continue;
-
-                    piece (startProportion, proportion);
-                    startProportion = proportion;
+                    if (std::llround (numFrames * proportion) >= 128)
+                        split = proportion;
                 }
+            }
 
-                if (startProportion < 1.0)
-                    piece (startProportion, 1.0);
+            compareSplit (ps, numFrames, split);
+
+            if (split.has_value())
+            {
+                piece (0.0, *split);
+                piece (*split, 1.0);
             }
             else
             {
@@ -2293,6 +2290,32 @@ namespace
 
             if (! same)
                 blockStateDifferences.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        /** Where Tracktion's graph would have split a range at a tempo change, compared with
+            the engine's. */
+        void compareSplit (te::ProcessState& ps, choc::buffer::FrameCount numFrames, std::optional<double> ours)
+        {
+            std::optional<double> theirs;
+
+            if (auto tempoPosition = ps.getTempoSequencePosition())
+            {
+                const auto timeRange = ps.editTimeRange;
+                const auto next = tempoPosition->getTimeOfNextChange();
+
+                if (next != timeRange.getStart() && timeRange.contains (next))
+                {
+                    const double proportion = (next - timeRange.getStart()) / timeRange.getLength();
+
+                    if (std::llround (numFrames * proportion) >= 128)
+                        theirs = proportion;
+                }
+            }
+
+            splitsCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (ours.has_value() != theirs.has_value() || (ours.has_value() && std::abs (*ours - *theirs) > 1.0e-12))
+                splitDifferences.fetch_add (1, std::memory_order_relaxed);
         }
 
         BlockState state;
@@ -2776,7 +2799,7 @@ int64_t LivePlayback::getNumSteppedBlocks() noexcept
 
 std::pair<int64_t, int64_t> LivePlayback::getBlockStatesCompared() noexcept
 {
-    return { blockStatesCompared.load(), blockStateDifferences.load() };
+    return { blockStatesCompared.load(), blockStateDifferences.load() + splitDifferences.load() };
 }
 
 int LivePlayback::getNumStartsPlanned() noexcept
