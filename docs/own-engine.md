@@ -3912,6 +3912,19 @@ nothing that plays sound depends on Tracktion's objects.
       build them through the engine's edits (keeping Tracktion's runs only as the
       comparison, until 15h-7), and nothing else makes an edit.
 
+    15h-6b-1 is done, the first of the song's upgrades on the engine's tree. Saving already
+    goes through the engine's tree and `TreeXml` alone; opening still makes Tracktion's tree
+    and runs its upgrades there. Now names from before Elsewhere was renamed (node types,
+    properties and devices' types beginning "TANDEM_" or "tandem") are spelt anew on the
+    engine's tree as the song's read (`SongUpgrades.h`, plain C++), each property kept in its
+    place where the old pass moved it to the end; presets and collaborators' parts go
+    through the same. Still on Tracktion's tree as a song opens: Tracktion's own upgrade of
+    songs older than Elsewhere, the old effects become devices (`OldEffects`) and what
+    another app made becoming what Elsewhere can (`ImportedFeatures`); they follow. Tests:
+    the renames, in place, of the root and when there's nothing to do (`CoreTests.cpp`); a
+    project saved as Tandem saved it opening as it always has (`ProjectAudioTests.cpp`); the
+    full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

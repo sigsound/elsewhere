@@ -5,13 +5,16 @@
 #include "MidiLearn.h"
 #include "EditHistory.h"
 #include "SongState.h"
+#include "../SongUpgrades.h"
 #include "../TreeXml.h"
+#include "ValueTreeMirror.h"
 
 namespace elsewhere::engine::SongFile
 {
 namespace
 {
-    /** The song read from text, as it is: the song's own XML, or Tracktion's binary form. */
+    /** The song read from text with its names brought up to date (those from before
+        Elsewhere was renamed), from the song's own XML or Tracktion's binary form. */
     juce::ValueTree readAsIs (const void* data, size_t size, std::string& reason)
     {
         if (size == 0)
@@ -22,6 +25,8 @@ namespace
 
         if (auto node = Xml::read (std::string_view (static_cast<const char*> (data), size), &reason))
         {
+            node = upgrades::renameTandemNames (std::move (node));
+
             if (node->hasType ("EDIT"))
                 return toValueTree (*node);
 
@@ -30,7 +35,11 @@ namespace
         }
 
         if (auto binary = juce::ValueTree::readFromData (data, size); binary.hasType (te::IDs::EDIT))
-            return binary;
+        {
+            int renamed = 0;
+            auto node = upgrades::renameTandemNames (toNode (binary), &renamed);
+            return renamed > 0 ? toValueTree (*node) : binary;
+        }
 
         return {};
     }

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "Common.h"
+#include "engine/SongUpgrades.h"
+#include "engine/adapters/EditHistory.h"
+#include "engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere
 {
@@ -19,52 +22,15 @@ namespace Legacy
     inline constexpr const char* projectExtension = ".tandem";
     inline constexpr const char* presetExtension  = ".tandempreset";
 
-    /** The new spelling of a Tandem-era identifier, or an empty string if it isn't one. */
-    inline juce::String upgradedName (const juce::String& name)
-    {
-        if (name.startsWith ("tandem"))    return "elsewhere" + name.substring (6);
-        if (name.startsWith ("TANDEM_"))   return "ELSEWHERE_" + name.substring (7);
-        return {};
-    }
-
-    /** Renames Tandem-era identifiers in a saved edit or preset: node types ("TANDEM_COMMENTS"),
-        properties ("tandemSavedBy") and device types ("tandemDrums"). Returns the upgraded
-        tree, which is a new one if its own type had to change. */
+    /** Renames Tandem-era identifiers in a saved preset or part of a song: node types
+        ("TANDEM_COMMENTS"), properties ("tandemSavedBy") and device types ("tandemDrums"),
+        as the engine does (engine::upgrades). Returns the upgraded tree, a new one if
+        anything was renamed. (Songs are upgraded as they're read: engine::SongFile.) */
     inline juce::ValueTree upgradeIdentifiers (juce::ValueTree v)
     {
-        if (auto newType = upgradedName (v.getType().toString()); newType.isNotEmpty())
-        {
-            juce::ValueTree renamed (newType);
-            renamed.copyPropertiesAndChildrenFrom (v, nullptr);
-
-            if (auto parent = v.getParent(); parent.isValid())
-            {
-                auto index = parent.indexOf (v);
-                parent.removeChild (index, nullptr);
-                parent.addChild (renamed, index, nullptr);
-            }
-
-            v = renamed;
-        }
-
-        for (int i = v.getNumProperties(); --i >= 0;)
-        {
-            auto name = v.getPropertyName (i);
-
-            if (auto newName = upgradedName (name.toString()); newName.isNotEmpty())
-            {
-                v.setProperty (newName, v[name], nullptr);
-                v.removeProperty (name, nullptr);
-            }
-        }
-
-        if (auto newType = upgradedName (v[te::IDs::type].toString()); newType.isNotEmpty())
-            v.setProperty (te::IDs::type, newType, nullptr);
-
-        for (int i = 0; i < v.getNumChildren(); ++i)
-            upgradeIdentifiers (v.getChild (i));
-
-        return v;
+        int renamed = 0;
+        auto node = engine::upgrades::renameTandemNames (engine::toNode (v), &renamed);
+        return renamed > 0 ? engine::toValueTree (*node) : v;
     }
 
     /** An attribute of a project file read without loading it, under its new or old name. */

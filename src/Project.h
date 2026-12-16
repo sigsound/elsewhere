@@ -420,7 +420,7 @@ public:
         return edit;
     }
 
-    /** Loads an edit file, translating names saved before the rename (see LegacyNames.h) and
+    /** Loads an edit file, translating names saved before the rename (as it's read) and
         effects from before Elsewhere had its own (see OldEffects.h), and what another app could
         make that Elsewhere can't (see ImportedFeatures.h). Tracks that went quiet because their
         Sampler was removed are added to quietTracks, and what plays differently now to
@@ -433,7 +433,6 @@ public:
         if (! state.isValid())
             return {};
 
-        state = Legacy::upgradeIdentifiers (state);
         auto report = OldEffects::upgrade (state);
 
         if (quietTracks != nullptr)

@@ -19,6 +19,7 @@
 #include "LiveCallback.h"
 #include "LiveInputs.h"
 #include "InputRouting.h"
+#include "SongUpgrades.h"
 #include "SongTransport.h"
 #include "Transport.h"
 #include "LiveTiming.h"
@@ -6446,6 +6447,56 @@ namespace
                    && t.getPosition() == 700);
     }
 
+    void songUpgradeChecks (Checks& c)
+    {
+        using namespace upgrades;
+        c.check ("song upgrades: names from before the rename spelt anew", renamedFromTandem ("tandemSavedBy") == "elsewhereSavedBy"
+                 && renamedFromTandem ("TANDEM_COMMENTS") == "ELSEWHERE_COMMENTS" && renamedFromTandem ("tandem") == "elsewhere"
+                 && renamedFromTandem ("Tandem").empty() && renamedFromTandem ("volume").empty() && renamedFromTandem ("TANDEM").empty());
+
+        auto song = std::make_unique<Node> ("EDIT");
+        song->set ("appVersion", "1");
+        song->set ("tandemSavedBy", "Ann");
+        song->set ("tempoLock", "0");
+        auto& comments = song->insert (std::make_unique<Node> ("TANDEM_COMMENTS"));
+        comments.set ("tandemNote", "hi");
+        comments.insert (std::make_unique<Node> ("COMMENT")).set ("text", "a");
+        auto& track = song->insert (std::make_unique<Node> ("TRACK"));
+        track.set ("id", "5");
+        auto& device = track.insert (std::make_unique<Node> ("PLUGIN"));
+        device.set ("type", "tandemDrums");
+        device.set ("tandemKit", "808");
+        device.set ("elsewhereKit", "old");
+        auto& plain = track.insert (std::make_unique<Node> ("PLUGIN"));
+        plain.set ("type", "volume");
+
+        int renamed = 0;
+        auto up = renameTandemNames (std::move (song), &renamed);
+        const auto& upComments = up->child (0);
+        const auto& upDevice = up->child (1).child (0);
+        c.check ("song upgrades: a property renamed in its place, with its value", up->properties().size() == 3
+                 && up->properties()[1].name == "elsewhereSavedBy" && up->properties()[1].value == "Ann", std::to_string (up->properties().size()));
+        c.check ("song upgrades: a node's type renamed, its properties and children kept",
+                 upComments.hasType ("ELSEWHERE_COMMENTS") && upComments.get ("elsewhereNote") == "hi"
+                 && upComments.numChildren() == 1 && upComments.child (0).get ("text") == "a", upComments.type());
+        c.check ("song upgrades: a device's type renamed, and an old name wins over a new one already there",
+                 upDevice.get ("type") == "elsewhereDrums" && upDevice.get ("elsewhereKit") == "808" && ! upDevice.has ("tandemKit")
+                 && up->child (1).child (1).get ("type") == "volume");
+        c.check ("song upgrades: how many names changed is told", renamed == 5, std::to_string (renamed));
+
+        auto root = std::make_unique<Node> ("TANDEM_PRESET");
+        root->set ("name", "x");
+        root->insert (std::make_unique<Node> ("PLUGIN")).set ("type", "tandemAmp");
+        auto upRoot = renameTandemNames (std::move (root), &renamed);
+        c.check ("song upgrades: the root itself renamed", upRoot->hasType ("ELSEWHERE_PRESET") && upRoot->get ("name") == "x"
+                 && upRoot->numChildren() == 1 && upRoot->child (0).get ("type") == "elsewhereAmp" && renamed == 2, std::to_string (renamed));
+
+        auto current = std::make_unique<Node> ("EDIT");
+        current->set ("elsewhereSavedBy", "Bo");
+        renameTandemNames (std::move (current), &renamed);
+        c.check ("song upgrades: a song from after the rename left as it is", renamed == 0, std::to_string (renamed));
+    }
+
     void transportPlanChecks (Checks& c)
     {
         using namespace TransportPlan;
@@ -7580,6 +7631,7 @@ int run (std::ostream& log)
     transportWrapChecks (c);
     liveTimingChecks (c);
     transportPlanChecks (c);
+    songUpgradeChecks (c);
     levelMeterChecks (c);
     songTransportChecks (c);
     liveInputsChecks (c);
