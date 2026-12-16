@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.h
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.h
-@@ -311,7 +311,44 @@
+@@ -311,7 +311,49 @@
  
      /** Stops all TransportControl[s] in the Engine playing. @see stop. */
      static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
@@ -14,7 +14,7 @@
 +        TimePosition position, start, end, preroll;
 +        std::optional<TimeRange> click;
 +    };
- 
++
 +    static inline std::function<std::optional<HostStart> (TransportControl&, bool recording)> hostStart;
 +
 +    /** Where a host puts the play head when asked to move it (`requested`), and when recording
@@ -26,7 +26,7 @@
 +        virtual TimePosition moveTo (TransportControl&, TimePosition requested) = 0;
 +        virtual TimePosition afterRecording (TransportControl&, TimePosition stoppedAt, TimePosition loopedAt, bool discarded) = 0;
 +    };
-+
+ 
 +    static inline std::function<HostMoves* (TransportControl&)> hostMoves;
 +
 +    /** If set, sets the play head up to start, in place of this transport: playing over the
@@ -41,6 +41,11 @@
 +    static inline std::function<std::optional<SyncPoint> (TransportControl&, SyncPoint now, std::optional<TimePosition> punchIn,
 +                                                          SyncPoint tracktions)> hostPunchesIn;
 +    static inline std::function<void (TransportControl&)> hostRecordingStops;
++
++    /** Gives the go to record, once the inputs are ready, in place of Tracktion's play head
++        (true if it did): the play head the host set up starts from the pre-roll as the next
++        block starts. */
++    static inline std::function<bool (TransportControl&, TimePosition preroll)> hostGoes;
 +
      /** Restarts all TransportControl[s] in the Edit. @see stop. */
      static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
@@ -57,13 +62,13 @@
      transportState->playing = false;
      transportState->recording = false;
      transportState->safeRecording = false;
-@@ -1358,7 +1361,19 @@
+@@ -1358,8 +1361,20 @@
          if (transportState->justSendMMCIfEnabled && sendMMCStartPlay())
              return;
  
 -        if (looping)
 +        if (auto host = hostStart ? hostStart (*this, false) : std::nullopt)
-+        {
+         {
 +            if (host->whyNot.isNotEmpty())
 +            {
 +                engine.getUIBehaviour().showWarningMessage (host->whyNot);
@@ -75,9 +80,10 @@
 +            transportState->endTime   = host->end;
 +        }
 +        else if (looping)
-         {
++        {
              const auto cursorPos = position.get();
              const auto loopRange = getLoopRange();
+ 
 @@ -1403,12 +1418,15 @@
  
          if (playbackContext)
@@ -160,12 +166,6 @@
 -                        lr = lr.withEnd (std::max (lr.getEnd(), lr.getStart() + 0.001s));
 -                        playHeadWrapper->setLoopTimes (true, lr);
 -                        playHeadWrapper->setRollInToLoop (prerollStart);
--                    }
--                    else
--                    {
--                        // Set the playhead loop times before preparing the context as this will be used by
--                        // the RecordingContext to initialise itself
--                        playHeadWrapper->setLoopTimes (false, { prerollStart, transportState->endTime.get() });
 +                        if (edit.getNumCountInBeats() > 0)
 +                            playHeadWrapper->setLoopTimes (true, { transportState->startTime.get(), Edit::getMaximumEditEnd() });
 +
@@ -187,6 +187,12 @@
 +
 +                        playHeadWrapper->setPosition (prerollStart);
                      }
+-                    else
+-                    {
+-                        // Set the playhead loop times before preparing the context as this will be used by
+-                        // the RecordingContext to initialise itself
+-                        playHeadWrapper->setLoopTimes (false, { prerollStart, transportState->endTime.get() });
+-                    }
  
 -                    playHeadWrapper->setPosition (prerollStart);
                      position = prerollStart;
@@ -215,7 +221,22 @@
                          // As the pre-roll will be "num count in beats - 0.5" we have to add that back on before our calculation
                          // We also roll back 0.5 beats the end time to avoid hearing a block that starts directly or just before a beat
                          const auto clickStartBeat = ts.toBeats (prerollStart);
-@@ -1610,6 +1656,9 @@
+@@ -1582,8 +1628,12 @@
+                         edit.setClickTrackRange ({});
+                     }
+ 
+-                    playHeadWrapper->setPosition (prerollStart);
+-                    playHeadWrapper->postPlay();
++                    if (! (hostGoes && hostGoes (*this, prerollStart)))
++                    {
++                        playHeadWrapper->setPosition (prerollStart);
++                        playHeadWrapper->postPlay();
++                    }
++
+                     transportState->playing = true; // N.B. set these after the devices have been rebuilt and the playingFlag has been set
+                     screenSaverDefeater = std::make_unique<ScreenSaverDefeater>();
+                 }
+@@ -1610,6 +1660,9 @@
  
  std::optional<SyncPoint> TransportControl::performStopRecording()
  {
@@ -225,7 +246,7 @@
      if (! playbackContext)
          return std::nullopt;
  
-@@ -1670,9 +1719,12 @@
+@@ -1670,9 +1723,12 @@
          playbackContext->stopRecording (recEndTime, transportState->discardRecordings)
              .map_error ([this] (auto err) { engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err); });
  
@@ -241,7 +262,7 @@
  
          listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, transportState->discardRecordings);
      }
-@@ -1708,8 +1760,12 @@
+@@ -1708,8 +1764,12 @@
  
      auto newPos = TimePosition::fromSeconds (static_cast<double> (state[IDs::position]));
  

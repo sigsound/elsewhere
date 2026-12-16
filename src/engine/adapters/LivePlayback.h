@@ -104,6 +104,9 @@ namespace elsewhere::engine
             not following yet, for tests. */
         int getNumPunchesFromContext() noexcept;
 
+        /** How many times the engine has given the go to record, for tests. */
+        int getNumGoesGiven() noexcept;
+
         /** Where a song is now by the engine's clock (the end of the block last played), if the
             engine's keeping it. Any thread. */
         std::optional<SyncPoint> syncPointOf (te::Edit&);

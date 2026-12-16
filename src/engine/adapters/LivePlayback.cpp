@@ -2130,7 +2130,7 @@ namespace
 
     std::atomic<int64_t> playingReads { 0 }, playingDifferences { 0 };
     std::atomic<int64_t> recordingReads { 0 }, recordingDifferences { 0 };
-    std::atomic<int> punchesPlanned { 0 }, punchesDiffering { 0 }, punchesFromContext { 0 };
+    std::atomic<int> punchesPlanned { 0 }, punchesDiffering { 0 }, punchesFromContext { 0 }, goesGiven { 0 };
     std::mutex punchDifferenceLock;
     std::string lastPunchDifference;
 
@@ -2883,6 +2883,7 @@ std::pair<int, int> LivePlayback::getPunchesPlanned() noexcept
 }
 
 int LivePlayback::getNumPunchesFromContext() noexcept       { return punchesFromContext.load(); }
+int LivePlayback::getNumGoesGiven() noexcept                { return goesGiven.load(); }
 
 std::string LivePlayback::getLastPunchDifference()
 {
@@ -3162,6 +3163,22 @@ void LivePlayback::install (te::Engine& engine)
         p.time = te::TimePosition::fromSeconds (ours.time);
         p.beat = te::BeatPosition::fromBeats (ours.beat);
         return p;
+    };
+
+    te::TransportControl::hostGoes = [] (te::TransportControl& tc, te::TimePosition preroll) -> bool
+    {
+        const auto head = connectedPlayHead (tc.edit);
+        auto* timing = head != nullptr ? head->timing.load() : nullptr;
+
+        if (! isOwn() || timing == nullptr)
+            return false;
+
+        // From the pre-roll, as the next block starts (where the set-up put it: a block may
+        // have gone by since, as the inputs got ready)
+        timing->postPosition (preroll.inSeconds(), std::nullopt);
+        timing->postPlay();
+        goesGiven.fetch_add (1, std::memory_order_relaxed);
+        return true;
     };
 
     te::TransportControl::hostRecordingStops = [] (te::TransportControl& tc)
