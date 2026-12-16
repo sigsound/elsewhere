@@ -7,6 +7,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace elsewhere::engine::upgrades
 {
@@ -25,5 +26,26 @@ std::string renamedFromTandem (std::string_view name);
     place and value. Returns the tree, a new node in place of its root if the root's own type
     changed. Returns how many names changed in `renamed`, if given. */
 std::unique_ptr<Node> renameTandemNames (std::unique_ptr<Node>, int* renamed = nullptr);
+
+/** What the old effects' upgrade did. */
+struct OldEffectsReport
+{
+    int translated = 0;                         ///< effects that became devices
+    std::vector<std::string> quietTracks;       ///< tracks whose Sampler went, by name, once each
+
+    bool changedAnything() const                { return translated > 0 || ! quietTracks.empty(); }
+};
+
+/** Projects made before Elsewhere had its own effects used Tracktion's built-in ones: each
+    becomes the device that does the same job, in place, keeping its place, id, on/off
+    state, window and anything else on it, its settings, automation, modulation and MIDI
+    mappings carried across as closely as the device's controls allow (EQ, compressor,
+    reverb, delay, 4OSC, chorus, phaser, low/high pass and pitch shift; see OldEffects.h for
+    the table). The Sampler goes (sampling is Somewhere's job): its track keeps its notes
+    and goes quiet, and is named in the report. For a song, a rack, a preset or a device. */
+OldEffectsReport upgradeOldEffects (Node&);
+
+/** The device type an old effect's type becomes, or empty if it isn't one. */
+std::string deviceTypeForOldEffect (std::string_view oldType);
 
 } // namespace elsewhere::engine::upgrades

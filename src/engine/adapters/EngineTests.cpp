@@ -3833,6 +3833,12 @@ namespace
         osc = eq = comp = rev = del = nullptr;
         }
 
+        {
+            juce::String detail;
+            c.check ("old effects: the engine's upgrade does what the app's did on Tracktion's tree",
+                     OldEffects::sameAsBefore (engine::SongFile::read (file), detail), detail);
+        }
+
         // Opened again
         juce::StringArray quiet;
         auto opened = Project::loadEdit (engine, file, &quiet);

@@ -5506,6 +5506,12 @@ int run (te::Engine& engine, const juce::File& outDir)
             te::EditFileOperations (*old).writeToFile (file, false);
         }
 
+        {
+            juce::String detail;
+            check (r, OldEffects::sameAsBefore (engine::SongFile::read (file), detail),
+                   "the engine's upgrade of them does what the app's did on Tracktion's tree (" + detail + ")");
+        }
+
         auto loaded = Project::loadEdit (engine, file);
         check (r, loaded != nullptr, "the project opens");
         if (loaded != nullptr)

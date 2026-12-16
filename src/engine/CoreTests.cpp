@@ -6495,6 +6495,49 @@ namespace
         current->set ("elsewhereSavedBy", "Bo");
         renameTandemNames (std::move (current), &renamed);
         c.check ("song upgrades: a song from after the rename left as it is", renamed == 0, std::to_string (renamed));
+
+        // The old effects
+        Node edit ("EDIT");
+        auto& keys = edit.insert (std::make_unique<Node> ("TRACK"));
+        keys.set ("name", "Keys");
+        keys.insert (std::make_unique<Node> ("PLUGIN")).set ("type", "sampler");
+        auto& synth = edit.insert (std::make_unique<Node> ("TRACK"));
+        synth.set ("name", "Synth");
+        auto& comp = synth.insert (std::make_unique<Node> ("PLUGIN"));
+        comp.set ("type", "compressor");
+        comp.set ("id", "1042");
+        comp.set ("ratio", "0.25");
+        comp.set ("windowX", "12");
+        comp.set ("elsewhereMatch", "1");
+        auto& curve = comp.insert (std::make_unique<Node> ("AUTOMATIONCURVE"));
+        curve.set ("paramID", "attack");
+        curve.insert (std::make_unique<Node> ("POINT")).set ("v", "500");
+        comp.insert (std::make_unique<Node> ("AUTOMATIONCURVE")).set ("paramID", "sidechain trigger");
+        auto& pitch = synth.insert (std::make_unique<Node> ("PLUGIN"));
+        pitch.set ("type", "pitchShifter");
+        pitch.set ("id", "1043");
+        pitch.set ("semitonesUp", "-4.3");
+        auto& mappings = edit.insert (std::make_unique<Node> ("CONTROLLERMAPPINGS"));
+        auto& map = mappings.insert (std::make_unique<Node> ("MAP"));
+        map.set ("pluginID", "1043");
+        map.set ("param", "Synth >> Pitch Shifter >> Semitones");
+
+        const auto report = upgradeOldEffects (edit);
+        c.check ("song upgrades: the Sampler goes, its track named", report.quietTracks == std::vector<std::string> { "Keys" }
+                 && keys.numChildren() == 0, std::to_string (keys.numChildren()));
+        c.check ("song upgrades: an old effect becomes its device, keeping its id, window and Elsewhere's own settings",
+                 comp.get ("type") == "elsewhereCompressor" && comp.get ("id") == "1042" && comp.get ("windowX") == "12"
+                 && comp.get ("elsewhereMatch") == "1" && comp.get ("ratio") == "4.0" && ! comp.has ("outputDb"), std::string (comp.get ("ratio")));
+        c.check ("song upgrades: its automation follows the control it was on, converted, and goes where there's none",
+                 comp.numChildren() == 1 && comp.child (0).get ("paramID") == "attack" && comp.child (0).child (0).get ("v") == "200.0",
+                 std::to_string (comp.numChildren()));
+        c.check ("song upgrades: the pitch shifter becomes Pitch, its MIDI mapping renamed",
+                 pitch.get ("type") == "elsewherePitch" && pitch.get ("semitones") == "-4.0" && pitch.get ("cents") == "-30.0"
+                 && map.get ("param") == "Synth >> Elsewhere Pitch >> Semitones", std::string (map.get ("param")));
+        c.check ("song upgrades: how many effects became devices is told", report.translated == 2, std::to_string (report.translated));
+        c.check ("song upgrades: upgraded once, there's nothing left to do", ! upgradeOldEffects (edit).changedAnything());
+        c.check ("song upgrades: the device each old effect becomes", deviceTypeForOldEffect ("4osc") == "elsewherePoly"
+                 && deviceTypeForOldEffect ("lowpass") == "elsewhereFilter" && deviceTypeForOldEffect ("sampler").empty());
     }
 
     void transportPlanChecks (Checks& c)

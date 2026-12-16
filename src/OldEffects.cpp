@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "OldEffects.h"
+#include "engine/SongUpgrades.h"
+#include "engine/adapters/EditHistory.h"
+#include "engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere::OldEffects
 {
@@ -629,7 +632,7 @@ namespace ChorusPhaserFilterPitch
 }
 
 //==============================================================================
-Report upgrade (juce::ValueTree v)
+static Report upgradeAsBefore (juce::ValueTree v)
 {
     Report report;
 
@@ -642,18 +645,40 @@ Report upgrade (juce::ValueTree v)
     return report;
 }
 
+Report upgrade (juce::ValueTree v)
+{
+    Report report;
+
+    if (! v.isValid())
+        return report;
+
+    auto node = engine::toNode (v);
+    const auto done = engine::upgrades::upgradeOldEffects (*node);
+    report.translated = done.translated;
+
+    for (auto& t : done.quietTracks)
+        report.quietTracks.add (juce::String::fromUTF8 (t.c_str()));
+
+    if (done.changedAnything())
+        v.copyPropertiesAndChildrenFrom (engine::toValueTree (*node), nullptr);
+
+    return report;
+}
+
+bool sameAsBefore (const juce::ValueTree& v, juce::String& detail)
+{
+    auto before = v.createCopy(), now = v.createCopy();
+    const auto a = upgradeAsBefore (before), b = upgrade (now);
+    const bool same = engine::toNode (before)->sameAs (*engine::toNode (now))
+                        && a.translated == b.translated && a.quietTracks == b.quietTracks;
+    detail = juce::String (b.translated) + " translated, " + juce::String (b.quietTracks.size()) + " quiet"
+               + (same ? juce::String() : ": differs\n" + before.toXmlString() + "\nvs\n" + now.toXmlString());
+    return same;
+}
+
 juce::String deviceTypeFor (const juce::String& oldType)
 {
-    if (auto* k = kindFor (oldType))
-        return k->newType;
-
-    using namespace ChorusPhaserFilterPitch::OldEffect;
-    if (oldType == "chorus")        return chorus;
-    if (oldType == "phaser")        return phaser;
-    if (oldType == "lowpass")       return filter;
-    if (oldType == "pitchShifter")  return pitch;
-
-    return {};
+    return juce::String::fromUTF8 (engine::upgrades::deviceTypeForOldEffect (oldType.toStdString()).c_str());
 }
 
 juce::String describeQuietTracks (const juce::StringArray& tracks)

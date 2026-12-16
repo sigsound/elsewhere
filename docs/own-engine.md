@@ -3925,6 +3925,18 @@ nothing that plays sound depends on Tracktion's objects.
     project saved as Tandem saved it opening as it always has (`ProjectAudioTests.cpp`); the
     full suites.
 
+    15h-6b-2 is done. The old effects (Tracktion's own, from before Elsewhere had devices of
+    its own) become Elsewhere's devices on the engine's tree as a song or preset opens
+    (`upgradeOldEffects`, `SongUpgrades.h`, plain C++), with their settings, automation,
+    modulation and MIDI mappings, and the Sampler goes, its track named. Every number's
+    worked out in floats just as before, so a project upgraded here saves exactly as it did.
+    The app's pass on Tracktion's tree stays only to compare with, until 15h-7. Tests: an
+    old effect becoming its device, its automation converted or let go, a MIDI mapping
+    renamed, the Sampler going, and nothing left to do once upgraded (`CoreTests.cpp`); the
+    engine's upgrade the same as the app's on both old-effects projects, five kinds and the
+    Sampler, and four more with automation and a mapping (`EngineTests.cpp`,
+    `DeviceTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
