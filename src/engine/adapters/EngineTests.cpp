@@ -4036,8 +4036,12 @@ namespace
             auto read = engine::SongFile::read (file);
             OldEffects::upgrade (read);
             juce::String detail;
+            ImportedFeatures::Report ignored;
             c.check ("imported: the engine's upgrade does what the app's did on Tracktion's tree",
                      ImportedFeatures::sameAsBefore (read, detail), detail);
+            ImportedFeatures::upgrade (read, ignored);
+            c.check ("imported: the engine's fix of audio following the song's key does what the app's did on Tracktion's edit",
+                     ImportedFeatures::keysSameAsBefore (engine, read, detail), detail);
         }
 
         juce::StringArray quiet, notes;

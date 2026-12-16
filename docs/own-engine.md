@@ -3950,6 +3950,19 @@ nothing that plays sound depends on Tracktion's objects.
     each in the order found (`CoreTests.cpp`); the engine's upgrade the same as the app's on
     the imported project (`EngineTests.cpp`); the full suites.
 
+    15h-6b-4 is done. An audio clip following the song's key (one Elsewhere marks as it
+    brings in a file that names its key, or one from another app) becomes its transpose
+    where it starts, fixed, on the engine's tree as the song's read, before the edit's made
+    (`fixKeyFollowingClips`, `SongUpgrades.h`): found with the engine's own key at a time
+    and the nearest way to it (`StretchPlan::keyAt`, `followingKey`, now shared with the
+    stretch plan), where it was done on Tracktion's clips once the edit was made. The app's
+    pass on the edit stays only to compare with, until 15h-7. Left of opening on Tracktion's
+    side: its own upgrade of songs from its oldest formats (`updateLegacyEdit`), which turns
+    every song into XML and back as it opens even when there's nothing to do; that's next.
+    Tests: clips in two keys, one transposed already, fixed the nearest way, one not
+    following left alone (`CoreTests.cpp`); the engine's fix the same as the app's on the
+    imported project (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

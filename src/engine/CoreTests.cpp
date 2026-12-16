@@ -6603,6 +6603,39 @@ namespace
             for (auto& n : notes) all += n + "|";
             c.check ("song upgrades: what sounds different is noted once each, in the order found", notes == expected, all);
         }
+
+        // Audio following the song's key: fixed at the transpose where it starts
+        {
+            Node keyed ("EDIT");
+            auto& tempo = keyed.insert (std::make_unique<Node> ("TEMPOSEQUENCE"));
+            auto& bpm = tempo.insert (std::make_unique<Node> ("TEMPO"));
+            bpm.set ("startBeat", "0.0");
+            bpm.set ("bpm", "120.0");
+            auto& pitches = keyed.insert (std::make_unique<Node> ("PITCHSEQUENCE"));
+            auto pitchAt = [&] (const char* beat, const char* key) { auto& p = pitches.insert (std::make_unique<Node> ("PITCH")); p.set ("startBeat", beat); p.set ("pitch", key); };
+            pitchAt ("0.0", "60");
+            pitchAt ("8.0", "67");      // G from four seconds in
+            auto& track = keyed.insert (std::make_unique<Node> ("TRACK"));
+            auto clipAt = [&] (const char* id, const char* start, const char* root, const char* transpose, bool follows) -> Node&
+            {
+                auto& clip = track.insert (std::make_unique<Node> ("AUDIOCLIP"));
+                clip.set ("id", id);
+                clip.set ("start", start);
+                clip.set ("length", "1.0");
+                clip.set ("autoPitch", follows ? "1" : "0");
+                if (transpose != nullptr) clip.set ("transpose", transpose);
+                clip.insert (std::make_unique<Node> ("LOOPINFO")).set ("rootNote", root);
+                return clip;
+            };
+            auto& inC = clipAt ("1", "0.0", "62", nullptr, true);          // D in C: down 2
+            auto& inG = clipAt ("2", "5.0", "60", "1", true);              // C in G: up 7 is down 5, plus 1
+            auto& left = clipAt ("3", "5.0", "60", "3", false);
+            const int fixed = fixKeyFollowingClips (keyed);
+            c.check ("song upgrades: audio following the key is fixed at the transpose where it starts, the nearest way",
+                     fixed == 2 && inC.get ("transpose") == "-2" && inC.get ("autoPitch") == "0" && inG.get ("transpose") == "-4",
+                     std::string (inC.get ("transpose")) + " " + std::string (inG.get ("transpose")));
+            c.check ("song upgrades: audio that doesn't follow the key left as it is", left.get ("transpose") == "3" && fixKeyFollowingClips (keyed) == 0);
+        }
     }
 
     void transportPlanChecks (Checks& c)

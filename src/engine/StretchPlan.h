@@ -83,6 +83,13 @@ namespace StretchPlan
     /** The song's key from each time on, from its tree. */
     Keys keysOf (const Node& song, const TempoMap&);
 
+    /** The song's key at a time (middle C if it has none). */
+    int keyAt (const Keys&, double seconds);
+
+    /** How far a clip that follows the song's key is transposed: from its own key (its root
+        note) to the song's, the nearest way, plus its own transpose. */
+    int followingKey (int songKey, int rootNote, int transpose);
+
     /** A clip's whole job, from the song's tree: what to stretch over how long, the way it's
         set to. Nothing if it isn't one the engine stretches (another way, or following the
         song's chords); no segments if it has no file to stretch. */

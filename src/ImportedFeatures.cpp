@@ -3,6 +3,7 @@
 
 #include "ImportedFeatures.h"
 #include "engine/SongUpgrades.h"
+#include "engine/Values.h"
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/ValueTreeMirror.h"
 
@@ -369,7 +370,7 @@ bool sameAsBefore (const juce::ValueTree& edit, juce::String& detail)
     return same;
 }
 
-void upgrade (te::Edit& edit, Report&)
+static void fixKeysAsBefore (te::Edit& edit)
 {
     // It only ever followed the key where it starts, so fixing that transpose sounds the same
     te::visitAllTrackItems (edit, [] (te::TrackItem& item)
@@ -383,6 +384,52 @@ void upgrade (te::Edit& edit, Report&)
 
         return true;
     });
+}
+
+void fixKeyFollowingClips (juce::ValueTree edit)
+{
+    if (! edit.isValid())
+        return;
+
+    auto node = engine::toNode (edit);
+
+    if (engine::upgrades::fixKeyFollowingClips (*node) > 0)
+        edit.copyPropertiesAndChildrenFrom (engine::toValueTree (*node), nullptr);
+}
+
+bool keysSameAsBefore (te::Engine& engine, const juce::ValueTree& state, juce::String& detail)
+{
+    // Each audio clip on a track, by id: whether it follows the key, and its transpose
+    std::map<juce::String, std::pair<bool, int>> before, now;
+
+    if (auto edit = te::Edit::createEdit ({ engine, state.createCopy(), te::ProjectItemID::createNewID (te::ProjectID{}),
+                                            te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(), {}, {} }))
+    {
+        fixKeysAsBefore (*edit);
+
+        for (auto* t : te::getAudioTracks (*edit))
+            for (auto* clip : t->getClips())
+                if (auto* ac = dynamic_cast<te::AudioClipBase*> (clip))
+                    before[ac->itemID.toString()] = { ac->getAutoPitch(), ac->getTransposeSemiTones (false) };
+    }
+
+    auto node = engine::toNode (state);
+    const int fixed = engine::upgrades::fixKeyFollowingClips (*node);
+
+    for (size_t t = 0; t < node->numChildren(); ++t)
+        if (auto& track = node->child (t); track.hasType ("TRACK"))
+            for (size_t i = 0; i < track.numChildren(); ++i)
+                if (auto& clip = track.child (i); clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP"))
+                    now[juce::String::fromUTF8 (std::string (clip.get ("id")).c_str())] = { engine::Values::getBool (clip, "autoPitch", false),
+                                                                                         engine::Values::getInt (clip, "transpose", 0) };
+
+    juce::String listed;
+
+    for (auto& [id, v] : now)
+        listed << id << (v.first ? " follows, " : " fixed at ") << v.second << "; ";
+
+    detail = juce::String (fixed) + " fixed: " + listed;
+    return before == now;
 }
 
 juce::String describe (const Report& report)

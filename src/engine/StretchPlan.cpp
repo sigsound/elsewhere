@@ -46,27 +46,13 @@ namespace
         double startOfAll() const   { return segments.empty() ? 0.0 : segments.front().startSeconds; }
         double endOfAll() const     { return segments.empty() ? 0.0 : endOf (segments.back()); }
 
-        int keyAt (double t) const
-        {
-            for (size_t i = keys.size(); i-- > 1;)
-                if (keys[i].first <= t)
-                    return keys[i].second;
-
-            return keys.empty() ? 60 : keys.front().second;
-        }
-
         /** How far it's transposed at a time: from its own key to the song's, the nearest way. */
         float pitchAt (double t) const
         {
             if (! clip.followsKey)
                 return clip.pitchChange;
 
-            int base = keyAt (t) - clip.rootNote;
-
-            while (base > 6)   base -= 12;
-            while (base < -6)  base += 12;
-
-            return (float) (base + clip.transpose);
+            return (float) followingKey (StretchPlan::keyAt (keys, t), clip.rootNote, clip.transpose);
         }
 
         double beatsPerSecond() const
@@ -476,6 +462,25 @@ Clip clipOf (const Node& node, const AudioFileInfo& file, const TempoMap& tempo)
     c.transpose = Values::getInt (node, "transpose", 0);
     c.pitchChange = (float) a.pitchChange();
     return c;
+}
+
+int keyAt (const Keys& keys, double t)
+{
+    for (size_t i = keys.size(); i-- > 1;)
+        if (keys[i].first <= t)
+            return keys[i].second;
+
+    return keys.empty() ? 60 : keys.front().second;
+}
+
+int followingKey (int songKey, int rootNote, int transpose)
+{
+    int base = songKey - rootNote;
+
+    while (base > 6)   base -= 12;
+    while (base < -6)  base += 12;
+
+    return base + transpose;
 }
 
 Keys keysOf (const Node& song, const TempoMap& tempo)

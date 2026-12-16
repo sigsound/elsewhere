@@ -440,13 +440,11 @@ public:
 
         ImportedFeatures::Report imported;
         ImportedFeatures::upgrade (state, imported);
+        ImportedFeatures::fixKeyFollowingClips (state);
 
         auto edit = te::Edit::createEdit ({ engine, state, te::ProjectItemID::createNewID (te::ProjectID{}),
                                             te::Edit::forEditing, nullptr, te::Edit::getDefaultNumUndoLevels(),
                                             [file] { return file; }, {} });
-
-        if (edit != nullptr)
-            ImportedFeatures::upgrade (*edit, imported);
 
         if (importedNotes != nullptr)
             importedNotes->addArray (imported.notes);

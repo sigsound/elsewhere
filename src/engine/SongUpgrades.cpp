@@ -1116,3 +1116,53 @@ void upgradeImportedFeatures (Node& song, std::vector<std::string>& notes)
 }
 
 } // namespace elsewhere::engine::upgrades
+
+//==============================================================================
+// Audio clips following the song's key
+#include "Song.h"
+#include "StretchPlan.h"
+#include "TempoMap.h"
+
+namespace elsewhere::engine::upgrades
+{
+int fixKeyFollowingClips (Node& song)
+{
+    std::optional<TempoMap> tempo;
+    StretchPlan::Keys keys;
+    int fixed = 0;
+
+    for (size_t t = 0; t < song.numChildren(); ++t)
+    {
+        auto& track = song.child (t);
+
+        if (! track.hasType ("TRACK"))
+            continue;
+
+        for (size_t i = 0; i < track.numChildren(); ++i)
+        {
+            auto& clip = track.child (i);
+
+            if (! (clip.hasType ("AUDIOCLIP") || clip.hasType ("EDITCLIP")) || ! song::AudioClip { { clip } }.autoPitch())
+                continue;
+
+            if (! tempo)
+            {
+                tempo = TempoMap::fromSong (song);
+                keys = StretchPlan::keysOf (song, *tempo);
+            }
+
+            const auto* loopInfo = clip.firstChild ("LOOPINFO");
+            const int rootNote = loopInfo != nullptr ? Values::getInt (*loopInfo, "rootNote", -1) : -1;
+            const auto at = song::AudioClip { { clip } }.startSeconds() + 0.0001;
+            const int semitones = StretchPlan::followingKey (StretchPlan::keyAt (keys, at), rootNote, Values::getInt (clip, "transpose", 0));
+
+            clip.set ("autoPitch", "0");
+            clip.set ("transpose", std::to_string (limit (-24, 24, semitones)));
+            ++fixed;
+        }
+    }
+
+    return fixed;
+}
+
+} // namespace elsewhere::engine::upgrades

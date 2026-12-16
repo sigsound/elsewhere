@@ -54,9 +54,14 @@ namespace ImportedFeatures
         (until the comparisons become reference tests, 15h-7). */
     bool sameAsBefore (const juce::ValueTree& edit, juce::String& detail);
 
-    /** Converts what needs the created edit to work out (an audio clip following the song's
-        key becomes its fixed transpose). Run straight after creating it. */
-    void upgrade (te::Edit&, Report&);
+    /** An audio clip following the song's key becomes its fixed transpose, which sounds the
+        same, in place, through the engine (engine::upgrades::fixKeyFollowingClips). Run on
+        every song as it's read, before the edit's made from it. */
+    void fixKeyFollowingClips (juce::ValueTree edit);
+
+    /** Whether the engine's fix of key-following clips does just what the app's did on the
+        created edit, for tests (until the comparisons become reference tests, 15h-7). */
+    bool keysSameAsBefore (te::Engine&, const juce::ValueTree& edit, juce::String& detail);
 
     /** The message to show when a project opened with things changed, or empty. */
     juce::String describe (const Report&);

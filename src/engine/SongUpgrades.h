@@ -56,4 +56,9 @@ std::string deviceTypeForOldEffect (std::string_view oldType);
     different is noted once, in the order found, as a sentence for the musician. */
 void upgradeImportedFeatures (Node& song, std::vector<std::string>& notes);
 
+/** An audio clip on a track that follows the song's key only ever followed the key where
+    it starts, so it becomes that transpose, fixed (within two octaves either way), and stops
+    following: it sounds just the same. Returns how many clips it fixed. */
+int fixKeyFollowingClips (Node& song);
+
 } // namespace elsewhere::engine::upgrades
