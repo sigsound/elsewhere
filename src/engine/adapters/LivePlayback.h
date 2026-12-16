@@ -84,6 +84,26 @@ namespace elsewhere::engine
             of those Tracktion's transport said otherwise, for tests. */
         std::pair<int64_t, int64_t> getPlayingReads() noexcept;
 
+        /** Whether the song's recording, as the engine keeps it (from where it punched in to
+            where recording stopped), if it's connected and the engine keeps its transport;
+            given whether Tracktion's transport says it's recording, counts whether the two
+            differ. Main thread. */
+        std::optional<bool> recordingOf (te::Edit&, std::optional<bool> tracktionRecording = std::nullopt);
+
+        /** How many times whether a song's recording has been read from the engine, and how
+            many of those Tracktion's transport said otherwise, for tests. */
+        std::pair<int64_t, int64_t> getRecordingReads() noexcept;
+
+        /** How many times the engine has worked out where recording punches in, how many of
+            those Tracktion's (worked out alongside) was elsewhere, and the last difference,
+            for tests. */
+        std::pair<int, int> getPunchesPlanned() noexcept;
+        std::string getLastPunchDifference();
+
+        /** How many punch-ins were worked out from Tracktion's context's clock, the engine's
+            not following yet, for tests. */
+        int getNumPunchesFromContext() noexcept;
+
         /** Where a song is now by the engine's clock (the end of the block last played), if the
             engine's keeping it. Any thread. */
         std::optional<SyncPoint> syncPointOf (te::Edit&);

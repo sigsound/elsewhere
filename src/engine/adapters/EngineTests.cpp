@@ -5326,6 +5326,8 @@ namespace
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto steppedBefore = engine::LivePlayback::getNumSteppedBlocks();
             const auto startsBefore = engine::LivePlayback::getNumStartsPlanned();
+            recordingReadsAtStart = engine::LivePlayback::getRecordingReads();
+            punchesAtStart = engine::LivePlayback::getPunchesPlanned();
             const auto setUpsBefore = engine::LivePlayback::getNumPlayHeadsSetUp();
             const auto statesBefore = engine::LivePlayback::getBlockStatesCompared();
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
@@ -5532,6 +5534,8 @@ namespace
         int64_t inputBlocksMetered = 0;
         int syncPointsCompared = 0, syncPointsDiffering = 0;
         double positionGap = 0.0;                           ///< the furthest the play head read from the engine was from Tracktion's position, while playing
+        std::pair<int64_t, int64_t> recordingReadsAtStart;  ///< the engine's count of whether-it's-recording reads (and differences) as the case began
+        std::pair<int, int> punchesAtStart;                 ///< the engine's count of punch-ins worked out (and differing from Tracktion's) as the case began
         std::pair<int64_t, int64_t> playingReadsAtStart;    ///< the engine's count of whether-it's-playing reads (and differences) as the case began   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
         int64_t statesCompared = 0, statesDiffering = 0;   ///< pieces of blocks the engine worked out where they play, and how many differed from Tracktion's, the last time
         int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
@@ -10227,6 +10231,18 @@ namespace
                 c.check (label + ": whether it's playing read from the engine's transport, as Tracktion's has it, and where it is from what's heard",
                          n > 0 && differ == 0 && rig.positionGap < 0.25,
                          juce::String (differ) + " of " + juce::String (n) + " differ; play head at most " + juce::String (rig.positionGap * 1000.0, 1) + " ms from Tracktion's");
+            }
+            {
+                const auto reads = engine::LivePlayback::getRecordingReads();
+                const auto n = reads.first - rig.recordingReadsAtStart.first, differ = reads.second - rig.recordingReadsAtStart.second;
+                const auto punches = engine::LivePlayback::getPunchesPlanned();
+                const auto planned = punches.first - rig.punchesAtStart.first, punchesDiffer = punches.second - rig.punchesAtStart.second;
+                c.check (label + ": whether it's recording read from the engine, as Tracktion's transport has it",
+                         differ == 0, juce::String (differ) + " of " + juce::String (n) + " differ");
+                c.check (label + ": where recording punches in worked out by the engine, as Tracktion has it",
+                         (planned > 0 || expectedHeard == 0) && punchesDiffer == 0,
+                         juce::String (punchesDiffer) + " of " + juce::String (planned) + " differ"
+                           + (punchesDiffer > 0 ? "; last: " + juce::String (engine::LivePlayback::getLastPunchDifference()) : juce::String()));
             }
             c.check (label + ": the beat clips launch on, read from the engine's clock as Tracktion's context has it",
                      rig.syncPointsDiffering == 0, juce::String (rig.syncPointsDiffering) + " of " + juce::String (rig.syncPointsCompared) + " differ");

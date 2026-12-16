@@ -95,7 +95,15 @@ namespace
 
             return theirs;
         }
-        bool isRecording() const override               { return tc().isRecording(); }
+        bool isRecording() const override
+        {
+            const bool theirs = tc().isRecording();
+
+            if (auto ours = LivePlayback::recordingOf (edit, theirs))
+                return *ours;
+
+            return theirs;
+        }
 
         // Song
         double loopStart() const override               { return tc().getLoopRange().getStart().inSeconds(); }

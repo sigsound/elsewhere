@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "BeatClock.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -200,5 +202,24 @@ inline PlayHeadSetUp setUpToRecord (const Song& s, double start, double end, dou
 
     u.position = preroll;
     return u;
+}
+
+/** Where recording punches in, on the song's clock: `now` (where the clock is as the play
+    head's set up, before the go) moved on to `punchInSeconds`, the samples and beats between
+    them as the song's tempo has them, so launched clips and takes line up with the clock from
+    its first block. Recording that starts while the song plays punches in where it is. */
+inline SyncPoint punchIn (const Song& s, const SyncPoint& now, std::optional<double> punchInSeconds, double sampleRate)
+{
+    if (! punchInSeconds.has_value() || ! s.toBeats)
+        return now;
+
+    const double at = *punchInSeconds;
+    SyncPoint p;
+    p.referenceSample = now.referenceSample + samplesAt (at - now.time, sampleRate);
+    p.monotonicBeat = now.monotonicBeat + (s.toBeats (at) - s.toBeats (now.time));
+    p.unloopedTime = at;
+    p.time = at;
+    p.beat = s.toBeats (at);
+    return p;
 }
 }

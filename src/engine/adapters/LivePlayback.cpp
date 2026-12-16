@@ -2102,6 +2102,7 @@ namespace
         std::atomic<Transport*> transport { nullptr };
         std::atomic<LiveTiming*> timing { nullptr };           // its play waiting for the next block, and where it goes then
         std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
+        std::atomic<bool> recording { false };                  // from punching in until recording stops
     };
 
     std::map<te::Edit*, std::weak_ptr<SongPlayHead>>& songPlayHeads()
@@ -2128,6 +2129,17 @@ namespace
     }
 
     std::atomic<int64_t> playingReads { 0 }, playingDifferences { 0 };
+    std::atomic<int64_t> recordingReads { 0 }, recordingDifferences { 0 };
+    std::atomic<int> punchesPlanned { 0 }, punchesDiffering { 0 }, punchesFromContext { 0 };
+    std::mutex punchDifferenceLock;
+    std::string lastPunchDifference;
+
+    std::shared_ptr<SongPlayHead> connectedPlayHead (te::Edit& edit)
+    {
+        auto& m = songPlayHeads();
+        const auto i = m.find (&edit);
+        return i != m.end() ? i->second.lock() : nullptr;
+    }
 
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
@@ -2840,6 +2852,44 @@ std::optional<LivePlayback::PlayHeadNow> LivePlayback::playHeadOf (te::Edit& edi
 
 int LivePlayback::getNumPlayHeadsSetUp() noexcept     { return playHeadsSetUp.load(); }
 
+std::optional<bool> LivePlayback::recordingOf (te::Edit& edit, std::optional<bool> tracktionRecording)
+{
+    const auto head = connectedPlayHead (edit);
+
+    if (head == nullptr || head->transport.load() == nullptr)
+        return std::nullopt;
+
+    const bool recording = head->recording.load();
+
+    if (tracktionRecording.has_value())
+    {
+        recordingReads.fetch_add (1, std::memory_order_relaxed);
+
+        if (*tracktionRecording != recording)
+            recordingDifferences.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    return recording;
+}
+
+std::pair<int64_t, int64_t> LivePlayback::getRecordingReads() noexcept
+{
+    return { recordingReads.load(), recordingDifferences.load() };
+}
+
+std::pair<int, int> LivePlayback::getPunchesPlanned() noexcept
+{
+    return { punchesPlanned.load(), punchesDiffering.load() };
+}
+
+int LivePlayback::getNumPunchesFromContext() noexcept       { return punchesFromContext.load(); }
+
+std::string LivePlayback::getLastPunchDifference()
+{
+    std::lock_guard l (punchDifferenceLock);
+    return lastPunchDifference;
+}
+
 std::pair<int64_t, int64_t> LivePlayback::getPlayingReads() noexcept
 {
     return { playingReads.load(), playingDifferences.load() };
@@ -3034,6 +3084,9 @@ void LivePlayback::install (te::Engine& engine)
         if (transport == nullptr || timing == nullptr)
             return false;
 
+        if (! recording)
+            head->recording = false;
+
         const double rate = context->getSampleRate();
         const auto song = transportSongOf (tc);
         const auto setUp = recording ? TransportPlan::setUpToRecord (song, range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), rate)
@@ -3056,6 +3109,65 @@ void LivePlayback::install (te::Engine& engine)
         timing->postPosition (setUp.position, std::nullopt);
         playHeadsSetUp.fetch_add (1, std::memory_order_relaxed);
         return true;
+    };
+
+    te::TransportControl::hostPunchesIn = [] (te::TransportControl& tc, te::SyncPoint contextNow,
+                                              std::optional<te::TimePosition> punchInTime, te::SyncPoint theirs) -> std::optional<te::SyncPoint>
+    {
+        auto* context = tc.edit.getCurrentPlaybackContext();
+        const auto head = connectedPlayHead (tc.edit);
+
+        if (! isOwn() || context == nullptr || head == nullptr)
+            return std::nullopt;
+
+        // From the engine's clock, or Tracktion's context's while the engine isn't keeping it
+        // yet (recording rebuilds the song just before it punches in, and the engine's clock
+        // follows from the first block it plays)
+        auto now = LivePlayback::syncPointOf (tc.edit);
+
+        if (! now.has_value())
+        {
+            now = SyncPoint { contextNow.referenceSamplePosition, contextNow.monotonicBeat.v.inBeats(),
+                              contextNow.unloopedTime.inSeconds(), contextNow.time.inSeconds(), contextNow.beat.inBeats() };
+            punchesFromContext.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        const auto ours = TransportPlan::punchIn (transportSongOf (tc), *now,
+                                                  punchInTime ? std::optional<double> (punchInTime->inSeconds()) : std::nullopt,
+                                                  context->getSampleRate());
+        head->recording = true;
+        punchesPlanned.fetch_add (1, std::memory_order_relaxed);
+
+        const auto close = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+
+        if (ours.referenceSample != theirs.referenceSamplePosition
+             || ! close (ours.monotonicBeat, theirs.monotonicBeat.v.inBeats())
+             || ! close (ours.unloopedTime, theirs.unloopedTime.inSeconds())
+             || ! close (ours.time, theirs.time.inSeconds())
+             || ! close (ours.beat, theirs.beat.inBeats()))
+        {
+            punchesDiffering.fetch_add (1, std::memory_order_relaxed);
+            std::lock_guard l (punchDifferenceLock);
+            lastPunchDifference = "engine " + std::to_string (ours.referenceSample) + " @ " + std::to_string (ours.time) + "s beat "
+                                + std::to_string (ours.beat) + " (mono " + std::to_string (ours.monotonicBeat) + "), Tracktion "
+                                + std::to_string (theirs.referenceSamplePosition) + " @ " + std::to_string (theirs.time.inSeconds())
+                                + "s beat " + std::to_string (theirs.beat.inBeats()) + " (mono "
+                                + std::to_string (theirs.monotonicBeat.v.inBeats()) + ")";
+        }
+
+        te::SyncPoint p;
+        p.referenceSamplePosition = ours.referenceSample;
+        p.monotonicBeat = { te::BeatPosition::fromBeats (ours.monotonicBeat) };
+        p.unloopedTime = te::TimePosition::fromSeconds (ours.unloopedTime);
+        p.time = te::TimePosition::fromSeconds (ours.time);
+        p.beat = te::BeatPosition::fromBeats (ours.beat);
+        return p;
+    };
+
+    te::TransportControl::hostRecordingStops = [] (te::TransportControl& tc)
+    {
+        if (const auto head = connectedPlayHead (tc.edit))
+            head->recording = false;
     };
 
     te::TransportControl::hostMoves = [] (te::TransportControl&) -> te::TransportControl::HostMoves*

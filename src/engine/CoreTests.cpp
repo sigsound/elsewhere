@@ -6534,6 +6534,22 @@ namespace
         rs.loopEnd = 4.0;
         u = setUpToRecord (rs, 4.0, longestSong, 4.0, 48000.0);
         c.check ("transport plan: a loop at least a millisecond long", u.stretches[0] == Stretch { true, 192000, 192048 });
+
+        // Punching in: the clock moved on to where recording starts, by the song's tempo (s:
+        // two beats a second)
+        SyncPoint now;
+        now.referenceSample = 1000;
+        now.monotonicBeat = 10.0;
+        now.unloopedTime = now.time = 1.0;
+        now.beat = 2.0;
+        auto in = punchIn (s, now, 3.0, 48000.0);
+        c.check ("transport plan: recording punches in the samples and beats on from the clock",
+                 in.referenceSample == 1000 + 96000 && near (in.monotonicBeat, 14.0) && near (in.unloopedTime, 3.0)
+                  && near (in.time, 3.0) && near (in.beat, 6.0));
+        in = punchIn (s, now, -0.5, 48000.0);
+        c.check ("transport plan: and back, for a pre-roll before the start",
+                 in.referenceSample == 1000 - 72000 && near (in.monotonicBeat, 7.0) && near (in.beat, -1.0));
+        c.check ("transport plan: recording while it plays punches in where it is", punchIn (s, now, std::nullopt, 48000.0) == now);
     }
 
     void liveTimingChecks (Checks& c)

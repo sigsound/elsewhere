@@ -3821,6 +3821,24 @@ nothing that plays sound depends on Tracktion's objects.
     starts, with what plays and records still the same as Tracktion's (`EngineTests.cpp`);
     the full suites.
 
+    15h-5d-2c-2a is done. Where recording punches in is worked out by the engine
+    (`TransportPlan::punchIn`, plain C++): the song's clock where it is as the play head's
+    set up, moved on to the punch-in by the samples and beats between them as the song's
+    tempo map has them; recording that starts while the song plays punches in where it is.
+    The clock's the engine's, or Tracktion's context's while the engine's isn't following
+    yet (recording rebuilds the song just before it punches in, and the engine's clock
+    follows from the first block the engine plays), until the callback's the engine's
+    (15h-5d-3).
+    Launched clips are lined up with it, and the takes start from it. The engine keeps
+    whether the song's recording, from punching in until recording stops, and the song's
+    transport reads it from there (`LivePlayback::recordingOf`). Tracktion's transport is
+    handed these (`TransportControl::hostPunchesIn`, `hostRecordingStops`, in the transport
+    patch) and works out its own alongside, to compare. It still gets the inputs ready to
+    record and gives the go (15h-5d-2c-2b). Tests: the punch-ins (`CoreTests.cpp`); in every
+    live recording case each punch-in the same as Tracktion's, and whether it's recording
+    the same as Tracktion's transport has it whenever it's read (`EngineTests.cpp`); the
+    full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
