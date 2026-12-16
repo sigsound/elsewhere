@@ -41,7 +41,8 @@ namespace inputs
         double adjustSeconds = 0.0;     ///< how far what it records is moved to line up
         bool enabled = true;
         float triggerDb = -50.0f;       ///< an audio input's recording starts once it's this loud
-        int mergeMode = 0;              ///< an audio input's: 0 records takes, 1 replaces what's there
+        int mergeMode = 0;              ///< an audio input's: 0 records takes, 1 replaces what's there, 2 records nothing
+        bool midiRecords = true;        ///< a MIDI input's: it makes recordings
 
         bool operator== (const Settings&) const = default;
     };
@@ -152,6 +153,35 @@ namespace inputs
     {
         for (size_t i = 0; i < input.numChildren(); ++i)
             if (auto& d = input.child (i); d.hasType ("INPUTDEVICEDESTINATION") && d.get ("targetID") == targetId)
+                if (const auto armed = d.get ("armed"); armed == "1" || armed == "true")
+                    return true;
+
+        return false;
+    }
+
+    /** Whether an input makes recordings at all, by its settings: an audio input unless it's
+        set to record nothing, a MIDI input while it's switched to. */
+    inline bool makesRecordings (const Settings& settings, bool midi) noexcept
+    {
+        return midi ? settings.midiRecords : settings.mergeMode != 2;
+    }
+
+    /** Whether an input records onto a target as recording starts: it's armed there and it
+        makes recordings. */
+    inline bool recordsOnto (const Node& input, std::string_view targetId, const Settings& settings, bool midi) noexcept
+    {
+        return makesRecordings (settings, midi) && isArmed (input, targetId);
+    }
+
+    /** Whether an input records anywhere as recording starts: armed somewhere, and it makes
+        recordings. */
+    inline bool recordsAnywhere (const Node& input, const Settings& settings, bool midi) noexcept
+    {
+        if (! makesRecordings (settings, midi))
+            return false;
+
+        for (size_t i = 0; i < input.numChildren(); ++i)
+            if (auto& d = input.child (i); d.hasType ("INPUTDEVICEDESTINATION"))
                 if (const auto armed = d.get ("armed"); armed == "1" || armed == "true")
                     return true;
 

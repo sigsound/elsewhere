@@ -3848,6 +3848,20 @@ nothing that plays sound depends on Tracktion's objects.
     each time recording starts from stopped, with what's recorded and played still the same
     as Tracktion's (`EngineTests.cpp`); the full suites.
 
+    15h-5d-2c-3 is done. Which inputs record, and onto what, is the engine's say as recording
+    starts (`inputs::recordsOnto`, `inputs::recordsAnywhere`, plain C++): an input records onto
+    a track where the song has it armed, if it makes recordings at all (an audio input not set
+    to record nothing, a MIDI input switched to record, which the input's settings now keep
+    too), and onto each track once. Tracktion's context is handed whether each input records
+    (`EditPlaybackContext::hostRecordsFrom`, in
+    `patches/tracktion_engine-host-chooses-recording-inputs.patch`), and the engine's takes
+    pick their tracks the same way; Tracktion's say is worked out alongside, to compare. A
+    track's input, and Tracktion's hosted MIDI inputs, the song doesn't have, so they're still
+    Tracktion's say. Getting the inputs ready stays with Tracktion's context's instances, until
+    the edit's the engine's (15h-6). Tests: the rules (`CoreTests.cpp`); in every live
+    recording case whether each input records, and onto what, the same as Tracktion's, with
+    what's recorded still the same (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -5329,6 +5329,7 @@ namespace
             recordingReadsAtStart = engine::LivePlayback::getRecordingReads();
             punchesAtStart = engine::LivePlayback::getPunchesPlanned();
             goesAtStart = engine::LivePlayback::getNumGoesGiven();
+            inputChoicesAtStart = engine::Recording::getInputChoices();
             const auto setUpsBefore = engine::LivePlayback::getNumPlayHeadsSetUp();
             const auto statesBefore = engine::LivePlayback::getBlockStatesCompared();
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
@@ -5536,6 +5537,7 @@ namespace
         int syncPointsCompared = 0, syncPointsDiffering = 0;
         double positionGap = 0.0;                           ///< the furthest the play head read from the engine was from Tracktion's position, while playing
         std::pair<int64_t, int64_t> recordingReadsAtStart;  ///< the engine's count of whether-it's-recording reads (and differences) as the case began
+        std::pair<int, int> inputChoicesAtStart;            ///< the engine's count of whether inputs record (and differences) as the case began
         int goesAtStart = 0;                                ///< the engine's count of goes given to record as the case began
         std::pair<int, int> punchesAtStart;                 ///< the engine's count of punch-ins worked out (and differing from Tracktion's) as the case began
         std::pair<int64_t, int64_t> playingReadsAtStart;    ///< the engine's count of whether-it's-playing reads (and differences) as the case began   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
@@ -10241,6 +10243,11 @@ namespace
                 const auto planned = punches.first - rig.punchesAtStart.first, punchesDiffer = punches.second - rig.punchesAtStart.second;
                 c.check (label + ": whether it's recording read from the engine, as Tracktion's transport has it",
                          differ == 0, juce::String (differ) + " of " + juce::String (n) + " differ");
+                const auto choices = engine::Recording::getInputChoices();
+                const auto chosen = choices.first - rig.inputChoicesAtStart.first, choicesDiffer = choices.second - rig.inputChoicesAtStart.second;
+                c.check (label + ": which inputs record, and onto what, the engine's say, as Tracktion's",
+                         (chosen > 0 || expectedHeard == 0) && choicesDiffer == 0,
+                         juce::String (choicesDiffer) + " of " + juce::String (chosen) + " differ");
                 const auto goes = engine::LivePlayback::getNumGoesGiven() - rig.goesAtStart;
                 c.check (label + ": the go to record given by the engine, each time recording starts from stopped",
                          goes > 0 || expectedHeard == 0, juce::String (goes));

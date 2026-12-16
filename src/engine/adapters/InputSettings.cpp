@@ -66,6 +66,7 @@ namespace
         else if (auto* midi = dynamic_cast<te::MidiInputDevice*> (&device))
         {
             s.adjustSeconds = midi->getManualAdjustmentMs() / 1000.0;
+            s.midiRecords = midi->recordingEnabled;
         }
 
         return s;
@@ -97,6 +98,8 @@ namespace
         {
             if (midi->getManualAdjustmentMs() != s.adjustSeconds * 1000.0)
                 midi->setManualAdjustmentMs (s.adjustSeconds * 1000.0);
+
+            midi->recordingEnabled = s.midiRecords;
         }
 
         // Last, as it rebuilds what's playing, which then reads the rest

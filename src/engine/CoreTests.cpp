@@ -6324,6 +6324,24 @@ namespace
         c.check ("input routing: not on a track that doesn't take input", ! inputs::heardOn (byId, "1001", s, false));
         s.enabled = false;
         c.check ("input routing: not when it's switched off", ! inputs::heardOn (byId, "1001", s, true));
+
+        // Recording: onto where it's armed, if it makes recordings (byId: armed on 1002)
+        inputs::Settings r;
+        c.check ("input routing: records onto where it's armed, and not where it isn't",
+                 inputs::recordsOnto (byId, "1002", r, false) && ! inputs::recordsOnto (byId, "1001", r, false)
+                  && inputs::recordsAnywhere (byId, r, false));
+        r.mergeMode = 2;
+        c.check ("input routing: an audio input set to record nothing records nowhere",
+                 ! inputs::recordsOnto (byId, "1002", r, false) && ! inputs::recordsAnywhere (byId, r, false)
+                  && inputs::recordsOnto (byId, "1002", r, true));
+        r = {};
+        r.midiRecords = false;
+        c.check ("input routing: nor a MIDI input switched not to",
+                 ! inputs::recordsOnto (byId, "1002", r, true) && ! inputs::recordsAnywhere (byId, r, true)
+                  && inputs::recordsOnto (byId, "1002", r, false));
+        Node unarmed ("INPUTDEVICE");
+        unarmed.insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION")).set ("targetID", "1001");
+        c.check ("input routing: an input armed nowhere records nowhere", ! inputs::recordsAnywhere (unarmed, inputs::Settings(), false));
     }
 
     void liveInputsChecks (Checks& c)

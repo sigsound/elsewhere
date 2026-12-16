@@ -1,0 +1,42 @@
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
+@@ -61,6 +61,10 @@
+     juce::Array<InputDeviceInstance*> getAllInputs();
+     InputDeviceInstance* getInputFor (InputDevice*) const;
+     OutputDeviceInstance* getOutputFor (OutputDevice*) const;
++
++    /** Elsewhere: whether an input records as recording starts, decided by a host, in place of
++        the input's own say (no function, or none given, to leave it to the input). */
++    static inline std::function<std::optional<bool> (InputDeviceInstance&)> hostRecordsFrom;
+ 
+     Edit& edit;
+     TransportControl& transport;
+--- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
++++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
+@@ -803,15 +803,24 @@
+ 
+         return false;
+     };
++
++    auto records = [] (InputDeviceInstance& in)
++    {
++        if (hostRecordsFrom)
++            if (auto host = hostRecordsFrom (in))
++                return *host;
+ 
++        return in.isRecordingActive();
++    };
++
+     for (int i = waveInputs.size(); --i >= 0 && ! anyContextHasErrors();)
+         if (auto wi = waveInputs.getUnchecked (i))
+-            if (wi->isRecordingActive())
++            if (records (*wi))
+                 inputAndContexts.push_back ({ wi, wi->prepareToRecord (getDefaultRecordingParameters (*this, start, punchIn)) });
+ 
+     for (int i = midiInputs.size(); --i >= 0 && ! anyContextHasErrors();)
+         if (auto mi = midiInputs.getUnchecked (i))
+-            if (mi->isRecordingActive())
++            if (records (*mi))
+                 inputAndContexts.push_back ({ mi, mi->prepareToRecord (getDefaultRecordingParameters (*this, start, punchIn)) });
+ 
+     // Check if any devices started

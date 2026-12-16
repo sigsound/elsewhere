@@ -96,6 +96,10 @@ namespace elsewhere::engine::Recording
 
     int getNumSlotTakesStarted();
 
+    /** How many times the engine has said whether an input records (anywhere, or onto a
+        target) as recording starts, and how many of those Tracktion's say differed, for tests. */
+    std::pair<int, int> getInputChoices();
+
     /** How many messages played on MIDI inputs the engine has kept, to be captured later. */
     int64_t getNumMidiMessagesKept();
 }

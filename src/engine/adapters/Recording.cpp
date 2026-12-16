@@ -65,6 +65,56 @@ namespace
         return i != slotTakes().end() && i->second.device == &device && i->second.track == target;
     }
 
+    std::atomic<int> inputChoices { 0 }, inputChoicesDiffering { 0 };
+
+    /** Whether an input records onto a target (or anywhere, given none) as recording starts:
+        the engine's say, from the song (armed there) and the input's settings (making
+        recordings). Tracktion's (its destinations' flags and the input's own), worked out
+        alongside, is compared. Empty, for Tracktion's say, where the song doesn't have the
+        input: a track's input, or one of Tracktion's hosted MIDI inputs. */
+    std::optional<bool> recordsAsSongHasIt (te::InputDeviceInstance& in, std::optional<te::EditItemID> target)
+    {
+        auto& device = in.owner;
+        auto* midi = dynamic_cast<te::MidiInputDevice*> (&device);
+
+        if (! isOwn() || device.isTrackDevice() || (midi != nullptr && te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midi)))
+            return std::nullopt;
+
+        EditSongWriter songNow (in.edit);
+        const auto* songInputs = songNow.nodeFor (in.edit.state.getChildWithName (te::IDs::INPUTDEVICES));
+        const auto* input = songInputs == nullptr ? nullptr
+                                                  : inputs::find (*songInputs, device.getDeviceID().toStdString(), device.getName().toStdString());
+
+        if (input == nullptr)
+            return std::nullopt;
+
+        const auto settings = inputSettingsOf (device);
+        const bool ours = target.has_value() ? inputs::recordsOnto (*input, target->toString().toStdString(), settings, midi != nullptr)
+                                             : inputs::recordsAnywhere (*input, settings, midi != nullptr);
+        const bool theirs = target.has_value() ? in.isRecordingActive (*target) : in.isRecordingActive();
+
+        inputChoices.fetch_add (1, std::memory_order_relaxed);
+
+        if (ours != theirs)
+            inputChoicesDiffering.fetch_add (1, std::memory_order_relaxed);
+
+        return ours;
+    }
+
+    /** The targets an input records onto as recording starts, each once. */
+    std::vector<te::EditItemID> targetsRecordedOnto (te::Edit& edit, te::InputDeviceInstance& instance)
+    {
+        std::vector<te::EditItemID> targets;
+
+        for (auto dest : instance.destinations)
+            if (recordsAsSongHasIt (instance, dest->targetID).value_or (dest->recordEnabled)
+                 && ! leftToSlot (edit, instance.owner, dest->targetID)
+                 && std::find (targets.begin(), targets.end(), dest->targetID) == targets.end())
+                targets.push_back (dest->targetID);
+
+        return targets;
+    }
+
     std::atomic<int> plansMade { 0 }, plansDiffering { 0 };
     std::string lastDifference;
 
@@ -899,9 +949,7 @@ namespace
         te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
         {
             if (params.targets.empty())
-                for (auto dest : instance.destinations)
-                    if (dest->recordEnabled && ! leftToSlot (edit, instance.owner, dest->targetID))
-                        params.targets.push_back (dest->targetID);
+                params.targets = targetsRecordedOnto (edit, instance);
 
             te::InputDeviceInstance::PreparedContext results;
 
@@ -1409,9 +1457,7 @@ namespace
         te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
         {
             if (params.targets.empty())
-                for (auto dest : instance.destinations)
-                    if (dest->recordEnabled && ! leftToSlot (edit, instance.owner, dest->targetID))
-                        params.targets.push_back (dest->targetID);
+                params.targets = targetsRecordedOnto (edit, instance);
 
             te::InputDeviceInstance::PreparedContext results;
 
@@ -1825,6 +1871,10 @@ int getNumSlotTakesStarted()        { return slotTakesStarted.load(); }
 
 void install (te::Engine&)
 {
+    // Which inputs record, and onto what, as recording starts: the engine's say, from the song
+    // and the inputs' settings
+    te::EditPlaybackContext::hostRecordsFrom = [] (te::InputDeviceInstance& in) { return recordsAsSongHasIt (in, std::nullopt); };
+
     // What a recording's file is called: the engine's. Tracktion's choice is handed over to
     // compare (any difference noted, apart from what the engine does better), and kept on
     // its fallback.
@@ -2017,5 +2067,10 @@ void unwatchFinished (te::Edit& edit, int key)
     }
 }
 int getNumMidiTakesLaidOut()        { return midiTakesLaidOut.load(); }
+
+std::pair<int, int> getInputChoices()
+{
+    return { inputChoices.load(), inputChoicesDiffering.load() };
+}
 
 } // namespace elsewhere::engine::Recording
