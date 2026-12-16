@@ -3885,6 +3885,33 @@ nothing that plays sound depends on Tracktion's objects.
     state, which live in the playback context, so they go with it, when the edit does
     (15h-6).
 
+    15h-6, the edit goes, in these steps. Today Tracktion's edit holds the song and the
+    engine sees it through a mirror (`ValueTreeMirror`); about 5,400 uses of Tracktion's
+    types are left, most in the adapters and the tests, the rest in the views, mixing,
+    routing, takes, the project, the importers and exporters, the control surfaces and the
+    links to collaborators and Somewhere.
+    - 15h-6a, the mirror turned round: the engine's tree is the song (`OpenSong` owns it,
+      changes and undo the engine's), and Tracktion's edit is kept in step from it for
+      what still reads Tracktion's objects; what still writes through Tracktion's objects
+      comes back to the song as the engine's changes, so there's one song and one undo.
+    - 15h-6b, projects opened and saved through `TreeXml` alone, the edit made from the
+      song rather than the song from the edit.
+    - 15h-6c, the views (the arrangement, Session, detail, mixer, track headers, the device
+      panels and plug-in windows) and the selection with no Tracktion types: ids and the
+      song's nodes only.
+    - 15h-6d, mixing, routing, takes, comping, freezing and bouncing, and the drum and
+      modulator tools, through the engine's edits alone.
+    - 15h-6e, playing and recording with no playback context: the engine's song guest plays
+      each song straight from the engine, the inputs (audio and MIDI) read by the engine
+      alone, the transport and takes with no Tracktion instances; what's left of 15h-5d-3.
+    - 15h-6f, hosting plug-ins with no Tracktion plug-in wrapped round the engine's: the
+      devices and hosted plug-ins the song's alone.
+    - 15h-6g, the importers and exporters, the control surfaces, collaboration and the link
+      to Somewhere with no Tracktion types.
+    - 15h-6h, no edit made: the tests that still build songs through Tracktion's objects
+      build them through the engine's edits (keeping Tracktion's runs only as the
+      comparison, until 15h-7), and nothing else makes an edit.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
