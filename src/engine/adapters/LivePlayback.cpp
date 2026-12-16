@@ -48,7 +48,7 @@ namespace elsewhere::engine
 namespace
 {
     std::atomic<int64_t> blocksPlayed { 0 }, clickBlocksPlayed { 0 }, blocksTimed { 0 }, blocksStepped { 0 };
-    std::atomic<int> startsPlanned { 0 }, movesPlanned { 0 };
+    std::atomic<int> startsPlanned { 0 }, movesPlanned { 0 }, playHeadsSetUp { 0 };
 
     /** What the engine's transport plan reads of a song. */
     TransportPlan::Song transportSongOf (te::TransportControl& tc)
@@ -2100,7 +2100,7 @@ namespace
     struct SongPlayHead
     {
         std::atomic<Transport*> transport { nullptr };
-        std::atomic<const LiveTiming*> timing { nullptr };     // its play waiting for the next block
+        std::atomic<LiveTiming*> timing { nullptr };           // its play waiting for the next block, and where it goes then
         std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
     };
 
@@ -2838,6 +2838,8 @@ std::optional<LivePlayback::PlayHeadNow> LivePlayback::playHeadOf (te::Edit& edi
     return now;
 }
 
+int LivePlayback::getNumPlayHeadsSetUp() noexcept     { return playHeadsSetUp.load(); }
+
 std::pair<int64_t, int64_t> LivePlayback::getPlayingReads() noexcept
 {
     return { playingReads.load(), playingDifferences.load() };
@@ -3013,6 +3015,47 @@ void LivePlayback::install (te::Engine& engine)
             start.click = te::TimeRange (te::TimePosition::fromSeconds (plan.click->first), te::TimePosition::fromSeconds (plan.click->second));
 
         return start;
+    };
+
+    // The play head set up to start by the engine, on its own transport
+    te::TransportControl::hostSetsUpPlayHead = [] (te::TransportControl& tc, bool recording, te::TimeRange range, te::TimePosition from) -> bool
+    {
+        auto* context = tc.edit.getCurrentPlaybackContext();
+        auto& heads = songPlayHeads();
+        const auto i = heads.find (&tc.edit);
+
+        if (! isOwn() || context == nullptr || i == heads.end())
+            return false;
+
+        const auto head = i->second.lock();
+        auto* transport = head != nullptr ? head->transport.load() : nullptr;
+        auto* timing = head != nullptr ? head->timing.load() : nullptr;
+
+        if (transport == nullptr || timing == nullptr)
+            return false;
+
+        const double rate = context->getSampleRate();
+        const auto song = transportSongOf (tc);
+        const auto setUp = recording ? TransportPlan::setUpToRecord (song, range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), rate)
+                                     : TransportPlan::setUpToPlay (range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), song.looping, rate);
+
+        for (size_t n = 0; n < setUp.stretches.size(); ++n)
+        {
+            const auto& s = setUp.stretches[n];
+
+            if (setUp.playNow && n + 1 == setUp.stretches.size())
+                transport->play ({ s.start, s.end }, s.loop);
+            else
+                transport->setLoopRange (s.loop, { s.start, s.end });
+        }
+
+        if (setUp.rollIn.has_value())
+            transport->setRollInToLoop (*setUp.rollIn);
+
+        // As the next block starts, so it plays from there rather than a block on
+        timing->postPosition (setUp.position, std::nullopt);
+        playHeadsSetUp.fetch_add (1, std::memory_order_relaxed);
+        return true;
     };
 
     te::TransportControl::hostMoves = [] (te::TransportControl&) -> te::TransportControl::HostMoves*

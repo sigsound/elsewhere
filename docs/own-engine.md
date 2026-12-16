@@ -3807,6 +3807,20 @@ nothing that plays sound depends on Tracktion's objects.
     than a quarter of a second from it (`EngineTests.cpp`); the song transport's cases still
     the same as Tracktion's; the full suites.
 
+    15h-5d-2c-1 is done. The engine sets its own play head up to start
+    (`TransportPlan::setUpToPlay`, `TransportPlan::setUpToRecord`, plain C++), on its own
+    transport: playing goes at once over what it plays (round the loop in one) from where
+    it was planned to; recording is set over its stretch from the pre-roll (with a count-in,
+    looping from the start on first; in a loop, the loop, at least a millisecond long, run
+    up into from the pre-roll) and waits for the go. Where it starts is taken as the next
+    block starts, so it doesn't start a block on. Tracktion's transport is handed this
+    (`TransportControl::hostSetsUpPlayHead`, in the transport patch) in place of setting its
+    play head itself; it still keeps whether it's playing and recording, gets the inputs
+    ready to record, and gives the go (15h-5d-2c-2). Tests: the set-ups (`CoreTests.cpp`);
+    in every live case the engine sets the play head up each time it decides where it
+    starts, with what plays and records still the same as Tracktion's (`EngineTests.cpp`);
+    the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

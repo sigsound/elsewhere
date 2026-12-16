@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.h
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.h
-@@ -311,7 +311,31 @@
+@@ -311,7 +311,36 @@
  
      /** Stops all TransportControl[s] in the Engine playing. @see stop. */
      static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
@@ -14,7 +14,7 @@
 +        TimePosition position, start, end, preroll;
 +        std::optional<TimeRange> click;
 +    };
-+
+ 
 +    static inline std::function<std::optional<HostStart> (TransportControl&, bool recording)> hostStart;
 +
 +    /** Where a host puts the play head when asked to move it (`requested`), and when recording
@@ -26,8 +26,13 @@
 +        virtual TimePosition moveTo (TransportControl&, TimePosition requested) = 0;
 +        virtual TimePosition afterRecording (TransportControl&, TimePosition stoppedAt, TimePosition loopedAt, bool discarded) = 0;
 +    };
- 
++
 +    static inline std::function<HostMoves* (TransportControl&)> hostMoves;
++
++    /** If set, sets the play head up to start, in place of this transport: playing over the
++        range from the position, or recording over it from the pre-roll. Returns false to leave
++        it to this transport. */
++    static inline std::function<bool (TransportControl&, bool recording, TimeRange, TimePosition)> hostSetsUpPlayHead;
 +
      /** Restarts all TransportControl[s] in the Edit. @see stop. */
      static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
@@ -55,7 +60,28 @@
          {
              const auto cursorPos = position.get();
              const auto loopRange = getLoopRange();
-@@ -1459,9 +1471,21 @@
+@@ -1403,12 +1415,15 @@
+ 
+         if (playbackContext)
+         {
+-            playHeadWrapper->play ({ transportState->startTime, transportState->endTime }, looping);
++            if (! (hostSetsUpPlayHead && hostSetsUpPlayHead (*this, false, { transportState->startTime, transportState->endTime }, position)))
++            {
++                playHeadWrapper->play ({ transportState->startTime, transportState->endTime }, looping);
+ 
+-            // Post the position change to be dispatched otherwise what we're effectively doing is setting
+-            // the position for "this" block and it will get incremented the next block, actually starting
+-            // playback 1 block from the start
+-            playHeadWrapper->setPosition (position);
++                // Post the position change to be dispatched otherwise what we're effectively doing is setting
++                // the position for "this" block and it will get incremented the next block, actually starting
++                // playback 1 block from the start
++                playHeadWrapper->setPosition (position);
++            }
+         }
+         else
+         {
+@@ -1459,9 +1474,21 @@
                  const auto loopRange = getLoopRange();
                  transportState->startTime   = position.get();
                  transportState->endTime     = Edit::getMaximumEditEnd();
@@ -78,7 +104,7 @@
                      if (loopRange.getLength() < 2s)
                      {
                          engine.getUIBehaviour().showWarningMessage (TRANS("To record in loop mode, the length of loop must be greater than 2 seconds."));
-@@ -1487,8 +1511,8 @@
+@@ -1487,8 +1514,8 @@
                          transportState->startTime = 0s;
                  }
  
@@ -89,7 +115,55 @@
                  const auto& ts = edit.tempoSequence;
  
                  if (numCountInBeats > 0)
-@@ -1567,8 +1591,12 @@
+@@ -1519,26 +1546,30 @@
+ 
+                 if (playbackContext)
+                 {
+-                    if (edit.getNumCountInBeats() > 0)
+-                        playHeadWrapper->setLoopTimes (true, { transportState->startTime.get(), Edit::getMaximumEditEnd() });
+-
+-                    if (looping)
++                    if (! (hostSetsUpPlayHead && hostSetsUpPlayHead (*this, true, { transportState->startTime.get(), transportState->endTime.get() }, prerollStart)))
+                     {
+-                        // The order of this is critical as the audio thread might jump in and reset the
+-                        // roll-in-to-loop status of the loop-range is not set first
+-                        auto lr = getLoopRange();
+-                        lr = lr.withEnd (std::max (lr.getEnd(), lr.getStart() + 0.001s));
+-                        playHeadWrapper->setLoopTimes (true, lr);
+-                        playHeadWrapper->setRollInToLoop (prerollStart);
+-                    }
+-                    else
+-                    {
+-                        // Set the playhead loop times before preparing the context as this will be used by
+-                        // the RecordingContext to initialise itself
+-                        playHeadWrapper->setLoopTimes (false, { prerollStart, transportState->endTime.get() });
++                        if (edit.getNumCountInBeats() > 0)
++                            playHeadWrapper->setLoopTimes (true, { transportState->startTime.get(), Edit::getMaximumEditEnd() });
++
++                        if (looping)
++                        {
++                            // The order of this is critical as the audio thread might jump in and reset the
++                            // roll-in-to-loop status of the loop-range is not set first
++                            auto lr = getLoopRange();
++                            lr = lr.withEnd (std::max (lr.getEnd(), lr.getStart() + 0.001s));
++                            playHeadWrapper->setLoopTimes (true, lr);
++                            playHeadWrapper->setRollInToLoop (prerollStart);
++                        }
++                        else
++                        {
++                            // Set the playhead loop times before preparing the context as this will be used by
++                            // the RecordingContext to initialise itself
++                            playHeadWrapper->setLoopTimes (false, { prerollStart, transportState->endTime.get() });
++                        }
++
++                        playHeadWrapper->setPosition (prerollStart);
+                     }
+ 
+-                    playHeadWrapper->setPosition (prerollStart);
+                     position = prerollStart;
+ 
+                     // Prepare the recordings after the playhead has been setup to avoid synchronisation problems
+@@ -1567,8 +1598,12 @@
  
                      playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
  
@@ -103,7 +177,7 @@
                          // As the pre-roll will be "num count in beats - 0.5" we have to add that back on before our calculation
                          // We also roll back 0.5 beats the end time to avoid hearing a block that starts directly or just before a beat
                          const auto clickStartBeat = ts.toBeats (prerollStart);
-@@ -1670,9 +1698,12 @@
+@@ -1670,9 +1705,12 @@
          playbackContext->stopRecording (recEndTime, transportState->discardRecordings)
              .map_error ([this] (auto err) { engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err); });
  
@@ -119,7 +193,7 @@
  
          listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, transportState->discardRecordings);
      }
-@@ -1708,8 +1739,12 @@
+@@ -1708,8 +1746,12 @@
  
      auto newPos = TimePosition::fromSeconds (static_cast<double> (state[IDs::position]));
  

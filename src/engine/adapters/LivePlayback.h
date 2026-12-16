@@ -77,6 +77,9 @@ namespace elsewhere::engine
             Main thread. */
         std::optional<PlayHeadNow> playHeadOf (te::Edit&, std::optional<bool> tracktionPlaying = std::nullopt);
 
+        /** How many times the engine has set a song's play head up to start, for tests. */
+        int getNumPlayHeadsSetUp() noexcept;
+
         /** How many times whether a song's playing has been read from the engine, and how many
             of those Tracktion's transport said otherwise, for tests. */
         std::pair<int64_t, int64_t> getPlayingReads() noexcept;

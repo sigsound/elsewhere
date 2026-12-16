@@ -5,9 +5,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace elsewhere::engine::TransportPlan
 {
@@ -138,5 +140,65 @@ inline double afterRecording (const Song& s, double startedAt, double stoppedAt,
         return startedAt;
 
     return s.looping ? loopedAt : stoppedAt;
+}
+
+//==============================================================================
+/** A time's sample on the play head: the nearest, halves away from zero. */
+inline int64_t samplesAt (double seconds, double sampleRate)
+{
+    return static_cast<int64_t> (seconds * sampleRate + (seconds >= 0.0 ? 0.5 : -0.5));
+}
+
+/** How the play head's set up to start. */
+struct PlayHeadSetUp
+{
+    struct Stretch
+    {
+        bool loop = false;
+        int64_t start = 0, end = 0;     ///< samples
+
+        bool operator== (const Stretch&) const = default;
+    };
+
+    std::vector<Stretch> stretches;     ///< what it plays, set in this order (the last one stands)
+    std::optional<int64_t> rollIn;      ///< where it runs up into the loop from, recording in one
+    bool playNow = false;               ///< set going over the last stretch at once (playing), or left for the go (recording)
+    double position = 0.0;              ///< where it starts (seconds), as the next block does
+};
+
+/** Setting the play head up to play what start() planned: over its stretch (round it in a
+    loop), at once, from where it planned. */
+inline PlayHeadSetUp setUpToPlay (double start, double end, double position, bool looping, double sampleRate)
+{
+    PlayHeadSetUp u;
+    u.stretches.push_back ({ looping, samplesAt (start, sampleRate), samplesAt (end, sampleRate) });
+    u.playNow = true;
+    u.position = position;
+    return u;
+}
+
+/** Setting the play head up to record what record() planned, from its pre-roll: with a
+    count-in, first looping from the start on (as the count-in's clicks are worked out from
+    it); then in a loop, the loop (at least a millisecond long), run up into from the pre-roll;
+    otherwise from the pre-roll to the end. */
+inline PlayHeadSetUp setUpToRecord (const Song& s, double start, double end, double preroll, double sampleRate)
+{
+    PlayHeadSetUp u;
+
+    if (s.countInBeats > 0.0)
+        u.stretches.push_back ({ true, samplesAt (start, sampleRate), samplesAt (longestSong, sampleRate) });
+
+    if (s.looping)
+    {
+        u.stretches.push_back ({ true, samplesAt (s.loopStart, sampleRate), samplesAt (std::max (s.loopEnd, s.loopStart + 0.001), sampleRate) });
+        u.rollIn = samplesAt (preroll, sampleRate);
+    }
+    else
+    {
+        u.stretches.push_back ({ false, samplesAt (preroll, sampleRate), samplesAt (end, sampleRate) });
+    }
+
+    u.position = preroll;
+    return u;
 }
 }

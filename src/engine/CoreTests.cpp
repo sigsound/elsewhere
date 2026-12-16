@@ -6500,6 +6500,40 @@ namespace
         c.check ("transport plan: one in a loop stays where it is in the loop", near (afterRecording (s, 2.0, 9.0, 5.0, false), 5.0));
         s.looping = false;
         c.check ("transport plan: otherwise it stays where the recording ended", near (afterRecording (s, 2.0, 9.0, 5.0, false), 9.0));
+
+        // Setting the play head up to start (48 kHz)
+        using Stretch = PlayHeadSetUp::Stretch;
+        c.check ("transport plan: samples round to the nearest, halves away from zero",
+                 samplesAt (1.0, 48000.0) == 48000 && samplesAt (0.5 / 48000.0, 48000.0) == 1 && samplesAt (-0.5 / 48000.0, 48000.0) == -1
+                  && samplesAt (0.49 / 48000.0, 48000.0) == 0);
+
+        auto u = setUpToPlay (2.0, longestSong, 2.5, false, 48000.0);
+        c.check ("transport plan: playing goes at once over what it plays, from where it planned",
+                 u.playNow && u.stretches.size() == 1 && u.stretches[0] == Stretch { false, 96000, samplesAt (longestSong, 48000.0) }
+                  && ! u.rollIn.has_value() && near (u.position, 2.5));
+        u = setUpToPlay (4.0, 8.0, 4.0, true, 48000.0);
+        c.check ("transport plan: playing in a loop goes round it", u.stretches[0] == Stretch { true, 192000, 384000 });
+
+        Song rs;
+        rs.loopStart = 4.0;
+        rs.loopEnd = 8.0;
+        u = setUpToRecord (rs, 2.0, longestSong, 2.0, 48000.0);
+        c.check ("transport plan: recording waits for the go, from the pre-roll on",
+                 ! u.playNow && u.stretches.size() == 1 && u.stretches[0] == Stretch { false, 96000, samplesAt (longestSong, 48000.0) }
+                  && ! u.rollIn.has_value() && near (u.position, 2.0));
+        rs.countInBeats = 4.0;
+        u = setUpToRecord (rs, 2.0, longestSong, -0.25, 48000.0);
+        c.check ("transport plan: with a count-in, it loops from the start on first",
+                 u.stretches.size() == 2 && u.stretches[0] == Stretch { true, 96000, samplesAt (longestSong, 48000.0) }
+                  && u.stretches[1] == Stretch { false, -12000, samplesAt (longestSong, 48000.0) } && near (u.position, -0.25));
+        rs.countInBeats = 0.0;
+        rs.looping = true;
+        u = setUpToRecord (rs, 4.0, longestSong, 3.0, 48000.0);
+        c.check ("transport plan: in a loop, the loop, run up into from the pre-roll",
+                 u.stretches.size() == 1 && u.stretches[0] == Stretch { true, 192000, 384000 } && u.rollIn == std::optional<int64_t> (144000));
+        rs.loopEnd = 4.0;
+        u = setUpToRecord (rs, 4.0, longestSong, 4.0, 48000.0);
+        c.check ("transport plan: a loop at least a millisecond long", u.stretches[0] == Stretch { true, 192000, 192048 });
     }
 
     void liveTimingChecks (Checks& c)

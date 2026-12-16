@@ -5326,6 +5326,7 @@ namespace
             const auto timedBefore = engine::LivePlayback::getNumTimedBlocks();
             const auto steppedBefore = engine::LivePlayback::getNumSteppedBlocks();
             const auto startsBefore = engine::LivePlayback::getNumStartsPlanned();
+            const auto setUpsBefore = engine::LivePlayback::getNumPlayHeadsSetUp();
             const auto statesBefore = engine::LivePlayback::getBlockStatesCompared();
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
@@ -5440,6 +5441,7 @@ namespace
             steppedBlocks = engine::LivePlayback::getNumSteppedBlocks() - steppedBefore;
             inputBlocksMetered = engine::Meters::getNumInputBlocksMetered() - inputBlocksBefore;
             startsPlanned = engine::LivePlayback::getNumStartsPlanned() - startsBefore;
+            playHeadsSetUp = engine::LivePlayback::getNumPlayHeadsSetUp() - setUpsBefore;
             statesCompared = engine::LivePlayback::getBlockStatesCompared().first - statesBefore.first;
             statesDiffering = engine::LivePlayback::getBlockStatesCompared().second - statesBefore.second;
             movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
@@ -5533,6 +5535,7 @@ namespace
         std::pair<int64_t, int64_t> playingReadsAtStart;    ///< the engine's count of whether-it's-playing reads (and differences) as the case began   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
         int64_t statesCompared = 0, statesDiffering = 0;   ///< pieces of blocks the engine worked out where they play, and how many differed from Tracktion's, the last time
         int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
+        int playHeadsSetUp = 0;             ///< how many times the engine set the play head up to start, the last time
         int startsPlanned = 0;              ///< how many times the engine decided where playing or recording started, the last time     ///< how many blocks the engine metered the inputs for, the last time
         int64_t steppedBlocks = 0;  ///< how many blocks the engine moved the song's timing on for (LiveTiming), the last time
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
@@ -10216,6 +10219,8 @@ namespace
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": the engine decides where it starts playing or recording", rig.startsPlanned > 0, juce::String (rig.startsPlanned));
+            c.check (label + ": and sets its own play head up to start there", rig.playHeadsSetUp == rig.startsPlanned,
+                     juce::String (rig.playHeadsSetUp) + " of " + juce::String (rig.startsPlanned));
             {
                 const auto reads = engine::LivePlayback::getPlayingReads();
                 const auto n = reads.first - rig.playingReadsAtStart.first, differ = reads.second - rig.playingReadsAtStart.second;
