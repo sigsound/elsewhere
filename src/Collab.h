@@ -836,7 +836,9 @@ namespace Collab
             if (! out.openedOk())
                 return;
 
-            juce::String sent;
+            // Gathered in a stream, not by adding to a String: each += measures and copies all
+            // that's gone before, which froze the app for minutes after a long take
+            juce::MemoryOutputStream sent;
 
             for (int opIndex = 0; opIndex < pendingLocal.size(); ++opIndex)
             {
@@ -888,7 +890,7 @@ namespace Collab
             pendingSubtrees.clear();
 
             if (onLocalOps)
-                onLocalOps (sent);
+                onLocalOps (sent.toString());
         }
 
         //==============================================================================

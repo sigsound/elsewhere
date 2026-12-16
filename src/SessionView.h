@@ -338,9 +338,15 @@ public:
     /** The clip in it, by id, or 0. */
     uint64_t clipId() const
     {
-        if (auto* s = engine::song::slotWithId (song.root(), slotId))
-            if (auto* c = engine::song::clipInSlot (*s))
-                return idOf (*c);
+        // Through its own track (indexed), not a search of the whole song: every slot asks
+        // this 20 times a second, and a song with long takes has a lot to search
+        auto* track = song.track (trackId);
+        const auto id = std::to_string (slotId);
+
+        for (auto* s : track != nullptr ? engine::song::slotsOf (*track) : std::vector<const engine::Node*>())
+            if (s->get ("id") == id)
+                if (auto* c = engine::song::clipInSlot (*s))
+                    return idOf (*c);
 
         return 0;
     }
