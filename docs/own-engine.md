@@ -3937,6 +3937,19 @@ nothing that plays sound depends on Tracktion's objects.
     Sampler, and four more with automation and a mapping (`EngineTests.cpp`,
     `DeviceTests.cpp`); the full suites.
 
+    15h-6b-3 is done. What a song saved by another app built on Tracktion uses that
+    Elsewhere can't make becomes what it can on the engine's tree as the song opens
+    (`upgradeImportedFeatures`, `SongUpgrades.h`, plain C++): a rack that's a plain chain
+    becomes its devices, other racks, inserts, clips' effects, clips of clips and the
+    output's fades go, stretching becomes Elsewhere's, frozen and comped tracks play live,
+    and what sounds different is noted, as before. The app's pass on Tracktion's tree stays
+    only to compare with, until 15h-7. Still Tracktion's as a song opens: its own upgrade of
+    songs older than Elsewhere, and fixing the transpose of audio that followed the song's
+    key (which needs the song's key where each clip starts). Tests: racks unracked, with
+    their ids, used twice and switched off; clips, tracks and the output; the notes, once
+    each in the order found (`CoreTests.cpp`); the engine's upgrade the same as the app's on
+    the imported project (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

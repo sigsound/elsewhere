@@ -46,8 +46,13 @@ namespace ImportedFeatures
     };
 
     /** Converts what a saved edit uses that Elsewhere can't make, in place, before the edit is
-        created from it. Notes are added to the report. */
+        created from it, through the engine. Notes are added to the report. */
     void upgrade (juce::ValueTree edit, Report&);
+
+    /** Whether the engine's upgrade (engine::upgrades::upgradeImportedFeatures), which the
+        one above goes through, does just what the app's did on Tracktion's tree, for tests
+        (until the comparisons become reference tests, 15h-7). */
+    bool sameAsBefore (const juce::ValueTree& edit, juce::String& detail);
 
     /** Converts what needs the created edit to work out (an audio clip following the song's
         key becomes its fixed transpose). Run straight after creating it. */

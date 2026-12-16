@@ -48,4 +48,12 @@ OldEffectsReport upgradeOldEffects (Node&);
 /** The device type an old effect's type becomes, or empty if it isn't one. */
 std::string deviceTypeForOldEffect (std::string_view oldType);
 
+/** A song saved by another app built on Tracktion can use things Elsewhere has no controls
+    for: each becomes the nearest thing Elsewhere has, in place (see ImportedFeatures.h for
+    the table): a rack that's a plain chain becomes its devices, other racks, inserts, clips'
+    effects, clips of clips, fades on the output and resampling go, stretching becomes
+    Elsewhere's, and frozen or comped tracks each play live. Each kind of change that sounds
+    different is noted once, in the order found, as a sentence for the musician. */
+void upgradeImportedFeatures (Node& song, std::vector<std::string>& notes);
+
 } // namespace elsewhere::engine::upgrades

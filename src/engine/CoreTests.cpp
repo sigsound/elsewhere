@@ -6538,6 +6538,71 @@ namespace
         c.check ("song upgrades: upgraded once, there's nothing left to do", ! upgradeOldEffects (edit).changedAnything());
         c.check ("song upgrades: the device each old effect becomes", deviceTypeForOldEffect ("4osc") == "elsewherePoly"
                  && deviceTypeForOldEffect ("lowpass") == "elsewhereFilter" && deviceTypeForOldEffect ("sampler").empty());
+
+        // What another app made
+        {
+            Node imported ("EDIT");
+            imported.set ("id", "0");
+            auto& t1 = imported.insert (std::make_unique<Node> ("TRACK"));
+            t1.set ("id", "10");
+            t1.set ("frozen", "1");
+            t1.set ("compGroup", "2");
+            auto inst = [] (Node& t, const char* id, const char* enabled)
+            {
+                auto& p = t.insert (std::make_unique<Node> ("PLUGIN"));
+                p.set ("type", "rack");
+                p.set ("id", id);
+                p.set ("rackType", "50");
+                if (enabled != nullptr) p.set ("enabled", enabled);
+            };
+            inst (t1, "11", nullptr);
+            auto& t2 = imported.insert (std::make_unique<Node> ("TRACK"));
+            t2.set ("id", "20");
+            inst (t2, "21", nullptr);
+            inst (t2, "22", "0");
+            auto& clip = t2.insert (std::make_unique<Node> ("AUDIOCLIP"));
+            clip.set ("elastiqueMode", "6");
+            clip.set ("fadeInBehaviour", "1");
+            clip.set ("fadeIn", "0.5");
+            clip.insert (std::make_unique<Node> ("PLUGIN")).set ("type", "volume");
+            t2.insert (std::make_unique<Node> ("CONTAINERCLIP"));
+
+            auto& racks = imported.insert (std::make_unique<Node> ("RACKS"));
+            auto& rack = racks.insert (std::make_unique<Node> ("RACK"));
+            rack.set ("id", "50");
+            for (auto* id : { "60", "61" })
+                rack.insert (std::make_unique<Node> ("PLUGININSTANCE")).insert (std::make_unique<Node> ("PLUGIN")).set ("id", id);
+            auto wire = [&] (const char* src, const char* dst, const char* pin)
+            {
+                auto& w = rack.insert (std::make_unique<Node> ("CONNECTION"));
+                w.set ("src", src); w.set ("dst", dst); w.set ("srcPin", pin); w.set ("dstPin", pin);
+            };
+            for (auto* pin : { "1", "2" }) { wire ("0", "60", pin); wire ("60", "61", pin); wire ("61", "0", pin); }
+            imported.insert (std::make_unique<Node> ("MASTERVOLUME")).set ("fadeOut", "2.0");
+
+            std::vector<std::string> notes;
+            upgradeImportedFeatures (imported, notes);
+            auto& a = imported.child (0);
+            auto& b = imported.child (1);
+            c.check ("song upgrades: a rack that's a plain chain becomes its devices in its place, keeping their ids the first time",
+                     a.numChildren() == 2 && a.child (0).get ("id") == "60" && a.child (1).get ("id") == "61", std::to_string (a.numChildren()));
+            c.check ("song upgrades: used again, its devices get new ids; switched off, it goes with nothing in its place",
+                     b.numChildren() >= 2 && b.child (0).get ("id") == "62" && b.child (1).get ("id") == "63" && b.child (2).hasType ("AUDIOCLIP"),
+                     std::to_string (b.numChildren()));
+            c.check ("song upgrades: the racks themselves go, and frozen and comped tracks play live", imported.firstChild ("RACKS") == nullptr
+                     && ! a.has ("frozen") && ! a.has ("compGroup"));
+            const auto& upClip = b.child (2);
+            c.check ("song upgrades: a clip's effects, its slowing fade and another stretch become Elsewhere's",
+                     upClip.numChildren() == 0 && ! upClip.has ("fadeInBehaviour") && upClip.get ("elastiqueMode") == "15" && b.numChildren() == 3);
+            c.check ("song upgrades: the output's fades go", ! imported.firstChild ("MASTERVOLUME")->has ("fadeOut"));
+            // (the last track's found first: each node's children are gone through last first)
+            const std::vector<std::string> expected { "Clips holding other clips were removed.", "Effects on clips were removed; the clips play as recorded.",
+                                                      "Fades that slowed a clip down now fade its level.", "Comped tracks each play on their own now.",
+                                                      "The fades on the song's output were removed." };
+            std::string all;
+            for (auto& n : notes) all += n + "|";
+            c.check ("song upgrades: what sounds different is noted once each, in the order found", notes == expected, all);
+        }
     }
 
     void transportPlanChecks (Checks& c)

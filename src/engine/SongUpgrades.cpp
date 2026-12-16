@@ -769,3 +769,350 @@ std::string deviceTypeForOldEffect (std::string_view oldType)
 }
 
 } // namespace elsewhere::engine::upgrades
+
+//==============================================================================
+// What another app made, becoming what Elsewhere can
+#include <set>
+
+namespace elsewhere::engine::upgrades
+{
+namespace
+{
+    namespace Imported
+    {
+        // Tracktion's stretch modes as saved
+        constexpr int stretchOff = 0, stretchInAPlugin = 5, stretchElsewhere = 15, stretchElsewhereCheaper = 16;
+
+        bool isClip (const Node& n)                     { return n.type().ends_with ("CLIP"); }
+
+        void note (std::vector<std::string>& notes, const std::string& sentence)
+        {
+            if (std::find (notes.begin(), notes.end(), sentence) == notes.end())
+                notes.push_back (sentence);
+        }
+
+        /** An item's id, read as ids always have been (a large whole number, 0 for none). */
+        uint64_t idOf (std::string_view v)
+        {
+            size_t i = 0;
+
+            while (i < v.size() && (v[i] == ' ' || v[i] == '\t' || v[i] == '\n' || v[i] == '\r'))
+                ++i;
+
+            const bool negative = i < v.size() && v[i] == '-';
+
+            if (negative || (i < v.size() && v[i] == '+'))
+                ++i;
+
+            int64_t n = 0;
+
+            for (; i < v.size() && v[i] >= '0' && v[i] <= '9'; ++i)
+                n = n * 10 + (v[i] - '0');
+
+            return (uint64_t) (negative ? -n : n);
+        }
+
+        uint64_t largestID (const Node& n)
+        {
+            auto largest = idOf (n.get ("id"));
+
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                largest = std::max (largest, largestID (n.child (i)));
+
+            return largest;
+        }
+
+        int intOf (const Node& n, std::string_view name, int otherwise)       { return n.has (name) ? Values::toInt (n.get (name)) : otherwise; }
+        float floatOf (const Node& n, std::string_view name, float otherwise) { return n.has (name) ? number (n.get (name)) : otherwise; }
+
+        //==============================================================================
+        /** A rack's devices in the order sound goes through them, if it's a plain chain: the
+            rack's input into the first, each into the next and the last into the rack's output,
+            on the same pins all the way (the input on those or fewer), and nothing else. */
+        std::optional<std::vector<const Node*>> chainIn (const Node& rack)
+        {
+            std::map<uint64_t, const Node*> plugins;
+
+            for (size_t i = 0; i < rack.numChildren(); ++i)
+                if (auto& c = rack.child (i); c.hasType ("PLUGININSTANCE"))
+                    if (auto* p = c.firstChild ("PLUGIN"))
+                        plugins[idOf (p->get ("id"))] = p;
+
+            struct Hop { uint64_t to; std::set<int> pins; };
+            std::map<uint64_t, Hop> next;   // 0 is the rack's input and output
+
+            for (size_t i = 0; i < rack.numChildren(); ++i)
+            {
+                auto& c = rack.child (i);
+
+                if (! c.hasType ("CONNECTION"))
+                    continue;
+
+                const auto src = idOf (c.get ("src")), dst = idOf (c.get ("dst"));
+                const int srcPin = intOf (c, "srcPin", 0), dstPin = intOf (c, "dstPin", 0);
+
+                if (srcPin != dstPin || (src != 0 && ! plugins.count (src)) || (dst != 0 && ! plugins.count (dst)))
+                    return std::nullopt;
+
+                auto [hop, added] = next.try_emplace (src, Hop { dst, {} });
+
+                if (! added && hop->second.to != dst)
+                    return std::nullopt;
+
+                hop->second.pins.insert (srcPin);
+            }
+
+            std::vector<const Node*> chain;
+            std::set<uint64_t> visited;
+            const std::set<int>* firstPins = nullptr;
+            const std::set<int>* pins = nullptr;
+
+            for (uint64_t at = 0;;)
+            {
+                auto hop = next.find (at);
+
+                if (hop == next.end())
+                    return std::nullopt;
+
+                // The same pins all the way, but the rack's input may feed only some of them
+                // (only MIDI to an instrument, say)
+                if (firstPins == nullptr)
+                    firstPins = &hop->second.pins;
+                else if (pins == nullptr)
+                    pins = &hop->second.pins;
+                else if (hop->second.pins != *pins)
+                    return std::nullopt;
+
+                at = hop->second.to;
+
+                if (at == 0)
+                    break;
+
+                if (! visited.insert (at).second)
+                    return std::nullopt;
+
+                chain.push_back (plugins[at]);
+            }
+
+            if (chain.size() != plugins.size() || next.size() != chain.size() + 1)
+                return std::nullopt;
+
+            if (pins != nullptr && ! std::includes (pins->begin(), pins->end(), firstPins->begin(), firstPins->end()))
+                return std::nullopt;
+
+            return chain;
+        }
+
+        /** Whether a rack's own controls leave its sound as its chain makes it: fully wet, no
+            dry, no gain on its ins or outs, each channel to its own pin, and none of them
+            automated. */
+        bool passesItsChainStraight (const Node& instance, const Node& rack)
+        {
+            if (floatOf (instance, "dry", 0.0f) != 0.0f || floatOf (instance, "wet", 1.0f) != 1.0f)
+                return false;
+
+            struct Side { const char* to; const char* from; const char* inDb; const char* outDb; int pin; };
+
+            for (auto side : { Side { "leftTo", "leftFrom", "leftInDb", "leftOutDb", 1 }, Side { "rightTo", "rightFrom", "rightInDb", "rightOutDb", 2 } })
+                if (intOf (instance, side.to, side.pin) != side.pin || intOf (instance, side.from, side.pin) != side.pin
+                     || floatOf (instance, side.inDb, 0.0f) != 0.0f || floatOf (instance, side.outDb, 0.0f) != 0.0f)
+                    return false;
+
+            int numMaps = 0;
+
+            for (size_t i = 0; i < instance.numChildren(); ++i)
+            {
+                auto& c = instance.child (i);
+
+                if (c.hasType ("CHANNELMAP"))
+                {
+                    const int index = intOf (c, "index", 0);
+
+                    if (++numMaps > 2 || intOf (c, "inputTo", index + 1) != index + 1
+                         || intOf (c, "outputFrom", index + 1) != index + 1
+                         || floatOf (c, "inputGain", 0.0f) != 0.0f || floatOf (c, "outputGain", 0.0f) != 0.0f)
+                        return false;
+                }
+                else if (c.hasType ("AUTOMATIONCURVE") && c.numChildren() > 0)
+                {
+                    return false;
+                }
+            }
+
+            for (size_t i = 0; i < rack.numChildren(); ++i)
+                if (auto& c = rack.child (i); (c.hasType ("MODIFIERS") || c.hasType ("MACROPARAMETERS")) && c.numChildren() > 0)
+                    return false;
+
+            return true;
+        }
+
+        Node* findRackInstance (Node& n)
+        {
+            if (n.hasType ("RACKS"))
+                return nullptr;
+
+            if (n.hasType ("PLUGIN") && n.get ("type") == "rack")
+                return &n;
+
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                if (auto* found = findRackInstance (n.child (i)))
+                    return found;
+
+            return nullptr;
+        }
+
+        /** Puts the devices of each rack in its place where it's a plain chain; removes the rest. */
+        void unrack (Node& song, std::vector<std::string>& notes)
+        {
+            auto* racks = song.firstChild ("RACKS");
+            auto nextID = largestID (song) + 1;
+            std::set<uint64_t> used;
+
+            for (auto* instance = findRackInstance (song); instance != nullptr; instance = findRackInstance (song))
+            {
+                auto& parent = *instance->parent();
+                const auto index = (size_t) parent.indexOf (*instance);
+                const auto rackID = idOf (instance->get ("rackType"));
+                const Node* rack = nullptr;
+
+                if (racks != nullptr)
+                    for (size_t i = 0; i < racks->numChildren(); ++i)
+                        if (auto& r = racks->child (i); r.hasType ("RACK") && idOf (r.get ("id")) == rackID)
+                            rack = &r;
+
+                const auto taken = parent.take (index);
+
+                // Switched off, it let its input straight through, as nothing in its place does
+                if (taken->has ("enabled") && ! Values::toBool (taken->get ("enabled")))
+                    continue;
+
+                auto chain = rack != nullptr ? chainIn (*rack) : std::nullopt;
+
+                if (! chain || ! passesItsChainStraight (*taken, *rack))
+                {
+                    note (notes, "Racks wired other than one device into the next were removed.");
+                    continue;
+                }
+
+                const bool firstUse = used.insert (rackID).second;
+                auto at = index;
+
+                for (auto* device : *chain)
+                {
+                    auto copy = device->clone();
+
+                    // Its devices keep their ids the first time the rack is used, so whatever
+                    // points at them still does; later copies get new ones
+                    if (! firstUse)
+                        copy->set ("id", std::to_string (nextID++));
+
+                    parent.insert (std::move (copy), at++);
+                }
+            }
+
+            if (racks != nullptr)
+                song.take ((size_t) song.indexOf (*racks));
+        }
+
+        //==============================================================================
+        void upgradeClip (Node& clip, std::vector<std::string>& notes)
+        {
+            // Effects on the clip itself, and the effects it was rendered through
+            for (size_t i = clip.numChildren(); i-- > 0;)
+            {
+                if (clip.child (i).hasType ("PLUGIN") || clip.child (i).hasType ("EFFECTS"))
+                {
+                    clip.take (i);
+                    note (notes, "Effects on clips were removed; the clips play as recorded.");
+                }
+            }
+
+            clip.remove ("effectsVisible");
+
+            for (auto [behaviour, length] : { std::pair { "fadeInBehaviour", "fadeIn" }, std::pair { "fadeOutBehaviour", "fadeOut" } })
+            {
+                if (intOf (clip, behaviour, 0) == 0)
+                    continue;
+
+                clip.remove (behaviour);
+
+                if (Values::toDouble (clip.get (length)) > 0.0)
+                    note (notes, "Fades that slowed a clip down now fade its level.");
+            }
+
+            clip.remove ("resamplingQuality");
+
+            if (clip.has ("elastiqueMode"))
+            {
+                const int mode = Values::toInt (clip.get ("elastiqueMode"));
+
+                if (mode != stretchOff && mode != stretchElsewhere && mode != stretchElsewhereCheaper)
+                    clip.set ("elastiqueMode", std::to_string (stretchElsewhere));
+
+                // Edited inside a plug-in, which Elsewhere doesn't host: played as recorded
+                if (mode == stretchInAPlugin)
+                    note (notes, "Clips edited inside a plug-in play as recorded.");
+            }
+
+            for (size_t i = clip.numChildren(); i-- > 0;)
+                if (clip.child (i).hasType ("ARAPLUGIN"))
+                    clip.take (i);
+        }
+
+        void upgradeTree (Node& n, std::vector<std::string>& notes)
+        {
+            for (size_t i = n.numChildren(); i-- > 0;)
+            {
+                auto& c = n.child (i);
+
+                if (c.hasType ("CONTAINERCLIP"))
+                {
+                    n.take (i);
+                    note (notes, "Clips holding other clips were removed.");
+                    continue;
+                }
+
+                if (c.hasType ("PLUGIN") && c.get ("type") == "insert")
+                {
+                    n.take (i);
+                    note (notes, "Inserts sending to outboard gear were removed.");
+                    continue;
+                }
+
+                if (isClip (c))
+                    upgradeClip (c, notes);
+
+                if (c.hasType ("TRACK"))
+                {
+                    // Frozen into the track they play to: each plays live instead, sounding the same
+                    c.remove ("frozen");
+
+                    if (intOf (c, "compGroup", -1) != -1)
+                    {
+                        c.remove ("compGroup");
+                        note (notes, "Comped tracks each play on their own now.");
+                    }
+                }
+
+                upgradeTree (c, notes);
+            }
+        }
+    }
+}
+
+void upgradeImportedFeatures (Node& song, std::vector<std::string>& notes)
+{
+    Imported::unrack (song, notes);
+    Imported::upgradeTree (song, notes);
+
+    if (auto* master = song.firstChild ("MASTERVOLUME"))
+    {
+        if (Values::toDouble (master->get ("fadeIn")) > 0.0 || Values::toDouble (master->get ("fadeOut")) > 0.0)
+            Imported::note (notes, "The fades on the song's output were removed.");
+
+        master->remove ("fadeIn");
+        master->remove ("fadeOut");
+    }
+}
+
+} // namespace elsewhere::engine::upgrades

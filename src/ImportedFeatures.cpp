@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "ImportedFeatures.h"
+#include "engine/SongUpgrades.h"
+#include "engine/adapters/EditHistory.h"
+#include "engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere::ImportedFeatures
 {
@@ -319,7 +322,7 @@ namespace
 }
 
 //==============================================================================
-void upgrade (juce::ValueTree edit, Report& report)
+static void upgradeAsBefore (juce::ValueTree edit, Report& report)
 {
     if (! edit.isValid())
         return;
@@ -335,6 +338,35 @@ void upgrade (juce::ValueTree edit, Report& report)
         master.removeProperty (IDs::fadeIn, nullptr);
         master.removeProperty (IDs::fadeOut, nullptr);
     }
+}
+
+void upgrade (juce::ValueTree edit, Report& report)
+{
+    if (! edit.isValid())
+        return;
+
+    auto node = engine::toNode (edit);
+    const auto before = node->clone();
+    std::vector<std::string> notes;
+    engine::upgrades::upgradeImportedFeatures (*node, notes);
+
+    for (auto& n : notes)
+        report.notes.addIfNotAlreadyThere (juce::String::fromUTF8 (n.c_str()));
+
+    if (! node->sameAs (*before))
+        edit.copyPropertiesAndChildrenFrom (engine::toValueTree (*node), nullptr);
+}
+
+bool sameAsBefore (const juce::ValueTree& edit, juce::String& detail)
+{
+    auto before = edit.createCopy(), now = edit.createCopy();
+    Report a, b;
+    upgradeAsBefore (before, a);
+    upgrade (now, b);
+    const bool same = engine::toNode (before)->sameAs (*engine::toNode (now)) && a.notes == b.notes;
+    detail = juce::String (b.notes.size()) + " notes" + (same ? juce::String() : ": differs\n" + before.toXmlString() + "\nvs\n" + now.toXmlString()
+                                                                                 + "\n" + a.notes.joinIntoString ("|") + "\nvs\n" + b.notes.joinIntoString ("|"));
+    return same;
 }
 
 void upgrade (te::Edit& edit, Report&)
