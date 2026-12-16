@@ -1166,3 +1166,229 @@ int fixKeyFollowingClips (Node& song)
 }
 
 } // namespace elsewhere::engine::upgrades
+
+//==============================================================================
+// Tracktion's own formats
+namespace elsewhere::engine::upgrades
+{
+namespace
+{
+    namespace Format
+    {
+        bool isTrackType (std::string_view t)
+        {
+            for (auto* k : { "TRACK", "FOLDERTRACK", "AUTOMATIONTRACK", "MARKERTRACK", "TEMPOTRACK", "CHORDTRACK", "ARRANGERTRACK", "MASTERTRACK" })
+                if (t == k)
+                    return true;
+
+            return false;
+        }
+
+        /** Tracks, and the tracks in them, in order. */
+        void addTracks (std::vector<Node*>& tracks, Node& n)
+        {
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                if (auto& c = n.child (i); isTrackType (c.type()))
+                {
+                    tracks.push_back (&c);
+                    addTracks (tracks, c);
+                }
+        }
+
+        bool anyIn (const Node& n, const std::function<bool (const Node&)>& found)
+        {
+            if (found (n))
+                return true;
+
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                if (anyIn (n.child (i), found))
+                    return true;
+
+            return false;
+        }
+
+        /** Text cut at each separator outside quotes (kept), as the app's text always was. */
+        std::vector<std::string> tokens (std::string_view text, char separator)
+        {
+            std::vector<std::string> out;
+
+            if (text.empty())
+                return out;
+
+            std::string token;
+            bool quoted = false;
+
+            for (auto ch : text)
+            {
+                if (ch == '"')
+                    quoted = ! quoted;
+
+                if (ch == separator && ! quoted)
+                {
+                    out.push_back (token);
+                    token.clear();
+                    continue;
+                }
+
+                token += ch;
+            }
+
+            out.push_back (token);
+            return out;
+        }
+
+        std::string joined (const std::vector<std::string>& parts, std::string_view with)
+        {
+            std::string s;
+
+            for (size_t i = 0; i < parts.size(); ++i)
+                s += (i > 0 ? std::string (with) : std::string()) + parts[i];
+
+            return s;
+        }
+
+        bool isSpace (char ch)       { return ch == ' ' || (ch >= 9 && ch <= 13); }
+
+        std::string tidyTags (std::string text)
+        {
+            if (text.find (',') != std::string::npos)
+                text = joined (tokens (text, ','), "|");
+
+            std::vector<std::string> tags;
+
+            for (auto tag : tokens (text, '|'))
+            {
+                while (! tag.empty() && tag.front() == '_')  tag.erase (0, 1);
+                while (! tag.empty() && tag.back() == '_')   tag.pop_back();
+                while (! tag.empty() && isSpace (tag.front())) tag.erase (0, 1);
+                while (! tag.empty() && isSpace (tag.back()))  tag.pop_back();
+
+                if (! tag.empty())
+                    tags.push_back (tag);
+            }
+
+            return joined (tags, "|");
+        }
+
+        void rename (Node& n, std::string_view from, const std::string& to)
+        {
+            if (! n.has (from))
+                return;
+
+            const auto value = std::string (n.get (from));
+            n.set (to, value);
+            n.remove (from);
+        }
+
+        void addModifierLists (Node& n)
+        {
+            if (n.hasType ("PLUGIN") && n.firstChild ("MODIFIERASSIGNMENTS") == nullptr)
+                n.insert (std::make_unique<Node> ("MODIFIERASSIGNMENTS"));
+
+            // (the one just added has no children, so goes through as nothing)
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                addModifierLists (n.child (i));
+        }
+
+        void renameInputTargets (Node& n)
+        {
+            for (size_t i = 0; i < n.numChildren(); ++i)
+                renameInputTargets (n.child (i));
+
+            if (n.hasType ("INPUTDEVICEDESTINATION"))
+                rename (n, "targetTrack", "targetID");
+        }
+
+        void tidyTimecode (Node& song)
+        {
+            const auto format = std::string (song.get ("timecodeFormat"));
+            const int fps = song.has ("fps") ? Values::toInt (song.get ("fps")) : 0;
+            song.remove ("fps");
+
+            auto set = [&] (const char* name) { song.set ("timecodeFormat", name); };
+            auto contains = [&] (const char* part) { return format.find (part) != std::string::npos; };
+
+            if (format == "0" || contains ("milli"))  return set ("seconds");
+            if (format == "1" || contains ("beat"))   return set ("beats");
+            if (format == "2")  return set ("fps24");
+            if (format == "3")  return set ("fps25");
+            if (format == "4")  return set ("fps30");
+
+            if (fps != 0 && format == "frames")
+            {
+                if (fps == 24)  return set ("fps24");
+                if (fps == 25)  return set ("fps25");
+                if (fps == 30)  return set ("fps30");
+            }
+        }
+    }
+}
+
+bool isInTracktionsOldFormats (const Node& song)
+{
+    using namespace Format;
+
+    if (! song.hasType ("EDIT") || song.get ("projectID").empty())
+        return true;
+
+    if (song.firstChild ("TEMPO") != nullptr || song.firstChild ("VIEWSTATE") != nullptr)
+        return true;
+
+    if (auto* tempo = song.firstChild ("TEMPOSEQUENCE"))
+        for (size_t i = 0; i < tempo->numChildren(); ++i)
+            if (auto& t = tempo->child (i); t.hasType ("TEMPO") && (t.has ("numerator") || t.has ("denominator") || t.has ("triplets")))
+                return true;
+
+    if (auto* pitches = song.firstChild ("PITCHSEQUENCE"))
+        for (size_t i = 0; i < pitches->numChildren(); ++i)
+            if (auto& p = pitches->child (i); p.hasType ("PITCH") && p.has ("start"))
+                return true;
+
+    return anyIn (song, [] (const Node& n)
+    {
+        for (auto* old : { "CLIP", "FILTER", "FILTERINSTANCE", "FILTERCONNECTION", "MASTERFILTERS", "RACKFILTER", "RACKFILTERS",
+                           "MIDISEQUENCE", "DEVICESEX", "LFOS", "VSTDATA" })
+            if (n.hasType (old))
+                return true;
+
+        if (n.hasType ("AUTOMATIONSOURCE") && n.has ("lfoSource"))
+            return true;
+
+        if (n.hasType ("PLUGIN") && n.get ("type") == "auxsend" && n.has ("gain"))
+            return true;
+
+        if (isTrackType (n.type()) && n.has ("parentId"))
+            return true;
+
+        return n.has ("mediaId");
+    });
+}
+
+void upgradeTracktionFormat (Node& song)
+{
+    using namespace Format;
+
+    // Marker tracks made one (the old kind of clip on the others is all that was kept)
+    if (auto* first = song.firstChild ("MARKERTRACK"))
+    {
+        for (size_t i = song.numChildren(); i-- > 0;)
+            if (auto& t = song.child (i); &t != first && t.hasType ("MARKERTRACK"))
+                song.take (i);
+
+        first->remove ("trackType");
+    }
+
+    // Tracks' tags tidied
+    std::vector<Node*> tracks;
+    addTracks (tracks, song);
+
+    for (auto* t : tracks)
+        if (t->has ("tags"))
+            t->set ("tags", tidyTags (std::string (t->get ("tags"))));
+
+    addModifierLists (song);
+    tidyTimecode (song);
+    renameInputTargets (song);
+}
+
+} // namespace elsewhere::engine::upgrades

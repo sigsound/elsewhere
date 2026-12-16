@@ -61,4 +61,16 @@ void upgradeImportedFeatures (Node& song, std::vector<std::string>& notes);
     following: it sounds just the same. Returns how many clips it fixed. */
 int fixKeyFollowingClips (Node& song);
 
+/** Whether a song has anything only Tracktion's oldest formats had (no project id, its view
+    or tempo kept the old ways, "CLIP", "FILTER" or "MIDISEQUENCE" nodes, LFOs of the old
+    kind, items named by "mediaId", folders by "parentId" and the like), which Tracktion's
+    own conversion still brings up to date, for now. */
+bool isInTracktionsOldFormats (const Node& song);
+
+/** What Tracktion's conversion of songs as they open does to one in today's format, done
+    on the engine's tree, just as it did: every device given its (empty) list of what
+    modulates it, tracks' tags tidied, marker tracks made one, the timecode named as today
+    and inputs' targets named as today. For a song that isn't in an old format. */
+void upgradeTracktionFormat (Node& song);
+
 } // namespace elsewhere::engine::upgrades

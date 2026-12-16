@@ -3963,6 +3963,21 @@ nothing that plays sound depends on Tracktion's objects.
     following left alone (`CoreTests.cpp`); the engine's fix the same as the app's on the
     imported project (`EngineTests.cpp`); the full suites.
 
+    15h-6b-5 is done. A song in today's format is brought up to date by the engine as it's
+    read (`upgradeTracktionFormat`, `SongUpgrades.h`), with no trip through Tracktion's
+    conversion, which turned every song into XML and back as it opened: each device given
+    its (empty) list of what modulates it, tracks' tags tidied, marker tracks made one, the
+    timecode named as today and inputs' targets named as today, just as Tracktion's did. A
+    song with anything only Tracktion's oldest formats had (no project id, the old view,
+    tempo, clip, effect, sequence and LFO nodes, items named by "mediaId", folders by
+    "parentId": `isInTracktionsOldFormats`), or one in Tracktion's binary form, still goes
+    through Tracktion's conversion; whether the engine takes those on or leaves them to an
+    import is for 15h-8. Tests: each step, and each sign of an old format
+    (`CoreTests.cpp`); a song saved by Elsewhere with something for each step, and the
+    old-effects song once saved, the same as by Tracktion's, and every song the engine tests
+    read in today's format compared with Tracktion's as it's read (`EngineTests.cpp`); the
+    full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

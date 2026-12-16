@@ -6636,6 +6636,48 @@ namespace
                      std::string (inC.get ("transpose")) + " " + std::string (inG.get ("transpose")));
             c.check ("song upgrades: audio that doesn't follow the key left as it is", left.get ("transpose") == "3" && fixKeyFollowingClips (keyed) == 0);
         }
+
+        // Tracktion's format, as today's songs have it
+        {
+            Node today ("EDIT");
+            today.set ("projectID", "0_1");
+            today.set ("timecodeFormat", "frames");
+            today.set ("fps", "25");
+            auto& t = today.insert (std::make_unique<Node> ("TRACK"));
+            t.set ("tags", "_drums_, \"a,b\" ,,keys_");
+            auto& inner = t.insert (std::make_unique<Node> ("PLUGIN"));
+            inner.set ("type", "rack");
+            auto& kept = t.insert (std::make_unique<Node> ("PLUGIN"));
+            kept.insert (std::make_unique<Node> ("MODIFIERASSIGNMENTS")).insert (std::make_unique<Node> ("LFO"));
+            today.insert (std::make_unique<Node> ("MARKERTRACK")).set ("trackType", "0");
+            today.insert (std::make_unique<Node> ("MARKERTRACK")).insert (std::make_unique<Node> ("MARKERCLIP"));
+            auto& devices = today.insert (std::make_unique<Node> ("INPUTDEVICES"));
+            auto& dest = devices.insert (std::make_unique<Node> ("INPUTDEVICE")).insert (std::make_unique<Node> ("INPUTDEVICEDESTINATION"));
+            dest.set ("targetTrack", "1001");
+            dest.set ("index", "0");
+
+            c.check ("song upgrades: a song in today's format isn't one of Tracktion's old ones", ! isInTracktionsOldFormats (today));
+            upgradeTracktionFormat (today);
+            c.check ("song upgrades: tracks' tags tidied", t.get ("tags") == "drums|\"a,b\"|keys", std::string (t.get ("tags")));
+            c.check ("song upgrades: every device given its list of what modulates it, one kept as it was",
+                     inner.numChildren() == 1 && inner.child (0).hasType ("MODIFIERASSIGNMENTS") && kept.numChildren() == 1 && kept.child (0).numChildren() == 1);
+            c.check ("song upgrades: marker tracks made one", today.child (1).hasType ("MARKERTRACK") && ! today.child (1).has ("trackType")
+                     && ! today.child (2).hasType ("MARKERTRACK"));
+            c.check ("song upgrades: the timecode named as today", today.get ("timecodeFormat") == "fps25" && ! today.has ("fps"));
+            c.check ("song upgrades: an input's target named as today", dest.get ("targetID") == "1001" && ! dest.has ("targetTrack")
+                     && dest.properties().back().name == "targetID");
+
+            auto old = [] (auto&& make) { Node n ("EDIT"); n.set ("projectID", "0_1"); make (n); return isInTracktionsOldFormats (n); };
+            c.check ("song upgrades: songs in Tracktion's oldest formats known",
+                     old ([] (Node& n) { n.remove ("projectID"); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("VIEWSTATE")); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("TRACK")).insert (std::make_unique<Node> ("CLIP")); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("TEMPOSEQUENCE")).insert (std::make_unique<Node> ("TEMPO")).set ("numerator", "4"); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("TRACK")).set ("parentId", "5"); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("TRACK")).set ("mediaId", "5"); })
+                     && old ([] (Node& n) { n.insert (std::make_unique<Node> ("PITCHSEQUENCE")).insert (std::make_unique<Node> ("PITCH")).set ("start", "0"); })
+                     && ! old ([] (Node&) {}));
+        }
     }
 
     void transportPlanChecks (Checks& c)

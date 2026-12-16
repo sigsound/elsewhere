@@ -9,10 +9,31 @@
 #include "../TreeXml.h"
 #include "ValueTreeMirror.h"
 
+#include <atomic>
+#include <mutex>
+
 namespace elsewhere::engine::SongFile
 {
 namespace
 {
+    std::atomic<bool> comparing { false };
+    std::atomic<int> readsCompared { 0 }, readsDiffering { 0 };
+    std::mutex differenceLock;
+    std::string lastDifference;
+
+    void compareWithTracktions (const Node& asRead, const Node& ours)
+    {
+        const auto theirs = toNode (te::updateLegacyEdit (toValueTree (asRead)));
+        ++readsCompared;
+
+        if (! ours.sameAs (*theirs))
+        {
+            ++readsDiffering;
+            const std::scoped_lock l (differenceLock);
+            lastDifference = Xml::write (ours) + "\nvs\n" + Xml::write (*theirs);
+        }
+    }
+
     /** The song read from text with its names brought up to date (those from before
         Elsewhere was renamed), from the song's own XML or Tracktion's binary form. */
     juce::ValueTree readAsIs (const void* data, size_t size, std::string& reason)
@@ -28,7 +49,24 @@ namespace
             node = upgrades::renameTandemNames (std::move (node));
 
             if (node->hasType ("EDIT"))
+            {
+                // Brought up to today's format by the engine, unless it's in one of Tracktion's
+                // oldest, which Tracktion's conversion still does, for now
+                if (upgrades::isInTracktionsOldFormats (*node))
+                    return te::updateLegacyEdit (toValueTree (*node));
+
+                std::unique_ptr<Node> asRead;
+
+                if (comparing)
+                    asRead = node->clone();
+
+                upgrades::upgradeTracktionFormat (*node);
+
+                if (asRead != nullptr)
+                    compareWithTracktions (*asRead, *node);
+
                 return toValueTree (*node);
+            }
 
             reason = "it isn't a song";
             return {};
@@ -38,7 +76,7 @@ namespace
         {
             int renamed = 0;
             auto node = upgrades::renameTandemNames (toNode (binary), &renamed);
-            return renamed > 0 ? toValueTree (*node) : binary;
+            return te::updateLegacyEdit (renamed > 0 ? toValueTree (*node) : binary);
         }
 
         return {};
@@ -59,8 +97,7 @@ namespace
             return {};
         }
 
-        // (from formats older than Elsewhere; leaves a current song as it is)
-        return te::updateLegacyEdit (state);
+        return state;
     }
 }
 
@@ -77,6 +114,41 @@ juce::ValueTree read (const juce::File& file, std::string* error)
     }
 
     return fromData (data.getData(), data.getSize(), error);
+}
+
+void compareEveryRead (bool shouldCompare)    { comparing = shouldCompare; }
+int getNumReadsCompared()                   { return readsCompared.load(); }
+int getNumReadsDiffering()                  { return readsDiffering.load(); }
+
+std::string getLastDifference()
+{
+    const std::scoped_lock l (differenceLock);
+    return lastDifference;
+}
+
+bool sameAsTracktions (const juce::ValueTree& song, juce::String& detail)
+{
+    auto node = toNode (song);
+
+    if (upgrades::isInTracktionsOldFormats (*node))
+    {
+        detail = "in one of Tracktion's old formats, which it still converts";
+        return true;
+    }
+
+    upgrades::upgradeTracktionFormat (*node);
+    const auto theirs = toNode (te::updateLegacyEdit (song));
+    const bool same = node->sameAs (*theirs);
+    detail = same ? juce::String ("the same") : "differs:\n" + toValueTree (*node).toXmlString() + "\nvs\n" + toValueTree (*theirs).toXmlString();
+    return same;
+}
+
+juce::ValueTree readAsSaved (const juce::File& file)
+{
+    if (auto node = Xml::read (file.loadFileAsString().toStdString()))
+        return toValueTree (*node);
+
+    return {};
 }
 
 bool isSong (const juce::File& file)

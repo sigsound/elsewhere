@@ -3932,10 +3932,57 @@ namespace
         // Saved and opened once more, it's already Elsewhere's
         te::EditFileOperations (*opened).save (true, true, false);
         opened.reset();
+        {
+            juce::String detail;
+            c.check ("old effects: the saved song brought up to today's format by the engine, just as by Tracktion",
+                     engine::SongFile::sameAsTracktions (engine::SongFile::readAsSaved (file), detail), detail);
+        }
         auto state = te::loadEditFromFile (engine, file, te::ProjectItemID{});
         auto again = OldEffects::upgrade (state);
         c.check ("old effects: saved and opened again, there's nothing left to translate", ! again.changedAnything() && state.isValid());
     }
+    //==============================================================================
+    /** A song in today's format with something for each step of Tracktion's conversion as
+        songs open to do, brought up to date by the engine just as by Tracktion. */
+    void tracktionFormatAsTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto file = outDir.getChildFile ("format/today.tracktionedit");
+        file.getParentDirectory().createDirectory();
+
+        {
+            auto edit = te::createEmptyEdit (engine, file);
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            tracks[0]->state.setProperty (te::IDs::tags, "_drums_, \"a,b\" ,,keys_", nullptr);
+            tracks[1]->state.setProperty (te::IDs::tags, "one|_two", nullptr);
+            edit->getMarkerManager().createMarker (-1, te::TimePosition::fromSeconds (1.0), te::TimeDuration::fromSeconds (1.0), nullptr);
+            edit->state.setProperty (te::IDs::timecodeFormat, "frames", nullptr);
+            edit->state.setProperty ("fps", 30, nullptr);
+
+            if (auto p = edit->getPluginCache().createNewPlugin ("elsewhereEQ", {}))
+                tracks[0]->pluginList.insertPlugin (p, -1, nullptr);
+
+            te::EditFileOperations (*edit).save (true, true, false);
+        }
+
+        // A second marker track, and a device with nothing modulating it, as an older Elsewhere saved
+        auto saved = engine::SongFile::readAsSaved (file);
+        saved.appendChild (juce::ValueTree (te::IDs::MARKERTRACK), nullptr);
+        saved.getChildWithName (te::IDs::MARKERTRACK).setProperty (te::IDs::trackType, 0, nullptr);
+
+        for (auto t : saved)
+            if (t.hasType (te::IDs::TRACK))
+                for (auto p : t)
+                    if (p.hasType (te::IDs::PLUGIN))
+                        p.removeChild (p.getChildWithName (te::IDs::MODIFIERASSIGNMENTS), nullptr);
+
+        juce::String detail;
+        auto node = engine::toNode (saved);
+        c.check ("Tracktion's format: a song Elsewhere saved isn't in one of Tracktion's old formats", ! engine::upgrades::isInTracktionsOldFormats (*node));
+        c.check ("Tracktion's format: a song in today's format brought up to date by the engine, just as by Tracktion",
+                 engine::SongFile::sameAsTracktions (saved, detail), detail);
+    }
+
     //==============================================================================
     /** A project saved by another app, using what Elsewhere can't make, opens as what it can,
         says what sounds different, and plays on the engine. */
@@ -24318,6 +24365,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
     Checks c { log, outDir };
 
+    // Every song read in today's format brought up to date by Tracktion's conversion too
+    engine::SongFile::compareEveryRead (true);
+    const int readsComparedAtStart = engine::SongFile::getNumReadsCompared(), readsDifferingAtStart = engine::SongFile::getNumReadsDiffering();
+
     // While working on one of them: only the songs whose names hold this
     if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"))
     {
@@ -24557,6 +24608,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);
+    tracktionFormatAsTracktion (c, engine, outDir);
     hostedSavedFormAgainstTracktion (c, engine, outDir);
     // Every block a hosted plug-in plays on the engine from here on, rendered or live, is told
     // where the song is by the engine, and checked against what Tracktion would have told it
@@ -24664,6 +24716,16 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     trackMenusAgainstTracktion (c, engine, outDir);
     albumAgainstTracktion (c, engine, outDir);
     shuffleAgainstTracktion (c, engine, outDir);
+
+    {
+        const int compared = engine::SongFile::getNumReadsCompared() - readsComparedAtStart;
+        const int differing = engine::SongFile::getNumReadsDiffering() - readsDifferingAtStart;
+        engine::SongFile::compareEveryRead (false);
+        c.check ("Tracktion's format: every song read brought up to today's format by the engine, just as by Tracktion",
+                 compared > 0 && differing == 0,
+                 juce::String (differing) + " of " + juce::String (compared) + " differ"
+                   + (differing > 0 ? juce::String ("; the last:\n") + engine::SongFile::getLastDifference() : juce::String()));
+    }
 
     const int total = coreFailures + c.failures;
     log << "ENGINE TESTS: " << total << " failures" << std::endl;
