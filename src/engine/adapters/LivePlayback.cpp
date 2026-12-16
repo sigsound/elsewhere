@@ -227,7 +227,7 @@ namespace
 
     LiveInputs& liveInputsForEngine (te::Engine& engine);
 
-    std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 };
+    std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 }, hostDrivenBlocks { 0 };
     std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 };
     std::atomic<bool> muteLateBlocks { true };
     std::atomic<int> stallMicroseconds { 0 };   // (tests: makes each block run late)
@@ -281,14 +281,15 @@ namespace
             }
 
             const auto began = std::chrono::steady_clock::now();
-            auto& callback = engine.getDeviceManager().getAudioCallback();
             auto& dm = engine.getDeviceManager();
-            auto* listener = dm.inputListener.exchange (nullptr, std::memory_order_acq_rel);   // (the engine reads them itself)
             const int pieceSize = setup.blockSize > 0 ? setup.blockSize : n;
+            juce::FloatVectorOperations::disableDenormalisedNumberSupport();
 
             numIns = std::min (numIns, (int) inPieces.size());
             numOuts = std::min (numOuts, (int) outPieces.size());
 
+            // Each piece played by the engine itself (the outputs come cleared): Tracktion's
+            // device manager only does what's still its around the songs' blocks
             for (int start = 0; start < n; start += pieceSize)
             {
                 const int num = std::min (pieceSize, n - start);
@@ -296,12 +297,24 @@ namespace
                 pieces (outs, numOuts, start, outPieces);
                 liveInputs->setBlock (inPieces.data(), numIns, num);
                 Meters::feedInputs (*liveInputs);
-                callback.audioDeviceIOCallbackWithContext (inPieces.data(), numIns, outPieces.data(), numOuts, num, context);
+
+                if (dm.hostBlockStarting (inPieces.data(), numIns, num))
+                {
+                    dm.hostPlaysSongs (outPieces.data(), numOuts, num);
+                    dm.hostBlockEnded (num);
+                    hostDrivenBlocks.fetch_add (1, std::memory_order_relaxed);
+                }
+
                 liveInputs->setBlock (nullptr, 0, 0);
             }
 
-            if (listener != nullptr)
-                dm.inputListener.store (listener, std::memory_order_release);
+            // Nothing but numbers reaches the device: anything else (NaN, infinite, or too
+            // small to be anything but noise) goes silent
+            for (int c = 0; c < numOuts; ++c)
+                if (auto* out = outs[c])
+                    for (int i = 0; i < n; ++i)
+                        if (! std::isnormal (out[i]))
+                            out[i] = 0.0f;
 
             if (const auto stall = stallMicroseconds.load (std::memory_order_relaxed); stall > 0)
                 std::this_thread::sleep_for (std::chrono::microseconds (stall));
@@ -2919,6 +2932,7 @@ LivePlayback::Declined LivePlayback::getNumDeclinedBlocks() noexcept
     return { declinedNotLive.load(), declinedNoGraph.load(), declinedOther.load() };
 }
 int64_t LivePlayback::getNumSongGuestBlocks() noexcept      { return songGuestBlocks.load(); }
+int64_t LivePlayback::getNumHostDrivenBlocks() noexcept     { return hostDrivenBlocks.load(); }
 int64_t LivePlayback::getNumSongGraphsFromTracktion() noexcept { return songGraphsFromTracktion.load(); }
 int64_t LivePlayback::getNumInputRebuilds() noexcept        { return inputRebuilds.load(); }
 int64_t LivePlayback::getNumSongGuestMutedBlocks() noexcept { return songGuestMutedBlocks.load(); }

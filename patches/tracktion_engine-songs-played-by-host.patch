@@ -1,0 +1,62 @@
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.h
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.h
+@@ -270,6 +270,16 @@
+ 
+     /** Returns a previously set globalOutputAudioProcessor. */
+     juce::AudioProcessor* getGlobalOutputAudioProcessor() const     { return globalOutputAudioProcessor.get(); }
++
++    /** Elsewhere: for a host that plays each block of the device itself, in place of the
++        audio callback, what's still done around the songs' blocks, in order. Before the songs
++        play: the file cache and the MIDI inputs told a block's starting and when, each song
++        told it's starting, and the audio inputs handed it (false while starting up, when
++        nothing's to play). Each song playing, into the outputs (cleared first by the host).
++        After: the stream time moved on. Device thread. */
++    bool hostBlockStarting (const float* const* inputs, int numInputs, int numSamples);
++    void hostPlaysSongs (float* const* outputs, int numOutputs, int numSamples);
++    void hostBlockEnded (int numSamples);
+ 
+     /** If this is set, it will get called (possibly on the midi thread) when incoming
+         messages seem to be unused. May want to use it to warn the user.
+--- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
++++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
+@@ -1494,7 +1494,40 @@
+ 
+     performanceStats.store (performanceMeasurement.getStatistics());
+ }
++
++bool DeviceManager::hostBlockStarting (const float* const* inputs, int numInputs, int numSamples)
++{
++    if (isSuspended)
++        return false;
++
++    engine.getAudioFileManager().cache.nextBlockStarted();
++    broadcastStreamTimeToMidiDevices (streamTime + outputLatencyTime);
++
++    const std::shared_lock sl (contextLock);
+ 
++    for (auto c : activeContexts)
++        c->nextBlockStarted();
++
++    for (auto wi : waveInputs)
++        wi->consumeNextAudioBlock (inputs, numInputs, numSamples, streamTime);
++
++    return true;
++}
++
++void DeviceManager::hostPlaysSongs (float* const* outputs, int numOutputs, int numSamples)
++{
++    const std::shared_lock sl (contextLock);
++
++    for (auto c : activeContexts)
++        c->fillNextNodeBlock (outputs, numOutputs, numSamples);
++}
++
++void DeviceManager::hostBlockEnded (int numSamples)
++{
++    if (currentSampleRate > 0)
++        streamTime = streamTime + numSamples / currentSampleRate;
++}
++
+ void DeviceManager::audioDeviceAboutToStart (juce::AudioIODevice* device)
+ {
+     streamTime = 0;

@@ -3862,6 +3862,29 @@ nothing that plays sound depends on Tracktion's objects.
     recording case whether each input records, and onto what, the same as Tracktion's, with
     what's recorded still the same (`EngineTests.cpp`); the full suites.
 
+    15h-5d-3e is done. The engine's song guest plays each block of the device itself, in
+    pieces no longer than the device's blocks: Tracktion's device callback no longer runs on
+    the engine. What's still Tracktion's around the songs' blocks it asks for in order
+    (`DeviceManager::hostBlockStarting`, `hostPlaysSongs`, `hostBlockEnded`, in
+    `patches/tracktion_engine-songs-played-by-host.patch`): the audio file cache and the
+    MIDI inputs told a block's starting and when, the songs' playback contexts told too, its
+    audio inputs handed the block (their instances still feed Tracktion's graph, for blocks
+    the engine declines, and the takes Tracktion still records), and each song's block. The
+    engine keeps what reaches the device to numbers (anything else goes silent), as
+    Tracktion did for its outputs. Tracktion's extras on that path, which the app never
+    used (its own load figures and muting, a processor over the whole output, clipping and
+    test tones), are gone from it. Tests: through the pretend device, every block played by
+    the engine's guest itself and none through Tracktion's callback, and the song out of the
+    device the same to the bit as through Tracktion's hosted interface (`EngineTests.cpp`);
+    the full suites.
+
+    What's left of 15h-5d-3: the songs' blocks played by the engine straight from the guest,
+    rather than through each playback context (which still updates Tracktion's process state
+    and plays its graph for blocks the engine declines), and the MIDI inputs and audio
+    inputs read by the engine alone. Both lean on Tracktion's input instances and process
+    state, which live in the playback context, so they go with it, when the edit does
+    (15h-6).
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

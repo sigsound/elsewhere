@@ -7858,6 +7858,7 @@ namespace
                     continue;
 
                 const auto guestBefore = engine::LivePlayback::getNumSongGuestBlocks();
+                const auto drivenBefore = engine::LivePlayback::getNumHostDrivenBlocks();
                 deviceOut = rig.play (make, folder.getChildFile (juce::String ("device-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
                                       1.8, onEngine, deviceUsed);
                 details = rig.details;
@@ -7865,6 +7866,10 @@ namespace
                 c.check ("live through the device layer " + who + ": " + (onEngine ? "the engine's own guest hands each block to the song, in place of JUCE's device manager"
                                                                                    : "JUCE's device manager plays the song"),
                          onEngine ? guestBlocks > 0 : guestBlocks == 0, juce::String (guestBlocks) + " blocks");
+                const auto driven = engine::LivePlayback::getNumHostDrivenBlocks() - drivenBefore;
+                c.check ("live through the device layer " + who + ": " + (onEngine ? "and plays each block itself, not through Tracktion's device callback"
+                                                                                   : "Tracktion's device callback plays each block"),
+                         onEngine ? driven >= guestBlocks && driven > 0 : driven == 0, juce::String (driven) + " pieces");
             }
 
             float largest = 0.0f;

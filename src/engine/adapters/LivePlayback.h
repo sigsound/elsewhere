@@ -135,6 +135,10 @@ namespace elsewhere::engine
         int64_t getNumSongGuestBlocks() noexcept;
         int64_t getNumSongGuestMutedBlocks() noexcept;
 
+        /** How many pieces of blocks the engine's song guest has played itself, Tracktion's
+            device manager only doing what's still its around the songs' blocks, for tests. */
+        int64_t getNumHostDrivenBlocks() noexcept;
+
         /** How many blocks the engine has played whole itself, in place of Tracktion's graph,
             for tests. */
         int64_t getNumHostedBlocks() noexcept;
