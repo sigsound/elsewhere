@@ -350,7 +350,7 @@ namespace Mastering
             engine::edits::insertDevice (track->pluginList, chain, 0, nullptr);
 
             if (auto m = deviceOf<MasterDevice> (chain.get()))
-                engine::edits::setParameter (m->target.param(), (float) juce::jlimit (-20.0, -6.0, targetOf (edit)));
+                SongControl (m->target.param()).set ((float) juce::jlimit (-20.0, -6.0, targetOf (edit)));
         }
 
         if (index >= 0 && index < songs.size())
@@ -1114,10 +1114,10 @@ namespace Mastering
 
                 for (auto t : getSongs (edit))
                     if (auto chain = chainOf (*t))
-                        engine::edits::setParameter (chain->target.param(), target);
+                        SongControl (chain->target.param()).set (target);
 
                 if (auto album = albumChainOf (edit))
-                    engine::edits::setParameter (album->target.param(), target);
+                    SongControl (album->target.param()).set (target);
             }
 
             startMeasuring();
@@ -1495,7 +1495,7 @@ namespace Mastering
             auto newGains = matchGains (lufs, gains, target);
 
             for (int i = 0; i < chains.size(); ++i)
-                engine::edits::setParameter (chains[i]->inputGain.param(), newGains[(size_t) i]);
+                SongControl (chains[i]->inputGain.param()).set (newGains[(size_t) i]);
 
             startMeasuring();
         }

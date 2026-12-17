@@ -4040,6 +4040,17 @@ nothing that plays sound depends on Tracktion's objects.
     - 15h-6f-1e, an engine control takes where it's set from the song (its device's node),
       not from Tracktion's parameter, and `SongControl` holds no Tracktion parameter.
 
+    15h-6f-1c: every live move of a control goes through `SongControl` (its gestures, its
+    setting, by value or 0 to 1): the Somewhere link's knobs, fader, pan, chaos pad and
+    performance effects, the plain window for a plug-in with no editor, the control
+    surfaces' faders, pans and send levels, MIDI learn's mappings, presets, mastering's
+    targets and gains, a new LFO's settings, a return's mix and the Showcase's levels, where
+    each set Tracktion's parameter itself (the same sums, through `edits::setParameter` and
+    the fader and pan helpers). A pan within half a percent of the centre goes on it
+    (`Fader::panSnappedToCentre`). Left setting Tracktion's parameters: songs imported from
+    other apps' files as they're built, the developer's test commands, and a hosted
+    plug-in's own window (15h-6f-1d). Tests: the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

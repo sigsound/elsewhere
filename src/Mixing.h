@@ -7,6 +7,7 @@
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/OpenSong.h"
+#include "engine/adapters/SongControl.h"
 
 namespace elsewhere
 {
@@ -114,9 +115,9 @@ namespace Mixing
             for (auto param : fx->getAutomatableParameters())
             {
                 if (param->paramID == "mix" || param->paramID == "echo")
-                    engine::edits::setParameter (*param, param->getValueRange().getEnd());
+                    SongControl (*param).set (param->getValueRange().getEnd());
                 else if (param->paramID == "dry")
-                    engine::edits::setParameter (*param, param->getValueRange().getStart());
+                    SongControl (*param).set (param->getValueRange().getStart());
             }
         }
 

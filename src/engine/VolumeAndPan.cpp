@@ -28,6 +28,11 @@ namespace Fader
         return position > 0.0f ? (scale * std::log (position)) + 6.0f : -100.0f;
     }
 
+    float panSnappedToCentre (float pan) noexcept
+    {
+        return pan >= -0.005f && pan <= 0.005f ? 0.0f : std::clamp (pan, -1.0f, 1.0f);
+    }
+
     float gainFromDecibels (float db) noexcept
     {
         return std::pow (10.0f, db * (1.0f / 20.0f));

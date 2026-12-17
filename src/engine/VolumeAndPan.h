@@ -30,6 +30,9 @@ namespace Fader
     /** The gain at a position. */
     float gainFromPosition (float position) noexcept;
 
+    /** A pan setting, with one within half a percent of the centre put on it. */
+    float panSnappedToCentre (float pan) noexcept;
+
     /** The gain for a level in dB. */
     float gainFromDecibels (float db) noexcept;
 

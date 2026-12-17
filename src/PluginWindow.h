@@ -7,6 +7,7 @@
 #include "engine/adapters/EditSongWriter.h"
 #include "Hosted.h"
 #include "PluginWindows.h"
+#include "engine/adapters/SongControl.h"
 
 namespace elsewhere
 {
@@ -24,9 +25,9 @@ struct GenericParameterEditor : public te::Plugin::EditorComponent
             s->setValue (param->getCurrentValue(), juce::dontSendNotification);
             s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
             s->textFromValueFunction = [param] (double) { return param->getCurrentValueAsStringWithLabel(); };
-            s->onValueChange = [param, s] { engine::edits::setParameter (*param, (float) s->getValue()); };
-            s->onDragStart = [param] { param->parameterChangeGestureBegin(); };
-            s->onDragEnd = [param] { param->parameterChangeGestureEnd(); };
+            s->onValueChange = [param, s] { SongControl (*param).set ((float) s->getValue()); };
+            s->onDragStart = [param] { SongControl (*param).begin(); };
+            s->onDragEnd = [param] { SongControl (*param).end(); };
             addAndMakeVisible (s);
 
             auto* l = labels.add (new juce::Label ({}, param->getParameterName()));

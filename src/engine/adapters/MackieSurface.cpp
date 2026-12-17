@@ -947,7 +947,7 @@ private:
                 if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
                 {
                     if (auto vp = at->getVolumePlugin())
-                        edits::setSliderPos (*vp, v);
+                        elsewhere::SongControl (*vp->volParam).set (juce::jlimit (0.0f, 1.0f, v));
                     else if (ch - desk.firstChannel() < Desk::numFaders)
                         desk.surface().moveFader (ch - desk.firstChannel(), zeroDbFaderPosition());
                 }
@@ -956,7 +956,7 @@ private:
                     if (auto vca = ft->getVCAPlugin())
                         vca->setSliderPos (v);
                     else if (auto vp = ft->getVolumePlugin())
-                        edits::setSliderPos (*vp, v);
+                        elsewhere::SongControl (*vp->volParam).set (juce::jlimit (0.0f, 1.0f, v));
                     else if (ch - desk.firstChannel() < Desk::numFaders)
                         desk.surface().moveFader (ch - desk.firstChannel(), zeroDbFaderPosition());
                 }
@@ -965,7 +965,7 @@ private:
             case Command::masterFader:
                 if (ok && edit != nullptr)
                     if (auto mv = edit->getMasterVolumePlugin())
-                        edits::setSliderPos (*mv, v);
+                        elsewhere::SongControl (*mv->volParam).set (juce::jlimit (0.0f, 1.0f, v));
                 break;
 
             case Command::pan:
@@ -975,12 +975,12 @@ private:
                 if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
                 {
                     if (auto vp = at->getVolumePlugin())
-                        edits::setPan (*vp, v);
+                        elsewhere::SongControl (*vp->panParam).set (Fader::panSnappedToCentre (v));
                 }
                 else if (auto* ft = dynamic_cast<te::FolderTrack*> (track (ch)))
                 {
                     if (auto vp = ft->getVolumePlugin())
-                        edits::setPan (*vp, v);
+                        elsewhere::SongControl (*vp->panParam).set (Fader::panSnappedToCentre (v));
                 }
                 break;
 
@@ -998,7 +998,7 @@ private:
                 if (ok)
                     if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
                         if (auto* aux = at->getAuxSendPlugin (desk.sendBank(), te::AuxPosition::byBus))
-                            aux->setGainDb (Fader::decibelsFromPosition (v));
+                            elsewhere::SongControl (*aux->gain).set (v);   // (its level as a fader position)
                 break;
 
             case Command::pressAux:

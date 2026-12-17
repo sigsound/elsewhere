@@ -53,12 +53,12 @@ namespace Modulators
         if (lfo != nullptr)
         {
             // Sensible start: a 1-bar sine synced to the song, swinging both ways around the knob
-            engine::edits::setParameter (*lfo->rateTypeParam, (float) te::ModifierCommon::bar);
-            engine::edits::setParameter (*lfo->rateParam, 1.0f);
-            engine::edits::setParameter (*lfo->syncTypeParam, (float) te::ModifierCommon::transport);
-            engine::edits::setParameter (*lfo->depthParam, 1.0f);
-            engine::edits::setParameter (*lfo->bipolarParam, 1.0f);
-            engine::edits::setParameter (*lfo->phaseParam, 0.0f);
+            SongControl (*lfo->rateTypeParam).set ((float) te::ModifierCommon::bar);
+            SongControl (*lfo->rateParam).set (1.0f);
+            SongControl (*lfo->syncTypeParam).set ((float) te::ModifierCommon::transport);
+            SongControl (*lfo->depthParam).set (1.0f);
+            SongControl (*lfo->bipolarParam).set (1.0f);
+            SongControl (*lfo->phaseParam).set (0.0f);
             centre (*lfo);
         }
 

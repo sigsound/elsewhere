@@ -436,7 +436,7 @@ te::AudioTrack* MainComponent::addDrumTrack()
 
         // Kick + crash together can reach full scale: start with some headroom
         if (auto vol = drums->getAutomatableParameterByID ("volume"))
-            engine::edits::setParameter (*vol, -6.0f);
+            SongControl (*vol).set (-6.0f);
     }
 
     engine::edits::setProperty (track->edit, track->state, DrumTrack::trackProp, true, true);

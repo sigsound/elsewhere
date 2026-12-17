@@ -1298,12 +1298,12 @@ private:
         if (c.knob == nullptr)
         {
             t->edit.getUndoManager().beginNewTransaction ("Somewhere " + param->getParameterName());
-            param->parameterChangeGestureBegin();
+            SongControl (*param).begin();
             c.knob = param;
         }
 
         if (hasValue && std::isfinite ((double) v))
-            engine::edits::setNormalisedParameter (*param, juce::jlimit (0.0f, 1.0f, (float) (double) v));
+            SongControl (*param).setNormalised (juce::jlimit (0.0f, 1.0f, (float) (double) v));
 
         if (! touching)
             endKnob (c);
@@ -1405,7 +1405,7 @@ private:
     void endKnob (Connection& c)
     {
         if (c.knob != nullptr)
-            c.knob->parameterChangeGestureEnd();
+            SongControl (*c.knob).end();
         c.knob = nullptr;
     }
 
@@ -1420,7 +1420,7 @@ private:
                     t->edit.getUndoManager().beginNewTransaction ("Somewhere fader");
 
                 c.lastFaderMove = juce::Time::getCurrentTime();
-                engine::edits::setSliderPos (*vp, juce::jlimit (0.0f, 1.0f, position));
+                SongControl (*vp->volParam).set (juce::jlimit (0.0f, 1.0f, position));
             }
     }
 
@@ -1428,7 +1428,7 @@ private:
     {
         if (auto* t = target())
             if (auto* vp = Mixing::findVolume (*t))
-                engine::edits::setPan (*vp, juce::jlimit (-1.0f, 1.0f, pan));
+                SongControl (*vp->panParam).set (engine::Fader::panSnappedToCentre (juce::jlimit (-1.0f, 1.0f, pan)));
     }
 
     void moveChaos (Connection& c, float x, float y, bool touching)
@@ -1452,12 +1452,12 @@ private:
             t->edit.getUndoManager().beginNewTransaction ("Somewhere chaos");
             c.chaosStartX = c.chaos.x->getCurrentNormalisedValue();
             c.chaosStartY = c.chaos.y->getCurrentNormalisedValue();
-            c.chaos.x->parameterChangeGestureBegin();
-            c.chaos.y->parameterChangeGestureBegin();
+            SongControl (*c.chaos.x).begin();
+            SongControl (*c.chaos.y).begin();
         }
 
-        engine::edits::setNormalisedParameter (*c.chaos.x, juce::jlimit (0.0f, 1.0f, x));
-        engine::edits::setNormalisedParameter (*c.chaos.y, juce::jlimit (0.0f, 1.0f, y));
+        SongControl (*c.chaos.x).setNormalised (juce::jlimit (0.0f, 1.0f, x));
+        SongControl (*c.chaos.y).setNormalised (juce::jlimit (0.0f, 1.0f, y));
     }
 
     /** Finger lifted (or phone gone): spring back to where the controls were. */
@@ -1466,10 +1466,10 @@ private:
         if (c.chaos.x == nullptr)
             return;
 
-        engine::edits::setNormalisedParameter (*c.chaos.x, c.chaosStartX);
-        engine::edits::setNormalisedParameter (*c.chaos.y, c.chaosStartY);
-        c.chaos.x->parameterChangeGestureEnd();
-        c.chaos.y->parameterChangeGestureEnd();
+        SongControl (*c.chaos.x).setNormalised (c.chaosStartX);
+        SongControl (*c.chaos.y).setNormalised (c.chaosStartY);
+        SongControl (*c.chaos.x).end();
+        SongControl (*c.chaos.y).end();
         c.chaos = {};
     }
 
@@ -1569,14 +1569,14 @@ private:
                 for (auto* p : devices)
                     if (auto* d = deviceOf<SomewhereControlDevice> (p))
                         for (auto* ap : { &d->effect.param(), &d->x.param(), &d->y.param(), &d->on.param() })
-                            ap->parameterChangeGestureBegin();
+                            SongControl (*ap).begin();
             }
         }
 
         auto set = [] (ElsewhereDevice::Param p, float v)
         {
             if (p.get() != v)
-                engine::edits::setParameter (p.param(), v);
+                SongControl (p.param()).set (v);
         };
 
         for (auto* p : devices)
@@ -1605,11 +1605,11 @@ private:
             if (auto* d = deviceOf<SomewhereControlDevice> (p))
             {
                 if (d->on.get() > 0.5f)
-                    engine::edits::setParameter (d->on.param(), 0.0f);
+                    SongControl (d->on.param()).set (0.0f);
 
                 if (c.fxPlaying)
                     for (auto* ap : { &d->effect.param(), &d->x.param(), &d->y.param(), &d->on.param() })
-                        ap->parameterChangeGestureEnd();
+                        SongControl (*ap).end();
             }
         }
 

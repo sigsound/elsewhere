@@ -173,8 +173,8 @@ namespace Showcase
     {
         if (auto v = t.getVolumePlugin())
         {
-            engine::edits::setVolumeDb (*v, db);
-            engine::edits::setPan (*v, pan);
+            SongControl (*v->volParam).set (juce::jlimit (0.0f, 1.0f, engine::Fader::positionFromDecibels (db)));
+            SongControl (*v->panParam).set (engine::Fader::panSnappedToCentre (pan));
         }
     }
 

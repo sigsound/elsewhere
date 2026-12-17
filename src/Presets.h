@@ -122,7 +122,7 @@ namespace Library
                 auto item = params.getChildWithProperty ("id", param->paramID);
 
                 if (item.isValid())
-                    engine::edits::setParameter (*param, (float) item["value"]);
+                    SongControl (*param).set ((float) item["value"]);
             }
         }
 

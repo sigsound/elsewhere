@@ -387,7 +387,7 @@ void controlMoved (te::Engine& engine, const midi::ControlMove& move)
         {
             if (midi::isFor (m, p->getFullName().toStdString(), ownerOf (*p), p->paramID.toStdString()))
             {
-                edits::setParameter (*p, p->snapToState (p->valueRange.convertFrom0to1 (move.value)));
+                elsewhere::SongControl (*p).set (p->snapToState (p->valueRange.convertFrom0to1 (move.value)));
                 break;
             }
         }
