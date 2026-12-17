@@ -6,6 +6,7 @@
 #include "EditSongWriter.h"
 
 #include <map>
+#include <utility>
 
 namespace elsewhere::engine
 {
@@ -71,7 +72,11 @@ void EditHistory::changed (const Op& change, const Op& undo)
         return;
     }
 
-    if (juce::ValueTree::isNotifyingUndoableChange() && ! kept.isUndoingOrRedoing())
+    // The engine's own edit is the first change heard while it's being made (the mirror hears
+    // each change before anything answering it does)
+    const bool engineEdit = std::exchange (engineEditPending, false);
+
+    if ((engineEdit || juce::ValueTree::isNotifyingUndoableChange()) && ! kept.isUndoingOrRedoing())
         kept.record (change, undo);
     else
         kept.rebase (change);

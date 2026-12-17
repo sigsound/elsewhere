@@ -4118,6 +4118,15 @@ nothing that plays sound depends on Tracktion's objects.
     opened (`Project`), so the song's tree lives as long as the project does rather than
     for as long as something happens to ask for it. Tests: the full suites.
 
+    15h-6a-3a: the engine's own edits are kept as steps to undo by its history directly
+    (`EditHistory::EngineEdit`), not through Tracktion's UndoManager: each one written to
+    Tracktion's tree without it, and the first change the song hears while it's written
+    (the mirror hears each change before anything answering it) kept as part of the step
+    under way. What answers it keeps its own way of being kept, as before. The UndoManager
+    still says a change was made, so Tracktion marks the song as changed and closes the
+    step once things go quiet, as it always has. With the engine off (no history) the
+    UndoManager keeps them as before. Tests: the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

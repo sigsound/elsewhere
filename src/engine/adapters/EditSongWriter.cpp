@@ -33,7 +33,10 @@ void EditSongWriter::apply (const Op& op, Undo undo)
     if (! v.isValid())
         return;
 
-    auto* um = undo == Undo::yes ? &edit.getUndoManager() : nullptr;
+    // A step to undo kept by the engine's history, where it has one; otherwise by the UndoManager
+    auto* history = undo == Undo::yes ? EditHistory::of (edit) : nullptr;
+    auto* um = undo == Undo::yes && history == nullptr ? &edit.getUndoManager() : nullptr;
+    const EditHistory::EngineEdit engineEdit (history);
 
     switch (op.kind)
     {
@@ -70,6 +73,16 @@ void EditSongWriter::apply (const Op& op, Undo undo)
             v.moveChild ((int) op.index, (int) op.to, um);
             break;
     }
+
+    madeAStep (history);
+}
+
+void EditSongWriter::madeAStep (EditHistory* history)
+{
+    // As a change through the UndoManager would: the song marked as changed, and the step
+    // closed once things go quiet (Tracktion hears this from the UndoManager)
+    if (history != nullptr)
+        edit.getUndoManager().sendChangeMessage();
 }
 
 void EditSongWriter::moveTo (const Node& child, const Node& newParent, size_t index, Undo undo)
@@ -80,9 +93,20 @@ void EditSongWriter::moveTo (const Node& child, const Node& newParent, size_t in
     if (! v.isValid() || ! p.isValid() || ! v.getParent().isValid())
         return;
 
-    auto* um = undo == Undo::yes ? &edit.getUndoManager() : nullptr;
-    v.getParent().removeChild (v, um);
-    p.addChild (v, (int) std::min (index, (size_t) std::numeric_limits<int>::max()), um);
+    auto* history = undo == Undo::yes ? EditHistory::of (edit) : nullptr;
+    auto* um = undo == Undo::yes && history == nullptr ? &edit.getUndoManager() : nullptr;
+
+    {
+        const EditHistory::EngineEdit engineEdit (history);
+        v.getParent().removeChild (v, um);
+    }
+
+    {
+        const EditHistory::EngineEdit engineEdit (history);
+        p.addChild (v, (int) std::min (index, (size_t) std::numeric_limits<int>::max()), um);
+    }
+
+    madeAStep (history);
 }
 
 uint64_t EditSongWriter::newItemId()

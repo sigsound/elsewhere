@@ -35,6 +35,10 @@ public:
         track, so what Tracktion holds for it is kept. */
     void moveTo (const Node& child, const Node& newParent, size_t index, Undo) override;
 
+private:
+    void madeAStep (class EditHistory*);
+public:
+
     /** The edit's next item id (the engine's, from the collaborator's range once claimed). */
     uint64_t newItemId() override;
 

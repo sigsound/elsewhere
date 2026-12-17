@@ -38,11 +38,22 @@ public:
     /** The engine's history for an edit, if it has one. */
     static EditHistory* of (te::Edit&);
 
+    /** While one is held, the next change the song hears is the engine's own edit, kept as a
+        step to undo (as part of whatever step is under way), with no UndoManager. Changes
+        made in answer to it keep their own way of being kept. */
+    struct EngineEdit
+    {
+        explicit EngineEdit (EditHistory* h) noexcept : history (h)    { if (history != nullptr) history->engineEditPending = true; }
+        ~EngineEdit() noexcept                                         { if (history != nullptr) history->engineEditPending = false; }
+        EditHistory* history;
+    };
+
 private:
     te::Edit& edit;
     std::shared_ptr<ValueTreeMirror> mirror;    // the song's one (songMirrorOf)
     History kept;
     const Op* applying = nullptr;
+    bool engineEditPending = false;
 
     void changed (const Op& change, const Op& undo);
     void apply (const Op&);
