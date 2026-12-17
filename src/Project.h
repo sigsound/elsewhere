@@ -13,6 +13,7 @@
 #include "engine/adapters/EditHistory.h"
 #include "engine/adapters/EditItemIds.h"
 #include "engine/adapters/SongFile.h"
+#include "engine/adapters/SongState.h"
 #include "engine/adapters/MackieSurface.h"
 #include "engine/adapters/OwnEngine.h"
 #include "io/adapters/DeviceLayer.h"
@@ -105,6 +106,10 @@ public:
             unreadable = editFile.existsAsFile();
             edit = te::createEmptyEdit (engine, editFile);
         }
+
+        // The song as the engine holds it, held as long as the project is open (made as the
+        // edit's devices were, or now)
+        song = engine::songMirrorOf (*edit);
 
         usePathsBeside (*edit, editFile);
         edit->playInStopEnabled = true;
@@ -728,6 +733,7 @@ private:
     te::Engine& engine;
     juce::File editFile;
     std::unique_ptr<te::Edit> edit;
+    std::shared_ptr<engine::ValueTreeMirror> song;  // the song's tree, for as long as it's open (songMirrorOf)
     std::unique_ptr<engine::EditHistory> history;   // (goes before the edit)
     std::unique_ptr<engine::EditItemIds> itemIds;   // (goes before the history)
     std::unique_ptr<engine::AutomationWriter> automationWriter;    // (goes before the edit, writing to it)

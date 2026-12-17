@@ -4112,6 +4112,12 @@ nothing that plays sound depends on Tracktion's objects.
     controls and the faders still follow Tracktion's, for now. Tests: the full suites (the
     songs played against Tracktion's, automation, modulation and undo among them).
 
+    15h-6a-2: most of it came with 15h-6a-1, since everything that reads or listens to the
+    song's tree (the views through `OpenSong`, the history, the devices) shares its one
+    mirror for the song's life. The open project now holds it too, from when the song's
+    opened (`Project`), so the song's tree lives as long as the project does rather than
+    for as long as something happens to ask for it. Tests: the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
