@@ -4,6 +4,7 @@
 #pragma once
 
 #include "../Widgets.h"
+#include "../DeviceEditor.h"
 #include "../engine/DeviceProcessor.h"
 #include "../engine/adapters/ProcessorPlugin.h"
 #include "../engine/adapters/EditSongWriter.h"
@@ -577,7 +578,7 @@ namespace Reflow
 
 //==============================================================================
 /** Plugin window content for an Elsewhere device: its view, wrapped into rows when the window is narrow. */
-struct ElsewhereDeviceEditor : public te::Plugin::EditorComponent
+struct ElsewhereDeviceEditor : public DeviceEditor
 {
     ElsewhereDeviceEditor (ElsewhereDevice& d) : device (d)
     {

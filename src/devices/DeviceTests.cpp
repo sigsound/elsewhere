@@ -4226,7 +4226,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             d.plugin().initialise ({ te::TimePosition(), sr, block });
             const auto name = d.getName().fromFirstOccurrenceOf ("Elsewhere ", false, false);
             const auto open = d.getWindowViewSize();
-            auto editor = d.plugin().createEditor();
+            auto editor = std::make_unique<ElsewhereDeviceEditor> (d);
 
             // One panel (no rows), at the size the device asks for, which fits a laptop screen
             juce::Component* view = editor->getNumChildComponents() == 1 ? editor->getChildComponent (0) : nullptr;

@@ -4165,6 +4165,16 @@ nothing that plays sound depends on Tracktion's objects.
     Elsewhere's hosts don't play, and on a folder's list, Tracktion's cache still makes it.
     Tests: "hosted plug-in made by the engine", in each format Surge is found in.
 
+    15h-6f-4: a device's window is kept by the device's id (its song and id, not Tracktion's
+    plug-in), and shows Elsewhere's own editor, a `DeviceEditor`: an Elsewhere device's
+    panel (made by the window from the device, no longer asked of Tracktion's plug-in), a
+    hosted plug-in's own editor, or a grid of knobs. No Tracktion editor component is left
+    in between. A window can be closed, and asked if it's showing, by the id alone; one
+    still open for a device as it was before an undo brought it back gives way to one for
+    the device as it is. The window still reaches the device through Tracktion's plug-in
+    for its name, its going and its saved state, until 15h-6f-7. Tests: "device windows by
+    id", the device suite's panels, and the host suite's windows.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Common.h"
+#include "DeviceEditor.h"
 
 namespace elsewhere
 {
@@ -35,7 +36,7 @@ namespace hosted
     std::optional<std::pair<float, juce::String>> pluginValueOf (te::Plugin&, const juce::String& controlName);
 
     /** Its own editor, for the plug-in window; nullptr when it has none or isn't loaded. */
-    std::unique_ptr<te::Plugin::EditorComponent> createEditor (te::Plugin&);
+    std::unique_ptr<DeviceEditor> createEditor (te::Plugin&);
 
     /** Which type a project's hosted plug-ins are made as now: "Elsewhere" or "Tracktion". */
     juce::String typeInUse();

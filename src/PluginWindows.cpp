@@ -6,6 +6,7 @@
 #include "PluginWindow.h"
 #include "engine/WindowPlacement.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "devices/DeviceBase.h"
 
 namespace elsewhere
 {
@@ -46,10 +47,14 @@ namespace
         return {};
     }
 
+    /** A device by its song and id, which is how its window is kept. */
+    using DeviceKey = std::pair<const te::Edit*, uint64_t>;
+    DeviceKey keyOf (const te::Plugin& p)       { return { &p.edit, p.itemID.getRawID() }; }
+
     /** The open windows, one for each device that has one. */
-    std::map<te::Plugin*, std::unique_ptr<PluginWindow>>& open()
+    std::map<DeviceKey, std::unique_ptr<PluginWindow>>& open()
     {
-        static std::map<te::Plugin*, std::unique_ptr<PluginWindow>> windows;
+        static std::map<DeviceKey, std::unique_ptr<PluginWindow>> windows;
         return windows;
     }
 }
@@ -111,7 +116,7 @@ PluginWindow::~PluginWindow()
     setEditor (nullptr);
 }
 
-void PluginWindow::setEditor (std::unique_ptr<te::Plugin::EditorComponent> newEditor)
+void PluginWindow::setEditor (std::unique_ptr<DeviceEditor> newEditor)
 {
     JUCE_AUTORELEASEPOOL
     {
@@ -137,8 +142,8 @@ void PluginWindow::recreateEditor()
 
     if (hosted::isHosted (plugin))
         setEditor (hosted::createEditor (plugin));
-    else if (auto e = plugin.createEditor())
-        setEditor (std::move (e));
+    else if (auto* d = deviceOf<ElsewhereDevice> (&plugin))
+        setEditor (std::make_unique<ElsewhereDeviceEditor> (*d));
     else
         setEditor (std::make_unique<GenericParameterEditor> (plugin));
 }
@@ -200,7 +205,7 @@ void PluginWindow::selectableObjectAboutToBeDeleted (te::Selectable*)
 
     auto& windows = open();
 
-    if (auto i = windows.find (&plugin); i != windows.end() && i->second.get() == this)
+    if (auto i = windows.find (keyOf (plugin)); i != windows.end() && i->second.get() == this)
     {
         auto self = std::move (i->second);
         windows.erase (i);
@@ -227,11 +232,21 @@ namespace PluginWindows
     {
         auto& windows = open();
 
-        if (auto i = windows.find (&plugin); i != windows.end())
+        if (auto i = windows.find (keyOf (plugin)); i != windows.end())
         {
-            i->second->setVisible (true);
-            i->second->toFront (true);
-            return;
+            // (A window still open for the device as it was, before an undo brought it back,
+            // goes for one of the device as it is)
+            if (&i->second->getPlugin() != &plugin)
+            {
+                auto old = std::move (i->second);
+                windows.erase (i);
+            }
+            else
+            {
+                i->second->setVisible (true);
+                i->second->toFront (true);
+                return;
+            }
         }
 
         // The control that asked keeps the keyboard
@@ -241,7 +256,7 @@ namespace PluginWindows
         {
             win->setVisible (true);
             win->toFront (oldFocus == nullptr);
-            windows[&plugin] = std::move (win);
+            windows[keyOf (plugin)] = std::move (win);
         }
 
         if (oldFocus != nullptr)
@@ -252,7 +267,7 @@ namespace PluginWindows
     {
         auto& windows = open();
 
-        if (auto i = windows.find (&plugin); i != windows.end())
+        if (auto i = windows.find (keyOf (plugin)); i != windows.end() && &i->second->getPlugin() == &plugin)
         {
             auto win = std::move (i->second);
             windows.erase (i);
@@ -268,14 +283,14 @@ namespace PluginWindows
     juce::DocumentWindow* windowFor (te::Plugin& plugin)
     {
         auto& windows = open();
-        auto i = windows.find (&plugin);
-        return i != windows.end() ? i->second.get() : nullptr;
+        auto i = windows.find (keyOf (plugin));
+        return i != windows.end() && &i->second->getPlugin() == &plugin ? i->second.get() : nullptr;
     }
 
     void recreateContentAsync (te::Plugin& plugin)
     {
-        if (auto i = open().find (&plugin); i != open().end())
-            i->second->recreateEditorAsync();
+        if (auto* win = dynamic_cast<PluginWindow*> (windowFor (plugin)))
+            win->recreateEditorAsync();
     }
 
     int numOpen()
@@ -321,8 +336,24 @@ namespace PluginWindows
     }
 
     void show (engine::OpenSong& song, uint64_t device)        { if (auto p = deviceFor (song, device)) show (*p); }
-    void close (engine::OpenSong& song, uint64_t device)       { if (auto p = deviceFor (song, device)) close (*p); }
-    bool isShowing (engine::OpenSong& song, uint64_t device)   { auto p = deviceFor (song, device); return p != nullptr && isShowing (*p); }
+
+    // By the device's id alone, as the window's kept
+    void close (engine::OpenSong& song, uint64_t device)
+    {
+        auto& windows = open();
+
+        if (auto i = windows.find ({ &song.tracktionEdit(), device }); i != windows.end())
+        {
+            auto win = std::move (i->second);
+            windows.erase (i);
+        }
+    }
+
+    bool isShowing (engine::OpenSong& song, uint64_t device)
+    {
+        auto i = open().find ({ &song.tracktionEdit(), device });
+        return i != open().end() && i->second->isVisible();
+    }
 }
 
 } // namespace elsewhere

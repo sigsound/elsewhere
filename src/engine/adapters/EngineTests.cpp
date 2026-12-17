@@ -3327,6 +3327,46 @@ namespace
                  made && undone && redone);
     }
 
+    // 15h-6f-4: a device's window kept by the device's id, showing Elsewhere's own editor (no
+    // Tracktion editor in between); closed as the device goes, a new one for it come back
+    void deviceWindowsById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("windows.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+        engine::EditHistory history (*edit);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        PluginWindows::closeAll();
+        edit->getUndoManager().beginNewTransaction();
+
+        auto* amp = engine::edits::addDevice (track->pluginList, AmpDevice::xmlTypeName, 0);
+        const auto id = amp != nullptr ? amp->itemID.getRawID() : 0;
+        PluginWindows::show (song, id);
+        PluginWindows::show (song, id);                 // (once, however often it's asked)
+        auto* win = amp != nullptr ? PluginWindows::windowFor (*amp) : nullptr;
+        const bool shown = PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 1 && win != nullptr
+                            && dynamic_cast<ElsewhereDeviceEditor*> (win->getContentComponent()) != nullptr;
+
+        edit->getUndoManager().undo();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+        const bool closed = ! PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 0;
+
+        edit->getUndoManager().redo();
+        auto back = te::findPluginForID (*edit, te::EditItemID::fromRawID (id));
+        PluginWindows::show (song, id);
+        auto* again = back != nullptr ? PluginWindows::windowFor (*back) : nullptr;
+        const bool reopened = again != nullptr && PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 1;
+
+        PluginWindows::close (song, id);
+        const bool closedById = ! PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 0;
+        PluginWindows::closeAll();
+
+        c.check ("device windows by id: one window for a device, kept by its id, showing Elsewhere's own editor; closed as it goes with undo, open again once it's back, closed by its id",
+                 shown && closed && reopened && closedById,
+                 juce::String (int (shown)) + juce::String (int (closed)) + juce::String (int (reopened)) + juce::String (int (closedById)));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -24806,6 +24846,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("hosted plug-in made by the engine").contains (only))
             hostedMadeByTheEngine (c, engine, outDir);
 
+        if (juce::String ("device windows by id").contains (only))
+            deviceWindowsById (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -24851,6 +24894,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceOnOffAndGone (c, engine, outDir);
     devicesMadeByTheEngine (c, engine, outDir);
     hostedMadeByTheEngine (c, engine, outDir);
+    deviceWindowsById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

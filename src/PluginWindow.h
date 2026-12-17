@@ -13,7 +13,7 @@ namespace elsewhere
 {
 //==============================================================================
 /** Fallback editor for built-in Tracktion plugins: a grid of knobs, one per parameter. */
-struct GenericParameterEditor : public te::Plugin::EditorComponent
+struct GenericParameterEditor : public DeviceEditor
 {
     GenericParameterEditor (te::Plugin& p) : plugin (p)
     {
@@ -95,7 +95,7 @@ public:
 private:
     PluginWindow (te::Plugin&, std::function<void (te::Plugin&)> closed);
 
-    void setEditor (std::unique_ptr<te::Plugin::EditorComponent>);
+    void setEditor (std::unique_ptr<DeviceEditor>);
     void moved() override;
     void savePosition();
     void closeButtonPressed() override          { if (onClosed) onClosed (plugin); }
@@ -112,7 +112,7 @@ private:
 
     te::Plugin& plugin;
     std::function<void (te::Plugin&)> onClosed;
-    std::unique_ptr<te::Plugin::EditorComponent> editor;
+    std::unique_ptr<DeviceEditor> editor;
     bool updateStoredBounds = false, pluginGoing = false;
     elsewhere::LambdaTimer floatTimer { [this] { keepInFront(); } };
     elsewhere::LambdaTimer savePositionSoon { [this] { savePosition(); } };

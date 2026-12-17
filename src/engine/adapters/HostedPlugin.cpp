@@ -604,7 +604,7 @@ void HostedPlugin::latencyChanged (uint32_t samples)
 
 //==============================================================================
 /** The plug-in's own editor in the plug-in window: the plug-in's size, which the window takes. */
-class HostedPlugin::Editor final : public te::Plugin::EditorComponent
+class HostedPlugin::Editor final : public DeviceEditor
 {
 public:
     Editor (HostedPlugin& o, std::unique_ptr<HostedEditorView> v) : owner (o), view (std::move (v))
@@ -641,7 +641,7 @@ private:
     std::unique_ptr<HostedEditorView> view;
 };
 
-std::unique_ptr<te::Plugin::EditorComponent> HostedPlugin::createHostedEditor()
+std::unique_ptr<DeviceEditor> HostedPlugin::createHostedEditor()
 {
     auto* p = getHostedPlugin();
 

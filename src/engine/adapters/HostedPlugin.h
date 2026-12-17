@@ -4,6 +4,7 @@
 #pragma once
 
 #include "ProcessorPlugin.h"
+#include "../../DeviceEditor.h"
 #include "HostedSound.h"
 #include "SongDevices.h"
 
@@ -111,7 +112,7 @@ public:
 
     /** The plug-in's own editor, for the plug-in window; nullptr when it has none or isn't loaded.
         The plug-in's asks to be resized go to the one open. */
-    std::unique_ptr<te::Plugin::EditorComponent> createHostedEditor();
+    std::unique_ptr<DeviceEditor> createHostedEditor();
 
     /** Before a render: what was left sounding cleared. */
     void flushToSilence()                                   { made->flushToSilence(); }

@@ -14,7 +14,7 @@ namespace
 
     //==============================================================================
     /** A plug-in's editor through Tracktion's type (JUCE's plug-in wrapper). */
-    struct TracktionTypeEditor : public te::Plugin::EditorComponent
+    struct TracktionTypeEditor : public DeviceEditor
     {
         explicit TracktionTypeEditor (te::ExternalPlugin& p) : plugin (p)
         {
@@ -156,7 +156,7 @@ std::optional<std::pair<float, juce::String>> pluginValueOf (te::Plugin& p, cons
     return {};
 }
 
-std::unique_ptr<te::Plugin::EditorComponent> createEditor (te::Plugin& p)
+std::unique_ptr<DeviceEditor> createEditor (te::Plugin& p)
 {
     if (auto* t = tracktionType (p); t != nullptr && t->getAudioPluginInstance() != nullptr)
         return std::make_unique<TracktionTypeEditor> (*t);

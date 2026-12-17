@@ -131,11 +131,6 @@ public:
         made->saveState();
     }
 
-    std::unique_ptr<EditorComponent> createEditor() override
-    {
-        return std::make_unique<ElsewhereDeviceEditor> (*made);
-    }
-
 private:
     static juce::String str (const std::string& s)     { return juce::String::fromUTF8 (s.c_str()); }
     const engine::DeviceKind& kind() const             { return made->kind(); }
