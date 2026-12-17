@@ -430,9 +430,8 @@ te::AudioTrack* MainComponent::addDrumTrack()
         if (p->isSynth())
             engine::edits::deleteDevice (*p);
 
-    if (auto drums = DeviceRegistry::create (edit, "elsewhereDrums"))
+    if (auto* drums = engine::edits::addDevice (track->pluginList, "elsewhereDrums", 0))
     {
-        engine::edits::insertDevice (track->pluginList, drums, 0, nullptr);
 
         // Kick + crash together can reach full scale: start with some headroom
         if (auto vol = drums->getAutomatableParameterByID ("volume"))
@@ -1300,9 +1299,7 @@ void MainComponent::chooseReference()
                     break;
                 }
 
-            auto p = DeviceRegistry::create (edit, ReferenceDevice::xmlTypeName);
-            engine::edits::insertDevice (list, p, index, nullptr);
-            ref = deviceOf<ReferenceDevice> (p.get());
+            ref = deviceOf<ReferenceDevice> (engine::edits::addDevice (list, ReferenceDevice::xmlTypeName, index));
         }
 
         if (ref != nullptr)

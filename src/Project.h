@@ -122,8 +122,7 @@ public:
             hasMasterMeter = hasMasterMeter || dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr;
 
         if (! hasMasterMeter)
-            if (auto meter = edit->getPluginCache().createNewPlugin (te::LevelMeterPlugin::xmlTypeName, {}))
-                engine::edits::insertDevice (edit->getMasterPluginList(), meter, -1, nullptr);
+            engine::edits::addDevice (edit->getMasterPluginList(), te::LevelMeterPlugin::xmlTypeName, -1);
 
         // Automation arm starts off: nothing records until you ask it to
         edit->getAutomationRecordManager().setWritingAutomation (false);

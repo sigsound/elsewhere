@@ -2157,10 +2157,9 @@ private:
 
         // Somewhere Control first in the vocal's chain, on Delay, partway across the pad
         auto& vocal = *tracks->vocal;
-        if (auto sc = DeviceRegistry::create (vocal.edit, SomewhereControlDevice::xmlTypeName))
+        if (auto* sc = engine::edits::addDevice (vocal.pluginList, SomewhereControlDevice::xmlTypeName, 0))
         {
-            engine::edits::insertDevice (vocal.pluginList, sc, 0, nullptr);
-            if (auto* d = deviceOf<SomewhereControlDevice> (sc.get()))
+            if (auto* d = deviceOf<SomewhereControlDevice> (sc))
             {
                 engine::edits::setParameter (d->effect.param(), 1.0f);
                 engine::edits::setParameter (d->x.param(), 0.62f);
@@ -2305,9 +2304,8 @@ private:
                 if (d.hidden)
                     continue;
 
-                if (auto p = DeviceRegistry::create (track.edit, d.type))
+                if (auto* p = engine::edits::addDevice (track.pluginList, d.type, 0))
                 {
-                    engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
                     {
                         DevicePanel panel (mainComponent->getViewState().song(), p->itemID.getRawID());
                         panel.setSize (panel.getIdealWidth(), height);
@@ -2740,9 +2738,8 @@ private:
                     if (tracks.size() > 1)
                     {
                         engine::edits::setName (*tracks[1], "Kick");
-                        if (auto p = DeviceRegistry::create (edit, CompressorDevice::xmlTypeName))
+                        if (auto* p = engine::edits::addDevice (at->pluginList, CompressorDevice::xmlTypeName, 0))
                         {
-                            engine::edits::insertDevice (at->pluginList, p, 0, nullptr);
                             Routing::setSidechain (*p, tracks[1]);
                         }
 
@@ -2764,8 +2761,7 @@ private:
                 {
                     int index = 0;
                     for (auto& d : DeviceRegistry::getAll())
-                        if (auto p = DeviceRegistry::create (edit, d.type))
-                            engine::edits::insertDevice (at->pluginList, p, index++, nullptr);
+                        engine::edits::addDevice (at->pluginList, d.type, index++);
 
                     // ...and an LFO moving the first device's first knob
                     if (auto lfo = Modulators::addLFO (*at))

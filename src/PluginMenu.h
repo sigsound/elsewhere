@@ -31,7 +31,16 @@ namespace PluginMenu
         };
     }
 
-    using Callback = std::function<void (te::Plugin::Ptr)>;
+    /** What's chosen from the menu: a device of a kind (Elsewhere's or one of Tracktion's own),
+        or a hosted plug-in. */
+    struct Choice
+    {
+        juce::String type;
+        std::optional<juce::PluginDescription> hosted;
+        bool instrument = false;
+    };
+
+    using Callback = std::function<void (const Choice&)>;
 
     inline te::Plugin::Ptr createExternal (te::Edit& edit, const juce::PluginDescription& d)
     {
@@ -50,7 +59,7 @@ namespace PluginMenu
             for (auto* e : group.plugins)
             {
                 auto d = KnownPlugins::toJuce (*e);
-                sub.addItem (d.name + "  (" + d.pluginFormatName + ")", [&edit, d, cb] { if (auto p = createExternal (edit, d)) cb (p); });
+                sub.addItem (d.name + "  (" + d.pluginFormatName + ")", [d, cb] { cb ({ {}, d, d.isInstrument }); });
             }
 
             byVendor.emplace_back (str (group.vendor), sub);
@@ -73,9 +82,8 @@ namespace PluginMenu
             if (d.hidden)
                 continue;
 
-            auto type = d.type;
             juce::PopupMenu::Item item (d.name);
-            item.action = [&edit, type, cb] { if (auto p = DeviceRegistry::create (edit, type)) cb (p); };
+            item.action = [choice = Choice { d.type, std::nullopt, d.isInstrument }, cb] { cb (choice); };
             item.setColour (Colours::accent);
             (d.isMidiEffect ? midiEffects : d.isInstrument ? instruments : effects).addItem (item);
         }
@@ -85,11 +93,7 @@ namespace PluginMenu
 
         for (auto& b : getBuiltIns())
         {
-            auto item = [&edit, b, cb]
-            {
-                if (auto p = edit.getPluginCache().createNewPlugin (b.xmlType, {}))
-                    cb (p);
-            };
+            auto item = [choice = Choice { b.xmlType, std::nullopt, b.isInstrument }, cb] { cb (choice); };
 
             (b.isInstrument ? instruments : effects).addItem (b.name, item);
         }
@@ -111,9 +115,10 @@ namespace PluginMenu
         return m;
     }
 
-    /** Puts a plugin into a track's chain at the given index (-1 = the end, before the mixer's own
-        plugins). Instruments go first, MIDI effects just before their instrument. */
-    inline void insertIntoTrack (te::Track& track, te::Plugin::Ptr p, int index = -1)
+    /** Where in a track's chain a device goes, asked for at the given index (-1 = the end,
+        before the mixer's own plugins). Instruments go first, MIDI effects just before their
+        instrument. */
+    inline int slotFor (te::Track& track, bool instrument, const juce::String& type, int index)
     {
         auto& list = track.pluginList;
         int insertIndex = index;
@@ -135,11 +140,11 @@ namespace PluginMenu
         }
 
         // Instruments go first in the chain (after a return's input, if any)
-        if (p->isSynth())
+        if (instrument)
             insertIndex = 0;
 
         // MIDI effects go just before the instrument they feed
-        if (DeviceRegistry::isMidiEffect (p->getPluginType()))
+        if (DeviceRegistry::isMidiEffect (type))
         {
             insertIndex = 0;
             for (int i = 0; i < list.size(); ++i)
@@ -149,7 +154,28 @@ namespace PluginMenu
         if (insertIndex == 0 && list.size() > 0 && dynamic_cast<te::AuxReturnPlugin*> (list[0]) != nullptr)
             insertIndex = 1;
 
-        engine::edits::insertDevice (list, p, insertIndex, nullptr);
+        return insertIndex;
+    }
+
+    /** Puts a plug-in already made into a track's chain (see slotFor). */
+    inline void insertIntoTrack (te::Track& track, te::Plugin::Ptr p, int index = -1)
+    {
+        engine::edits::insertDevice (track.pluginList, p, slotFor (track, p->isSynth(), p->getPluginType(), index), nullptr);
+    }
+
+    /** Adds what's chosen to a track's chain (see slotFor): a device made by the engine, or a
+        hosted plug-in. Returns the device playing it, or null. */
+    inline te::Plugin* addToTrack (te::Track& track, const Choice& choice, int index = -1)
+    {
+        const auto slot = slotFor (track, choice.instrument, choice.type, index);
+
+        if (choice.hosted)
+        {
+            auto p = createExternal (track.edit, *choice.hosted);
+            return p != nullptr && engine::edits::insertDevice (track.pluginList, p, slot, nullptr) ? p.get() : nullptr;
+        }
+
+        return engine::edits::addDevice (track.pluginList, choice.type, slot);
     }
 
     /** Shows the menu and inserts the chosen plugin into the track's chain at the given index (-1 = end, before the mixer). */
@@ -157,11 +183,11 @@ namespace PluginMenu
     {
         auto trackRef = te::Track::Ptr (&track);
 
-        auto menu = build (track.edit, [trackRef, index, onAdded] (te::Plugin::Ptr p)
+        auto menu = build (track.edit, [trackRef, index, onAdded] (const Choice& choice)
         {
-            insertIntoTrack (*trackRef, p, index);
+            auto* p = addToTrack (*trackRef, choice, index);
 
-            if (onAdded)
+            if (p != nullptr && onAdded)
                 onAdded (*p);
         });
 

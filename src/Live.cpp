@@ -1189,24 +1189,18 @@ struct Session::Impl : private juce::Timer
         startLink();
         removeTapPlugins (edit);
 
-        // (Custom plugin types have to be created from a state tree: creating by type name
-        // only knows the engine's built-in plugins)
-        juce::ValueTree tapState (te::IDs::PLUGIN);
-        tapState.setProperty (te::IDs::type, tapPluginType, nullptr);
+        // Before the master meter, so the meter shows what you hear
+        auto& list = edit.getMasterPluginList();
+        int index = list.size();
 
-        if (auto p = edit.getPluginCache().createNewPlugin (tapState))
+        for (int i = 0; i < list.size(); ++i)
+            if (dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr)
+                index = i;
+
+        if (auto* p = engine::edits::addDevice (list, tapPluginType, index))
         {
-            // Before the master meter, so the meter shows what you hear
-            auto& list = edit.getMasterPluginList();
-            int index = list.size();
-
-            for (int i = 0; i < list.size(); ++i)
-                if (dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr)
-                    index = i;
-
-            engine::edits::insertDevice (list, p, index, nullptr);
             tapRef = p;
-            tap = dynamic_cast<LiveTapPlugin*> (p.get());
+            tap = dynamic_cast<LiveTapPlugin*> (p);
         }
 
         active = true;

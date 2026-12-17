@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "../engine/adapters/HostedPlugin.h"
+#include "../engine/adapters/SongDevices.h"
 #include "../Live.h"
 #include "EqDevice.h"
 #include "CompressorDevice.h"
@@ -75,6 +76,24 @@ const std::vector<DeviceRegistry::Entry>& DeviceRegistry::getAll()
     };
 
     return all;
+}
+
+juce::ValueTree DeviceRegistry::newState (te::Edit& edit, const juce::String& type)
+{
+    juce::ValueTree v (te::IDs::PLUGIN);
+    v.setProperty (te::IDs::type, type, nullptr);
+    edit.createNewItemID().writeID (v, nullptr);
+
+    // One of Elsewhere's made new, for the settings it starts with, then let go
+    for (auto& d : getAll())
+        if (d.type == type)
+        {
+            SongDeviceHost host (edit, v);
+            d.create ({ v, host, true });
+            break;
+        }
+
+    return v;
 }
 
 //==============================================================================

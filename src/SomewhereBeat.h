@@ -140,9 +140,8 @@ namespace SomewhereBeat
             withSynth (synth.name, [&] (auto* type)
             {
                 using Device = std::remove_pointer_t<decltype (type)>;
-                if (auto p = DeviceRegistry::create (edit, Device::xmlTypeName))
+                if (auto* p = engine::edits::addDevice (track.pluginList, Device::xmlTypeName, 0))
                 {
-                    engine::edits::insertDevice (track.pluginList, p, 0, nullptr);
                     if (auto* d = deviceOf<Device> (p))
                     {
                         d->loadPatch (synth.patch, false);      // part of the import
@@ -448,14 +447,13 @@ namespace SomewhereBeat
                 after = r.drums;
                 engine::edits::setProperty (r.drums->edit, r.drums->state, DrumTrack::trackProp, true, true);
 
-                if (auto p = DeviceRegistry::create (edit, DrumsDevice::xmlTypeName))
+                if (auto* p = engine::edits::addDevice (r.drums->pluginList, DrumsDevice::xmlTypeName, 0))
                 {
-                    engine::edits::insertDevice (r.drums->pluginList, p, 0, nullptr);
                     bool all = true;
 
 
 
-                    if (auto* d = deviceOf<DrumsDevice> (p.get()))
+                    if (auto* d = deviceOf<DrumsDevice> (p))
                     {
                         d->setPlainVelocity (true);     // soft and hard steps as loud as on the phone
 

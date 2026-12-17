@@ -449,7 +449,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
     // In the menu, as the add-device button shows it
     {
         int items = 0;
-        auto menu = PluginMenu::build (*edit, [] (te::Plugin::Ptr) {});
+        auto menu = PluginMenu::build (*edit, [] (const PluginMenu::Choice&) {});
         for (juce::PopupMenu::MenuItemIterator it (menu, true); it.next();)
             if (it.getItem().text.startsWith ("Surge XT") && it.getItem().text.endsWith ("(" + formatName + ")"))
                 ++items;

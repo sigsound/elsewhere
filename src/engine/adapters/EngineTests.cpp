@@ -32,6 +32,7 @@
 #include "../../Project.h"
 #include "../../devices/DeviceBase.h"
 #include "../../devices/EqDevice.h"
+#include "../../devices/AmpDevice.h"
 #include "../../io/PretendAudio.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "../../devices/CompressorDevice.h"
@@ -3295,6 +3296,35 @@ namespace
                            && tracks[1]->state["currentAutoParamTag"].toString() == "gain1";
         c.check ("device taken out by id: the lane shown of it hidden, its selection let go, and all back with undo",
                  gone && back);
+    }
+
+    void devicesMadeByTheEngine (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("made.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+        engine::EditHistory history (*edit);
+        edit->getUndoManager().beginNewTransaction();
+
+        // An Amp, which starts on its home settings, and one of Tracktion's own kinds
+        auto* amp = engine::edits::addDevice (track->pluginList, AmpDevice::xmlTypeName, 0);
+        auto* gain = engine::edits::addDevice (track->pluginList, te::VolumeAndPanPlugin::xmlTypeName, 1);
+        const auto* ampNode = amp != nullptr ? engine::EditSongWriter (*edit).nodeFor (amp->state) : nullptr;
+
+        const bool made = amp != nullptr && gain != nullptr && ampNode != nullptr
+                           && track->pluginList.indexOf (amp) == 0 && track->pluginList.indexOf (gain) == 1
+                           && deviceOf<AmpDevice> (amp) != nullptr
+                           && ampNode->get ("type") == std::string_view (AmpDevice::xmlTypeName)
+                           && ampNode->properties().size() > 2;      // (its home settings, not just its type and id)
+        const auto ampId = amp != nullptr ? amp->itemID : te::EditItemID();
+
+        edit->getUndoManager().undo();
+        const bool undone = te::findPluginForID (*edit, ampId) == nullptr;
+        edit->getUndoManager().redo();
+        const bool redone = te::findPluginForID (*edit, ampId) != nullptr && deviceOf<AmpDevice> (te::findPluginForID (*edit, ampId).get()) != nullptr;
+
+        c.check ("device made by the engine: its node from its kind (an Amp's home settings), put in by the engine's edits, its plug-in made as Tracktion hears of it, out and back with undo",
+                 made && undone && redone);
     }
 
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -24716,6 +24746,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device on and off by id").contains (only))
             deviceOnOffAndGone (c, engine, outDir);
 
+        if (juce::String ("device made by the engine").contains (only))
+            devicesMadeByTheEngine (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -24759,6 +24792,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceControls (c, engine, outDir);
     deviceLookup (c, engine, outDir);
     deviceOnOffAndGone (c, engine, outDir);
+    devicesMadeByTheEngine (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

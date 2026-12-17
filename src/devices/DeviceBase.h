@@ -295,6 +295,11 @@ namespace DeviceRegistry
         return false;
     }
 
+    /** A new device's node, made by the engine from its kind: its type, a new id, and the
+        settings a new one of Elsewhere's starts with (one of Tracktion's own kinds starts
+        with none). Not in the song yet: edits::addDevice puts one in. */
+    juce::ValueTree newState (te::Edit&, const juce::String& type);
+
     /** Creates a device by type (via a state tree, which is how the engine creates custom plugins). */
     inline te::Plugin::Ptr create (te::Edit& edit, const juce::String& type)
     {

@@ -149,13 +149,8 @@ public:
     {
         if (eq == nullptr)
         {
-            auto p = DeviceRegistry::create (track->edit, EqDevice::xmlTypeName);
-
-            if (p == nullptr)
-                return;
-
             track->edit.getUndoManager().beginNewTransaction ("Add EQ");
-            PluginMenu::insertIntoTrack (*track, p);
+            PluginMenu::addToTrack (*track, { EqDevice::xmlTypeName, std::nullopt, false });
             update();
         }
 

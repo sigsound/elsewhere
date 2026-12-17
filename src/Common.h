@@ -39,6 +39,8 @@ namespace engine
 namespace engine::edits
 {
     bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, engine::EditSelection*);
+    te::Plugin* addDevice (te::PluginList&, const juce::String& type, int index, engine::EditSelection* = nullptr,
+                           const std::function<void (juce::ValueTree&)>& setUp = {});
     void removeDevice (te::Plugin&);
     void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable);
     void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable);
@@ -189,23 +191,7 @@ namespace EngineHelpers
 
     inline te::Plugin::Ptr insertBuiltInPlugin (te::AudioTrack& track, const juce::String& xmlType, int index = -1)
     {
-        auto p = track.edit.getPluginCache().createNewPlugin (xmlType, {});
-
-        if (p == nullptr)
-        {
-            // Elsewhere's own devices are made from a state tree, as the engine makes custom plug-ins
-            juce::ValueTree v (te::IDs::PLUGIN);
-            v.setProperty (te::IDs::type, xmlType, nullptr);
-            p = track.edit.getPluginCache().createNewPlugin (v);
-        }
-
-        if (p != nullptr)
-        {
-            engine::edits::insertDevice (track.pluginList, p, index, nullptr);
-            return p;
-        }
-
-        return {};
+        return engine::edits::addDevice (track.pluginList, xmlType, index);
     }
 
     /** Returns the user-visible plugins on a track, i.e. everything except the

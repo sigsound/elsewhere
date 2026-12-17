@@ -99,18 +99,12 @@ namespace Mixing
         engine::edits::setColour (*track, juce::Colour (0xff8b8e94));
         edit.setAuxBusName (bus, name);
 
-        if (auto ret = edit.getPluginCache().createNewPlugin (te::AuxReturnPlugin::xmlTypeName, {}))
-        {
-            if (auto r = dynamic_cast<te::AuxReturnPlugin*> (ret.get()))
-                r->busNumber = bus;
-
-            engine::edits::insertDevice (track->pluginList, ret, 0, nullptr);
-        }
+        engine::edits::addDevice (track->pluginList, te::AuxReturnPlugin::xmlTypeName, 0, nullptr,
+                                  [bus] (juce::ValueTree& v) { v.setProperty (te::IDs::busNum, bus, nullptr); });
 
         // Elsewhere's Reverb or Tape Echo, fully wet as a return should be
-        if (auto fx = edit.getPluginCache().createNewPlugin (isReverb ? "elsewhereReverb" : "elsewhereEcho", {}))
+        if (auto* fx = engine::edits::addDevice (track->pluginList, isReverb ? "elsewhereReverb" : "elsewhereEcho", 1))
         {
-            engine::edits::insertDevice (track->pluginList, fx, 1, nullptr);
 
             for (auto param : fx->getAutomatableParameters())
             {

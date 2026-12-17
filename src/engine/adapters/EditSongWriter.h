@@ -224,6 +224,15 @@ namespace edits
         there now. */
     bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, engine::EditSelection* = nullptr);
 
+    /** Adds a new device of a kind to a list as its `index`th, selecting it if given a
+        selection: its node made by the engine (DeviceRegistry::newState, then `setUp`, if
+        given, for what it starts with), put in by the engine's edits, and Tracktion's plug-in
+        made for it as Tracktion hears of it. A folder's list, or one the engine doesn't see,
+        has it put in as Tracktion does. Returns the device playing it, or null where it can't
+        go. */
+    te::Plugin* addDevice (te::PluginList&, const juce::String& type, int index, engine::EditSelection*,
+                           const std::function<void (juce::ValueTree&)>& setUp);
+
     /** Takes a device out of its list, as Tracktion's removeFromParent does: kept as it is, to
         go back in (see song::removeDevice). */
     void removeDevice (te::Plugin&);

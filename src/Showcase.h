@@ -165,8 +165,7 @@ namespace Showcase
 
     inline void addDevice (te::AudioTrack& t, const juce::String& type)
     {
-        if (auto p = DeviceRegistry::create (t.edit, type))
-            engine::edits::insertDevice (t.pluginList, p, t.pluginList.size() > 1 ? t.pluginList.size() - 2 : 0, nullptr);
+        engine::edits::addDevice (t.pluginList, type, t.pluginList.size() > 1 ? t.pluginList.size() - 2 : 0);
     }
 
     inline void setMix (te::AudioTrack& t, float db, float pan)

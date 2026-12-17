@@ -4145,6 +4145,17 @@ nothing that plays sound depends on Tracktion's objects.
     for a device, so it's no longer zeroed for one turned off. Tests: "device on and off by
     id", "device taken out by id".
 
+    15h-6f-3a: a new device is made by the engine. Its node comes from its kind
+    (`DeviceRegistry::newState`: its type, a new id, and the settings one of Elsewhere's
+    starts with, an Amp's home settings), it's put in by the engine's edits
+    (`edits::addDevice`), and Tracktion makes its plug-in as it hears of it, as it does for
+    a device put back by undo. The device menus (`PluginMenu` hands back what's chosen, not
+    a plug-in made for it), the mixer's EQ, Showcase, mastering, the returns, Somewhere's
+    beats and controls, the live tap, the master meter and the dev tools all add devices
+    this way. A hosted plug-in is still made by Tracktion's cache from its description
+    (15h-6f-3b), and so is one going on a folder's list, which takes only a few of
+    Tracktion's own kinds. Tests: "device made by the engine".
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

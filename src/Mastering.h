@@ -345,11 +345,9 @@ namespace Mastering
         engine::edits::setProperty (track->edit, track->state, songFileId, ref.absolute, true);
         engine::edits::setProperty (track->edit, track->state, gapId, songs.isEmpty() ? 0.0 : defaultGap, true);
 
-        if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
+        if (auto* chain = engine::edits::addDevice (track->pluginList, MasterDevice::xmlTypeName, 0))
         {
-            engine::edits::insertDevice (track->pluginList, chain, 0, nullptr);
-
-            if (auto m = deviceOf<MasterDevice> (chain.get()))
+            if (auto m = deviceOf<MasterDevice> (chain))
                 SongControl (m->target.param()).set ((float) juce::jlimit (-20.0, -6.0, targetOf (edit)));
         }
 
@@ -961,8 +959,7 @@ namespace Mastering
         for (auto t : te::getAudioTracks (edit))
             engine::edits::deleteTrack (t);
 
-        if (auto chain = DeviceRegistry::create (edit, MasterDevice::xmlTypeName))
-            engine::edits::insertDevice (edit.getMasterPluginList(), chain, 0, nullptr);
+        engine::edits::addDevice (edit.getMasterPluginList(), MasterDevice::xmlTypeName, 0);
 
         edit.getUndoManager().clearUndoHistory();
         p.save (false);

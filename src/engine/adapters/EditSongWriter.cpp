@@ -10,6 +10,7 @@
 #include "../../Hosted.h"
 #include "../../PluginWindows.h"
 #include "../VolumeAndPan.h"
+#include "../../devices/DeviceBase.h"
 
 namespace elsewhere::engine
 {
@@ -1249,6 +1250,42 @@ namespace edits
             sm->selectOnly (*device);
 
         return in;
+    }
+
+    te::Plugin* addDevice (te::PluginList& list, const juce::String& type, int index, engine::EditSelection* sm,
+                           const std::function<void (juce::ValueTree&)>& setUp)
+    {
+        auto& edit = list.getEdit();
+        auto state = DeviceRegistry::newState (edit, type);
+
+        if (setUp)
+            setUp (state);
+
+        const auto id = te::EditItemID::fromID (state);
+        EditSongWriter w (edit);
+        auto* listNode = w.nodeFor (list.state);
+        auto* owner = list.getOwnerTrack();
+
+        // A folder's list (which takes only a few of Tracktion's own), the song's output for
+        // a freeze point, or a list the engine doesn't see: as Tracktion puts one in
+        if (listNode == nullptr || dynamic_cast<te::FolderTrack*> (owner) != nullptr
+             || (owner == nullptr && type == te::FreezePointPlugin::xmlTypeName))
+        {
+            auto p = edit.getPluginCache().createNewPlugin (state);
+            return insertDevice (list, p, index, sm) ? p.get() : nullptr;
+        }
+
+        if (! list.canInsertPlugin())
+            return nullptr;
+
+        song::insertDevice (w, *listNode, toNode (state), index, std::make_shared<juce::ValueTree> (state));
+
+        auto p = te::findPluginForID (edit, id);
+
+        if (p != nullptr && sm != nullptr)
+            sm->selectOnly (*p);
+
+        return p.get();
     }
 
     void removeDevice (te::Plugin& device)

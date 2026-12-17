@@ -106,12 +106,7 @@ public:
                 break;
             }
 
-        auto p = DeviceRegistry::create (t.edit, xmlTypeName);
-        if (p == nullptr)
-            return nullptr;
-
-        engine::edits::insertDevice (list, p, index, nullptr);
-        return deviceOf<SomewhereControlDevice> (p.get());
+        return deviceOf<SomewhereControlDevice> (engine::edits::addDevice (list, xmlTypeName, index));
     }
 
     const engine::DeviceKind& kind() const override
