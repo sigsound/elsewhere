@@ -3978,6 +3978,17 @@ nothing that plays sound depends on Tracktion's objects.
     read in today's format compared with Tracktion's as it's read (`EngineTests.cpp`); the
     full suites.
 
+    The order of the rest of 15h-6 changes: the views hold devices (each one's window, its
+    controls on the strip, its menu), and devices are still Tracktion's plug-ins, wrapped
+    round the engine's. So the devices and hosted plug-ins come off Tracktion's plug-in
+    (15h-6f) before the views (15h-6c), and mixing, routing and takes (15h-6d) follow the
+    devices too, since a track's volume, pan, meter and sends are devices of its.
+
+    15h-6c-0, on the way: the app's fader and gain sums (a level in dB as a fader's position
+    and back, a level as a gain) are the engine's (`Fader`, `VolumeAndPan.h`), in the mixer,
+    the fader's text box, the control surfaces, the song writer and renders, where they were
+    Tracktion's. They're the same sums. Tests: the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

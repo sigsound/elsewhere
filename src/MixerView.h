@@ -10,6 +10,7 @@
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/SongMixer.h"
 #include "engine/adapters/SongDevice.h"
+#include "engine/VolumeAndPan.h"
 
 namespace elsewhere
 {
@@ -30,7 +31,7 @@ public:
 
         for (auto m : FaderScale::marks)
         {
-            const auto v = (double) te::decibelsToVolumeFaderPosition (m);
+            const auto v = (double) engine::Fader::positionFromDecibels (m);
 
             if (std::abs (getPositionOfValue (v) - y) < catchDistance)
                 return v;
@@ -647,8 +648,8 @@ private:
 
         const auto top = volume->getY();
         const auto right = (float) volume->getX() + 2.0f;
-        const auto current = FaderScale::markAt (te::volumeFaderPositionToDB (volume->getControl().value()));
-        auto yOf = [&] (float db) { return (float) top + (float) volume->getPositionOfValue (te::decibelsToVolumeFaderPosition (db)); };
+        const auto current = FaderScale::markAt (engine::Fader::decibelsFromPosition (volume->getControl().value()));
+        auto yOf = [&] (float db) { return (float) top + (float) volume->getPositionOfValue (engine::Fader::positionFromDecibels (db)); };
 
         g.setColour (Colours::textDim.withAlpha (0.5f));
         for (auto m : FaderScale::minorMarks)
@@ -804,7 +805,7 @@ private:
         if (volume != nullptr)
         {
             // (the level the song has it set to)
-            auto db = te::volumeFaderPositionToDB (volume->getControl().value());
+            auto db = engine::Fader::decibelsFromPosition (volume->getControl().value());
             const auto shown = std::abs (db) < 0.05f ? 0.0f : db;   // never "-0.0"
             level.setText (db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e") : juce::String (shown, 1) + " dB", juce::dontSendNotification);
 

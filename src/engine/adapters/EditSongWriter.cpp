@@ -9,6 +9,7 @@
 #include "../Values.h"
 #include "../../Hosted.h"
 #include "../../PluginWindows.h"
+#include "../VolumeAndPan.h"
 
 namespace elsewhere::engine
 {
@@ -1486,7 +1487,7 @@ namespace edits
         setParameter (p, p.valueRange.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised)));
     }
 
-    void setVolumeDb (te::VolumeAndPanPlugin& v, float db)         { setSliderPos (v, te::decibelsToVolumeFaderPosition (db)); }
+    void setVolumeDb (te::VolumeAndPanPlugin& v, float db)         { setSliderPos (v, Fader::positionFromDecibels (db)); }
     void setSliderPos (te::VolumeAndPanPlugin& v, float position)  { setParameter (*v.volParam, juce::jlimit (0.0f, 1.0f, position)); }
 
     void setPan (te::VolumeAndPanPlugin& v, float pan)

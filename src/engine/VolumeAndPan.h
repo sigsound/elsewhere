@@ -30,6 +30,9 @@ namespace Fader
     /** The gain at a position. */
     float gainFromPosition (float position) noexcept;
 
+    /** The gain for a level in dB. */
+    float gainFromDecibels (float db) noexcept;
+
     /** How a pan setting splits a signal between left and right. */
     enum class PanLaw
     {

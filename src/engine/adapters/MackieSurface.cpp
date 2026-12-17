@@ -12,6 +12,7 @@
 #include "../../Playback.h"
 #include "../../io/adapters/DeviceLayer.h"
 #include "InputSettings.h"
+#include "../VolumeAndPan.h"
 
 #include <atomic>
 #include <mutex>
@@ -192,7 +193,7 @@ namespace
         bool playsInStop() override                 { auto* ed = getEdit(); return ed != nullptr && ed->playInStopEnabled; }
         bool showsBigInputMeters() override         { return engine.getUIBehaviour().getBigInputMetersMode(); }
         int firstParameter() override               { return getParamBankOffset(); }
-        float zeroDbFaderPosition() override        { return te::decibelsToVolumeFaderPosition (0.0f); }
+        float zeroDbFaderPosition() override        { return Fader::positionFromDecibels (0.0f); }
         std::uint32_t nowMs() override              { return juce::Time::getMillisecondCounter(); }
         void pause (int ms) override                { juce::Thread::sleep (ms); }
         void startTimer (Timer t, int ms) override  { timerFor (t).startTimer (ms); }
@@ -214,7 +215,7 @@ namespace
 
         std::string describeAuxLevel (float position) override
         {
-            return juce::Decibels::toString (te::volumeFaderPositionToDB (position), 1, -96.0f).toStdString();
+            return juce::Decibels::toString (Fader::decibelsFromPosition (position), 1, -96.0f).toStdString();
         }
 
         void perform (const Action& a) override
@@ -835,7 +836,7 @@ private:
             return;
 
         for (int i = 0; i < m.tap->getNumChannels(); ++i)
-            out.push_back (te::dbToGain (m.tap->takeLevel (i)));
+            out.push_back (Fader::gainFromDecibels (m.tap->takeLevel (i)));
     }
 
     //==============================================================================
@@ -851,7 +852,7 @@ private:
     bool canChangeSong() override       { return edit != nullptr && ! safeRecording(); }
     bool playsInStop() override         { return edit != nullptr && edit->playInStopEnabled; }
     bool showsBigInputMeters() override { return engine.getUIBehaviour().getBigInputMetersMode(); }
-    float zeroDbFaderPosition() override    { return te::decibelsToVolumeFaderPosition (0.0f); }
+    float zeroDbFaderPosition() override    { return Fader::positionFromDecibels (0.0f); }
     std::uint32_t nowMs() override      { return juce::Time::getMillisecondCounter(); }
     void pause (int ms) override        { juce::Thread::sleep (ms); }
     void startTimer (Timer t, int ms) override  { timers[(size_t) t].startTimer (ms); }
@@ -871,7 +872,7 @@ private:
 
     std::string describeAuxLevel (float position) override
     {
-        return juce::Decibels::toString (te::volumeFaderPositionToDB (position), 1, -96.0f).toStdString();
+        return juce::Decibels::toString (Fader::decibelsFromPosition (position), 1, -96.0f).toStdString();
     }
 
     //==============================================================================
@@ -997,7 +998,7 @@ private:
                 if (ok)
                     if (auto* at = dynamic_cast<te::AudioTrack*> (track (ch)))
                         if (auto* aux = at->getAuxSendPlugin (desk.sendBank(), te::AuxPosition::byBus))
-                            aux->setGainDb (te::volumeFaderPositionToDB (v));
+                            aux->setGainDb (Fader::decibelsFromPosition (v));
                 break;
 
             case Command::pressAux:

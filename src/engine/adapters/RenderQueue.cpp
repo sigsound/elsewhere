@@ -10,6 +10,7 @@
 #include "../Loudness.h"
 #include "FileWriting.h"
 #include "RenderPlanning.h"
+#include "../VolumeAndPan.h"
 
 #include <condition_variable>
 #include <mutex>
@@ -691,17 +692,17 @@ private:
                 if (target.limitTruePeak && readings.truePeakDb > Loudness::silence)
                     gainDb = std::min (gainDb, target.truePeakCeilingDb - readings.truePeakDb);
 
-                gain = juce::jlimit (0.0f, 100.0f, te::dbToGain ((float) gainDb));
+                gain = juce::jlimit (0.0f, 100.0f, Fader::gainFromDecibels ((float) gainDb));
             }
         }
         else if (target.normaliseByRMS)
         {
             const auto rms = rmsNum > 0 ? (float) (rmsTotal / (double) rmsNum) : 0.0f;
-            gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) / (rms + 2.0f / 32768.0f));
+            gain = juce::jlimit (0.0f, 100.0f, Fader::gainFromDecibels (target.normaliseToLevelDb) / (rms + 2.0f / 32768.0f));
         }
         else if (target.normalise)
         {
-            gain = juce::jlimit (0.0f, 100.0f, te::dbToGain (target.normaliseToLevelDb) * (1.0f / (peak * 1.005f + 2.0f / 32768.0f)));
+            gain = juce::jlimit (0.0f, 100.0f, Fader::gainFromDecibels (target.normaliseToLevelDb) * (1.0f / (peak * 1.005f + 2.0f / 32768.0f)));
         }
 
         const int blockSize = 16384;

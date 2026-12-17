@@ -10,6 +10,7 @@
 #include "engine/adapters/Meters.h"
 #include "engine/adapters/MidiLearn.h"
 #include "engine/adapters/SongControl.h"
+#include "engine/VolumeAndPan.h"
 
 namespace elsewhere
 {
@@ -338,7 +339,7 @@ public:
 
         if (isVolume())
         {
-            const auto db = te::volumeFaderPositionToDB ((float) v);
+            const auto db = engine::Fader::decibelsFromPosition ((float) v);
             return db <= -96.0f ? juce::String::fromUTF8 ("-\xe2\x88\x9e dB") : juce::String (db, 1) + " dB";
         }
 
@@ -362,7 +363,7 @@ public:
                 return 0.0;
             if (! t.containsAnyOf ("0123456789"))
                 return {};
-            return (double) te::decibelsToVolumeFaderPosition (juce::jlimit (-96.0f, 6.0f, t.getFloatValue()));
+            return (double) engine::Fader::positionFromDecibels (juce::jlimit (-96.0f, 6.0f, t.getFloatValue()));
         }
 
         if (isPan())

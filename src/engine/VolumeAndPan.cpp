@@ -28,6 +28,11 @@ namespace Fader
         return position > 0.0f ? (scale * std::log (position)) + 6.0f : -100.0f;
     }
 
+    float gainFromDecibels (float db) noexcept
+    {
+        return std::pow (10.0f, db * (1.0f / 20.0f));
+    }
+
     float gainFromPosition (float position) noexcept
     {
         return position > 0.0f ? std::pow (10.0f, ((scale * logf (position)) + 6.0f) * (1.0f / 20.0f)) : 0.0f;
