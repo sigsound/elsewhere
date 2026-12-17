@@ -541,6 +541,13 @@ namespace
                 {
                     c.move (std::clamp (c.reader.valueAtSeconds (*a, ctx.startSeconds, ctx.tempo), c.lowest, c.highest));
                 }
+                else if (c.param != nullptr && (movedByTracktion || (reading && ! own)))
+                {
+                    // Where Tracktion moves it (a modulator Tracktion plays, or its automation
+                    // while automation's written): the control takes where it's set from the
+                    // song, so it's handed where Tracktion has it
+                    c.move (c.tracktion->getCurrentValue());
+                }
                 else
                 {
                     c.stop();

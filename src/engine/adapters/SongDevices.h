@@ -10,7 +10,7 @@ namespace elsewhere
 {
 class ElsewhereDevice;
 class HostedSound;
-namespace engine { class Processor; class Parameter; }
+namespace engine { class Processor; class Parameter; class Node; }
 
 //==============================================================================
 /**
@@ -108,8 +108,16 @@ public:
     /** For tests: how many devices the songs' engines have made. */
     static int getNumMade() noexcept;
 
+    ~SongDevices();
+
 private:
-    explicit SongDevices (te::Edit& e) : edit (&e) {}
+    explicit SongDevices (te::Edit&);
+
+    /** Sets each kept device's controls as the song has them, hearing every change to the
+        song's tree (its one mirror, kept while this listens) from the first device kept. */
+    struct FollowsSong;
+    std::unique_ptr<FollowsSong> following;
+    void setControlsFrom (const engine::Node& device);
 
     struct Kept
     {

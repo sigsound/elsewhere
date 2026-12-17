@@ -63,12 +63,17 @@ public:
 
     void midiPanic() override   { processor->allNotesOff(); }
 
+    /** As Tracktion is about to play it, a block at a time (not when the engine plays it). */
+    virtual void beforeTracktionPlays() {}
+
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
         const juce::SpinLock::ScopedTryLockType guard (processLock);
 
         if (! guard.isLocked())
             return;     // being set up again for a new rate or buffer size
+
+        beforeTracktionPlays();
 
         engine::ProcessContext context;
         context.numSamples = fc.bufferNumSamples;

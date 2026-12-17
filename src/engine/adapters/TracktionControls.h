@@ -28,7 +28,9 @@ public:
             p->reset();
     }
 
-    /** Makes Tracktion's for one of the device's controls, which follows it from then on. */
+    /** Makes Tracktion's for one of the device's controls, made to match it. The control
+        takes where it's set from the song (SongDevices), not from Tracktion's; Tracktion's
+        hands its own value over only where it moves one (handOver()). */
     te::AutomatableParameter& add (engine::Parameter& control)
     {
         const auto id = str (control.getId());
@@ -38,10 +40,27 @@ public:
         auto p = std::make_unique<te::ParameterWithStateValue> (plugin, id, juce::Identifier (id), str (control.getName()), control.getDefault(), range,
                                                                 [&control] (float v) { return str (control.toText (v)); },
                                                                 [] (const juce::String& s) { return s.getFloatValue(); });
-        control.follow (&currentValueOf (p->getParameter()));
+        control.set (p->getParameter().getCurrentBaseValue());     // (from then on as the song has it: SongDevices)
         controls.push_back (&control);
         made.push_back (std::move (p));
         return made.back()->getParameter();
+    }
+
+    /** Where Tracktion plays the device itself: each control where Tracktion has it now
+        (automation and modulation included), for the block about to play; one where it's set
+        goes back to where the song has it. */
+    void handOver()
+    {
+        for (size_t i = 0; i < made.size(); ++i)
+        {
+            auto& p = made[i]->getParameter();
+            const auto now = p.getCurrentValue();
+
+            if (now != p.getCurrentBaseValue())
+                controls[i]->setAutomated (now);
+            else
+                controls[i]->stopAutomating();
+        }
     }
 
     size_t size() const noexcept                                    { return made.size(); }

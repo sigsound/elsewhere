@@ -4,6 +4,10 @@
 #include "SongDevices.h"
 #include "../../devices/DeviceBase.h"
 #include "HostedSound.h"
+#include "SongState.h"
+#include "ValueTreeMirror.h"
+#include "../Values.h"
+#include <charconv>
 
 namespace elsewhere
 {
@@ -113,6 +117,67 @@ bool SongDevices::inSong (const juce::ValueTree& v) const
     return e != nullptr && v.isAChildOf (e->state);
 }
 
+//==============================================================================
+struct SongDevices::FollowsSong final : engine::Tree::Listener
+{
+    FollowsSong (SongDevices& o, te::Edit& e) : owner (o), mirror (engine::songMirrorOf (e))
+    {
+        tree().addListener (this);
+    }
+
+    ~FollowsSong() override         { tree().removeListener (this); }
+
+    engine::Tree& tree() const      { return const_cast<engine::Tree&> (mirror->tree()); }   // (listened to, not changed)
+
+    void changed (const engine::Tree& t, const engine::Op& op) override
+    {
+        using Kind = engine::Op::Kind;
+        auto* n = t.root().at (op.path);
+
+        if (n == nullptr)
+            return;
+
+        if (op.kind == Kind::set || op.kind == Kind::remove)
+        {
+            if (n->hasType ("PLUGIN"))
+                owner.setControlsFrom (*n);
+        }
+        else if (op.kind == Kind::insert && op.index < n->numChildren())
+        {
+            // A device put back (an undo, a collaborator's), or a track or clip holding some
+            n->child (op.index).visit ([this] (const engine::Node& d) { if (d.hasType ("PLUGIN")) owner.setControlsFrom (d); });
+        }
+    }
+
+    void reset (const engine::Tree& t) override
+    {
+        t.root().visit ([this] (const engine::Node& d) { if (d.hasType ("PLUGIN")) owner.setControlsFrom (d); });
+    }
+
+    SongDevices& owner;
+    std::shared_ptr<engine::ValueTreeMirror> mirror;
+};
+
+SongDevices::SongDevices (te::Edit& e) : edit (&e) {}
+SongDevices::~SongDevices() = default;
+
+void SongDevices::setControlsFrom (const engine::Node& node)
+{
+    const auto text = node.get ("id");
+    uint64_t id = 0;
+
+    if (std::from_chars (text.data(), text.data() + text.size(), id).ec != std::errc() || id == 0)
+        return;
+
+    if (auto device = findDevice (id))
+        for (size_t i = 0; i < device->getNumControls(); ++i)
+        {
+            auto& control = device->getEngineControl (i);
+            const auto& controlId = control.getId();
+            control.set (node.has (controlId) ? (float) engine::Values::toDouble (node.get (controlId)) : control.getDefault());
+        }
+}
+
 std::shared_ptr<engine::Processor> SongDevices::keep (const juce::ValueTree& state,
                                                       const std::function<std::shared_ptr<engine::Processor> (DeviceHost&)>& make)
 {
@@ -136,6 +201,11 @@ std::shared_ptr<engine::Processor> SongDevices::keep (const juce::ValueTree& sta
 
     auto device = k.device;
     kept.push_back (std::move (k));
+
+    // From the first device on, its controls (and every one kept after it) follow the song
+    if (following == nullptr)
+        following = std::make_unique<FollowsSong> (*this, *e);
+
     return device;
 }
 

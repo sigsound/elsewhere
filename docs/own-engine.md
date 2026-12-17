@@ -4099,6 +4099,17 @@ nothing that plays sound depends on Tracktion's objects.
     keeps its undo on that one (`EditHistory`), where it made one of its own and the views
     went on seeing the first. Tests: the full suites.
 
+    15h-6f-1e, for Elsewhere's devices: each device's controls take where they're set from
+    the song, not from Tracktion's parameters. The song's devices (`SongDevices`) hear every
+    change to the song's tree, from the first device kept for the song's life (its one
+    mirror, from 15h-6a-1), and set a device's controls from its node as it changes, is put
+    back or the tree's made again. Tracktion's value is handed over only where Tracktion
+    still moves a control: a modulator Tracktion plays, its automation while automation's
+    written, and a device Tracktion plays itself (`--tracktion-engine`, or Tracktion's
+    render to compare with), each block (`TracktionControls::handOver`). Hosted plug-ins'
+    controls and the faders still follow Tracktion's, for now. Tests: the full suites (the
+    songs played against Tracktion's, automation, modulation and undo among them).
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

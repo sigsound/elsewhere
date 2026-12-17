@@ -57,6 +57,9 @@ public:
     /** Tracktion's parameter for one of the device's controls, made to match it. */
     te::AutomatableParameter& control (size_t i) const          { return (*tracktionControls)[i]; }
 
+    // Tracktion playing it: its controls where Tracktion has them (see TracktionControls)
+    void beforeTracktionPlays() override                        { if (tracktionControls != nullptr) tracktionControls->handOver(); }
+
     juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
     {
         return tracktionControls->storedValueOf (p);
