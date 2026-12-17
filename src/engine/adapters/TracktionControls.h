@@ -47,20 +47,13 @@ public:
     }
 
     /** Where Tracktion plays the device itself: each control where Tracktion has it now
-        (automation and modulation included), for the block about to play; one where it's set
-        goes back to where the song has it. */
+        (automation, which moves Tracktion's base value too, and modulation included), for
+        the block about to play. (The engine takes them back as it plays the device: each
+        block it moves or lets go of every control.) */
     void handOver()
     {
         for (size_t i = 0; i < made.size(); ++i)
-        {
-            auto& p = made[i]->getParameter();
-            const auto now = p.getCurrentValue();
-
-            if (now != p.getCurrentBaseValue())
-                controls[i]->setAutomated (now);
-            else
-                controls[i]->stopAutomating();
-        }
+            controls[i]->setAutomated (made[i]->getParameter().getCurrentValue());
     }
 
     size_t size() const noexcept                                    { return made.size(); }
