@@ -3989,6 +3989,32 @@ nothing that plays sound depends on Tracktion's objects.
     the fader's text box, the control surfaces, the song writer and renders, where they were
     Tracktion's. They're the same sums. Tests: the full suites.
 
+    15h-6f, the devices off Tracktion's plug-in, in these parts. Elsewhere's devices are
+    already the engine's (`ElsewhereDevice`, a `DeviceProcessor`), and hosted plug-ins are
+    the engine's to play; what stands between the app and them is Tracktion's plug-in
+    wrapped round each (`DevicePlugin`, the hosted wrapper, Tracktion's volume and meter),
+    about 160 lines of the app naming `te::Plugin` and 110 its parameter, through which
+    the app makes devices, opens their windows, keeps their presets and works their
+    controls.
+    - 15h-6f-1, a device's controls the engine's alone: `SongControl` (every device panel,
+      MIDI learn, the control surfaces, modulators) known by device and control id, its
+      gestures, automation writing and value the engine's, without Tracktion's parameter.
+    - 15h-6f-2, a device turned on and off, removed and moved by the engine alone, with
+      what goes with it (its window closed, its automation lanes hidden, its selection let
+      go) the views' to do on hearing of it, by id.
+    - 15h-6f-3, devices made by the engine: a device's node made from its kind (and a
+      hosted plug-in's from its description), put in the song by the engine's edits, in
+      place of Tracktion's plug-in cache, for the device menus and the tools that add
+      devices (mastering, Showcase, Somewhere's link).
+    - 15h-6f-4, windows and editors: a device's window and a hosted plug-in's editor by the
+      device's id, with no Tracktion editor component in between.
+    - 15h-6f-5, presets kept and put back by the engine, on the device's node.
+    - 15h-6f-6, meters, the volume and pan and the key input by id (the mixer, headers,
+      surfaces), with the engine's meters and fader.
+    - 15h-6f-7, no wrapper: nothing in the app finds an Elsewhere device through Tracktion's
+      plug-in (`deviceOf`), and what refreshes Tracktion's copies of controls as the song
+      changes (collaboration, undo) goes with them.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
