@@ -300,6 +300,10 @@ namespace DeviceRegistry
         with none). Not in the song yet: edits::addDevice puts one in. */
     juce::ValueTree newState (te::Edit&, const juce::String& type);
 
+    /** A new hosted plug-in's node, made by the engine from its description: what it's known
+        by, a new id and on. Its settings come from the plug-in once it's playing. */
+    juce::ValueTree newHostedState (te::Edit&, const juce::PluginDescription&);
+
     /** Creates a device by type (via a state tree, which is how the engine creates custom plugins). */
     inline te::Plugin::Ptr create (te::Edit& edit, const juce::String& type)
     {

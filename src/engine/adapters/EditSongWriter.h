@@ -233,6 +233,11 @@ namespace edits
     te::Plugin* addDevice (te::PluginList&, const juce::String& type, int index, engine::EditSelection*,
                            const std::function<void (juce::ValueTree&)>& setUp);
 
+    /** Adds a new hosted plug-in to a list, as addDevice does a device of a kind: its node made
+        by the engine from the description (DeviceRegistry::newHostedState) where one of
+        Elsewhere's own hosts plays it, otherwise made by Tracktion's plug-in cache. */
+    te::Plugin* addHostedDevice (te::PluginList&, const juce::PluginDescription&, int index, engine::EditSelection*);
+
     /** Takes a device out of its list, as Tracktion's removeFromParent does: kept as it is, to
         go back in (see song::removeDevice). */
     void removeDevice (te::Plugin&);

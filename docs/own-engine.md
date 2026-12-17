@@ -4156,6 +4156,15 @@ nothing that plays sound depends on Tracktion's objects.
     (15h-6f-3b), and so is one going on a folder's list, which takes only a few of
     Tracktion's own kinds. Tests: "device made by the engine".
 
+    15h-6f-3b: a hosted plug-in is made by the engine too. Its node comes from its
+    description (`DeviceRegistry::newHostedState`: what it's known by, a new id, on), the
+    same properties in the same order as Tracktion's cache starts one, and it's put in by the
+    engine's edits (`edits::addHostedDevice`); Elsewhere's own hosted type plays it once
+    Tracktion hears of it. Its settings come from the plug-in when it's saved, as before.
+    Where Tracktion's own hosting is asked for (`--tracktion-hosted-type`), for a format
+    Elsewhere's hosts don't play, and on a folder's list, Tracktion's cache still makes it.
+    Tests: "hosted plug-in made by the engine", in each format Surge is found in.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

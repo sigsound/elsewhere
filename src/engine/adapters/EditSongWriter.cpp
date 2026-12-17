@@ -6,6 +6,7 @@
 #include "SongState.h"
 #include "FileInfo.h"
 #include "EditHistory.h"
+#include "HostedPlugin.h"
 #include "../Values.h"
 #include "../../Hosted.h"
 #include "../../PluginWindows.h"
@@ -419,7 +420,7 @@ namespace edits
         auto closeWindows = [] (te::Track& track)
         {
             for (auto f : track.pluginList)
-                if (hosted::isHosted (*f))
+                if (elsewhere::hosted::isHosted (*f))
                     PluginWindows::close (*f);
         };
 
@@ -1252,27 +1253,21 @@ namespace edits
         return in;
     }
 
-    te::Plugin* addDevice (te::PluginList& list, const juce::String& type, int index, engine::EditSelection* sm,
-                           const std::function<void (juce::ValueTree&)>& setUp)
+    // A new device's node put in by the engine's edits, or (for a list the engine doesn't
+    // take it in, where `tracktions` says) made as Tracktion makes one and put in its way
+    static te::Plugin* addMade (te::PluginList& list, const juce::ValueTree& state, int index, engine::EditSelection* sm,
+                                const std::function<bool (te::Track*)>& tracktions,
+                                const std::function<te::Plugin::Ptr()>& makeAsTracktion)
     {
         auto& edit = list.getEdit();
-        auto state = DeviceRegistry::newState (edit, type);
-
-        if (setUp)
-            setUp (state);
-
         const auto id = te::EditItemID::fromID (state);
         EditSongWriter w (edit);
         auto* listNode = w.nodeFor (list.state);
-        auto* owner = list.getOwnerTrack();
 
-        // A folder's list (which takes only a few of Tracktion's own), the song's output for
-        // a freeze point, or a list the engine doesn't see: as Tracktion puts one in
-        if (listNode == nullptr || dynamic_cast<te::FolderTrack*> (owner) != nullptr
-             || (owner == nullptr && type == te::FreezePointPlugin::xmlTypeName))
+        if (listNode == nullptr || tracktions (list.getOwnerTrack()))
         {
-            auto p = edit.getPluginCache().createNewPlugin (state);
-            return insertDevice (list, p, index, sm) ? p.get() : nullptr;
+            auto p = makeAsTracktion();
+            return p != nullptr && insertDevice (list, p, index, sm) ? p.get() : nullptr;
         }
 
         if (! list.canInsertPlugin())
@@ -1286,6 +1281,36 @@ namespace edits
             sm->selectOnly (*p);
 
         return p.get();
+    }
+
+    te::Plugin* addDevice (te::PluginList& list, const juce::String& type, int index, engine::EditSelection* sm,
+                           const std::function<void (juce::ValueTree&)>& setUp)
+    {
+        auto& edit = list.getEdit();
+        auto state = DeviceRegistry::newState (edit, type);
+
+        if (setUp)
+            setUp (state);
+
+        // A folder's list (which takes only a few of Tracktion's own), or the song's output
+        // for a freeze point: as Tracktion puts one in
+        return addMade (list, state, index, sm,
+                        [&] (te::Track* owner) { return dynamic_cast<te::FolderTrack*> (owner) != nullptr
+                                                           || (owner == nullptr && type == te::FreezePointPlugin::xmlTypeName); },
+                        [&] { return edit.getPluginCache().createNewPlugin (state); });
+    }
+
+    te::Plugin* addHostedDevice (te::PluginList& list, const juce::PluginDescription& d, int index, engine::EditSelection* sm)
+    {
+        auto& edit = list.getEdit();
+        auto state = DeviceRegistry::newHostedState (edit, d);
+
+        // Tracktion's own hosting (or a format Elsewhere's hosts don't play), and a folder's
+        // list: as Tracktion makes and puts one in
+        return addMade (list, state, index, sm,
+                        [&] (te::Track* owner) { return ! HostedPlugin::shouldMake (edit.engine, state)
+                                                           || dynamic_cast<te::FolderTrack*> (owner) != nullptr; },
+                        [&] { return edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, d); });
     }
 
     void removeDevice (te::Plugin& device)

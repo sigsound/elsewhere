@@ -4353,6 +4353,60 @@ namespace
         return found;
     }
 
+    // 15h-6f-3b: a hosted plug-in added by the engine from its description: its node the same
+    // as Tracktion's plug-in cache starts one (but its id), put in by the engine's edits, played
+    // by Elsewhere's own type, out and back with undo
+    void hostedMadeByTheEngine (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        for (auto& surge : findSurge (engine))
+        {
+            KnownPlugins::add (surge.fx);
+            const auto label = "hosted plug-in made by the engine (" + surge.format + ")";
+            HostedPlugin::setOnForTests (true);
+
+            auto theirEdit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-made-tracktion.tracktionedit"));
+            auto theirs = theirEdit->getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, surge.fx);
+
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("hosted-made.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (1);
+            auto track = te::getAudioTracks (*edit)[0];
+            engine::EditHistory history (*edit);
+            edit->getUndoManager().beginNewTransaction();
+
+            auto* p = engine::edits::addHostedDevice (track->pluginList, surge.fx, 0);
+            const auto* node = p != nullptr ? engine::EditSongWriter (*edit).nodeFor (p->state) : nullptr;
+
+            // The same properties, in the same order, as Tracktion's (the id aside)
+            juce::String differ;
+
+            if (p != nullptr && theirs != nullptr)
+            {
+                auto a = p->state, b = theirs->state;
+
+                if (a.getNumProperties() != b.getNumProperties())
+                    differ << a.getNumProperties() << " properties, Tracktion's " << b.getNumProperties();
+
+                for (int i = 0; differ.isEmpty() && i < a.getNumProperties(); ++i)
+                    if (a.getPropertyName (i) != b.getPropertyName (i)
+                         || (a.getPropertyName (i) != te::IDs::id && a[a.getPropertyName (i)] != b[b.getPropertyName (i)]))
+                        differ << a.getPropertyName (i).toString() << " vs " << b.getPropertyName (i).toString();
+            }
+
+            const bool made = p != nullptr && node != nullptr && dynamic_cast<HostedPlugin*> (p) != nullptr
+                               && track->pluginList.indexOf (p) == 0 && differ.isEmpty();
+            const auto id = p != nullptr ? p->itemID : te::EditItemID();
+
+            edit->getUndoManager().undo();
+            const bool undone = te::findPluginForID (*edit, id) == nullptr;
+            edit->getUndoManager().redo();
+            const bool redone = dynamic_cast<HostedPlugin*> (te::findPluginForID (*edit, id).get()) != nullptr;
+
+            HostedPlugin::setOnForTests (std::nullopt);
+            c.check (label + ": its node from its description, as Tracktion starts one, put in by the engine's edits, played by Elsewhere's own type, out and back with undo",
+                     made && undone && redone, differ);
+        }
+    }
+
     //==============================================================================
     /** A hosted plug-in's saved form (engine/HostedPluginState) against JUCE's encodings and
         Tracktion's hosted plug-in: the text its state is kept as, the hash and hex its ids are
@@ -24749,6 +24803,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device made by the engine").contains (only))
             devicesMadeByTheEngine (c, engine, outDir);
 
+        if (juce::String ("hosted plug-in made by the engine").contains (only))
+            hostedMadeByTheEngine (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -24793,6 +24850,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceLookup (c, engine, outDir);
     deviceOnOffAndGone (c, engine, outDir);
     devicesMadeByTheEngine (c, engine, outDir);
+    hostedMadeByTheEngine (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

@@ -78,16 +78,28 @@ const std::vector<DeviceRegistry::Entry>& DeviceRegistry::getAll()
     return all;
 }
 
+// A new device's id, on, and remapped with the tempo (as Tracktion has always started one)
+static void startNew (te::Edit& edit, juce::ValueTree& v)
+{
+    edit.createNewItemID().writeID (v, nullptr);
+    v.setProperty (te::IDs::enabled, true, nullptr);
+
+    if (edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges())
+        v.setProperty (te::IDs::remapOnTempoChange, true, nullptr);
+}
+
+juce::ValueTree DeviceRegistry::newHostedState (te::Edit& edit, const juce::PluginDescription& d)
+{
+    auto v = te::ExternalPlugin::create (edit.engine, d);
+    startNew (edit, v);
+    return v;
+}
+
 juce::ValueTree DeviceRegistry::newState (te::Edit& edit, const juce::String& type)
 {
     juce::ValueTree v (te::IDs::PLUGIN);
     v.setProperty (te::IDs::type, type, nullptr);
-    edit.createNewItemID().writeID (v, nullptr);
-    v.setProperty (te::IDs::enabled, true, nullptr);
-
-    // (as Tracktion has always started one)
-    if (edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges())
-        v.setProperty (te::IDs::remapOnTempoChange, true, nullptr);
+    startNew (edit, v);
 
     // One of Elsewhere's made new, for the settings it starts with, then let go
     for (auto& d : getAll())

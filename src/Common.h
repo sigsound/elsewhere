@@ -41,6 +41,7 @@ namespace engine::edits
     bool insertDevice (te::PluginList&, const te::Plugin::Ptr&, int index, engine::EditSelection*);
     te::Plugin* addDevice (te::PluginList&, const juce::String& type, int index, engine::EditSelection* = nullptr,
                            const std::function<void (juce::ValueTree&)>& setUp = {});
+    te::Plugin* addHostedDevice (te::PluginList&, const juce::PluginDescription&, int index, engine::EditSelection* = nullptr);
     void removeDevice (te::Plugin&);
     void setProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, const juce::var&, bool undoable);
     void removeProperty (te::Edit&, const juce::ValueTree&, const juce::Identifier&, bool undoable);

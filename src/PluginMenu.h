@@ -42,11 +42,6 @@ namespace PluginMenu
 
     using Callback = std::function<void (const Choice&)>;
 
-    inline te::Plugin::Ptr createExternal (te::Edit& edit, const juce::PluginDescription& d)
-    {
-        return edit.getPluginCache().createNewPlugin (te::ExternalPlugin::xmlTypeName, d);
-    }
-
     inline void addExternalGroup (juce::PopupMenu& menu, te::Edit& edit, bool instruments, const Callback& cb)
     {
         auto str = [] (const std::string& t) { return juce::String::fromUTF8 (t.c_str()); };
@@ -170,10 +165,7 @@ namespace PluginMenu
         const auto slot = slotFor (track, choice.instrument, choice.type, index);
 
         if (choice.hosted)
-        {
-            auto p = createExternal (track.edit, *choice.hosted);
-            return p != nullptr && engine::edits::insertDevice (track.pluginList, p, slot, nullptr) ? p.get() : nullptr;
-        }
+            return engine::edits::addHostedDevice (track.pluginList, *choice.hosted, slot);
 
         return engine::edits::addDevice (track.pluginList, choice.type, slot);
     }
