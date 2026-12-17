@@ -100,13 +100,13 @@ public:
         a control the song doesn't keep a value for (a hosted plug-in's) as its device has it. */
     float value() const
     {
-        if (auto* stored = engine::edits::storedValueOf (*param))
-            if (auto* node = engine::EditSongWriter (param->getEdit()).nodeFor (stored->getValueTree()))
+        if (auto* node = owner())
+            if (const auto property = keptIn (*node))
             {
-                if (const auto property = stored->getPropertyID().toString().toStdString(); node->has (property))
-                    return (float) engine::Values::getDouble (*node, property, param->getCurrentBaseValue());
+                if (node->has (*property))
+                    return (float) engine::Values::getDouble (*node, *property, param->getCurrentBaseValue());
 
-                if (const auto d = param->getDefaultValue())
+                if (const auto d = defaultValue())
                     return *d;
             }
 
@@ -130,20 +130,7 @@ public:
         assignment for it. */
     bool isModulated() const
     {
-        if (param == nullptr)
-            return false;
-
-        auto& edit = param->getEdit();
-        juce::ValueTree owner;
-
-        if (auto* d = param->getPlugin())
-            owner = d->state;
-        else
-            for (auto m : te::getAllModifiers (edit))
-                if (m->itemID.getRawID() == device())
-                    owner = m->state;
-
-        auto* node = owner.isValid() ? engine::EditSongWriter (edit).nodeFor (owner) : nullptr;
+        auto* node = param != nullptr ? owner() : nullptr;
 
         if (node == nullptr)
             return false;
@@ -180,14 +167,12 @@ public:
             kept = p.snapToState (r.clipValue (kept + modifier));
 
         if (kept != p.getCurrentValue())
-            if (auto* stored = engine::edits::storedValueOf (p))
-            {
-                engine::EditSongWriter w (p.getEdit());
-
-                if (auto* node = w.nodeFor (stored->getValueTree()))
-                    engine::song::setProperty (w, *node, stored->getPropertyID().toString().toStdString(),
-                                               engine::toText (juce::var (kept)));
-            }
+            if (auto* node = owner())
+                if (const auto property = keptIn (*node))
+                {
+                    engine::EditSongWriter w (p.getEdit());
+                    engine::song::setProperty (w, *node, *property, engine::toText (juce::var (kept)));
+                }
 
         p.setParameter (v, juce::sendNotification);
     }
@@ -217,6 +202,33 @@ private:
     te::AutomatableParameter::Ptr param;
     SongDevices::FoundControl own;      // the engine's, for a device it keeps
     const engine::Parameter* described = nullptr;   // what it is, for a modulator's, a send's or a folder's fader (engine/ControlDescriptions.h)
+
+    /** Where it was last found in the song, to find it again quickly (a view asks for its
+        value as it paints). */
+    mutable std::vector<size_t> lastPath;
+
+    /** Its device's (or modulator's) node in the song, found by id, or null. Good until the
+        song next changes. */
+    const engine::Node* owner() const
+    {
+        const auto& root = engine::EditSongWriter (param->getEdit()).root();
+        const auto deviceId = std::to_string (device());
+
+        if (! lastPath.empty())
+            if (auto* n = root.at (lastPath); n != nullptr && n->get ("id") == deviceId)
+                return n;
+
+        auto* n = engine::song::deviceOrModulatorWithId (root, device());
+        lastPath = n != nullptr ? n->path() : std::vector<size_t>();
+        return n;
+    }
+
+    /** The property its node keeps its value in, by the engine's rule; none for a control the
+        song doesn't keep (a hosted plug-in's). */
+    std::optional<std::string> keptIn (const engine::Node& node) const
+    {
+        return engine::song::keptValueOf (node, id(), own.control != nullptr && ! own.hosted);
+    }
 
     /** What says what it is: the engine's control, or the engine's description of it. */
     const engine::Parameter* about() const noexcept     { return own.control != nullptr ? own.control : described; }

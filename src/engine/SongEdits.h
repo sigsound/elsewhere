@@ -617,6 +617,17 @@ namespace song
         Returns the device. */
     const Node* moveDevice (Writer&, const Node& device, const Node& list, int index);
 
+    /** A device (a PLUGIN) or a modulator (one in a MODIFIERS list) by its id, or null. */
+    const Node* deviceOrModulatorWithId (const Node& edit, uint64_t id);
+
+    /** Where the song keeps one of a device's (or modulator's) controls' values: the property
+        on its node that holds it, or nothing if the song keeps none (a hosted plug-in's
+        controls are as the plug-in has them). A track's or the song's fader keeps its volume
+        and pan, a send its level, a modulator whether it's on and an LFO its settings, each
+        under its own name; one of Elsewhere's devices (`ownDevice`) keeps each control
+        under the control's id. */
+    std::optional<std::string> keptValueOf (const Node& owner, std::string_view controlId, bool ownDevice);
+
     /** (removeDevice, above, takes one out.) Turns a device on or off ("enabled"; set if it isn't that already, or isn't set). */
     void setDeviceEnabled (Writer&, const Node& device, bool on);
     /** Moves a clip onto the end of another track (as the very one), as clips have always

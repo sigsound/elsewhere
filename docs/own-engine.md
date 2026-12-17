@@ -4015,6 +4015,19 @@ nothing that plays sound depends on Tracktion's objects.
       plug-in (`deviceOf`), and what refreshes Tracktion's copies of controls as the song
       changes (collaboration, undo) goes with them.
 
+    15h-6f-1a: where the song keeps each control's value is the engine's rule
+    (`song::keptValueOf`, `SongEdits.h`): a track's or the song's fader keeps its volume and
+    pan, a send its level, a modulator whether it's on and an LFO its settings, each under
+    its own name, one of Elsewhere's devices each control under the control's id, and a
+    hosted plug-in none (the plug-in has them). A control known by id (`SongControl`) finds
+    its device's node by id (`song::deviceOrModulatorWithId`, then by where it last was) and
+    reads, sets and tells whether it's modulated from there, no longer asking Tracktion's
+    parameter where its value is kept. (It still begins and ends gestures, and tells the
+    device playing, through Tracktion's parameter: 15h-6f-1b.) Tests: for every control in
+    the 74 songs played against Tracktion's (6349 with every song), the modulators' and the
+    sends' and folders', the engine's rule keeps it where Tracktion's parameter does
+    (`EngineTests.cpp`); the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -529,6 +529,57 @@ void removeSends (Writer& w, const Node& track)
     }
 }
 
+const Node* deviceOrModulatorWithId (const Node& edit, uint64_t id)
+{
+    const Node* found = nullptr;
+    const auto text = std::to_string (id);
+
+    edit.visit ([&] (const Node& n)
+    {
+        if (found == nullptr && n.get ("id") == text
+             && (n.hasType ("PLUGIN") || (n.parent() != nullptr && n.parent()->hasType ("MODIFIERS"))))
+            found = &n;
+    });
+
+    return found;
+}
+
+std::optional<std::string> keptValueOf (const Node& owner, std::string_view id, bool ownDevice)
+{
+    if (owner.hasType ("PLUGIN"))
+    {
+        const auto type = owner.get ("type");
+
+        if (type == "volume")
+        {
+            if (id == "volume" || id == "master volume")    return "volume";
+            if (id == "pan" || id == "master pan")          return "pan";
+            return std::nullopt;
+        }
+
+        if (type == "auxsend")
+            return id == "send level" ? std::optional<std::string> ("auxSendSliderPos") : std::nullopt;
+
+        return ownDevice ? std::optional<std::string> (std::string (id)) : std::nullopt;
+    }
+
+    // A modulator: whether it's on; an LFO, its settings too
+    if (id == "enabled")
+        return "enabled";
+
+    if (owner.hasType ("LFO"))
+    {
+        if (id == "biopolar")   // (Tracktion's spelling of its control; the setting's right)
+            return "bipolar";
+
+        for (auto* setting : { "wave", "syncType", "rate", "rateType", "depth", "phase", "offset" })
+            if (id == setting)
+                return std::string (id);
+    }
+
+    return std::nullopt;
+}
+
 void removeDevice (Writer& w, const Node& device)
 {
     if (auto* parent = device.parent())

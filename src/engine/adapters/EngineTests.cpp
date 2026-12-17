@@ -4537,6 +4537,63 @@ namespace
         what it saves the same as Tracktion's saves, and each opening what the other saved with
         every control where it was. */
 
+    /** 15h-6f-1: where the song keeps each control's value, by the engine's rule
+        (song::keptValueOf), for every control in an edit, the same as where Tracktion's
+        parameter keeps it: the same node and property, or none for both. How many there are,
+        and what differs. */
+    std::pair<int, juce::String> keptValuesDiffer (te::Edit& edit)
+    {
+        engine::EditSongWriter w (edit);
+        int controls = 0;
+        juce::String differs;
+
+        for (auto* p : edit.getAllAutomatableParams (true))
+        {
+            juce::ValueTree owner;
+            bool own = false;
+
+            if (auto* d = p->getPlugin())
+            {
+                owner = d->state;
+                own = deviceOf<ElsewhereDevice> (d) != nullptr;
+            }
+            else
+                for (auto m : te::getAllModifiers (edit))
+                    if (m->itemID == p->getOwnerID())
+                        owner = m->state;
+
+            auto* node = owner.isValid() ? w.nodeFor (owner) : nullptr;
+
+            if (node == nullptr)
+            {
+                differs << " " << p->getFullName() << " (no node)";
+                continue;
+            }
+
+            ++controls;
+            const auto kept = engine::song::keptValueOf (*node, p->paramID.toStdString(), own);
+            auto* stored = engine::edits::storedValueOf (*p);
+            juce::String why;
+
+            if (stored == nullptr)
+            {
+                if (kept)
+                    why << "the engine keeps it in " << *kept << ", Tracktion nowhere";
+            }
+            else if (! kept)
+                why << "Tracktion keeps it in " << stored->getPropertyID().toString() << ", the engine nowhere";
+            else if (stored->getValueTree() != owner)
+                why << "Tracktion keeps it on another node";
+            else if (stored->getPropertyID().toString().toStdString() != *kept)
+                why << "the engine keeps it in " << *kept << ", Tracktion in " << stored->getPropertyID().toString();
+
+            if (why.isNotEmpty() && differs.length() < 400)
+                differs << " " << p->getFullName() << " (" << why << ")";
+        }
+
+        return { controls, differs };
+    }
+
     /** Whether a control known by its device's id and its own (SongControl) says what it is
         from the engine's control the same as Tracktion's parameter does; what differs, if not.
         One not in a song (a hosted plug-in made alone) is made from Tracktion's parameter,
@@ -4676,6 +4733,10 @@ namespace
 
         c.check ("modulators by id: " + juce::String (same) + " of " + juce::String (controls) + " controls of an LFO and an envelope follower (each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
                  same == controls && controls == 60, differs);
+
+        const auto [kept, keptDiffer] = keptValuesDiffer (*edit);
+        c.check ("modulators by id: where each of " + juce::String (kept) + " controls keeps its value, by the engine's rule, the same as Tracktion's parameter keeps it",
+                 kept >= 20 && keptDiffer.isEmpty(), keptDiffer);
     }
 
     /** 15h-3j: sends' levels and folders' volume and pan, known by id, say what they are
@@ -4747,6 +4808,10 @@ namespace
         c.check ("sends and folders by id: " + juce::String (same) + " of " + juce::String (controls) + " send levels and folders' volumes and pans ("
                    + juce::String (sends) + " sends, " + juce::String (folders) + " folders, each set three ways) known by id say what they are from the engine's descriptions, as Tracktion's do",
                  same == controls && sends == 4 && folders == 2, differs);
+
+        const auto [kept, keptDiffer] = keptValuesDiffer (*edit);
+        c.check ("sends and folders by id: where each of " + juce::String (kept) + " controls keeps its value, by the engine's rule, the same as Tracktion's parameter keeps it",
+                 kept >= 10 && keptDiffer.isEmpty(), keptDiffer);
     }
 
     void hostedTypeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
@@ -6925,6 +6990,9 @@ namespace
 
         juce::WavAudioFormat wav;
 
+        int keptControls = 0;
+        juce::String keptDiffer;
+
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
@@ -6947,6 +7015,15 @@ namespace
             edit->tempoSequence.updateTempoData();    // (Tracktion brings its tempo up to date later, or when something asks it to convert a time: as the reference, it's brought up to date now)
             HostedPlugin::setOnForTests (std::nullopt);
             makeCurvesReady (*edit);
+
+            // (where each control keeps its value, by the engine's rule and by Tracktion's)
+            if (const auto [n, why] = keptValuesDiffer (*edit); true)
+            {
+                keptControls += n;
+
+                if (why.isNotEmpty() && keptDiffer.length() < 600)
+                    keptDiffer << " " << k.name << ":" << why;
+            }
 
             auto file = folder.getChildFile (stem + "-tracktion.wav");
             te::Renderer::Parameters p (*edit);
@@ -7125,6 +7202,10 @@ namespace
                         w->writeFromAudioSampleBuffer (b, 0, length);
             }
         }
+
+        c.check ("songs: where each of " + juce::String (keptControls) + " controls in " + juce::String ((int) cases.size())
+                   + " songs keeps its value, by the engine's rule, the same as Tracktion's parameter keeps it",
+                 (keptControls > 500 || std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY") != nullptr) && keptDiffer.isEmpty(), keptDiffer);
 
         // An automated device's MIDI lands where it makes it: an Arp with a curve that holds its
         // gate still is played in pieces, and what it plays into an instrument comes out just as
