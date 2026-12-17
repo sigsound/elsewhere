@@ -4028,6 +4028,18 @@ nothing that plays sound depends on Tracktion's objects.
     sends' and folders', the engine's rule keeps it where Tracktion's parameter does
     (`EngineTests.cpp`); the full suites.
 
+    The rest of 15h-6f-1, in order, since each leans on the one before:
+    - 15h-6f-1b, the engine plays every modulator: one whose own controls are modulated, and
+      one on a control the engine doesn't move yet, which Tracktion plays now, so no control
+      takes its value from Tracktion's modulation.
+    - 15h-6f-1c, the app moves controls only through `SongControl`: the Somewhere link, the
+      plain window for a plug-in with no editor, presets, mastering, the modulators' set-up
+      and the mixer's, which set Tracktion's parameters themselves now.
+    - 15h-6f-1d, automation writing hears moves from `SongControl` and a hosted plug-in's
+      own window, by id, not from Tracktion's parameters.
+    - 15h-6f-1e, an engine control takes where it's set from the song (its device's node),
+      not from Tracktion's parameter, and `SongControl` holds no Tracktion parameter.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
