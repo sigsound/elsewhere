@@ -63,8 +63,10 @@ public:
 
     void midiPanic() override   { processor->allNotesOff(); }
 
-    /** As Tracktion is about to play it, a block at a time (not when the engine plays it). */
+    /** As Tracktion is about to play it, a block at a time (not when the engine plays it),
+        and once it has. */
     virtual void beforeTracktionPlays() {}
+    virtual void afterTracktionPlays() {}
 
     void applyToBuffer (const te::PluginRenderContext& fc) override
     {
@@ -116,6 +118,7 @@ public:
         }
 
         processor->process (context);
+        afterTracktionPlays();
 
         // The MIDI the processor rewrote goes on in its place
         if (auto* midiOut = fc.bufferForMidiMessages; midiOut != nullptr && midi.changes() != midiBefore)

@@ -37,6 +37,7 @@ public:
 
         made->shownAs = this;
         setProcessor (*made);
+        devices.followSong (state);
     }
 
     ~DevicePlugin() override
@@ -59,6 +60,7 @@ public:
 
     // Tracktion playing it: its controls where Tracktion has them (see TracktionControls)
     void beforeTracktionPlays() override                        { if (tracktionControls != nullptr) tracktionControls->handOver(); }
+    void afterTracktionPlays() override                         { if (tracktionControls != nullptr) tracktionControls->takeBack(); }
 
     juce::CachedValue<float>* storedValueOf (const te::AutomatableParameter& p) override
     {

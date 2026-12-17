@@ -99,6 +99,10 @@ public:
     std::optional<juce::String> nameOf (uint64_t id) const;
     std::optional<bool> isInstrument (uint64_t id) const;
 
+    /** A device's controls set from its node in the song from now on, as it changes (once
+        it's in the song, if it isn't yet); until then they're as its plug-in sets them. */
+    void followSong (const juce::ValueTree& state);
+
     /** A plug-in that showed a node's device has gone: the device is let go of if none other
         shows it. */
     void shownNoLonger (const juce::ValueTree& state);

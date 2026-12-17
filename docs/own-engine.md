@@ -4106,7 +4106,9 @@ nothing that plays sound depends on Tracktion's objects.
     back or the tree's made again. Tracktion's value is handed over only where Tracktion
     still moves a control: a modulator Tracktion plays, its automation while automation's
     written, and a device Tracktion plays itself (`--tracktion-engine`, or Tracktion's
-    render to compare with), each block (`TracktionControls::handOver`). Hosted plug-ins'
+    render to compare with), for each block it plays and no longer
+    (`TracktionControls::handOver` and `takeBack`). A device not in a song (one made
+    alone, or not put in yet) follows its plug-in until it's put in. Hosted plug-ins'
     controls and the faders still follow Tracktion's, for now. Tests: the full suites (the
     songs played against Tracktion's, automation, modulation and undo among them).
 

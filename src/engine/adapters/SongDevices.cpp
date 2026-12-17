@@ -159,6 +159,21 @@ struct SongDevices::FollowsSong final : engine::Tree::Listener
 };
 
 SongDevices::SongDevices (te::Edit& e) : edit (&e) {}
+
+void SongDevices::followSong (const juce::ValueTree& state)
+{
+    auto* e = edit.get();
+
+    if (e == nullptr)
+        return;
+
+    if (following == nullptr)
+        following = std::make_unique<FollowsSong> (*this, *e);
+
+    // One in the song takes its controls from it now; one that isn't yet, once it's put in
+    if (auto* node = following->mirror->nodeFor (state))
+        setControlsFrom (*node);
+}
 SongDevices::~SongDevices() = default;
 
 void SongDevices::setControlsFrom (const engine::Node& node)
@@ -174,6 +189,7 @@ void SongDevices::setControlsFrom (const engine::Node& node)
         {
             auto& control = device->getEngineControl (i);
             const auto& controlId = control.getId();
+            control.follow (nullptr);       // (the song has it now)
             control.set (node.has (controlId) ? (float) engine::Values::toDouble (node.get (controlId)) : control.getDefault());
         }
 }

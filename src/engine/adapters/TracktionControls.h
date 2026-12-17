@@ -29,8 +29,9 @@ public:
     }
 
     /** Makes Tracktion's for one of the device's controls, made to match it. The control
-        takes where it's set from the song (SongDevices), not from Tracktion's; Tracktion's
-        hands its own value over only where it moves one (handOver()). */
+        follows Tracktion's until its device is in the song, and from then on takes where it's
+        set from the song (SongDevices); Tracktion hands its own value over only where it
+        moves one (handOver()). */
     te::AutomatableParameter& add (engine::Parameter& control)
     {
         const auto id = str (control.getId());
@@ -40,7 +41,7 @@ public:
         auto p = std::make_unique<te::ParameterWithStateValue> (plugin, id, juce::Identifier (id), str (control.getName()), control.getDefault(), range,
                                                                 [&control] (float v) { return str (control.toText (v)); },
                                                                 [] (const juce::String& s) { return s.getFloatValue(); });
-        control.set (p->getParameter().getCurrentBaseValue());     // (from then on as the song has it: SongDevices)
+        control.follow (&currentValueOf (p->getParameter()));      // (until the song has it: SongDevices)
         controls.push_back (&control);
         made.push_back (std::move (p));
         return made.back()->getParameter();
@@ -48,12 +49,17 @@ public:
 
     /** Where Tracktion plays the device itself: each control where Tracktion has it now
         (automation, which moves Tracktion's base value too, and modulation included), for
-        the block about to play. (The engine takes them back as it plays the device: each
-        block it moves or lets go of every control.) */
+        the block about to play; and back to where they're set once it's played. */
     void handOver()
     {
         for (size_t i = 0; i < made.size(); ++i)
             controls[i]->setAutomated (made[i]->getParameter().getCurrentValue());
+    }
+
+    void takeBack()
+    {
+        for (auto* c : controls)
+            c->stopAutomating();
     }
 
     size_t size() const noexcept                                    { return made.size(); }
