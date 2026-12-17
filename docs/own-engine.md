@@ -4061,6 +4061,22 @@ nothing that plays sound depends on Tracktion's objects.
     written, and Tracktion's parameter set by something else isn't (`EngineTests.cpp`); the
     full suites.
 
+    What's left of 15h-6f-1 waits on 15h-6a, and on the mixing:
+    - 15h-6f-1e needs the song's own tree to hear changes from. An engine control taking
+      where it's set from the song means hearing every change to its device's node as it's
+      made; today the engine's tree is a mirror of Tracktion's, which can be made again
+      (the kept mirror giving way to the history's) while the song's open, so nothing can
+      listen to it for the song's life. Once the mirror's turned round (15h-6a) and
+      `OpenSong` owns the song's tree, each device's controls follow their node there, and
+      Tracktion's parameter is set from them only for what Tracktion still plays.
+    - 15h-6f-1b comes down to a folder's fader: the app's modulators only move devices on
+      their own track, and the engine moves every one of those but a folder's volume, which
+      works on the tracks inside it from Tracktion's folder track. It moves with the folders'
+      faders in the mixing (15h-6d). A modulator moving another modulator, or one of
+      Tracktion's other kinds, only comes in a song another app made, and is for 15h-8's
+      import.
+    So 15h-6a goes next.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
