@@ -16,7 +16,7 @@ namespace
     struct Kept
     {
         juce::ValueTree state;
-        std::unique_ptr<ValueTreeMirror> mirror;
+        std::shared_ptr<ValueTreeMirror> mirror;
         const ValueTreeMirror* routedFrom = nullptr;
         size_t routedAt = 0;
         std::shared_ptr<const song::Routing> routing;
@@ -47,20 +47,22 @@ namespace
     }
 }
 
-const ValueTreeMirror& mirrorOf (te::Edit& edit)
+std::shared_ptr<ValueTreeMirror> songMirrorOf (te::Edit& edit)
 {
-    if (auto* history = EditHistory::of (edit))
-        return history->getMirror();
-
     auto& k = keptFor (edit);
 
     if (k.mirror == nullptr)
     {
-        k.mirror = std::make_unique<ValueTreeMirror> (edit.state);
+        k.mirror = std::make_shared<ValueTreeMirror> (edit.state);
         ++mirrorsMade;
     }
 
-    return *k.mirror;
+    return k.mirror;
+}
+
+const ValueTreeMirror& mirrorOf (te::Edit& edit)
+{
+    return *songMirrorOf (edit);
 }
 
 const Node& songOf (te::Edit& edit)                 { return mirrorOf (edit).tree().root(); }

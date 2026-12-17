@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EditHistory.h"
+#include "SongState.h"
 #include "EditSongWriter.h"
 
 #include <map>
@@ -39,10 +40,10 @@ juce::ValueTree toValueTree (const Node& n)
 }
 
 //==============================================================================
-EditHistory::EditHistory (te::Edit& e) : edit (e), mirror (e.state)
+EditHistory::EditHistory (te::Edit& e) : edit (e), mirror (songMirrorOf (e))
 {
-    mirror.onChange = [this] (const Op& change, const Op& undo) { changed (change, undo); };
-    mirror.onReset = [this] { kept.clear(); };
+    mirror->onChange = [this] (const Op& change, const Op& undo) { changed (change, undo); };
+    mirror->onReset = [this] { kept.clear(); };
     edit.getUndoManager().setDelegate (this);
     histories()[&edit] = this;
 }
@@ -51,6 +52,8 @@ EditHistory::~EditHistory()
 {
     histories().erase (&edit);
     edit.getUndoManager().setDelegate (nullptr);
+    mirror->onChange = nullptr;
+    mirror->onReset = nullptr;
 }
 
 EditHistory* EditHistory::of (te::Edit& e)
@@ -76,7 +79,7 @@ void EditHistory::changed (const Op& change, const Op& undo)
 
 void EditHistory::apply (const Op& op)
 {
-    auto v = mirror.sourceAt (op.path);
+    auto v = mirror->sourceAt (op.path);
 
     if (! v.isValid())
         return;

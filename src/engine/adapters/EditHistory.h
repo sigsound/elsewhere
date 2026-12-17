@@ -32,15 +32,15 @@ public:
     ~EditHistory() override;
 
     const History& history() const noexcept     { return kept; }
-    const Tree& tree() const noexcept           { return mirror.tree(); }
-    const ValueTreeMirror& getMirror() const noexcept   { return mirror; }
+    const Tree& tree() const noexcept           { return mirror->tree(); }
+    const ValueTreeMirror& getMirror() const noexcept   { return *mirror; }
 
     /** The engine's history for an edit, if it has one. */
     static EditHistory* of (te::Edit&);
 
 private:
     te::Edit& edit;
-    ValueTreeMirror mirror;
+    std::shared_ptr<ValueTreeMirror> mirror;    // the song's one (songMirrorOf)
     History kept;
     const Op* applying = nullptr;
 

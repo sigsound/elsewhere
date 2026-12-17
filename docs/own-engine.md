@@ -4077,6 +4077,28 @@ nothing that plays sound depends on Tracktion's objects.
       import.
     So 15h-6a goes next.
 
+    15h-6a, the mirror turned round, in these parts. Today changes go one way: the engine's
+    edits write Tracktion's tree (`EditSongWriter::apply`), the mirror hears each write and
+    changes the engine's tree to match, and the history keeps what came through Tracktion's
+    UndoManager; collaborators' changes go straight onto Tracktion's tree.
+    - 15h-6a-1, one mirror for the song's life: made the first time anything asks, and the
+      history's undo kept on that one, where the history made a second (so the views, the
+      routing and the ids saw one tree, then another).
+    - 15h-6a-2, the song's tree and history held with the open song, so what listens to the
+      tree does for the song's life (and 15h-6f-1e can follow each device's node).
+    - 15h-6a-3, the engine's edits applied to the engine's tree first and kept in its
+      history, then put to Tracktion's tree for what still reads it, the mirror letting the
+      echo by.
+    - 15h-6a-4, what still writes Tracktion's tree itself (devices keeping their settings,
+      hosted plug-ins, what Tracktion does when the app asks it to make a plug-in or a
+      track) coming back as the engine's changes, so undo keeps them with no UndoManager.
+    - 15h-6a-5, collaboration sending and applying the engine's changes, not Tracktion's.
+
+    15h-6a-1: the song has one mirror (`songMirrorOf`, `SongState.h`), made the first time
+    anything asks for the song's tree and kept for the song's life; the engine's history
+    keeps its undo on that one (`EditHistory`), where it made one of its own and the views
+    went on seeing the first. Tests: the full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -10,15 +10,19 @@
 namespace elsewhere::engine
 {
 /**
-    The song as the engine holds it, for the app's views to read: its tree (the one the
-    engine's history mirrors, or, with the engine off, one kept for the song, made once and
-    kept current), a track's node in it, and how its tracks are heard (song::Routing), made
+    The song as the engine holds it, for the app's views to read: its tree (one mirror of the
+    edit's for the song's life, made once and kept current, which the engine's history keeps
+    its undo on too), a track's node in it, and how its tracks are heard (song::Routing), made
     again only after the song changes.
 
     Read on the message thread. What's handed out is good until the song next changes: read
     it at once, don't keep it.
 */
 const ValueTreeMirror& mirrorOf (te::Edit&);
+
+/** The song's one mirror, made the first time it's asked for and kept for the song's life,
+    whoever asks (the views, the engine's edits, its history), so all of them see one tree. */
+std::shared_ptr<ValueTreeMirror> songMirrorOf (te::Edit&);
 const Node& songOf (te::Edit&);
 
 /** The tree the song's held in, for listening to it (OpenSong). */
