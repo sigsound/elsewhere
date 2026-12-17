@@ -4127,6 +4127,24 @@ nothing that plays sound depends on Tracktion's objects.
     step once things go quiet, as it always has. With the engine off (no history) the
     UndoManager keeps them as before. Tests: the full suites.
 
+    The rest of 15h-6a waits on the pieces it serves. Every write the app makes through
+    Tracktion's objects with its UndoManager (a curve's points where the song doesn't hold
+    the curve, a track device's inputs, the drum sections) is already kept by the engine's
+    history through the UndoManager's delegate, and goes as each piece moves to the
+    engine's edits; applying the engine's edits to its tree before Tracktion's (15h-6a-3b)
+    matters once Tracktion's tree stops being read, so it goes with 15h-6h.
+
+    15h-6f-2a: a device turned on and off and taken out by id through the engine's edits
+    alone (`SongDevice::setOn` and `remove`, the control surfaces' master devices, and
+    `edits::setDeviceEnabled` and `deleteDevice` for a device in the song). Taking one out
+    (`song::deleteDevice`) hides any lane a track shows of it or its macros (an automation
+    track showing one goes), as Tracktion did; its window and selection go as the views
+    hear of it (`PluginWindow` on its node leaving, `EditSelection` dropping what leaves).
+    Whether a device can be turned off is the engine's (`song::canBeTurnedOff`: a level
+    meter, a freeze point and a patch bay stay on). Nothing reads Tracktion's CPU reading
+    for a device, so it's no longer zeroed for one turned off. Tests: "device on and off by
+    id", "device taken out by id".
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -172,6 +172,11 @@ namespace song
     /** Takes a device out of whatever it's in. */
     void removeDevice (Writer&, const Node& device);
 
+    /** Takes a device out of the song with what goes with it: a track showing the lane of one
+        of its controls or its macros shows none, and an automation track showing one goes.
+        (Its window and its selection go as the views hear of it.) */
+    void deleteDevice (Writer&, const Node& device);
+
     /** Whether a send comes before the track's fader (the first "volume" device), so the fader
         doesn't change how much is sent. */
     bool isPreFader (const Node& track, const Node& send);
@@ -630,6 +635,10 @@ namespace song
 
     /** (removeDevice, above, takes one out.) Turns a device on or off ("enabled"; set if it isn't that already, or isn't set). */
     void setDeviceEnabled (Writer&, const Node& device, bool on);
+
+    /** Whether a device can be turned off (a level meter, a freeze point or a patch bay
+        can't: setDeviceEnabled leaves one on). */
+    bool canBeTurnedOff (const Node& device) noexcept;
     /** Moves a clip onto the end of another track (as the very one), as clips have always
         moved between tracks. Returns it. */
     const Node* moveClip (Writer&, const Node& clip, const Node& track);

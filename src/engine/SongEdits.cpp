@@ -586,6 +586,66 @@ void removeDevice (Writer& w, const Node& device)
         w.apply (Op::erase (parent->path(), (size_t) parent->indexOf (device)));
 }
 
+void deleteDevice (Writer& w, const Node& device)
+{
+    // The ids its lanes are shown by: its own, and its macros'
+    std::vector<std::string> ids { std::string (device.get ("id")) };
+
+    for (size_t i = 0; i < device.numChildren(); ++i)
+        if (auto& list = device.child (i); list.hasType ("MACROPARAMETERS"))
+            for (size_t j = 0; j < list.numChildren(); ++j)
+                if (list.child (j).has ("id"))
+                    ids.emplace_back (list.child (j).get ("id"));
+
+    const auto shows = [&] (const Node& n)
+    {
+        if (! (n.has ("currentAutoParamPluginID") || n.has ("currentAutoParamTag")))
+            return false;
+
+        for (auto& id : ids)
+            if (n.get ("currentAutoParamPluginID") == id || n.get ("currentAutoParamTag") == id)
+                return true;
+
+        return false;
+    };
+
+    const Node* song = &device;
+
+    while (song->parent() != nullptr)
+        song = song->parent();
+
+    // One at a time, found afresh after each change
+    for (int guard = 0; guard < 10000; ++guard)
+    {
+        const Node* found = nullptr;
+        std::vector<const Node*> todo { song };
+
+        while (found == nullptr && ! todo.empty())
+        {
+            auto* n = todo.back();
+            todo.pop_back();
+
+            if (n != &device && shows (*n))
+                found = n;
+            else
+                for (size_t i = 0; i < n->numChildren(); ++i)
+                    todo.push_back (&n->child (i));
+        }
+
+        if (found == nullptr)
+            break;
+
+        if (found->hasType ("AUTOMATIONTRACK") && found->parent() != nullptr)
+            w.apply (Op::erase (found->parent()->path(), (size_t) found->parent()->indexOf (*found)));
+        else
+            for (auto* name : { "currentAutoParamPluginID", "currentAutoParamTag" })
+                if (found->has (name))
+                    removeProperty (w, *found, name);
+    }
+
+    removeDevice (w, device);
+}
+
 bool isPreFader (const Node& track, const Node& send)
 {
     const auto devices = devicesOf (track);
@@ -1819,7 +1879,13 @@ const Node* moveDevice (Writer& w, const Node& device, const Node& list, int ind
 
 void setDeviceEnabled (Writer& w, const Node& device, bool on)
 {
-    setProperty (w, device, "enabled", on ? "1" : "0");
+    setProperty (w, device, "enabled", on || ! canBeTurnedOff (device) ? "1" : "0");
+}
+
+bool canBeTurnedOff (const Node& device) noexcept
+{
+    const auto type = device.get ("type");
+    return ! (type == "level" || type == "freezePoint" || type == "patchbay");
 }
 
 //==============================================================================

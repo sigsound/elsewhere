@@ -332,7 +332,7 @@ namespace
                         const bool enabled = numEnabled < masterPlugins.size();
 
                         for (auto f : masterPlugins)
-                            f->setEnabled (enabled);
+                            engine::edits::setDeviceEnabled (*f, enabled);
                     }
                     break;
 
@@ -1100,7 +1100,7 @@ private:
                     const bool enabled = numEnabled < masterPlugins.size();
 
                     for (auto f : masterPlugins)
-                        f->setEnabled (enabled);
+                        engine::edits::setDeviceEnabled (*f, enabled);
                 }
                 break;
 

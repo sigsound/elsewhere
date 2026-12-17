@@ -3246,6 +3246,57 @@ namespace
         c.check ("device lookup: by type, in a track's list, and none in another plug-in", typed && others);
     }
 
+    void deviceOnOffAndGone (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("ongone.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (2);
+        auto tracks = te::getAudioTracks (*edit);
+        auto eq = DeviceRegistry::create (*edit, EqDevice::xmlTypeName);
+        tracks[0]->pluginList.insertPlugin (eq, 0, nullptr);
+        const auto id = eq->itemID.getRawID();
+        const auto meter = tracks[0]->getLevelMeterPlugin();
+
+        // Another track showing one of its lanes, as a song from elsewhere may
+        tracks[1]->state.setProperty ("currentAutoParamPluginID", juce::String (id), nullptr);
+        tracks[1]->state.setProperty ("currentAutoParamTag", "gain1", nullptr);
+
+        engine::EditHistory history (*edit);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        edit->getUndoManager().beginNewTransaction();
+
+        const SongDevice d (song, id);
+        d.setOn (false);
+        const bool off = ! eq->isEnabled() && ! d.isOn() && edit->getUndoManager().canUndo();
+        bool meterStays = true;
+
+        if (meter != nullptr)
+        {
+            const SongDevice m (song, meter->itemID.getRawID());
+            m.setOn (false);
+            meterStays = ! m.canBeTurnedOff() && meter->isEnabled() && m.isOn();
+        }
+
+        edit->getUndoManager().undo();
+        const bool backOn = eq->isEnabled() && d.isOn();
+        c.check ("device on and off by id: turned off by the engine, back on with undo, and a level meter stays on",
+                 off && backOn && meterStays);
+
+        selection.selectOnly (eq.get());
+        edit->getUndoManager().beginNewTransaction();
+        d.remove ("Delete Device");
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+        const bool gone = ! d.exists() && tracks[0]->pluginList.indexOf (eq.get()) < 0
+                           && ! tracks[1]->state.hasProperty ("currentAutoParamPluginID")
+                           && ! tracks[1]->state.hasProperty ("currentAutoParamTag")
+                           && selection.getNumObjectsSelected() == 0;
+        edit->getUndoManager().undo();
+        const bool back = d.exists() && tracks[1]->state["currentAutoParamPluginID"].toString() == juce::String (id)
+                           && tracks[1]->state["currentAutoParamTag"].toString() == "gain1";
+        c.check ("device taken out by id: the lane shown of it hidden, its selection let go, and all back with undo",
+                 gone && back);
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -24662,6 +24713,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device lookup").contains (only))
             deviceLookup (c, engine, outDir);
 
+        if (juce::String ("device on and off by id").contains (only))
+            deviceOnOffAndGone (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -24704,6 +24758,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceHostChecks (c, engine, outDir);
     deviceControls (c, engine, outDir);
     deviceLookup (c, engine, outDir);
+    deviceOnOffAndGone (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

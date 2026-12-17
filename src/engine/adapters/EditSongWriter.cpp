@@ -1263,7 +1263,16 @@ namespace edits
 
     void deleteDevice (te::Plugin& device)
     {
-        // What Tracktion does for a device going, then the device taken out
+        // The engine takes it out with what goes with it (its window and selection go as the
+        // views hear of it)
+        {
+            EditSongWriter w (device.edit);
+
+            if (auto* n = w.nodeFor (device.state))
+                return song::deleteDevice (w, *n);
+        }
+
+        // Not in the song: what Tracktion does for a device going, then the device taken out
         if (auto mpl = device.getMacroParameterList())
             mpl->hideMacroParametersFromTracks();
 
@@ -1277,15 +1286,12 @@ namespace edits
 
     void setDeviceEnabled (te::Plugin& device, bool on)
     {
-        const bool now = on || ! device.canBeDisabled();
         EditSongWriter w (device.edit);
 
         if (auto* n = w.nodeFor (device.state))
-            song::setDeviceEnabled (w, *n, now);
-
-        // Tracktion's own call, now with nothing to write, so the device's CPU reading goes
-        // as it always has when it's turned off
-        device.setEnabled (now);
+            song::setDeviceEnabled (w, *n, on);
+        else
+            device.setEnabled (on || ! device.canBeDisabled());
     }
     //==============================================================================
     void setClipName (te::Clip& clip, const juce::String& name)

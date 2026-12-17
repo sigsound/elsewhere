@@ -82,16 +82,16 @@ public:
         auto* p = tracktion();
         return p != nullptr && p->isSynth();
     }
-    bool canBeTurnedOff() const                     { auto* p = tracktion(); return p == nullptr || p->canBeDisabled(); }
+    bool canBeTurnedOff() const                     { auto* n = node(); return n == nullptr || engine::song::canBeTurnedOff (*n); }
 
     /** Turns it on or off, a step to undo. */
     void setOn (bool on) const
     {
-        song->newStep (on ? "Turn Device On" : "Turn Device Off");
-
-        // (through the device playing too, so its CPU reading goes as it always has)
-        if (auto* p = tracktion())
-            engine::edits::setDeviceEnabled (*p, on);
+        if (auto* n = node())
+            song->change (on ? "Turn Device On" : "Turn Device Off", [&] (engine::song::Writer& w)
+            {
+                engine::song::setDeviceEnabled (w, *n, on);
+            });
     }
 
     /** Keeps its output as loud as its input (or stops), a step to undo. */
@@ -115,11 +115,8 @@ public:
     /** Takes it out of the song (its window closed), a step to undo named as given. */
     void remove (const juce::String& undoName) const
     {
-        if (auto* p = tracktion())
-        {
-            song->newStep (undoName);
-            engine::edits::deleteDevice (*p);
-        }
+        if (auto* n = node())
+            song->change (undoName, [&] (engine::song::Writer& w) { engine::song::deleteDevice (w, *n); });
     }
 
     /** Where it is among its list's devices (the fader and meter included), or -1. */
