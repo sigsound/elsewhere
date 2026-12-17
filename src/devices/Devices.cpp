@@ -83,6 +83,11 @@ juce::ValueTree DeviceRegistry::newState (te::Edit& edit, const juce::String& ty
     juce::ValueTree v (te::IDs::PLUGIN);
     v.setProperty (te::IDs::type, type, nullptr);
     edit.createNewItemID().writeID (v, nullptr);
+    v.setProperty (te::IDs::enabled, true, nullptr);
+
+    // (as Tracktion has always started one)
+    if (edit.engine.getEngineBehaviour().arePluginsRemappedWhenTempoChanges())
+        v.setProperty (te::IDs::remapOnTempoChange, true, nullptr);
 
     // One of Elsewhere's made new, for the settings it starts with, then let go
     for (auto& d : getAll())
