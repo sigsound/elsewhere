@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "AutomationWriting.h"
 #include "EditSongWriter.h"
 #include "LivePlayback.h"
 #include "SongDevices.h"
@@ -152,8 +153,17 @@ public:
     }
 
     /** A gesture starts as part of whatever step is under way (a preset loading, say). */
-    void begin() const                              { param->parameterChangeGestureBegin(); }    // (recording automation is Tracktion's until 15g)
-    void end() const                                { param->parameterChangeGestureEnd(); }
+    void begin() const
+    {
+        param->parameterChangeGestureBegin();
+        engine::AutomationWriting::touched (param->getEdit(), device(), id());
+    }
+
+    void end() const
+    {
+        param->parameterChangeGestureEnd();
+        engine::AutomationWriting::letGo (param->getEdit(), device(), id());
+    }
 
     /** Sets it: within its range and steps, kept on the song, and the device playing told. */
     void set (float v) const
@@ -174,7 +184,11 @@ public:
                     engine::song::setProperty (w, *node, *property, engine::toText (juce::var (kept)));
                 }
 
+        const auto before = p.getCurrentValue();
         p.setParameter (v, juce::sendNotification);
+
+        // (automation being written hears it)
+        engine::AutomationWriting::moved (p.getEdit(), device(), id(), before, p.getCurrentValue());
     }
 
     /** One change, a gesture of its own, as part of whatever step is under way. */

@@ -88,8 +88,10 @@ AutomationWriter::Key AutomationWriter::keyOf (const te::AutomatableParameter& p
 
 void AutomationWriter::listenToAll()
 {
+    // Only a plug-in hosted by Tracktion's own type: everything else says when it moves
     for (auto* p : edit.getAllAutomatableParams (true))
-        if (std::find (listened.begin(), listened.end(), p) == listened.end())
+        if (dynamic_cast<te::ExternalPlugin*> (p->getPlugin()) != nullptr
+             && std::find (listened.begin(), listened.end(), p) == listened.end())
         {
             p->addListener (this);
             listened.push_back (p);
@@ -120,17 +122,27 @@ std::optional<double> AutomationWriter::songTime() const
     return p.getPosition();
 }
 
-AutomationWriter::Control* AutomationWriter::playingControl (te::AutomatableParameter& p)
+AutomationWriter::Control* AutomationWriter::playingControl (const Key& key)
 {
     if (! on || ! songTime())
         return nullptr;
 
+    auto found = controls.find (key);
+    te::AutomatableParameter::Ptr param;
+
+    if (found != controls.end())
+        param = found->second.param;
+    else
+        for (auto* p : edit.getAllAutomatableParams (true))
+            if (keyOf (*p) == key)
+                param = p;
+
     // Only a control the song keeps automation for in seconds
-    if (p.getCurve().timeBase != te::AutomationCurve::TimeBase::time)
+    if (param == nullptr || param->getCurve().timeBase != te::AutomationCurve::TimeBase::time)
         return nullptr;
 
-    auto& c = controls[keyOf (p)];
-    c.param = &p;
+    auto& c = controls[key];
+    c.param = param;
     return &c;
 }
 
@@ -140,28 +152,25 @@ void AutomationWriter::hold (const Key& key, bool held)
     LivePlayback::controlHeldChanged (edit, key.first, key.second);
 }
 
-void AutomationWriter::parameterChangeGestureBegin (te::AutomatableParameter& p)
+void AutomationWriter::touch (const Key& key)
 {
-    if (auto* c = playingControl (p))
+    if (auto* c = playingControl (key))
     {
+        const auto where = c->param->getCurrentBaseValue();
+
         if (! c->recorder.isHeld())
-            c->before = p.getCurrentBaseValue();
+            c->before = where;
 
         c->gesture = true;
         c->lastChange = now();
-        c->recorder.touch (*songTime(), p.getCurrentBaseValue());
-        hold (keyOf (p), true);
+        c->recorder.touch (*songTime(), where);
+        hold (key, true);
     }
 }
 
-void AutomationWriter::parameterChanged (te::AutomatableParameter& p, float value)
+void AutomationWriter::move (const Key& key, float previous, float value)
 {
-    // Where it was before this change (heard after it's made)
-    const auto it = known.find (&p);
-    const auto previous = it != known.end() ? it->second : value;
-    known[&p] = value;
-
-    if (auto* c = playingControl (p))
+    if (auto* c = playingControl (key))
     {
         const bool wasHeld = c->recorder.isHeld();
 
@@ -175,13 +184,13 @@ void AutomationWriter::parameterChanged (te::AutomatableParameter& p, float valu
         write (*c);
 
         if (! wasHeld)
-            hold (keyOf (p), true);
+            hold (key, true);
     }
 }
 
-void AutomationWriter::parameterChangeGestureEnd (te::AutomatableParameter& p)
+void AutomationWriter::letGo (const Key& key)
 {
-    auto it = controls.find (keyOf (p));
+    auto it = controls.find (key);
 
     if (it == controls.end() || ! it->second.recorder.isHeld())
         return;
@@ -191,6 +200,25 @@ void AutomationWriter::parameterChangeGestureEnd (te::AutomatableParameter& p)
     c.recorder.release (songTime().value_or (0.0));
     write (c);
     hold (it->first, false);
+}
+
+void AutomationWriter::parameterChangeGestureBegin (te::AutomatableParameter& p)
+{
+    touch (keyOf (p));
+}
+
+void AutomationWriter::parameterChanged (te::AutomatableParameter& p, float value)
+{
+    // Where it was before this change (heard after it's made)
+    const auto it = known.find (&p);
+    const auto previous = it != known.end() ? it->second : value;
+    known[&p] = value;
+    move (keyOf (p), previous, value);
+}
+
+void AutomationWriter::parameterChangeGestureEnd (te::AutomatableParameter& p)
+{
+    letGo (keyOf (p));
 }
 
 void AutomationWriter::timerCallback()
@@ -297,6 +325,24 @@ namespace AutomationWriting
             w->finishAll();
         else
             edit.getAutomationRecordManager().punchOut (false);
+    }
+
+    void touched (te::Edit& edit, uint64_t device, const std::string& control)
+    {
+        if (auto* w = writerFor (edit))
+            w->touch ({ device, control });
+    }
+
+    void moved (te::Edit& edit, uint64_t device, const std::string& control, float before, float now)
+    {
+        if (auto* w = writerFor (edit))
+            w->move ({ device, control }, before, now);
+    }
+
+    void letGo (te::Edit& edit, uint64_t device, const std::string& control)
+    {
+        if (auto* w = writerFor (edit))
+            w->letGo ({ device, control });
     }
 
     int getNumPassesWritten (te::Edit& edit)

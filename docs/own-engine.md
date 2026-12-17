@@ -4051,6 +4051,16 @@ nothing that plays sound depends on Tracktion's objects.
     other apps' files as they're built, the developer's test commands, and a hosted
     plug-in's own window (15h-6f-1d). Tests: the full suites.
 
+    15h-6f-1d: automation writing hears what moves a control by the control's id
+    (`AutomationWriting::touched`, `moved` and `letGo`): `SongControl` says so as it begins
+    and ends a gesture and sets a control, and a hosted plug-in as its own window does. It no
+    longer listens to Tracktion's parameters, so something that sets one without moving the
+    control (an undo, a collaborator's change) isn't written as a move, where it could have
+    been. (A plug-in hosted by Tracktion's own type, `--tracktion-hosted-type`, is still
+    heard through Tracktion's parameter until that type goes.) Tests: a move heard by id is
+    written, and Tracktion's parameter set by something else isn't (`EngineTests.cpp`); the
+    full suites.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

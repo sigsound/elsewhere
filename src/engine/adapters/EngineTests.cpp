@@ -2736,6 +2736,24 @@ namespace
                  firstIn && writer.getNumPassesWritten() == 4 && near (valueAt (5.25), at (0.2f)) && near (valueAt (4.1), at (0.6f))
                    && near (valueAt (3.2), at (0.8f)));
 
+        // 15h-6f-1d: it hears what moves a control by the control's id, not Tracktion's
+        // parameter: a move by id alone (as a hosted plug-in's own window says) is written,
+        // and Tracktion's parameter set by something else (as an undo sets it) isn't
+        clock = 7.0;
+        engine::AutomationWriting::touched (*edit, control.device(), control.id());
+        engine::AutomationWriting::moved (*edit, control.device(), control.id(), control.value(), at (0.4f));
+        clock = 7.5;
+        engine::AutomationWriting::letGo (*edit, control.device(), control.id());
+        const bool byIdWritten = writer.getNumPassesWritten() == 5;
+
+        clock = 8.0;
+        param->setParameter (at (0.9f), juce::sendNotification);
+        clock = 8.5;
+        writer.finishAll();
+        c.check ("automation writing: a move heard by the control's id is written, and Tracktion's parameter set by something else isn't",
+                 byIdWritten && writer.getNumPassesWritten() == 5 && ! heldById (*param),
+                 juce::String (writer.getNumPassesWritten()) + " passes");
+
         writer.setOn (false);
     }
 

@@ -141,6 +141,7 @@ private:
     void load();
     void addControl (te::AutomatableParameter&, int index);
     void refreshControlValues();
+    template <typename Control> void setFromPlugin (Control&);     // one of its controls set as the plug-in has it
     bool anyModifiers();
 
     // host::Plugin::Listener (message thread)

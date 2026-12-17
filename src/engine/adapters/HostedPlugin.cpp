@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "HostedPlugin.h"
+#include "AutomationWriting.h"
 #include "EditSelection.h"
 #include "OwnEngine.h"
 #include "../TempoMap.h"
@@ -532,10 +533,19 @@ bool HostedPlugin::anyModifiers()
     return false;
 }
 
+template <typename Control>
+void HostedPlugin::setFromPlugin (Control& c)
+{
+    // (automation being written hears it, as it hears any control moved)
+    const auto before = c.getCurrentValue();
+    c.setParameter (c.pluginValue(), juce::sendNotification);
+    engine::AutomationWriting::moved (edit, itemID.getRawID(), c.paramID.toStdString(), before, c.getCurrentValue());
+}
+
 void HostedPlugin::refreshControlValues()
 {
     for (auto& c : hostedControls)
-        c->setParameter (c->pluginValue(), juce::sendNotification);
+        setFromPlugin (*c);
 }
 
 void HostedPlugin::paramChangedByPlugin (size_t index, double)
@@ -545,7 +555,7 @@ void HostedPlugin::paramChangedByPlugin (size_t index, double)
         return;
 
     if (auto* c = controlFor (index); c != nullptr && ! c->hasActiveModifierAssignments())
-        c->setParameter (c->pluginValue(), juce::sendNotification);
+        setFromPlugin (*c);
 
     edit.pluginChanged (*this);
 }
@@ -553,7 +563,10 @@ void HostedPlugin::paramChangedByPlugin (size_t index, double)
 void HostedPlugin::paramGestureBegan (size_t index)
 {
     if (auto* c = controlFor (index))
+    {
         c->parameterChangeGestureBegin();
+        engine::AutomationWriting::touched (edit, itemID.getRawID(), c->paramID.toStdString());
+    }
 }
 
 void HostedPlugin::paramGestureEnded (size_t index)
@@ -561,6 +574,7 @@ void HostedPlugin::paramGestureEnded (size_t index)
     if (auto* c = controlFor (index))
     {
         c->parameterChangeGestureEnd();
+        engine::AutomationWriting::letGo (edit, itemID.getRawID(), c->paramID.toStdString());
         edit.pluginChanged (*this);
     }
 }

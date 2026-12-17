@@ -9,11 +9,22 @@
 
 namespace elsewhere::engine
 {
+namespace AutomationWriting
+{
+    /** A control, known by its device's (or modulator's) id and its own, taken hold of (a
+        gesture begins), moved (from where it was to where it is now), and let go. What moves
+        a control (SongControl, a hosted plug-in's own window) says so. */
+    void touched (te::Edit&, uint64_t device, const std::string& control);
+    void moved (te::Edit&, uint64_t device, const std::string& control, float before, float now);
+    void letGo (te::Edit&, uint64_t device, const std::string& control);
+}
+
 //==============================================================================
 /**
     Writing automation: while it's on and the song plays, a control that's moved (a knob or
     fader dragged, a mapped controller turned, a hosted plug-in's own window) has its moves
-    written into its automation, a pass at a time (AutomationRecorder, withTake). A pass
+    written into its automation, a pass at a time (heard by its id from what moves it:
+    AutomationWriting::touched, moved and letGo) (AutomationRecorder, withTake). A pass
     starts where it's taken hold of and ends where it's let go (a gesture's end, or half a
     second with no change for a control moved without one), or where the song stops or
     loops back; it's written into the song then, as part of whatever step is under way (the
@@ -63,16 +74,26 @@ private:
     int passesWritten = 0;
     std::map<Key, Control> controls;
     std::vector<te::AutomatableParameter::Ptr> listened;
-    std::map<te::AutomatableParameter*, float> known;      // each control's value as last heard
+    std::map<te::AutomatableParameter*, float> known;      // each one's value as last heard
 
     void listenToAll();
     void stopListening();
     std::optional<double> songTime() const;     // where the song is playing, or nothing
-    Control* playingControl (te::AutomatableParameter&);
+    Control* playingControl (const Key&);
     void hold (const Key&, bool);
     static Key keyOf (const te::AutomatableParameter&);
     void write (Control&);
 
+    // Heard by id (AutomationWriting::touched, moved and letGo)
+    friend void AutomationWriting::touched (te::Edit&, uint64_t, const std::string&);
+    friend void AutomationWriting::moved (te::Edit&, uint64_t, const std::string&, float, float);
+    friend void AutomationWriting::letGo (te::Edit&, uint64_t, const std::string&);
+    void touch (const Key&);
+    void move (const Key&, float before, float value);
+    void letGo (const Key&);
+
+    // Heard from Tracktion's parameters, for a plug-in hosted by Tracktion's own type
+    // (--tracktion-hosted-type) alone
     void curveHasChanged (te::AutomatableParameter&) override {}
     void parameterChanged (te::AutomatableParameter&, float) override;
     void parameterChangeGestureBegin (te::AutomatableParameter&) override;
