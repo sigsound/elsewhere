@@ -78,6 +78,7 @@ bool Track::muted() const noexcept                  { return Values::getBool (no
 bool Track::soloed() const noexcept                 { return Values::getBool (node, "solo", false); }
 bool Track::soloIsolated() const noexcept           { return Values::getBool (node, "soloIsolate", false); }
 bool Track::processing() const noexcept             { return Values::getBool (node, "process", true); }
+bool Track::playsSessionClips() const noexcept      { return Values::getBool (node, "playSlotClips", false); }
 
 std::string Track::displayName() const
 {

@@ -3953,6 +3953,12 @@ nothing that plays sound depends on Tracktion's objects.
     other audio clips selected with it, by the selection's ids). Views 394 to 390; the app
     3,503 to 3,499. Tests: "clip warped by the song".
 
+    15h-6c-5: a track's lane keeps only its id: what kind of track it is, whether it's a drum
+    track or playing its Session clips (`song::Track::playsSessionClips`), where the playhead
+    goes, and a file dropped on it (handed on by the track's id) come from the song. Making a
+    drum section or a MIDI clip on a double-click still goes to Tracktion's track by the id.
+    Views 390 to 381; the app 3,499 to 3,489. Tests: "lane by id".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

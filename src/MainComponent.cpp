@@ -201,7 +201,11 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     livePanel->onNeedsSharing = [this] { showShareDialog(); };
     detail->setLivePanel (std::move (livePanel));
 
-    arrangement->onFileDropped = [this] (const juce::File& f, te::Track& t, double seconds) { importFile (f, t, seconds); };
+    arrangement->onFileDropped = [this] (const juce::File& f, uint64_t track, double seconds)
+    {
+        if (auto* t = viewState->song().tracktionTrack (track))
+            importFile (f, *t, seconds);
+    };
     arrangement->onFilesDroppedAsNewTracks = [this] (const juce::StringArray& paths, double seconds)
     {
         juce::Array<juce::File> files;

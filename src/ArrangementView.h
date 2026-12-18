@@ -1032,9 +1032,9 @@ class TrackLane : public juce::Component,
 public:
     /** The lane for one of the song's tracks, by id. */
     TrackLane (EditViewState& evs, uint64_t id)
-        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id))
+        : viewState (evs), song (evs.song()), trackId (id)
     {
-        jassert (track != nullptr);
+        jassert (song.track (id) != nullptr);
         song.addListener (this);
         rebuildClips();
     }
@@ -1046,9 +1046,18 @@ public:
 
     uint64_t getTrackId() const noexcept    { return trackId; }
 
-    /** Tracktion's track, for what's still its own (recording, Session clips, freezing, drum
-        sections, files dropped on it) until 15f-9c-5. */
-    te::Track* getTrack() const    { return track.get(); }
+    /** Whether it's a track that holds clips (an audio track, which plays MIDI too), as the song has it. */
+    bool isAudioTrack() const
+    {
+        auto* n = song.track (trackId);
+        return n != nullptr && n->hasType ("TRACK");
+    }
+
+    bool isDrumTrack() const
+    {
+        auto* n = song.track (trackId);
+        return n != nullptr && n->hasType ("TRACK") && DrumTrack::isDrumTrack (*n);
+    }
 
     /** For tests: the clips it shows, by id, in the song's order. */
     std::vector<uint64_t> getShownClips() const
@@ -1072,7 +1081,7 @@ public:
 
     /** Set by the parent: moves a clip onto whichever track is at a y position relative to this lane. */
     std::function<void (uint64_t clipId, int yInLane)> onMoveClipToY;
-    std::function<void (const juce::File&, te::Track&, double seconds)> onFileDropped;
+    std::function<void (const juce::File&, uint64_t track, double seconds)> onFileDropped;
     std::function<void (const juce::StringArray&, double seconds)> onFilesDroppedAsNewTracks;
 
     void paint (juce::Graphics& g) override
@@ -1091,9 +1100,9 @@ public:
         }
 
         // Recording in progress on this track
-        if (dynamic_cast<te::AudioTrack*> (track.get()) != nullptr)
+        if (isAudioTrack())
         {
-            Playback transport (track->edit);
+            Playback transport (song);
 
             if (transport.isRecording() && SongInputs::isArmed (viewState.song(), trackId))
             {
@@ -1122,7 +1131,7 @@ public:
         }
 
         // Playing Session clips: the Arrangement clips on this track are silent, so they're greyed out
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()); at != nullptr && EngineHelpers::isPlayingSessionClips (*at))
+        if (auto* n = song.track (trackId); n != nullptr && isAudioTrack() && engine::song::Track { *n }.playsSessionClips())
         {
             g.setColour (Colours::background.withAlpha (0.6f));
             g.fillRect (getLocalBounds());
@@ -1178,13 +1187,13 @@ public:
             viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::track, trackId });
 
         auto t = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x)));
-        Playback (track->edit).setPosition (t);
+        Playback (song).setPosition (t);
     }
 
     // Drum tracks: drag across empty bars to create a section
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        if (! DrumTrack::isDrumTrack (*track) || e.mods.isPopupMenu())
+        if (! isDrumTrack() || e.mods.isPopupMenu())
             return;
 
         auto bar = viewState.getBeatsPerBar();
@@ -1203,7 +1212,7 @@ public:
         newSection.reset();
         repaint();
 
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()))
+        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
             createDrumSection (*at, range.first, range.second);
     }
 
@@ -1228,7 +1237,7 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         // Drum tracks: double-click makes a 4-bar section
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()); at != nullptr && DrumTrack::isDrumTrack (*at))
+        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)); at != nullptr && isDrumTrack())
         {
             auto bar = viewState.getBeatsPerBar();
             auto startBeat = std::floor (viewState.xToBeat ((float) e.x) / bar) * bar;
@@ -1237,13 +1246,13 @@ public:
         }
 
         // Double-click on an empty lane creates a one-bar MIDI clip
-        if (auto at = dynamic_cast<te::AudioTrack*> (track.get()))
+        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
         {
             auto bar = viewState.getBeatsPerBar();
             auto startBeat = std::floor (viewState.xToBeat ((float) e.x) / bar) * bar;
-            auto range = te::TimeRange (engine::toTime (track->edit, startBeat), engine::toTime (track->edit, startBeat + bar));
+            auto range = te::TimeRange (engine::toTime (at->edit, startBeat), engine::toTime (at->edit, startBeat + bar));
 
-            track->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
+            at->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
 
             if (auto mc = engine::edits::insertMIDIClip (*at, "MIDI Clip", range))
             {
@@ -1257,7 +1266,7 @@ public:
     // External files (Finder)
     bool isInterestedInFileDrag (const juce::StringArray& files) override
     {
-        if (dynamic_cast<te::AudioTrack*> (track.get()) == nullptr)
+        if (! isAudioTrack())
             return false;
 
         for (auto& f : files)
@@ -1279,7 +1288,7 @@ public:
         if ((files.size() > 1 || isSomewhereBeat (files[0])) && onFilesDroppedAsNewTracks)
             onFilesDroppedAsNewTracks (files, t);
         else if (onFileDropped && ! files.isEmpty())
-            onFileDropped (juce::File (files[0]), *track, t);
+            onFileDropped (juce::File (files[0]), trackId, t);
 
         repaint();
     }
@@ -1287,7 +1296,7 @@ public:
     // Internal drags (from the browser panel)
     bool isInterestedInDragSource (const SourceDetails& d) override
     {
-        if (dynamic_cast<te::AudioTrack*> (track.get()) == nullptr)
+        if (! isAudioTrack())
             return false;
 
         auto f = getDraggedFile (d);
@@ -1326,7 +1335,7 @@ public:
         }
 
         if (onFileDropped)
-            onFileDropped (getDraggedFile (d), *track, t);
+            onFileDropped (getDraggedFile (d), trackId, t);
 
         repaint();
     }
@@ -1341,7 +1350,6 @@ private:
     EditViewState& viewState;
     engine::OpenSong& song;
     const uint64_t trackId;
-    te::Track::Ptr track;
     juce::OwnedArray<ArrangementClip> clips;
     GroupOverview overview { *this };
     bool isDragOver = false;
@@ -1446,7 +1454,7 @@ private:
                         c->repaint();
                     }
 
-                    if (sp->track->isFolderTrack())
+                    if (auto* n = sp->song.track (sp->trackId); n != nullptr && engine::OpenSong::isFolder (*n))
                         sp->repaint();
                 }
             });
@@ -1828,7 +1836,7 @@ public:
         viewState.removeChangeListener (this);
     }
 
-    std::function<void (const juce::File&, te::Track&, double seconds)> onFileDropped;
+    std::function<void (const juce::File&, uint64_t track, double seconds)> onFileDropped;
     std::function<void (const juce::StringArray&, double seconds)> onFilesDroppedAsNewTracks;
     bool followPlayback = true;
 
@@ -2049,7 +2057,7 @@ private:
         Row row;
         row.header = std::make_unique<TrackHeader> (viewState, id);
         row.lane = std::make_unique<TrackLane> (viewState, id);
-        row.lane->onFileDropped = [this] (const juce::File& f, te::Track& track, double time)
+        row.lane->onFileDropped = [this] (const juce::File& f, uint64_t track, double time)
         {
             if (onFileDropped)
                 onFileDropped (f, track, time);

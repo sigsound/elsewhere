@@ -49,6 +49,7 @@ namespace DrumTrack
     }
 
     inline bool isDrumTrack (const te::Track& t)      { return (bool) t.state.getProperty (trackProp, false); }
+    inline bool isDrumTrack (const engine::Node& t)   { return engine::Values::getBool (t, "elsewhereDrumTrack", false); }
     inline bool isSection (const juce::ValueTree& clipState) { return (bool) clipState.getProperty (Props::section, false); }
     inline bool isSection (const te::Clip& c)          { return isSection (c.state); }
     inline bool isSection (const engine::Node& clip)   { return engine::Values::getBool (clip, "tdSection", false); }

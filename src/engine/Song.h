@@ -44,6 +44,7 @@ namespace song
         bool soloed() const noexcept;
         bool soloIsolated() const noexcept;
         bool processing() const noexcept;           ///< false for one switched out of playing
+        bool playsSessionClips() const noexcept;    ///< playing its Session clips, not the Arrangement's
 
         /** The folder it's directly in, or null. */
         const Node* folder() const noexcept;

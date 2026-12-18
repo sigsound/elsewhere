@@ -3690,6 +3690,35 @@ namespace
                  set && oneUndone && bothUndone, juce::String (set ? 1 : 0) + juce::String (oneUndone ? 1 : 0) + juce::String (bothUndone ? 1 : 0));
     }
 
+    // 15h-6c-5: a track's lane by its id: what kind of track it is, a drum track, playing its
+    // Session clips, and a file dropped on it, all from the song
+    void laneById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("lane.tracktionedit"));
+        auto& e = *edit;
+        auto folder = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+        auto audio = e.insertNewAudioTrack (te::TrackInsertPoint (nullptr, folder.get()), nullptr);
+
+        engine::EditSelection selection (e);
+        EditViewState vs (e, selection);
+        const auto audioId = audio->itemID.getRawID(), folderId = folder->itemID.getRawID();
+        TrackLane audioLane (vs, audioId), folderLane (vs, folderId);
+
+        const bool kinds = audioLane.isAudioTrack() && ! folderLane.isAudioTrack() && ! audioLane.isDrumTrack();
+
+        audio->state.setProperty ("elsewhereDrumTrack", true, nullptr);
+        audio->playSlotClips = true;
+        const bool drums = audioLane.isDrumTrack() && engine::song::Track { *vs.song().track (audioId) }.playsSessionClips();
+
+        uint64_t droppedOn = 0;
+        audioLane.onFileDropped = [&] (const juce::File&, uint64_t track, double) { droppedOn = track; };
+        audioLane.filesDropped ({ outDir.getChildFile ("dropped.wav").getFullPathName() }, 10, 5);
+
+        c.check ("lane by id: an audio track's and a folder's lanes know what they are, a drum track, playing Session clips, a dropped file's track by id",
+                 kinds && drums && droppedOn == audioId,
+                 juce::String (kinds ? 1 : 0) + juce::String (drums ? 1 : 0) + juce::String (droppedOn == audioId ? 1 : 0));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25245,6 +25274,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("clip warped by the song").contains (only))
             clipWarpedBySong (c, engine, outDir);
 
+        if (juce::String ("lane by id").contains (only))
+            laneById (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25298,6 +25330,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipDrawnFromTheSong (c, engine, outDir);
     clipDuplicatedBySong (c, engine, outDir);
     clipWarpedBySong (c, engine, outDir);
+    laneById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);
