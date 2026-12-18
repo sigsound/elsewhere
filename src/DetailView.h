@@ -1522,8 +1522,7 @@ private:
 //==============================================================================
 /** Waveform of an audio clip's source in warped time, with editable warp markers. Holds the
     clip by id: where it plays from and how long, and its warp markers, from the song, each
-    edit a step to undo; its file's waveform and transients through Tracktion's clip, found by
-    id, until 15h. */
+    edit a step to undo; its file's waveform and transients by the clip's id. */
 class SampleEditor : public juce::Component, private juce::Timer
 {
 public:
@@ -1536,9 +1535,8 @@ public:
     {
         g.fillAll (Colours::background);
         auto* node = song.clip (clipId);
-        auto* clip = tracktionClip();
 
-        if (node == nullptr || clip == nullptr || ! ensureThumbnail())
+        if (node == nullptr || ! ensureThumbnail())
             return;
 
         auto r = getLocalBounds().toFloat();
@@ -1579,16 +1577,16 @@ public:
                     continue;
 
                 thumbnail->drawChannels (g, juce::Rectangle<float> (x1, r.getY(), x2 - x1, r.getHeight()).toNearestInt(),
-                                         { te::TimePosition::fromSeconds (markers[i].source), te::TimePosition::fromSeconds (markers[i + 1].source) }, 1.0f);
+                                         markers[i].source, markers[i + 1].source, 1.0f);
             }
         }
         else
         {
-            thumbnail->drawChannels (g, r.toNearestInt(), { 0s, te::TimePosition::fromSeconds (thumbnail->getTotalLength()) }, 1.0f);
+            thumbnail->drawChannels (g, r.toNearestInt(), 0.0, thumbnail->getTotalLength(), 1.0f);
         }
 
         // Transients (helpful for placing markers)
-        if (auto transients = engine::transientsOf (*clip))
+        if (auto transients = engine::transientsOf (song, clipId))
         {
             g.setColour (Colours::textDim.withAlpha (0.35f));
 
@@ -1713,14 +1711,11 @@ private:
     std::unique_ptr<engine::Waveform> thumbnail;
     int dragIndex = -1;
 
-    te::AudioClipBase* tracktionClip() const   { return dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clipId)); }
-
     /** Always shows the original recording, not the engine's warped or rendered copy. */
     bool ensureThumbnail()
     {
         if (thumbnail == nullptr)
-            if (auto* c = tracktionClip())
-                thumbnail = std::make_unique<engine::Waveform> (c->edit.engine, te::AudioFile (c->edit.engine, c->getOriginalFile()), *this, &c->edit);
+            thumbnail = engine::originalWaveformOf (song, clipId, *this);
 
         return thumbnail != nullptr;
     }
@@ -1755,14 +1750,8 @@ private:
         return node;
     }
 
-    /** How long the clip's file is (read through Tracktion's clip, until 15h). */
-    double fileSeconds() const
-    {
-        if (auto* c = tracktionClip())
-            return te::AudioFile (c->edit.engine, c->getOriginalFile()).getLength();
-
-        return 0.0;
-    }
+    /** How long the clip's file is. */
+    double fileSeconds() const      { return engine::originalFileSeconds (song, clipId); }
 
     int findMarkerNear (float x) const
     {
@@ -1894,25 +1883,24 @@ public:
     }
 
     /** Looping on loops the part it plays now (in beats, against what its file says of itself);
-        off goes back to playing it once, through Tracktion's clip until 15f-9c-5. */
+        off goes back to playing it once. */
     void setLooping (bool on)
     {
         auto* n = node();
-        auto* c = tracktionClip();
 
-        if (n == nullptr || c == nullptr)
+        if (n == nullptr || ! n->hasType ("AUDIOCLIP"))
             return;
 
         if (on)
         {
             const auto b = engine::song::beatsOf (*n, *song.tempo());
-            const auto loopBeats = c->getLoopInfo().getNumBeats();
+            const auto loopBeats = engine::edits::fileBeats (song, clipId);
             song.change ("Loop clip", [&] (engine::song::Writer& w) { engine::song::setAudioLoop (w, *n, b.offset, b.end - b.start, loopBeats); });
         }
         else
         {
             song.newStep ("Loop clip");
-            engine::edits::disableLooping (*c);
+            engine::edits::setLooping (song, clipId, false);
         }
     }
 
@@ -1948,13 +1936,12 @@ public:
         const auto name = n != nullptr ? n->get ("name") : std::string_view();
         g.drawText (juce::String::fromUTF8 (name.data(), (int) name.size()), left.removeFromTop (24).reduced (10, 0), juce::Justification::centredLeft, true);
 
-        // Its file, through Tracktion's clip (the project's files are Tracktion's until 15f-9c-5)
-        if (auto* c = tracktionClip())
+        // Its file
+        if (const auto file = engine::originalFileOf (song, clipId); file != juce::File())
         {
             g.setColour (Colours::textDim);
             g.setFont (juce::FontOptions (10.5f));
-            const auto file = c->getOriginalFile();
-            g.drawText (file.getFileName() + "  " + juce::String (engine::FileInfo::of (c->edit.engine, file)->sampleRate / 1000.0, 1) + " kHz",
+            g.drawText (file.getFileName() + "  " + juce::String (engine::originalFileSampleRate (song, clipId) / 1000.0, 1) + " kHz",
                         left.removeFromTop (14).reduced (10, 0), juce::Justification::centredLeft, true);
         }
     }
@@ -1994,16 +1981,8 @@ private:
     juce::TextButton normalize { "Normalize..." };
 
     const engine::Node* node() const                { return song.clip (clipId); }
-    te::AudioClipBase* tracktionClip() const        { return dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clipId)); }
-
-    /** How long the clip's file is (read through Tracktion's clip, until 15h). */
-    double fileSeconds() const
-    {
-        if (auto* c = tracktionClip())
-            return te::AudioFile (c->edit.engine, c->getOriginalFile()).getLength();
-
-        return 0.0;
-    }
+    /** How long the clip's file is. */
+    double fileSeconds() const      { return engine::originalFileSeconds (song, clipId); }
 
     /** The controls as the song has the clip now (a knob being turned is left alone). */
     void refresh()

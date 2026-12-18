@@ -18,4 +18,8 @@ namespace elsewhere::engine
     /** A clip's file's transients (its own times, before it's warped or placed), or nothing yet:
         the engine's when it's on, Tracktion's otherwise. */
     std::optional<std::vector<double>> transientsOf (te::AudioClipBase&);
+
+    /** The same for one of the open song's audio clips, by id (nothing for one that isn't). */
+    class OpenSong;
+    std::optional<std::vector<double>> transientsOf (OpenSong&, uint64_t clip);
 }

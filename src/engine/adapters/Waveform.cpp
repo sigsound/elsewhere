@@ -5,6 +5,7 @@
 #include "FileReader.h"
 #include "OwnEngine.h"
 #include "OpenSong.h"
+#include "FileInfo.h"
 
 namespace elsewhere::engine
 {
@@ -50,6 +51,39 @@ bool showsClipAtSongSpeed (OpenSong& song, uint64_t clip)
 {
     auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip));
     return ac != nullptr && (ac->usesTimeStretchedProxy() || ac->isLooping());
+}
+
+juce::File originalFileOf (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        return c->getOriginalFile();
+
+    return {};
+}
+
+std::unique_ptr<Waveform> originalWaveformOf (OpenSong& song, uint64_t clip, juce::Component& toRepaint)
+{
+    if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        return std::make_unique<Waveform> (c->edit.engine, te::AudioFile (c->edit.engine, c->getOriginalFile()), toRepaint, &c->edit);
+
+    return {};
+}
+
+double originalFileSeconds (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        return te::AudioFile (c->edit.engine, c->getOriginalFile()).getLength();
+
+    return 0.0;
+}
+
+double originalFileSampleRate (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        if (auto info = FileInfo::of (c->edit.engine, c->getOriginalFile()))
+            return info->sampleRate;
+
+    return 0.0;
 }
 
 void followClipFile (Waveform& w, OpenSong& song, uint64_t clip)
@@ -237,6 +271,11 @@ void Waveform::drawChannel (juce::Graphics& g, juce::Rectangle<int> area, te::Ti
     }
 
     g.fillRectList (waveform);
+}
+
+void Waveform::drawChannels (juce::Graphics& g, juce::Rectangle<int> area, double from, double to, float verticalZoom)
+{
+    drawChannels (g, area, { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, verticalZoom);
 }
 
 void Waveform::drawChannels (juce::Graphics& g, juce::Rectangle<int> area, te::TimeRange time, float verticalZoom)

@@ -4,6 +4,7 @@
 #include "TransientsOf.h"
 #include "FileReader.h"
 #include "OwnEngine.h"
+#include "OpenSong.h"
 
 namespace elsewhere::engine
 {
@@ -43,5 +44,13 @@ std::optional<std::vector<double>> transientsOf (te::AudioClipBase& clip)
     }
 
     return transientsOf (clip.edit.engine, clip.getOriginalFile());
+}
+
+std::optional<std::vector<double>> transientsOf (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        return transientsOf (*c);
+
+    return {};
 }
 }

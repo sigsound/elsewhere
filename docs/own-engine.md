@@ -4018,6 +4018,13 @@ nothing that plays sound depends on Tracktion's objects.
     bridge 788 to 789; the app 3,396 to 3,395. Tests: "drum map from the song" (new: 9 cases
     of chosen layouts and instruments, the same as from Tracktion's track).
 
+    15h-6c-16: the audio panel and the sample editor go by the clip's id: its own file, that
+    file's waveform, length and sample rate (`originalFileOf`, `originalWaveformOf`,
+    `originalFileSeconds`, `originalFileSampleRate`), its transients (`transientsOf` on the
+    open song), and looping off (`edits::setLooping`). A waveform draws a stretch given in
+    seconds. Views 269 to 259; the adapters 8 up (devices) and 1 (files); the app 3,395 to
+    3,394. Tests: "audio editors", "warp markers", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -23,6 +23,14 @@ namespace elsewhere::engine
         say); nothing if that's the file it shows. */
     void followClipFile (Waveform&, OpenSong&, uint64_t clip);
 
+    /** An audio clip's own file, by its id: what was recorded or brought in, not the copy the
+        engine stretches or renders from it (none for a clip with no file). Its waveform, its
+        length in seconds, and its sample rate (0 if it can't be read). */
+    juce::File originalFileOf (OpenSong&, uint64_t clip);
+    std::unique_ptr<Waveform> originalWaveformOf (OpenSong&, uint64_t clip, juce::Component& toRepaint);
+    double originalFileSeconds (OpenSong&, uint64_t clip);
+    double originalFileSampleRate (OpenSong&, uint64_t clip);
+
     /** The engine's maker of files' summaries, for the whole app. */
     Summaries& fileSummaries();
 
@@ -58,6 +66,7 @@ namespace elsewhere::engine
             in the current colour. */
         void drawChannel (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, int channel, float verticalZoom);
         void drawChannels (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, float verticalZoom);
+        void drawChannels (juce::Graphics&, juce::Rectangle<int>, double fromSeconds, double toSeconds, float verticalZoom);
 
         int getNumChannels() const noexcept;
         double getTotalLength() const noexcept;
