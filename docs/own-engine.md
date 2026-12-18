@@ -4048,6 +4048,12 @@ nothing that plays sound depends on Tracktion's objects.
     Views 248 to 236; the app 3,386 to 3,374. Tests: "eq screen by id" (new); "mixer",
     "headers", "device chain", as they were.
 
+    15h-6c-20: leftovers in the views: a clip dragged to another track moves by the ids
+    (`edits::moveClip` on the open song); a clip's waveform is drawn by seconds; the mixer
+    and the track menu go by the focused track's id; and `EditViewState` no longer finds
+    Tracktion's parameter for a lane or a height by Tracktion's track. Views 236 to 227; the
+    adapters 3 up; the app 3,374 to 3,368. Tests: "arrangement", "mixer", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

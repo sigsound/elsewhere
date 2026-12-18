@@ -297,7 +297,7 @@ inline void showTrackMenu (EditViewState& evs, uint64_t trackId, std::function<v
         m.addItem ("Ungroup", [s, trackId, viewState]
         {
             viewState->selectionManager.deselectAll();
-            viewState->focusTrack ((te::Track*) nullptr);
+            viewState->focusTrack ((uint64_t) 0);
             Mixing::ungroup (*s, trackId);
         });
 

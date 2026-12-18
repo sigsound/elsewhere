@@ -227,6 +227,11 @@ AudioReader* Waveform::readerFor (int width, te::TimeRange time)
     return reader.get();
 }
 
+void Waveform::drawChannel (juce::Graphics& g, juce::Rectangle<int> area, double from, double to, int channel, float verticalZoom)
+{
+    drawChannel (g, area, { te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, channel, verticalZoom);
+}
+
 void Waveform::drawChannel (juce::Graphics& g, juce::Rectangle<int> area, te::TimeRange time, int channel, float verticalZoom)
 {
     if (tracktion != nullptr)

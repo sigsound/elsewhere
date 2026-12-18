@@ -646,27 +646,27 @@ private:
         if (engine::showsClipAtSongSpeed (song, clipId))
         {
             const auto end = juce::jmin (thumbnail->getTotalLength(), length + offset);
-            drawChannels (g, r, { te::TimePosition::fromSeconds (offset), te::TimePosition::fromSeconds (end) }, gain);
+            drawChannels (g, r, offset, end, gain);
         }
         else
         {
             const auto speed = clip.speed();
-            drawChannels (g, r, { te::TimePosition::fromSeconds (offset * speed), te::TimePosition::fromSeconds ((offset + length) * speed) }, gain);
+            drawChannels (g, r, offset * speed, (offset + length) * speed, gain);
         }
     }
 
-    void drawChannels (juce::Graphics& g, juce::Rectangle<float> r, te::TimeRange range, float gain)
+    void drawChannels (juce::Graphics& g, juce::Rectangle<float> r, double from, double to, float gain)
     {
         auto area = r.toNearestInt();
 
         if (thumbnail->getNumChannels() > 1 && area.getHeight() > 30)
         {
-            thumbnail->drawChannel (g, area.removeFromTop (area.getHeight() / 2), range, 0, gain);
-            thumbnail->drawChannel (g, area, range, 1, gain);
+            thumbnail->drawChannel (g, area.removeFromTop (area.getHeight() / 2), from, to, 0, gain);
+            thumbnail->drawChannel (g, area, from, to, 1, gain);
         }
         else
         {
-            thumbnail->drawChannels (g, area, range, gain);
+            thumbnail->drawChannels (g, area, from, to, gain);
         }
     }
 
@@ -2201,9 +2201,7 @@ public:
                 return;
 
             // (as one step with the drag: no name of its own)
-            if (auto* c = s->tracktionClip (clipId))
-                if (auto* ct = dynamic_cast<te::ClipTrack*> (s->tracktionTrack (trackId)))
-                    engine::edits::moveClip (*c, *ct);
+            engine::edits::moveClip (*s, clipId, trackId);
         });
     }
 

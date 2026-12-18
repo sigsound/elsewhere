@@ -282,21 +282,6 @@ public:
         return SongControl (openSong.tracktionEdit(), it->second.device, it->second.param.toStdString());
     }
 
-    /** The parameter a track's automation lane shows, as Tracktion's device has it (the devices
-        are Tracktion's until 15f-9c-5), or null. */
-    te::AutomatableParameter* parameterFor (uint64_t track) const
-    {
-        auto it = automationLanes.find (track);
-        auto* t = it != automationLanes.end() ? openSong.tracktionTrack (track) : nullptr;
-
-        if (t != nullptr)
-            for (auto* p : t->getAllAutomatableParams())
-                if (choiceOf (*p) == it->second)
-                    return p;
-
-        return nullptr;
-    }
-
     // Tracks showing an automation lane, and which parameter it shows
     std::map<uint64_t, AutomationChoice> automationLanes;     // by track id
     static constexpr int automationLaneHeight = 70;
@@ -328,7 +313,6 @@ public:
     static constexpr int defaultTrackHeight = 90;    // room for the name, fader and input rows
     static constexpr int minTrackHeight = 26;
 
-    int getTrackHeight (te::Track& t) const     { return getTrackHeight (t.itemID.getRawID()); }
 
     int getTrackHeight (uint64_t id) const
     {

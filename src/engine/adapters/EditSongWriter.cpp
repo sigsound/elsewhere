@@ -1875,6 +1875,15 @@ namespace edits
             removeClip (*c);
     }
 
+    bool moveClip (OpenSong& song, uint64_t clip, uint64_t track)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            if (auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (track)))
+                return moveClip (*c, *t);
+
+        return false;
+    }
+
     uint64_t insertMIDIClip (OpenSong& song, uint64_t owner, const juce::String& name, double start, double end)
     {
         if (auto* o = clipOwnerFor (song, owner))

@@ -65,6 +65,7 @@ namespace elsewhere::engine
         /** One channel, or all of them one above another, over a stretch of the file's time,
             in the current colour. */
         void drawChannel (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, int channel, float verticalZoom);
+        void drawChannel (juce::Graphics&, juce::Rectangle<int>, double fromSeconds, double toSeconds, int channel, float verticalZoom);
         void drawChannels (juce::Graphics&, juce::Rectangle<int>, te::TimeRange, float verticalZoom);
         void drawChannels (juce::Graphics&, juce::Rectangle<int>, double fromSeconds, double toSeconds, float verticalZoom);
 

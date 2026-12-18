@@ -371,6 +371,9 @@ namespace edits
     /** Takes a clip out. */
     void removeClip (OpenSong&, uint64_t clip);
 
+    /** Moves a clip onto the end of another track (see moveClip above); whether it moved. */
+    bool moveClip (OpenSong&, uint64_t clip, uint64_t track);
+
     /** A new MIDI clip on a track or in a clip slot (`owner`, either's id), from `start` to
         `end` in seconds; its id, or 0 if none was made. */
     uint64_t insertMIDIClip (OpenSong&, uint64_t owner, const juce::String& name, double start, double end);
