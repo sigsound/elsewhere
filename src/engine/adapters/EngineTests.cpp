@@ -720,6 +720,98 @@ namespace
     }
 
     //==============================================================================
+    /** How the app described Tracktion's tracks to screen readers, and what a drag of one
+        carried, before it did both by id (the references for TrackSpeech and TrackDrag). */
+    namespace TrackSpeechTracktion
+    {
+        inline juce::String name (const te::Track& t)
+        {
+            return t.isMasterTrack() ? juce::String ("Main") : t.getName();
+        }
+
+        /** The name of the track's colour from the colour menu ("Ember"), if it has one of those. */
+        inline juce::String colourName (const te::Track& t)
+        {
+            const auto c = t.getColour();
+
+            for (int i = 0; i < 12; ++i)
+                if (c.getARGB() == EngineHelpers::trackColourFor (i).getARGB())
+                    return Themes::colourNames[i];
+
+            return {};
+        }
+
+        /** What kind of track it is and its colour: "group, Ember". */
+        inline juce::String kind (const te::Track& t)
+        {
+            juce::StringArray parts;
+            parts.add (t.isMasterTrack() ? "main output" : t.isFolderTrack() ? "group" : Mixing::isReturnTrack (t) ? "return track" : "track");
+
+            if (! t.isMasterTrack())
+                parts.add (colourName (t));
+
+            parts.removeEmptyStrings();
+            return parts.joinIntoString (", ");
+        }
+
+        /** What's switched on: "muted, soloed, armed". */
+        inline juce::String states (te::Track& t)
+        {
+            juce::StringArray parts;
+
+            if (engine::isMuted (t, false))  parts.add ("muted");
+            if (engine::isSoloed (t, false))   parts.add ("soloed");
+
+            if (auto at = dynamic_cast<te::AudioTrack*> (&t))
+                if (EngineHelpers::isTrackArmed (*at))
+                    parts.add ("armed");
+
+            return parts.joinIntoString (", ");
+        }
+
+        /** All of it, for announcing a track when it's selected from the keyboard. */
+        inline juce::String describe (te::Track& t)
+        {
+            juce::StringArray parts { name (t), kind (t), states (t) };
+            parts.removeEmptyStrings();
+            return parts.joinIntoString (", ");
+        }
+    }
+
+    namespace TrackDragTracktion
+    {
+        /** What a drag from `t` moves: every selected track if `t` is one of them, otherwise just `t`. */
+        inline juce::Array<te::Track*> tracksFor (EditViewState& evs, te::Track& t)
+        {
+            juce::Array<te::Track*> list;
+
+            if (evs.selectionManager.isSelected (&t))
+                list = evs.selectionManager.getItemsOfType<te::Track>();
+
+            if (list.isEmpty())
+                list.add (&t);
+
+            return Mixing::movableTracks (t.edit, list);
+        }
+    }
+
+    //==============================================================================
+    /** A colour chosen on one of Tracktion's tracks, as the app did before it chose by id: the
+        group at the top owns it (the reference for the id-based applyColourChoice). */
+    void applyColourChoiceTracktion (te::Track& track, int result)
+    {
+        if (result < 1 || result > 12)
+            return;
+
+        auto* owner = &track;
+        while (auto group = owner->getParentFolderTrack())
+            owner = group;
+
+        owner->edit.getUndoManager().beginNewTransaction (owner->isFolderTrack() ? "Group colour" : "Track colour");
+        engine::edits::setColour (*owner, EngineHelpers::trackColourFor (result - 1));
+    }
+
+    //==============================================================================
     void writeSine (const juce::File& f, double seconds)
     {
         f.getParentDirectory().createDirectory();
@@ -15432,7 +15524,7 @@ namespace
                             selB.getSelection().add ({ engine::Selection::Kind::track, t->itemID.getRawID() });
                         }
 
-                        const auto a = idsOf (TrackDrag::tracksFor (viewA, *track));
+                        const auto a = idsOf (TrackDragTracktion::tracksFor (viewA, *track));
                         const auto b = TrackDrag::tracksFor (viewB, id);
 
                         if (a != b && dragDiffer++ == 0)
@@ -15654,7 +15746,7 @@ namespace
                         break;
 
                     case 3:
-                        applyColourChoice (*track, colour);
+                        applyColourChoiceTracktion (*track, colour);
                         applyColourChoice (song, id, colour);
                         break;
 
@@ -17229,7 +17321,7 @@ namespace
             {
                 juce::String d;
                 for (auto* t : mixable (*editA))
-                    d << TrackSpeech::describe (*t) << " in " << (t->getParentFolderTrack() != nullptr ? t->getParentFolderTrack()->getName() : juce::String ("-")) << "\n";
+                    d << TrackSpeechTracktion::describe (*t) << " in " << (t->getParentFolderTrack() != nullptr ? t->getParentFolderTrack()->getName() : juce::String ("-")) << "\n";
                 return d;
             };
             auto shown = [&]
@@ -17328,7 +17420,7 @@ namespace
                     {
                         auto* t = tracksA[random.nextInt (tracksA.size())];
                         const int colour = 1 + random.nextInt (12);
-                        applyColourChoice (*t, colour);
+                        applyColourChoiceTracktion (*t, colour);
                         applyColourChoice (song, t->itemID.getRawID(), colour);
                         break;
                     }

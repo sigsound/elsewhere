@@ -3975,6 +3975,12 @@ nothing that plays sound depends on Tracktion's objects.
     applied by its track's id and slot, from the song. Views 356 to 337 (playback 784 to 785,
     for the id calls); the app 3,464 to 3,446. Tests: "launching by id".
 
+    15h-6c-9: the colour menu, how a track is described to screen readers, and what a track
+    drag carries are only by id; the clip menu's colour goes by its track's id. The versions
+    on Tracktion's tracks are kept only in the tests, as the references those checks compare
+    against. Views 337 to 315; the app 3,446 to 3,424 (tests 2,889 to 2,900, for the
+    references). Tests: "track list", "headers", "track menus", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

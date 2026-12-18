@@ -151,49 +151,9 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
 }
 
 //==============================================================================
-/** Who a colour choice belongs to. A group has one colour for all of it, and its tracks show tones
-    of it (see Theme::ofTrack), so choosing a colour on any of them colours the whole group. */
-inline te::Track& colourOwner (te::Track& track)
-{
-    auto* owner = &track;
-    while (auto group = owner->getParentFolderTrack())
-        owner = group;
-    return *owner;
-}
-
-/** The twelve track colours, ticking the current one. Item IDs 1-12. */
-inline juce::PopupMenu colourMenu (te::Track& track)
-{
-    juce::PopupMenu colours;
-    auto current = colourOwner (track).getColour();
-
-    for (int i = 0; i < 12; ++i)
-    {
-        auto stored = EngineHelpers::trackColourFor (i);
-        colours.addColouredItem (i + 1, Themes::colourNames[i], Theme::forTrack (stored), true, current == stored, nullptr);
-    }
-
-    return colours;
-}
-
-inline void applyColourChoice (te::Track& track, int result)
-{
-    if (result < 1 || result > 12)
-        return;
-
-    auto& owner = colourOwner (track);
-    owner.edit.getUndoManager().beginNewTransaction (owner.isFolderTrack() ? "Group colour" : "Track colour");
-    engine::edits::setColour (owner, EngineHelpers::trackColourFor (result - 1));
-}
-
-/** The colour menu on its own, e.g. from the colour disc on a track's header. */
-inline void showColourMenu (te::Track& track, juce::Component* target)
-{
-    colourMenu (track).showMenuAsync (juce::PopupMenu::Options().withTargetComponent (target),
-                                      [ref = te::Track::Ptr (&track)] (int result) { applyColourChoice (*ref, result); });
-}
-
-/** The same, for one of the song's tracks by id: the group at the top of its groups owns the colour. */
+/** Who a colour choice belongs to, for one of the song's tracks by id. A group has one colour for
+    all of it, and its tracks show tones of it (see Theme::ofTrack), so choosing a colour on any of
+    them colours the whole group: the group at the top of its groups owns the colour. */
 inline const engine::Node* colourOwner (const engine::Node& track)
 {
     auto* owner = &track;
@@ -354,57 +314,13 @@ inline void showTrackMenu (EditViewState& evs, uint64_t trackId, std::function<v
 /** How a track is described to screen readers. */
 namespace TrackSpeech
 {
-    inline juce::String name (const te::Track& t)
-    {
-        return t.isMasterTrack() ? juce::String ("Main") : t.getName();
-    }
-
-    /** The name of the track's colour from the colour menu ("Ember"), if it has one of those. */
-    inline juce::String colourName (const te::Track& t)
-    {
-        const auto c = t.getColour();
-
-        for (int i = 0; i < 12; ++i)
-            if (c.getARGB() == EngineHelpers::trackColourFor (i).getARGB())
-                return Themes::colourNames[i];
-
-        return {};
-    }
-
-    /** What kind of track it is and its colour: "group, Ember". */
-    inline juce::String kind (const te::Track& t)
-    {
-        juce::StringArray parts;
-        parts.add (t.isMasterTrack() ? "main output" : t.isFolderTrack() ? "group" : Mixing::isReturnTrack (t) ? "return track" : "track");
-
-        if (! t.isMasterTrack())
-            parts.add (colourName (t));
-
-        parts.removeEmptyStrings();
-        return parts.joinIntoString (", ");
-    }
-
-    /** What's switched on: "muted, soloed, armed". */
-    inline juce::String states (te::Track& t)
-    {
-        juce::StringArray parts;
-
-        if (engine::isMuted (t, false))  parts.add ("muted");
-        if (engine::isSoloed (t, false))   parts.add ("soloed");
-
-        if (auto at = dynamic_cast<te::AudioTrack*> (&t))
-            if (EngineHelpers::isTrackArmed (*at))
-                parts.add ("armed");
-
-        return parts.joinIntoString (", ");
-    }
-
-    // The same, from the song
+    /** Its name ("Main" for the main output). */
     inline juce::String name (const engine::Node& t)
     {
         return engine::OpenSong::isMaster (t) ? juce::String ("Main") : juce::String::fromUTF8 (engine::song::Track { t }.displayName().c_str());
     }
 
+    /** The name of the track's colour from the colour menu ("Ember"), if it has one of those. */
     inline juce::String colourName (const engine::Node& t)
     {
         const auto c = engine::song::colourOf (t);
@@ -416,6 +332,7 @@ namespace TrackSpeech
         return {};
     }
 
+    /** What kind of track it is and its colour: "group, Ember". */
     inline juce::String kind (const engine::Node& t)
     {
         using S = engine::OpenSong;
@@ -429,14 +346,7 @@ namespace TrackSpeech
         return parts.joinIntoString (", ");
     }
 
-    /** All of it, for announcing a track when it's selected from the keyboard. */
-    inline juce::String describe (te::Track& t)
-    {
-        juce::StringArray parts { name (t), kind (t), states (t) };
-        parts.removeEmptyStrings();
-        return parts.joinIntoString (", ");
-    }
-
+    /** What's switched on: "muted, soloed, armed". */
     inline juce::String states (engine::OpenSong& song, const engine::Node& t)
     {
         juce::StringArray parts;
@@ -451,6 +361,7 @@ namespace TrackSpeech
         return parts.joinIntoString (", ");
     }
 
+    /** All of it, for announcing a track when it's selected from the keyboard. */
     inline juce::String describe (engine::OpenSong& song, const engine::Node& t)
     {
         juce::StringArray parts { name (t), kind (t), states (song, t) };
@@ -465,21 +376,8 @@ namespace TrackDrag
 {
     inline const juce::String prefix { "elsewhere-tracks:" };
 
-    /** What a drag from `t` moves: every selected track if `t` is one of them, otherwise just `t`. */
-    inline juce::Array<te::Track*> tracksFor (EditViewState& evs, te::Track& t)
-    {
-        juce::Array<te::Track*> list;
-
-        if (evs.selectionManager.isSelected (&t))
-            list = evs.selectionManager.getItemsOfType<te::Track>();
-
-        if (list.isEmpty())
-            list.add (&t);
-
-        return Mixing::movableTracks (t.edit, list);
-    }
-
-    /** The same, for one of the song's tracks by id. */
+    /** What a drag from a track moves, by id: every selected track if it's one of them,
+        otherwise just it. */
     inline std::vector<uint64_t> tracksFor (EditViewState& evs, uint64_t track)
     {
         using K = engine::Selection::Kind;
@@ -494,15 +392,6 @@ namespace TrackDrag
             ids.push_back (track);
 
         return Mixing::movableTracks (evs.song(), ids);
-    }
-
-    inline juce::var describe (const juce::Array<te::Track*>& tracks)
-    {
-        juce::StringArray ids;
-        for (auto t : tracks)
-            ids.add (t->itemID.toString());
-
-        return prefix + ids.joinIntoString (",");
     }
 
     inline juce::var describe (const std::vector<uint64_t>& tracks)
@@ -520,18 +409,6 @@ namespace TrackDrag
     inline bool isTrackDrag (const juce::var& description)
     {
         return description.isString() && description.toString().startsWith (prefix);
-    }
-
-    inline juce::Array<te::Track*> tracksIn (te::Edit& edit, const juce::var& description)
-    {
-        juce::Array<te::Track*> list;
-
-        if (isTrackDrag (description))
-            for (auto& id : juce::StringArray::fromTokens (description.toString().fromFirstOccurrenceOf (prefix, false, false), ",", {}))
-                if (auto t = te::findTrackForID (edit, te::EditItemID::fromString (id)))
-                    list.add (t);
-
-        return list;
     }
 
     inline std::vector<uint64_t> idsIn (const engine::OpenSong& song, const juce::var& description)

@@ -777,8 +777,8 @@ private:
         }
 
         // Clips take their track's colour; this colours the track (or its whole group)
-        if (auto t = clip->getTrack())
-            m.addSubMenu (t->getParentFolderTrack() != nullptr ? "Group Colour" : "Track Colour", colourMenu (*t));
+        if (auto* t = node() != nullptr ? engine::OpenSong::trackOf (*node()) : nullptr)
+            m.addSubMenu (engine::song::Track { *t }.folder() != nullptr ? "Group Colour" : "Track Colour", colourMenu (*t));
 
         m.addSeparator();
         m.addItem ("Delete", [id = clipId, evs]
@@ -788,10 +788,11 @@ private:
             EditModes::deleteClips (evs->song(), { id }, evs->editMode == EditViewState::EditMode::shuffle);
         });
 
-        m.showMenuAsync ({}, [clipRef] (int result)
+        m.showMenuAsync ({}, [&s = song, id = clipId] (int result)
         {
-            if (auto t = clipRef->getTrack())
-                applyColourChoice (*t, result);
+            if (auto* n = s.clip (id))
+                if (auto* t = engine::OpenSong::trackOf (*n))
+                    applyColourChoice (s, engine::OpenSong::idOf (*t), result);
         });
     }
 
