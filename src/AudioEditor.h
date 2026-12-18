@@ -55,15 +55,10 @@ namespace AudioEdits
         return ids;
     }
 
-    /** Splits a clip of the song at a time (the engine splitting it, through the clip Tracktion
-        still plays until 15h); the second half's id, or 0 if it wasn't split. */
+    /** Splits a clip of the song at a time; the second half's id, or 0 if it wasn't split. */
     inline uint64_t split (engine::OpenSong& song, uint64_t clip, double time)
     {
-        if (auto* tc = song.tracktionClip (clip))
-            if (auto* second = engine::edits::splitClip (*tc, te::TimePosition::fromSeconds (time)))
-                return second->itemID.getRawID();
-
-        return 0;
+        return engine::edits::splitClip (song, clip, time);
     }
 
     /** Splits the track's audio clips at the range's edges; returns the clips now inside it, by id. */
@@ -92,9 +87,8 @@ namespace AudioEdits
     inline void reverse (engine::OpenSong& song, uint64_t track, engine::TimeRange range)
     {
         for (auto id : isolate (song, track, range))
-            if (auto* n = song.clip (id))
-                if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
-                    engine::edits::setReversed (*ac, ! engine::song::AudioClip { *n }.reversed());
+            if (auto* n = song.clip (id); n != nullptr && n->hasType ("AUDIOCLIP"))
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::setReversed (w, *n, ! engine::song::AudioClip { *n }.reversed()); });
     }
 
     /** Removes the audio in the range, leaving a gap (or, in Shuffle mode, closing it up). */
@@ -268,9 +262,7 @@ public:
 
             const engine::song::Clip c { *node };
             auto clipRange = engine::TimeRange (c.startSeconds(), c.endSeconds());
-            auto ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (c.id()));
-
-            if (ac == nullptr || ! clipRange.overlaps (span))
+            if (! clipRange.overlaps (span))
                 continue;
 
             const bool disabled = c.disabled();
@@ -286,7 +278,7 @@ public:
             g.setColour (Theme::tint (colour).withMultipliedAlpha (disabled ? 0.4f : 1.0f));
             g.fillRoundedRectangle (body, 8.0f);
             g.setColour (colour.withMultipliedAlpha (disabled ? 0.4f : 1.0f));
-            drawWaveform (g, *ac, visible, body.reduced (0.0f, 8.0f), stillUsed);
+            drawWaveform (g, *node, visible, body.reduced (0.0f, 8.0f), stillUsed);
             g.restoreState();
         }
 
@@ -520,36 +512,40 @@ private:
     }
 
     /** The visible part of a clip's waveform, the way the arrangement draws it (with its gain). */
-    void drawWaveform (juce::Graphics& g, te::AudioClipBase& ac, engine::TimeRange visible, juce::Rectangle<float> area, juce::StringArray& used)
+    void drawWaveform (juce::Graphics& g, const engine::Node& node, engine::TimeRange visible, juce::Rectangle<float> area, juce::StringArray& used)
     {
-        auto file = ac.getPlaybackFile();
-        auto key = ac.itemID.toString() + file.getFile().getFullPathName();
+        const engine::song::AudioClip clip { node };
+        const auto id = clip.id();
+        const auto key = juce::String ((juce::int64) id);
         used.add (key);
 
+        // The file it plays (followed when it's stretched again, say)
         auto& th = thumbnails[key];
         if (th == nullptr)
-            th = std::make_unique<engine::Waveform> (ac.edit.engine, file, *this, &ac.edit);
+            th = engine::waveformOf (song, id, *this);
+        else
+            engine::followClipFile (*th, song, id);
 
-        if (th->isGeneratingProxy() || th->getTotalLength() <= 0.0)
+        if (th == nullptr || th->isGeneratingProxy() || th->getTotalLength() <= 0.0)
             return;
 
-        auto offset = ac.getPosition().getOffset().inSeconds();
-        auto speed = (ac.usesTimeStretchedProxy() || ac.isLooping()) ? 1.0 : ac.getSpeedRatio();
-        auto from = visible.start - ac.getPosition().getStart().inSeconds();
-        auto to = visible.end - ac.getPosition().getStart().inSeconds();
-        te::TimeRange source (te::TimePosition::fromSeconds ((offset + from) * speed), te::TimePosition::fromSeconds ((offset + to) * speed));
+        const auto offset = clip.offsetSeconds();
+        const auto speed = engine::showsClipAtSongSpeed (song, id) ? 1.0 : clip.speed();
+        const auto from = (offset + visible.start - clip.startSeconds()) * speed;
+        const auto to = (offset + visible.end - clip.startSeconds()) * speed;
+        const auto gain = juce::Decibels::decibelsToGain ((float) clip.gainDb());
 
         auto x1 = timeToX (visible.start), x2 = timeToX (visible.end);
         auto rect = juce::Rectangle<float> (x1, area.getY(), x2 - x1, area.getHeight()).toNearestInt();
 
         if (th->getNumChannels() > 1 && rect.getHeight() > 60)
         {
-            th->drawChannel (g, rect.removeFromTop (rect.getHeight() / 2), source, 0, ac.getGain());
-            th->drawChannel (g, rect, source, 1, ac.getGain());
+            th->drawChannel (g, rect.removeFromTop (rect.getHeight() / 2), from, to, 0, gain);
+            th->drawChannel (g, rect, from, to, 1, gain);
         }
         else
         {
-            th->drawChannels (g, rect, source, ac.getGain());
+            th->drawChannels (g, rect, from, to, gain);
         }
     }
 

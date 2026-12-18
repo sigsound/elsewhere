@@ -16331,13 +16331,33 @@ namespace
             {
                 std::deque<juce::String> last;
                 int step = 0;
-                void note (const juce::String& s)   { last.push_back ("[" + juce::String (step) + "] " + s); if (last.size() > 12) last.pop_front(); }
+                void note (const juce::String& s)   { last.push_back ("[" + juce::String (step) + "] " + s); if (last.size() > 40) last.pop_front(); }
                 void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& p) override  { note (v.getType().toString() + "." + p.toString()); }
                 void valueTreeChildAdded (juce::ValueTree& v, juce::ValueTree& c) override              { note ("+" + c.getType().toString() + " in " + v.getType().toString()); }
                 void valueTreeChildRemoved (juce::ValueTree& v, juce::ValueTree& c, int) override       { note ("-" + c.getType().toString() + " from " + v.getType().toString()); }
             } writes;
 
             editB->state.addListener (&writes);
+
+            // ...and where each of its transactions begins (and, for one with no name, who began it)
+            engine::EditHistory::onTransactionBegun = [&writes, b = editB.get()] (te::Edit& e, const juce::String& name)
+            {
+                if (&e != b)
+                    return;
+
+                auto s = "(a transaction begun: \"" + name + "\")";
+
+                if (name.isEmpty())
+                {
+                    auto lines = juce::StringArray::fromLines (juce::SystemStats::getStackBacktrace());
+                    lines.removeEmptyStrings();
+                    lines.removeRange (14, lines.size());
+                    s << "\n      " << lines.joinIntoString ("\n      ");
+                }
+
+                writes.note (s);
+            };
+
             settle();
 
             for (int step = 0; step < steps; ++step)
@@ -16555,6 +16575,7 @@ namespace
                 }
             }
 
+            engine::EditHistory::onTransactionBegun = nullptr;
             editB->state.removeListener (&writes);
             view.reset();
         }

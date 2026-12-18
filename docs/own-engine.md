@@ -4054,6 +4054,13 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's parameter for a lane or a height by Tracktion's track. Views 236 to 227; the
     adapters 3 up; the app 3,374 to 3,368. Tests: "arrangement", "mixer", as they were.
 
+    15h-6c-21: the audio editor by id: it splits a clip on the open song, reverses one on the
+    song, and draws each clip's waveform from the clip on the song (its file followed as it's
+    stretched again, its offset, speed and gain from the song). Views 227 to 220; the app
+    3,368 to 3,362. Tests: "audio edit", "audio selection", "transient", as they were. With it,
+    the arrangement check logs where each of the engine's undo steps begins, to find what
+    sometimes starts one with no name as a clip's added (`EditHistory::onTransactionBegun`).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

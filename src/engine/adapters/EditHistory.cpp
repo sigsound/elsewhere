@@ -178,7 +178,14 @@ void EditHistory::controlsFollow (const juce::ValueTree& v, const std::string& p
 }
 
 //==============================================================================
-void EditHistory::transactionBegun (const juce::String& name)   { kept.beginNewTransaction (name.toStdString()); }
+void EditHistory::transactionBegun (const juce::String& name)
+{
+    if (onTransactionBegun)
+        onTransactionBegun (edit, name);
+
+    kept.beginNewTransaction (name.toStdString());
+}
+
 void EditHistory::transactionNamed (const juce::String& name)   { kept.setCurrentTransactionName (name.toStdString()); }
 juce::String EditHistory::getCurrentTransactionName() const     { return juce::String (kept.getCurrentTransactionName()); }
 int EditHistory::getNumActionsInCurrentTransaction() const      { return (int) kept.getNumStepsInCurrentTransaction(); }
