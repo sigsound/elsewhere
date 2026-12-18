@@ -4145,6 +4145,20 @@ nothing that plays sound depends on Tracktion's objects.
     app 3,263 to 3,242. Tests: "phone fader by id" (new: 56 tracks, submixes, plain groups,
     returns and the master, the same fader and pan as Tracktion's track found).
 
+    15h-6d-7: takes by id. A take's file is found from the song's "source", and a file's
+    "source" written, through the bridge (`edits::fileFromSource`, `sourceForFile`).
+    `Takes::addTake` writes the take into the song; a comp clears its stretch and puts the
+    take's clip in by id (`edits::deleteRegion`, `insertWaveClip` on the open song). A
+    recording just finished is made into takes by its clip's id, from the song: the passes a
+    loop recording holds, or its own file. The take lanes draw each take's waveform from its
+    file (`engine::waveformOfFile`), in seconds. The dev tools' takes are by id, and
+    Tracktion's versions move to the checks' `TakesTracktionTests.h`. Mixing 231 to 197; the
+    bridge up 9; the adapters up 1; the app 3,242 to 3,218. Tests: "takes by id" (new: 50
+    random steps of takes added, comped, used whole, taken off and made from recordings, in
+    two projects, and 20 undos, against Tracktion's way, failing with a comp's offset
+    nudged; and 667 answers of which parts of a take are on the track, the same as
+    Tracktion's clips say).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

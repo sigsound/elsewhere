@@ -47,6 +47,12 @@ std::unique_ptr<Waveform> waveformOf (OpenSong& song, uint64_t clip, juce::Compo
     return {};
 }
 
+std::unique_ptr<Waveform> waveformOfFile (OpenSong& song, const juce::File& file, juce::Component& toRepaint)
+{
+    auto& edit = song.tracktionEdit();
+    return std::make_unique<Waveform> (edit.engine, te::AudioFile (edit.engine, file), toRepaint, &edit);
+}
+
 bool showsClipAtSongSpeed (OpenSong& song, uint64_t clip)
 {
     auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip));

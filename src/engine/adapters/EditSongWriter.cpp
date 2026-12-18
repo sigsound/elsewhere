@@ -2007,6 +2007,33 @@ namespace edits
             removeSends (*t);
     }
 
+    juce::File fileFromSource (OpenSong& song, std::string_view source)
+    {
+        return te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String::fromUTF8 (source.data(), (int) source.size()));
+    }
+
+    std::string sourceForFile (OpenSong& song, const juce::File& file)
+    {
+        return te::SourceFileReference::findPathFromFile (song.tracktionEdit(), file, true).toStdString();
+    }
+
+    void deleteRegion (OpenSong& song, uint64_t track, double start, double end, EditSelection* sm)
+    {
+        if (auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (track)))
+            deleteRegion (*t, { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) }, sm);
+    }
+
+    uint64_t insertWaveClip (OpenSong& song, uint64_t track, const juce::String& name, const juce::File& file,
+                             double start, double end, double offset, bool clearUnder)
+    {
+        if (auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (track)))
+            if (auto clip = insertWaveClip (*t, name, file, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
+                                                              te::TimeDuration::fromSeconds (offset) }, clearUnder))
+                return clip->itemID.getRawID();
+
+        return 0;
+    }
+
     void setAuxBusName (OpenSong& song, int bus, const juce::String& name)
     {
         song.tracktionEdit().setAuxBusName (bus, name);

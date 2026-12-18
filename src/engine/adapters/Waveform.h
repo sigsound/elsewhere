@@ -15,6 +15,9 @@ namespace elsewhere::engine
         null for a clip with no file. */
     std::unique_ptr<Waveform> waveformOf (OpenSong&, uint64_t clip, juce::Component& toRepaint);
 
+    /** A file's waveform, as the song's clips show theirs (a take's, say). */
+    std::unique_ptr<Waveform> waveformOfFile (OpenSong&, const juce::File&, juce::Component& toRepaint);
+
     /** Whether the file an audio clip's waveform shows is laid out as the song plays it (a
         stretched copy, or one it loops), rather than at the file's own speed. */
     bool showsClipAtSongSpeed (OpenSong&, uint64_t clip);

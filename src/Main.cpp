@@ -2678,15 +2678,18 @@ private:
                     files.sort();
                     const engine::TimeRange bars { ts.toTime (16_bp).inSeconds(), ts.toTime (32_bp).inSeconds() };
 
-                    for (auto& f : files)
-                        Takes::addTake (*at, f, bars, 0.0);
+                    auto& song = mc->getViewState().song();
+                    const auto first = at->itemID.getRawID();
 
-                    auto takes = Takes::getTakes (*at);
+                    for (auto& f : files)
+                        Takes::addTake (song, first, f, bars, 0.0);
+
+                    auto takes = Takes::getTakes (song, first);
 
                     if (takes.size() >= 2)
                     {
-                        Takes::useWholeTake (*at, takes.back());
-                        Takes::comp (*at, takes.front(), { ts.toTime (20_bp).inSeconds(), ts.toTime (24_bp).inSeconds() });
+                        Takes::useWholeTake (song, first, takes.back());
+                        Takes::comp (song, first, takes.front(), { ts.toTime (20_bp).inSeconds(), ts.toTime (24_bp).inSeconds() });
                     }
 
                     mc->getViewState().takeLanes.insert (at->itemID.getRawID());

@@ -4,6 +4,7 @@
 #include "TakesTests.h"
 #include "Project.h"
 #include "Takes.h"
+#include "TakesTracktionTests.h"
 
 namespace elsewhere::TakesTests
 {

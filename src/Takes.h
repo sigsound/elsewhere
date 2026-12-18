@@ -52,67 +52,6 @@ namespace Takes
         double origin() const               { return range.start - offset; }
     };
 
-    inline juce::ValueTree getTree (te::Track& track)
-    {
-        return track.state.getChildWithName (takesType);
-    }
-
-    inline std::vector<Take> getTakes (te::Track& track)
-    {
-        std::vector<Take> takes;
-
-        for (auto t : getTree (track))
-        {
-            if (! t.hasType (takeType))
-                continue;
-
-            Take take;
-            take.state = t;
-            take.number = t[numberProp];
-            take.file = te::SourceFileReference::findFileFromString (track.edit, t[sourceProp].toString());
-            take.range = { (double) t[startProp], (double) t[startProp] + (double) t[lengthProp] };
-            take.offset = (double) t[offsetProp];
-            takes.push_back (take);
-        }
-
-        return takes;
-    }
-
-    inline int getNumTakes (te::Track& track)
-    {
-        int n = 0;
-        for (auto t : getTree (track))
-            n += t.hasType (takeType) ? 1 : 0;
-        return n;
-    }
-
-    inline Take addTake (te::Track& track, const juce::File& file, engine::TimeRange range, double offset)
-    {
-        engine::EditSongWriter w (track.edit);
-        auto* n = w.nodeFor (track);
-
-        if (n == nullptr)
-            return {};
-
-        auto* added = engine::song::addTake (w, *n, juce::Uuid().toDashedString().toStdString(),
-                                             te::SourceFileReference::findPathFromFile (track.edit, file, true).toStdString(),
-                                             range.start, range.length(), offset);
-
-        if (added == nullptr)
-            return {};
-
-        return { w.stateFor (*added), std::string (added->get ("cid")), engine::Values::getInt (*added, "number", 0), file, range, offset };
-    }
-
-    /** Removes the take from the list. Its audio file is left alone, as a comp may still use it. */
-    inline void removeTake (te::Track& track, const Take& take)
-    {
-        engine::EditSongWriter w (track.edit);
-
-        if (auto* n = w.nodeFor (take.state))
-            engine::song::removeTake (w, *n);
-    }
-
     //==============================================================================
     /** A track's takes as the song has them (each found again by its cid). The files are found
         as Tracktion finds them, until 15f-9c-5. */
@@ -136,7 +75,7 @@ namespace Takes
                 Take take;
                 take.cid = std::string (t->get ("cid"));
                 take.number = engine::Values::getInt (*t, "number", 0);
-                take.file = te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (t->get ("source"))));
+                take.file = engine::edits::fileFromSource (song, t->get ("source"));
                 const auto start = engine::Values::getDouble (*t, "start", 0.0);
                 take.range = { start, start + engine::Values::getDouble (*t, "length", 0.0) };
                 take.offset = engine::Values::getDouble (*t, "offset", 0.0);
@@ -174,6 +113,30 @@ namespace Takes
             song.change ({}, [&] (engine::song::Writer& w) { engine::song::removeTake (w, *n); });
     }
 
+    /** Adds a take to a track's list (a step's part), numbered after the others; it, or an
+        empty take if there's no such track. */
+    inline Take addTake (engine::OpenSong& song, uint64_t trackId, const juce::File& file, engine::TimeRange range, double offset)
+    {
+        Take take;
+        auto* track = song.track (trackId);
+
+        if (track == nullptr)
+            return take;
+
+        const auto path = track->path();
+        const auto source = engine::edits::sourceForFile (song, file);
+        const auto cid = juce::Uuid().toDashedString().toStdString();
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            if (auto* t = w.root().at (path))
+                if (auto* added = engine::song::addTake (w, *t, cid, source, range.start, range.length(), offset))
+                    take = { {}, std::string (added->get ("cid")), engine::Values::getInt (*added, "number", 0), file, range, offset };
+        });
+
+        return take;
+    }
+
     /** The parts of a take on the track now, from the song's clips: audio clips playing the same
         file at its own speed, lined up with it. */
     inline std::vector<engine::TimeRange> getUsedRanges (engine::OpenSong& song, uint64_t trackId, const Take& take)
@@ -189,7 +152,7 @@ namespace Takes
             engine::song::Clip clip { *c };
 
             if (clip.kind() != engine::song::Clip::Kind::audio || clip.speed() != 1.0
-                 || te::SourceFileReference::findFileFromString (song.tracktionEdit(), juce::String (std::string (c->get ("source")))) != take.file)
+                 || engine::edits::fileFromSource (song, c->get ("source")) != take.file)
                 continue;
 
             if (std::abs (clip.startSeconds() - clip.offsetSeconds() - take.origin()) > 0.001)
@@ -241,13 +204,6 @@ namespace Takes
         return laneOf;
     }
 
-    inline int getNumLanes (te::Track& track)
-    {
-        int n = 0;
-        packLanes (getTakes (track), n);
-        return n;
-    }
-
     inline int getNumLanes (engine::OpenSong& song, uint64_t trackId)
     {
         int n = 0;
@@ -255,62 +211,20 @@ namespace Takes
         return n;
     }
 
-    /** The parts of a take that are on the track now (clips playing the same file, lined up with it). */
-    inline std::vector<engine::TimeRange> getUsedRanges (te::ClipTrack& track, const Take& take)
-    {
-        std::vector<engine::TimeRange> used;
-
-        for (auto c : track.getClips())
-        {
-            auto wc = dynamic_cast<te::WaveAudioClip*> (c);
-
-            if (wc == nullptr || wc->getOriginalFile() != take.file || wc->getSpeedRatio() != 1.0)
-                continue;
-
-            auto pos = wc->getPosition();
-
-            if (std::abs ((pos.getStart() - pos.getOffset()).inSeconds() - take.origin()) > 0.001)
-                continue;
-
-            if (auto r = engine::TimeRange (pos.getStart().inSeconds(), pos.getEnd().inSeconds()).intersection (take.range); r.length() > 0.001)
-                used.push_back (r);
-        }
-
-        return used;
-    }
-
     //==============================================================================
-    /** Puts part of a take on the track, replacing whatever was there. */
-    inline te::Clip* comp (te::AudioTrack& track, const Take& take, engine::TimeRange range, engine::EditSelection* sm = nullptr)
-    {
-        range = range.intersection (take.range);
-
-        if (range.length() < 0.01 || ! take.file.existsAsFile())
-            return nullptr;
-
-        const te::TimeRange time { te::TimePosition::fromSeconds (range.start), te::TimePosition::fromSeconds (range.end) };
-        engine::edits::deleteRegion (track, time, sm);
-
-        auto clip = engine::edits::insertWaveClip (track, "Take " + juce::String (take.number), take.file,
-                                                  { time, te::TimeDuration::fromSeconds (take.offset + (range.start - take.range.start)) });
-        return clip.get();
-    }
-
-    inline te::Clip* useWholeTake (te::AudioTrack& track, const Take& take, engine::EditSelection* sm = nullptr)
-    {
-        return comp (track, take, take.range, sm);
-    }
-
-    /** The same for a track of the song, by id (the region cleared and the clip made by the
-        engine, through the track Tracktion still plays, until 15h); the new clip's id, or 0. */
+    /** Puts part of a take on a track, replacing whatever was there: the region cleared and
+        the clip made by the engine. The new clip's id, or 0. */
     inline uint64_t comp (engine::OpenSong& song, uint64_t trackId, const Take& take, engine::TimeRange range,
                           engine::EditSelection* sm = nullptr)
     {
-        if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
-            if (auto* clip = comp (*t, take, range, sm))
-                return clip->itemID.getRawID();
+        range = range.intersection (take.range);
 
-        return 0;
+        if (range.length() < 0.01 || ! take.file.existsAsFile() || song.track (trackId) == nullptr)
+            return 0;
+
+        engine::edits::deleteRegion (song, trackId, range.start, range.end, sm);
+        return engine::edits::insertWaveClip (song, trackId, "Take " + juce::String (take.number), take.file,
+                                              range.start, range.end, take.offset + (range.start - take.range.start));
     }
 
     inline uint64_t useWholeTake (engine::OpenSong& song, uint64_t trackId, const Take& take, engine::EditSelection* sm = nullptr)
@@ -318,53 +232,47 @@ namespace Takes
         return comp (song, trackId, take, take.range, sm);
     }
 
-    /** Takes no part of which is on the track. */
-    inline std::vector<Take> getUnusedTakes (te::AudioTrack& track)
-    {
-        std::vector<Take> unused;
-
-        for (auto& take : getTakes (track))
-            if (getUsedRanges (track, take).empty())
-                unused.push_back (take);
-
-        return unused;
-    }
-
     //==============================================================================
     /** Turns what the engine just recorded onto a track into takes: one per loop pass, or one for
         an ordinary recording. The newest goes on the track, replacing what was under it (the
         earlier passes and recordings stay in the take lanes). Returns the number of takes made. */
-    inline int absorbRecording (te::AudioTrack& track, te::WaveAudioClip& clip)
+    inline int absorbRecording (engine::OpenSong& song, uint64_t trackId, uint64_t clipId)
     {
-        auto& edit = track.edit;
-        auto pos = clip.getPosition();
+        auto* node = song.clip (clipId);
+
+        if (node == nullptr || ! node->hasType ("AUDIOCLIP"))
+            return 0;
+
+        const engine::song::Clip clip { *node };
+        const double start = clip.startSeconds(), length = clip.endSeconds() - start, offset = clip.offsetSeconds();
         juce::Array<juce::File> files;
 
         // A loop recording comes back as one clip holding a take per pass
-        for (auto t : clip.state.getChildWithName (te::IDs::TAKES))
-            if (auto f = te::SourceFileReference::findFileFromString (edit, t[te::IDs::source].toString()); f.existsAsFile())
-                files.addIfNotAlreadyThere (f);
+        if (auto* list = node->firstChild ("TAKES"))
+            for (size_t i = 0; i < list->numChildren(); ++i)
+                if (auto f = engine::edits::fileFromSource (song, list->child (i).get ("source")); f.existsAsFile())
+                    files.addIfNotAlreadyThere (f);
 
         if (files.isEmpty())
-            files.add (clip.getOriginalFile());
+            files.add (engine::edits::fileFromSource (song, node->get ("source")));
 
         Take newest;
 
         for (auto& f : files)
         {
             // The last pass can be cut short when recording stops part way round
-            auto fileLength = te::TimeDuration::fromSeconds (engine::FileInfo::of (edit.engine, f)->lengthInSeconds());
-            auto length = juce::jmin (pos.getLength(), fileLength - pos.getOffset());
+            const auto fileLength = engine::FileInfo::of (song.tracktionEdit().engine, f)->lengthInSeconds();
+            const auto taken = juce::jmin (length, fileLength - offset);
 
-            if (length > 0.1s)
-                newest = addTake (track, f, { pos.getStart().inSeconds(), (pos.getStart() + length).inSeconds() }, pos.getOffset().inSeconds());
+            if (taken > 0.1)
+                newest = addTake (song, trackId, f, { start, start + taken }, offset);
         }
 
-        if (! newest.state.isValid())
+        if (newest.cid.empty())
             return 0;
 
-        engine::edits::removeClip (clip);
-        useWholeTake (track, newest);
+        engine::edits::removeClip (song, clipId);
+        useWholeTake (song, trackId, newest);
         return (int) files.size();
     }
 
@@ -387,29 +295,36 @@ namespace Takes
 
         void recordingFinished (te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
         {
-            auto& edit = viewState.edit;
-            auto track = te::findAudioTrackForID (edit, targetID);
+            const auto trackId = targetID.getRawID();
+            auto* track = viewState.song().track (trackId);
 
-            if (track == nullptr)
+            if (track == nullptr || ! track->hasType ("TRACK"))
                 return;     // recorded into a Session slot: those stay as they are
 
+            std::vector<uint64_t> ids;
+            for (auto c : clips)
+                ids.push_back (c->itemID.getRawID());
+
             // After the engine has finished with its new clips
-            juce::MessageManager::callAsync ([this, alive = std::weak_ptr<bool> (alive), trackRef = te::AudioTrack::Ptr (track), clips]
+            juce::MessageManager::callAsync ([this, alive = std::weak_ptr<bool> (alive), trackId, ids]
             {
                 if (alive.expired())
                     return;
 
-                for (auto c : clips)
-                {
-                    auto wc = dynamic_cast<te::WaveAudioClip*> (c);
+                auto& song = viewState.song();
 
-                    if (wc == nullptr || wc->getClipSlot() != nullptr || wc->getClipTrack() != trackRef.get())
+                for (auto id : ids)
+                {
+                    // An audio clip right on the track
+                    auto* c = song.clip (id);
+
+                    if (c == nullptr || ! c->hasType ("AUDIOCLIP") || c->parent() != song.track (trackId))
                         continue;
 
                     // Several passes: open the lanes so they're there to comp
-                    if (absorbRecording (*trackRef, *wc) > 1)
+                    if (absorbRecording (song, trackId, id) > 1)
                     {
-                        viewState.takeLanes.insert (trackRef->itemID.getRawID());
+                        viewState.takeLanes.insert (trackId);
                         viewState.sendChangeMessage();
                     }
                 }
@@ -650,9 +565,9 @@ namespace Takes
                 return;
 
             // The file's own time for the visible part of the take
-            const auto start = te::TimePosition::fromSeconds (item.take.offset);
+            const auto start = item.take.offset;
             g.setColour (colour);
-            item.thumbnail->drawChannels (g, area.toNearestInt(), { start, start + te::TimeDuration::fromSeconds (range.length()) }, 1.0f);
+            item.thumbnail->drawChannels (g, area.toNearestInt(), start, start + range.length(), 1.0f);
         }
 
         void useTake (const Take& take, std::optional<engine::TimeRange> range)
@@ -731,8 +646,7 @@ namespace Takes
                         item.thumbnail = std::move (old.thumbnail);
 
                 if (item.thumbnail == nullptr && item.take.file.existsAsFile())
-                    item.thumbnail = std::make_unique<engine::Waveform> (song.tracktionEdit().engine, te::AudioFile (song.tracktionEdit().engine, item.take.file),
-                                                                           *this, &song.tracktionEdit());
+                    item.thumbnail = engine::waveformOfFile (song, item.take.file, *this);
                 next.push_back (std::move (item));
             }
 

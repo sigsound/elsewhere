@@ -429,6 +429,19 @@ namespace edits
     void ensureSends (OpenSong&, uint64_t track);
     void removeSends (OpenSong&, uint64_t track);
 
+    /** The file a "source" in the song names, and the "source" for a file (relative to the
+        song where it can be), as Tracktion finds and writes them, until 15h. */
+    juce::File fileFromSource (OpenSong&, std::string_view source);
+    std::string sourceForFile (OpenSong&, const juce::File&);
+
+    /** Clears a stretch of a track (see deleteRegion above), in seconds. */
+    void deleteRegion (OpenSong&, uint64_t track, double start, double end, EditSelection* = nullptr);
+
+    /** A new audio clip on a track playing a file from `offset` seconds in (see insertWaveClip
+        above); its id, or 0. */
+    uint64_t insertWaveClip (OpenSong&, uint64_t track, const juce::String& name, const juce::File&,
+                             double start, double end, double offset, bool clearUnder = false);
+
     /** Names a send bus (what its sends and return are called); Tracktion's, until 15h. */
     void setAuxBusName (OpenSong&, int bus, const juce::String& name);
 

@@ -28,6 +28,7 @@
 #include "../../SessionView.h"
 #include "../../AutomationLane.h"
 #include "../../Takes.h"
+#include "../../TakesTracktionTests.h"
 #include "../../Comments.h"
 #include "../../ClipList.h"
 #include "../../TransportBar.h"
@@ -5118,6 +5119,188 @@ namespace
         c.check ("phone fader by id: the fader and pan the phone shows and moves, from the song, as Tracktion's track's (tracks, a submix, "
                    "a plain group, a return and the master; " + juce::String (asked) + " asked, " + juce::String (faders) + " with a fader)",
                  same == asked && faders > 20, juce::String (same) + " the same; " + firstDifference);
+    }
+
+    // 15h-6d-7: takes by id (added, comped, used whole, taken off, and a recording made into
+    // one), against Tracktion's way (TakesTracktionTests.h)
+    void takesById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<Project> project;
+            te::Edit* edit = nullptr;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+            engine::OpenSong& song() { return view->song(); }
+            te::AudioTrack& track() { return *te::getAudioTracks (*edit)[0]; }
+            uint64_t trackId() { return track().itemID.getRawID(); }
+            juce::File recorded;
+            juce::File file (int i) { return recorded.getChildFile ("take" + juce::String (i) + ".wav"); }
+        };
+
+        // Each side a project of its own, its recordings in its own folder, by the same names
+        auto make = [&] (const juce::String& name)
+        {
+            Side s;
+            auto dir = outDir.getChildFile ("takes-by-id-" + name);
+            dir.deleteRecursively();
+            dir.createDirectory();
+            auto editFile = Project::createProjectFolder (dir, "Takes");
+            auto recorded = editFile.getParentDirectory().getChildFile ("Samples/Recorded");
+            recorded.createDirectory();
+
+            for (int i = 0; i < 4; ++i)
+                writeSine (recorded.getChildFile ("take" + juce::String (i) + ".wav"), 6.0 + i);
+
+            s.project = std::make_unique<Project> (engine, editFile);
+            s.edit = &s.project->getEdit();
+            s.edit->ensureNumberOfAudioTracks (1);
+            s.selection = std::make_unique<engine::EditSelection> (*s.edit);
+            s.view = std::make_unique<EditViewState> (*s.edit, *s.selection);
+            s.recorded = recorded;
+            return s;
+        };
+
+        auto a = make ("a");     // Tracktion's
+        auto b = make ("b");     // by id
+        engine::EditHistory historyB (*b.edit);
+        juce::Random random (6707);
+
+        auto describe = [] (Side& s)
+        {
+            juce::StringArray out;
+
+            for (auto* clip : s.track().getClips())
+                if (auto* wc = dynamic_cast<te::WaveAudioClip*> (clip))
+                    out.add ("clip " + wc->getName() + " " + juce::String (wc->getPosition().getStart().inSeconds(), 4) + "-"
+                               + juce::String (wc->getPosition().getEnd().inSeconds(), 4) + " +" + juce::String (wc->getPosition().getOffset().inSeconds(), 4)
+                               + " " + wc->getOriginalFile().getFileName());
+
+            for (auto& take : Takes::getTakes (s.song(), s.trackId()))
+            {
+                juce::String line = "take " + juce::String (take.number) + " " + take.file.getFileName() + " "
+                                      + juce::String (take.range.start, 4) + "-" + juce::String (take.range.end, 4) + " +" + juce::String (take.offset, 4) + " used";
+
+                for (auto r : Takes::getUsedRanges (s.song(), s.trackId(), take))
+                    line << " " << juce::String (r.start, 4) << "-" << juce::String (r.end, 4);
+
+                out.add (line);
+            }
+
+            out.add ("unused " + juce::String ((int) Takes::getUnusedTakes (s.song(), s.trackId()).size())
+                       + " lanes " + juce::String (Takes::getNumLanes (s.song(), s.trackId())));
+            out.add ("undo \"" + s.edit->getUndoManager().getUndoDescription() + "\"");
+            return out.joinIntoString ("\n");
+        };
+
+        int steps = 0, same = 0, undone = 0, undoneSame = 0, added = 0, comped = 0, whole = 0, removed = 0, recorded = 0, usedAgree = 0, usedAsked = 0;
+        int recordedTakes = 0;     // Tracktion's way's count, plus a hundred times the engine's
+        juce::String firstDifference;
+
+        auto compare = [&] (const juce::String& when, int& counter)
+        {
+            const auto da = describe (a), db = describe (b);
+
+            if (da == db)
+                ++counter;
+            else if (firstDifference.isEmpty())
+                firstDifference = when + ":\n" + da + "\n--- by id:\n" + db;
+
+            // What's used, from the song, as Tracktion's clips say
+            for (auto& take : Takes::getTakes (a.song(), a.trackId()))
+            {
+                const auto theirs = Takes::getUsedRanges (a.track(), take), ours = Takes::getUsedRanges (a.song(), a.trackId(), take);
+                ++usedAsked;
+                usedAgree += theirs.size() == ours.size() ? 1 : 0;
+            }
+        };
+
+        for (int step = 0; step < 50; ++step)
+        {
+            const int what = random.nextInt (6);
+            const auto takesA = Takes::getTakes (a.track());     // (Tracktion's, with their states)
+            const auto takesB = Takes::getTakes (b.song(), b.trackId());
+            const int pick = takesA.empty() ? 0 : random.nextInt ((int) takesA.size());
+
+            if (what <= 1 || takesA.empty())
+            {
+                const int f = random.nextInt (4);
+                const double start = random.nextInt (16) * 0.5, length = 1.0 + random.nextInt (8) * 0.5, offset = random.nextInt (4) * 0.25;
+                a.song().newStep ("Add take");
+                Takes::addTake (a.track(), a.file (f), { start, start + length }, offset);
+                b.song().newStep ("Add take");
+                Takes::addTake (b.song(), b.trackId(), b.file (f), { start, start + length }, offset);
+                ++added;
+            }
+            else if (what == 2)
+            {
+                const double from = takesA[(size_t) pick].range.start + random.nextFloat() * takesA[(size_t) pick].range.length();
+                const engine::TimeRange range { from, from + 0.5 + random.nextFloat() * 2.0 };
+                a.song().newStep ("Comp");
+                Takes::comp (a.track(), takesA[(size_t) pick], range, a.selection.get());
+                b.song().newStep ("Comp");
+                Takes::comp (b.song(), b.trackId(), takesB[(size_t) pick], range, b.selection.get());
+                ++comped;
+            }
+            else if (what == 3)
+            {
+                a.song().newStep ("Use take");
+                Takes::useWholeTake (a.track(), takesA[(size_t) pick]);
+                b.song().newStep ("Use take");
+                Takes::useWholeTake (b.song(), b.trackId(), takesB[(size_t) pick]);
+                ++whole;
+            }
+            else if (what == 4)
+            {
+                a.song().newStep ("Delete take");
+                Takes::removeTake (a.track(), takesA[(size_t) pick]);
+                b.song().newStep ("Delete take");
+                Takes::removeTake (b.song(), b.trackId(), takesB[(size_t) pick]);
+                ++removed;
+            }
+            else
+            {
+                // A recording just finished: a clip made into a take, the take put on the track
+                const int f = random.nextInt (4);
+                const double start = random.nextInt (16) * 0.5, length = 1.0 + random.nextInt (8) * 0.5;
+                a.song().newStep ("Record");
+                auto clipA = engine::edits::insertWaveClip (a.track(), "Recording", a.file (f), { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (start + length) }, {} });
+                recordedTakes += Takes::absorbRecording (a.track(), *clipA);
+                b.song().newStep ("Record");
+                const auto clipB = engine::edits::insertWaveClip (b.song(), b.trackId(), "Recording", b.file (f), start, start + length, 0.0);
+                recordedTakes += 100 * Takes::absorbRecording (b.song(), b.trackId(), clipB);
+                ++recorded;
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++steps;
+            compare ("step " + juce::String (step), same);
+        }
+
+        // Each take's file found where it is
+        bool filesFound = true;
+        for (auto* s : { &a, &b })
+            for (auto& take : Takes::getTakes (s->song(), s->trackId()))
+                filesFound = filesFound && take.file.existsAsFile();
+
+        for (int i = 0; i < 20; ++i)
+        {
+            a.edit->getUndoManager().undo();
+            b.edit->getUndoManager().undo();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++undone;
+            compare ("undo " + juce::String (i), undoneSame);
+        }
+
+        c.check ("takes by id: takes added, comped, used whole, taken off and made from recordings, as Tracktion's way did them ("
+                   + juce::String (steps) + " steps: " + juce::String (added) + " added, " + juce::String (comped) + " comps, " + juce::String (whole)
+                   + " used whole, " + juce::String (removed) + " taken off, " + juce::String (recorded) + " recordings made into "
+                   + juce::String (recordedTakes % 100) + " takes; " + juce::String (undone) + " undone)",
+                 same == steps && undoneSame == undone && comped > 3 && recorded > 3 && recordedTakes == 101 * recorded && filesFound,
+                 juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 5000));
+
+        c.check ("takes by id: the parts of each take on the track, from the song, as Tracktion's clips say (" + juce::String (usedAsked) + " asked)",
+                 usedAgree == usedAsked && usedAsked > 50, juce::String (usedAgree) + " the same");
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
@@ -26851,6 +27034,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("takes by id").contains (only))
+            takesById (c, engine, outDir);
+
         if (juce::String ("phone fader by id").contains (only))
             phoneFaderById (c, engine, outDir);
 
@@ -26944,6 +27130,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     groupsById (c, engine, outDir);
     busesById (c, engine, outDir);
     phoneFaderById (c, engine, outDir);
+    takesById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
