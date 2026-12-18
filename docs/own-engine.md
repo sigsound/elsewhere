@@ -4203,6 +4203,12 @@ nothing that plays sound depends on Tracktion's objects.
     engine", every kind of device, Surge in each format and the fader against Tracktion's
     plug-in, and the routing suite's keys.
 
+    15h-6f-6c: the control surface's meters are found by the engine too: a fader's track's
+    level meter from the track's node (`song::levelMeterOf`), its meter read by the
+    device's id (`Meters::Tap (edit, id)`), kept by song and id rather than by Tracktion's
+    plug-in. Tests: the full suites (the surface against Tracktion's, and "mixer by ids"
+    for the meter found).
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

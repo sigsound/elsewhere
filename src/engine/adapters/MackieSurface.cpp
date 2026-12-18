@@ -13,6 +13,7 @@
 #include "../../io/adapters/DeviceLayer.h"
 #include "InputSettings.h"
 #include "../VolumeAndPan.h"
+#include "../Values.h"
 
 #include <atomic>
 #include <mutex>
@@ -529,7 +530,8 @@ struct EngineSurface::Impl final : private Mixer,
         for (auto& m : meters)
         {
             m.tap.reset();
-            m.device = nullptr;
+            m.edit = nullptr;
+            m.device = 0;
         }
 
         edit = nullptr;
@@ -601,7 +603,8 @@ private:
 
     struct Meter
     {
-        te::Plugin::Ptr device;                     // the track's level meter device
+        const te::Edit* edit = nullptr;             // the song, and its track's level meter, by id
+        uint64_t device = 0;
         std::unique_ptr<engine::Meters::Tap> tap;
     };
 
@@ -811,25 +814,30 @@ private:
         if (slot < 0 || slot >= Desk::numFaders)
             return;
 
-        te::Plugin* device = nullptr;
+        // The track's level meter, found by the engine from the track's node
+        te::Edit* edit = nullptr;
+        uint64_t device = 0;
 
         if (auto* t = track (index))
-            for (auto* p : t->pluginList)
-                if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
-                {
-                    device = p;
-                    break;
-                }
+        {
+            edit = &t->edit;
+            EditSongWriter w (t->edit);
+
+            if (auto* n = w.nodeFor (t->state))
+                if (auto* lm = song::levelMeterOf (w.root(), *n))
+                    device = (uint64_t) Values::getInt (*lm, "id", 0);
+        }
 
         auto& m = meters[(size_t) slot];
 
-        if (m.device.get() != device)
+        if (m.edit != edit || m.device != device)
         {
             m.tap.reset();
+            m.edit = edit;
             m.device = device;
 
-            if (device != nullptr)
-                m.tap = std::make_unique<engine::Meters::Tap> (*device);
+            if (edit != nullptr && device != 0)
+                m.tap = std::make_unique<engine::Meters::Tap> (*edit, device);
         }
 
         if (m.tap == nullptr)
