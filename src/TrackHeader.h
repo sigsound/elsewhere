@@ -222,7 +222,7 @@ inline void showTrackMenu (EditViewState& evs, uint64_t trackId, std::function<v
     m.addSubMenu (inGroup || isFolder ? "Group Colour" : "Colour", colourMenu (*n));
 
     if (isTrack || isFolder)
-        m.addItem ("Add Device...", [s, trackId] { if (auto* t = s->tracktionTrack (trackId)) PluginMenu::showForTrack (*t, -1); });
+        m.addItem ("Add Device...", [s, trackId] { PluginMenu::showForTrack (*s, trackId, -1); });
 
     if (isTrack && ! S::isReturn (*n))
     {

@@ -50,7 +50,8 @@ private:
 class MixerEqThumb : public juce::Component, public juce::SettableTooltipClient, private juce::Timer
 {
 public:
-    explicit MixerEqThumb (te::Track& t) : track (&t)
+    /** The EQ screen for one of the song's tracks, by id. */
+    MixerEqThumb (engine::OpenSong& s, uint64_t track) : song (s), trackId (track)
     {
         setTitle ("EQ");
         setWantsKeyboardFocus (true);
@@ -58,19 +59,20 @@ public:
         update();
     }
 
-    /** The first EQ in a track's chain, if there is one. */
-    static EqDevice* findEq (te::Track& t)
+    /** The first EQ in a track's chain, by id, or 0 if there isn't one. */
+    static uint64_t findEq (engine::OpenSong& song, uint64_t track)
     {
-        for (auto p : EngineHelpers::getUserPlugins (t))
-            if (auto eq = deviceOf<EqDevice> (p))
-                return eq;
+        if (auto* n = song.track (track))
+            for (auto* d : SongDevice::chainOf (song.root(), *n))
+                if (const SongDevice device (song, (uint64_t) engine::Values::getInt (*d, "id", 0)); device.is<EqDevice>())
+                    return device.getId();
 
-        return nullptr;
+        return 0;
     }
 
     EqDevice* getEq() const     { return eq; }
 
-    std::function<void (te::Plugin&)> onMenu;
+    std::function<void (uint64_t device)> onMenu;
 
     void paint (juce::Graphics& g) override
     {
@@ -89,7 +91,7 @@ public:
         g.fillRect (juce::Rectangle<float> (plot.getWidth(), 0.75f).withPosition (plot.getX(), plot.getCentreY()));
 
         auto* e = eq;
-        const bool live = e != nullptr && e->plugin().isEnabled() && ! e->isFlat();
+        const bool live = e != nullptr && SongDevice (song, eqId).isOn() && ! e->isFlat();
 
         if (! live)
         {
@@ -117,7 +119,7 @@ public:
         if (e.mods.isPopupMenu())
         {
             if (eq != nullptr && onMenu)
-                onMenu (eq->plugin());
+                onMenu (eqId);
 
             return;
         }
@@ -149,28 +151,31 @@ public:
     {
         if (eq == nullptr)
         {
-            track->edit.getUndoManager().beginNewTransaction ("Add EQ");
-            PluginMenu::addToTrack (*track, { EqDevice::xmlTypeName, std::nullopt, false });
+            song.newStep ("Add EQ");
+            PluginMenu::addToTrack (song, trackId, { EqDevice::xmlTypeName, std::nullopt, false });
             update();
         }
 
         if (eq != nullptr)
-            PluginWindows::show (eq->plugin());
+            PluginWindows::show (song, eqId);
     }
 
 private:
-    te::Track::Ptr track;
+    engine::OpenSong& song;
+    const uint64_t trackId;
+    uint64_t eqId = 0;
     EqDevice* eq = nullptr;
-    te::Plugin::Ptr eqKept;     // keeps the EQ while this shows it
+    std::shared_ptr<ElsewhereDevice> eqKept;     // keeps the EQ while this shows it
     juce::String lastState;
 
     void update()
     {
-        eq = findEq (*track);
-        eqKept = eq != nullptr ? &eq->plugin() : nullptr;
+        eqId = findEq (song, trackId);
+        eqKept = eqId != 0 ? SongDevice (song, eqId).elsewhereDevice() : nullptr;
+        eq = dynamic_cast<EqDevice*> (eqKept.get());
         setTooltip (eq == nullptr ? "Add an EQ" : "EQ" + (eq->getPresetName().isNotEmpty() ? ": " + eq->getPresetName() : juce::String())
                                                    + ". Click to open, right-click for more");
-        setDescription (eq == nullptr ? "none" : ! eq->plugin().isEnabled() ? "bypassed" : eq->isFlat() ? "flat" : "on");
+        setDescription (eq == nullptr ? "none" : ! SongDevice (song, eqId).isOn() ? "bypassed" : eq->isFlat() ? "flat" : "on");
     }
 
     void timerCallback() override
@@ -204,13 +209,15 @@ public:
 
     /** The strip for one of the song's tracks, by id (one that plays clips, a group or the master). */
     MixerStrip (EditViewState& evs, uint64_t id)
-        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id)), eqThumb (*track)
+        : viewState (evs), song (evs.song()), trackId (id), eqThumb (song, id)
     {
-        auto& t = *track;   // (its devices, input and menus are still Tracktion's until 15f-9c-5)
-        audioTrack = dynamic_cast<te::AudioTrack*> (&t);
-        folderTrack = dynamic_cast<te::FolderTrack*> (&t);
-        isMaster = t.isMasterTrack();
-        isReturn = node() != nullptr && engine::OpenSong::isReturn (*node());
+        if (auto* n = node())
+        {
+            audioTrack = n->hasType ("TRACK");
+            folderTrack = engine::OpenSong::isFolder (*n);
+            isMaster = engine::OpenSong::isMaster (*n);
+            isReturn = engine::OpenSong::isReturn (*n);
+        }
 
         // Screen readers see each strip as a group named after its track, holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
@@ -244,7 +251,7 @@ public:
         addAndMakeVisible (level);
 
         // Input (recording tracks) and output
-        if (audioTrack != nullptr && ! isReturn)
+        if (audioTrack && ! isReturn)
         {
             inputButton.onClick = [this] { showInputMenu (song, trackId, &inputButton); };
             inputButton.setTooltip ("Input");
@@ -290,8 +297,7 @@ public:
         }
 
         // Inserts: everything in the chain but the EQ, which has its own screen below
-        auto* firstEq = MixerEqThumb::findEq (t);
-        const auto eqId = firstEq != nullptr ? firstEq->plugin().itemID.getRawID() : 0;
+        const auto eqId = MixerEqThumb::findEq (song, trackId);
 
         if (auto* n = node())
             for (auto* d : SongDevice::chainOf (song.root(), *n))
@@ -320,7 +326,7 @@ public:
         addInsert.setTitle ("Add Device");
         addInsert.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
         addInsert.setColour (juce::TextButton::textColourOffId, Colours::textDim);
-        addInsert.onClick = [this] { PluginMenu::showForTrack (*track, -1, &addInsert, [this] (te::Plugin& p) { openDevice (p.itemID.getRawID()); }); };
+        addInsert.onClick = [this] { PluginMenu::showForTrack (song, trackId, -1, &addInsert, [this] (uint64_t device) { openDevice (device); }); };
         addAndMakeVisible (addInsert);
 
         moreInserts.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
@@ -328,7 +334,7 @@ public:
         moreInserts.onClick = [this] { showDevices(); };
         addChildComponent (moreInserts);
 
-        eqThumb.onMenu = [this] (te::Plugin& p) { showInsertMenu (p.itemID.getRawID()); };
+        eqThumb.onMenu = [this] (uint64_t device) { showInsertMenu (device); };
         addAndMakeVisible (eqThumb);
 
         // Sends, one knob per return
@@ -585,9 +591,7 @@ private:
     EditViewState& viewState;
     engine::OpenSong& song;
     const uint64_t trackId;
-    te::Track::Ptr track;       // Tracktion's, for its devices, input and menus (until 15f-9c-5)
-    te::AudioTrack* audioTrack = nullptr;
-    te::FolderTrack* folderTrack = nullptr;
+    bool audioTrack = false, folderTrack = false;   // what kind of track it is, from the song
     bool isMaster = false, isReturn = false, editingName = false;
 
     juce::TextButton inputButton, outputButton, addInsert { "+" }, moreInserts;
@@ -606,7 +610,7 @@ private:
     std::vector<Row> rows;
     float lastDb = 1000.0f;
 
-    juce::Font nameFont() const     { return juce::FontOptions (12.0f, folderTrack != nullptr ? juce::Font::bold : juce::Font::plain); }
+    juce::Font nameFont() const     { return juce::FontOptions (12.0f, folderTrack ? juce::Font::bold : juce::Font::plain); }
 
     /** The fader's scale: a long mark and a number at each round level, short marks between. The
         mark the fader sits on, and its number, are drawn in full ink. */
@@ -748,7 +752,7 @@ private:
             soloButton.setToggleState (engine::song::Track { *n }.soloed(), juce::dontSendNotification);
         }
 
-        if (audioTrack != nullptr && ! isReturn)
+        if (audioTrack && ! isReturn)
         {
             armButton.setToggleState (SongInputs::isArmed (song, trackId), juce::dontSendNotification);
             inputButton.setButtonText (SongInputs::inputName (song, trackId));

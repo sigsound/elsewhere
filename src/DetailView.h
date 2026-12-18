@@ -394,13 +394,12 @@ public:
         addButton.onClick = [this]
         {
             // (devices are made by Tracktion until 15h)
-            if (auto* t = song.tracktionTrack (watchedTrack))
-                PluginMenu::showForTrack (*t, -1, &addButton, [&s = song] (te::Plugin& p)
-                {
-                    // Elsewhere devices show inline in the chain; plug-ins open their window
-                    if (deviceOf<ElsewhereDevice> (&p) == nullptr)
-                        PluginWindows::show (s, p.itemID.getRawID());
-                });
+            PluginMenu::showForTrack (song, watchedTrack, -1, &addButton, [&s = song] (uint64_t device)
+            {
+                // Elsewhere devices show inline in the chain; plug-ins open their window
+                if (SongDevice (s, device).elsewhereDevice() == nullptr)
+                    PluginWindows::show (s, device);
+            });
         };
         content.addAndMakeVisible (addButton);
 

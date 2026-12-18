@@ -170,6 +170,16 @@ namespace PluginMenu
         return engine::edits::addDevice (track.pluginList, choice.type, slot);
     }
 
+    /** The same for one of the song's tracks, by id: the device's id, or 0. */
+    inline uint64_t addToTrack (engine::OpenSong& song, uint64_t track, const Choice& choice, int index = -1)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            if (auto* p = addToTrack (*t, choice, index))
+                return p->itemID.getRawID();
+
+        return 0;
+    }
+
     /** Shows the menu and inserts the chosen plugin into the track's chain at the given index (-1 = end, before the mixer). */
     inline void showForTrack (te::Track& track, int index, juce::Component* target = nullptr, std::function<void (te::Plugin&)> onAdded = {})
     {
@@ -195,6 +205,14 @@ namespace PluginMenu
 
         menu.showMenuAsync (target != nullptr ? juce::PopupMenu::Options().withTargetComponent (target)
                                               : juce::PopupMenu::Options());
+    }
+
+    /** The same for one of the song's tracks, by id, told the added device's id. */
+    inline void showForTrack (engine::OpenSong& song, uint64_t track, int index, juce::Component* target = nullptr,
+                              std::function<void (uint64_t device)> onAdded = {})
+    {
+        if (auto* t = song.tracktionTrack (track))
+            showForTrack (*t, index, target, [onAdded] (te::Plugin& p) { if (onAdded) onAdded (p.itemID.getRawID()); });
     }
 }
 

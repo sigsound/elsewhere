@@ -4040,6 +4040,14 @@ nothing that plays sound depends on Tracktion's objects.
     bus). Views 253 to 248; the adapters 2 up; the app 3,389 to 3,386. Tests: "automation
     and take lanes", as they were.
 
+    15h-6c-19: a mixer strip keeps only its track's id: what kind of track it is comes from
+    the song, its EQ screen finds the first EQ among the song's devices and keeps the
+    engine's device while it shows it (`MixerEqThumb::findEq` on the open song), and the
+    device menu adds by the track's id, telling the device's id (`PluginMenu::addToTrack`,
+    `showForTrack` on the open song), for the strip, the track header and the device chain.
+    Views 248 to 236; the app 3,386 to 3,374. Tests: "eq screen by id" (new); "mixer",
+    "headers", "device chain", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

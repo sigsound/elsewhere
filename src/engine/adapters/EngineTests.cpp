@@ -1291,7 +1291,11 @@ namespace
                         for (auto s : Mixing::getSends (*t))
                             parts.add ("send " + juce::String (s->gain->getCurrentBaseValue(), 3) + (Mixing::isPreFader (*t, *s) ? " pre" : " post"));
 
-                    auto* eq = MixerEqThumb::findEq (*t);
+                    // (the first EQ in the chain, as the mixer found it on Tracktion's track)
+                    EqDevice* eq = nullptr;
+                    for (auto p : EngineHelpers::getUserPlugins (*t))
+                        if (eq == nullptr)
+                            eq = deviceOf<EqDevice> (p);
                     for (auto p : EngineHelpers::getUserPlugins (*t))
                         if (eq == nullptr || p != &eq->plugin())
                         {
@@ -4111,6 +4115,44 @@ namespace
 
         c.check ("lfos from the song: a track's LFOs listed from the song as from Tracktion's track (" + juce::String (cases) + " cases)",
                  differ.isEmpty(), differ.joinIntoString (", "));
+    }
+
+    // 15h-6c-19: the mixer's EQ screen by its track's id: the first EQ in the chain, one added
+    // by id where the menu puts it, and found again
+    void eqScreenById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("eqscreen.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (*edit)[0];
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        const auto id = track->itemID.getRawID();
+
+        auto firstEq = [&]
+        {
+            for (auto p : EngineHelpers::getUserPlugins (*track))
+                if (deviceOf<EqDevice> (p) != nullptr)
+                    return p->itemID.getRawID();
+            return (uint64_t) 0;
+        };
+
+        const bool none = MixerEqThumb::findEq (song, id) == 0 && firstEq() == 0;
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 0, nullptr);
+        song.newStep ("Add EQ");
+        const auto added = PluginMenu::addToTrack (song, id, { EqDevice::xmlTypeName, std::nullopt, false });
+        const bool found = added != 0 && MixerEqThumb::findEq (song, id) == added && firstEq() == added;
+        PluginMenu::addToTrack (song, id, { EqDevice::xmlTypeName, std::nullopt, false });
+        const bool first = MixerEqThumb::findEq (song, id) == firstEq() && firstEq() == added;
+
+        MixerEqThumb screen (song, id);
+        const bool shows = screen.getEq() != nullptr;
+        edit->getUndoManager().undo();
+        edit->getUndoManager().undo();
+        const bool gone = MixerEqThumb::findEq (song, id) == 0;
+
+        c.check ("eq screen by id: a track's first EQ found by id as on Tracktion's track, one added by id, the screen showing it, gone on an undo",
+                 none && found && first && shows && gone,
+                 juce::String (none ? 1 : 0) + juce::String (found ? 1 : 0) + juce::String (first ? 1 : 0) + juce::String (shows ? 1 : 0) + juce::String (gone ? 1 : 0));
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
@@ -25772,6 +25814,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("lfos from the song").contains (only))
             lfosFromSong (c, engine, outDir);
 
+        if (juce::String ("eq screen by id").contains (only))
+            eqScreenById (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -25835,6 +25880,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipMenuById (c, engine, outDir);
     drumMapFromSong (c, engine, outDir);
     lfosFromSong (c, engine, outDir);
+    eqScreenById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
