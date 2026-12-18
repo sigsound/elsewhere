@@ -304,6 +304,10 @@ namespace song
         that was there), with what the writer's defaults fill in, and returns it. */
     const Node* insertClip (Writer&, const Node& owner, std::unique_ptr<Node> clip);
 
+    /** A copy of a clip, where it is, with ids of its own, on the end of its track's clips (a
+        clip slot's clip's copy goes on the slot's track). Null if it's on no track. */
+    const Node* duplicateClip (Writer&, const Node& clip);
+
     //==============================================================================
     /** A marker: a named place in the song, numbered so it can be gone to. */
     struct Marker

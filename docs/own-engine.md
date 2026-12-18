@@ -3943,6 +3943,11 @@ nothing that plays sound depends on Tracktion's objects.
     comes through the adapter (`waveformOf`, `followClipFile`). Views 410 to 403; the app
     3,518 to 3,512. Tests: "clip drawn from the song".
 
+    15h-6c-3: a clip's copy is made by the song (`song::duplicateClip`: the clip cloned with
+    ids of its own onto its track) for an Alt-drag, the clip menu's Duplicate, and a clip
+    dragged in from the clip list, found by its id. Views 403 to 394; the app 3,512 to 3,503.
+    Tests: "clip duplicated by the song".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

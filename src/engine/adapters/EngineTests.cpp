@@ -3621,6 +3621,43 @@ namespace
                  juce::String (loud) + " " + juce::String (quiet) + " " + juce::String (changed));
     }
 
+    // 15h-6c-3: a clip duplicated by the song: on its track, an id of its own, where it was,
+    // in Tracktion's edit too, and undone in one step
+    void clipDuplicatedBySong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("duplicated.tracktionedit"));
+        auto& e = *edit;
+        e.ensureNumberOfAudioTracks (2);
+        auto* track = te::getAudioTracks (e)[0];
+        auto clip = track->insertMIDIClip ({ te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (4.0) }, nullptr);
+        clip->getSequence().addNote (60, te::BeatPosition(), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
+
+        engine::EditSelection selection (e);
+        engine::OpenSong song (e, selection);
+        const auto id = clip->itemID.getRawID();
+        uint64_t copyId = 0;
+
+        song.change ("Duplicate", [&] (engine::song::Writer& w)
+        {
+            if (auto* dup = engine::song::duplicateClip (w, *song.clip (id)))
+                copyId = engine::song::Clip { *dup }.id();
+        });
+
+        auto* copy = song.clip (copyId);
+        const bool made = copy != nullptr && copyId != id
+                       && engine::OpenSong::trackOf (*copy) == engine::OpenSong::trackOf (*song.clip (id))
+                       && engine::song::Clip { *copy }.startSeconds() == 2.0 && engine::song::Clip { *copy }.endSeconds() == 4.0
+                       && engine::song::MidiClip { *copy }.sequence() != nullptr && engine::song::MidiClip { *copy }.sequence()->numChildren() == 1
+                       && dynamic_cast<te::MidiClip*> (song.tracktionClip (copyId)) != nullptr
+                       && track->getClips().size() == 2;
+
+        e.getUndoManager().undo();
+        const bool undone = song.clip (copyId) == nullptr && track->getClips().size() == 1 && song.clip (id) != nullptr;
+
+        c.check ("clip duplicated by the song: on its track with an id of its own, where it was, in Tracktion's edit, undone in one step",
+                 made && undone, juce::String (made ? 1 : 0) + juce::String (undone ? 1 : 0));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25170,6 +25207,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("clip drawn from the song").contains (only))
             clipDrawnFromTheSong (c, engine, outDir);
 
+        if (juce::String ("clip duplicated by the song").contains (only))
+            clipDuplicatedBySong (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25221,6 +25261,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     keysByTheEngine (c, engine, outDir);
     groupOverviewFromTheSong (c, engine, outDir);
     clipDrawnFromTheSong (c, engine, outDir);
+    clipDuplicatedBySong (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

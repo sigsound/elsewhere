@@ -1170,6 +1170,21 @@ void fillInClipDefaults (Node& clip, const ClipDefaults& d)
     }
 }
 
+const Node* duplicateClip (Writer& w, const Node& clip)
+{
+    const Node* track = clip.parent();
+
+    while (track != nullptr && ! Track::isTrack (*track))
+        track = track->parent();
+
+    if (track == nullptr)
+        return nullptr;
+
+    auto copy = clip.clone();
+    giveNewIds (*copy, [&w] { return w.newItemId(); });
+    return insertClip (w, *track, std::move (copy));
+}
+
 const Node* insertClip (Writer& w, const Node& owner, std::unique_ptr<Node> clip)
 {
     if (clip == nullptr)

@@ -29,15 +29,15 @@ namespace elsewhere
 /** Files dragged from the Browser panel carry this description; the file is the tree's selection. */
 inline constexpr const char* browserDragDescription = "elsewhere-file";
 
-/** A clip dragged from the clip list ("elsewhere-clip:<id>"), if that's what this is. */
-inline te::Clip* getDraggedClip (te::Edit& edit, const juce::DragAndDropTarget::SourceDetails& d)
+/** The id of a clip dragged from the clip list ("elsewhere-clip:<id>"), or 0 if that's not what this is. */
+inline uint64_t getDraggedClipId (const juce::DragAndDropTarget::SourceDetails& d)
 {
     auto desc = d.description.toString();
 
     if (! desc.startsWith ("elsewhere-clip:"))
-        return nullptr;
+        return 0;
 
-    return te::findClipForID (edit, te::EditItemID::fromString (desc.fromFirstOccurrenceOf (":", false, false)));
+    return (uint64_t) desc.fromFirstOccurrenceOf (":", false, false).getLargeIntValue();
 }
 
 inline juce::File getDraggedFile (const juce::DragAndDropTarget::SourceDetails& d)
@@ -50,16 +50,6 @@ inline juce::File getDraggedFile (const juce::DragAndDropTarget::SourceDetails& 
 }
 
 //==============================================================================
-/** Clips show their track's colour: tracks (and groups) are the only things you colour. */
-inline juce::Colour getClipColour (te::Clip& c)
-{
-    if (auto t = c.getTrack())
-        if (auto* node = engine::nodeOf (*t))
-            return Theme::ofTrack (*node);
-
-    return Colours::accent;
-}
-
 /** Draws the notes of a MIDI clip, as the song has them, scaled into the given rectangle. */
 inline void drawMidiNotes (juce::Graphics& g, const engine::Node& clip, const engine::song::ClipBeats& beats, juce::Rectangle<float> r, juce::Colour colour)
 {
@@ -140,9 +130,6 @@ public:
 
     uint64_t getClipId() const noexcept     { return clipId; }
 
-    /** Tracktion's clip, for what's still its own (its file, drum sections, the menu's audio actions). */
-    te::Clip& getClip()     { return *clip; }
-
     /** Where it is on the timeline, in seconds, as the song has it. */
     std::pair<double, double> getTimes() const
     {
@@ -160,7 +147,6 @@ public:
     void startDrag (DragZone zone)
     {
         dragZone = zone;
-        dragStartPos = clip->getPosition();
 
         if (auto* n = node())
         {
@@ -170,6 +156,8 @@ public:
             dragStartOffset = beats.offset;
             dragStartLoopStart = engine::song::Clip { *n }.loopStartBeats();
             dragStartLoopLength = engine::song::Clip { *n }.loopLengthBeats();
+            dragStartSeconds = engine::song::Clip { *n }.startSeconds();
+            dragStartEndSeconds = engine::song::Clip { *n }.endSeconds();
         }
 
         // The track it's on (not a Session slot's), by id
@@ -469,8 +457,8 @@ public:
 
         // Alt-drag duplicates, leaving the original in place
         if (e.mods.isAltDown() && dragZone == DragZone::body)
-            if (auto dup = engine::edits::duplicateClip (*clip))
-                engine::edits::setClipPosition (*dup, dragStartPos);
+            if (auto* n = node())
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::duplicateClip (w, *n); });
     }
 
     void mouseDrag (const juce::MouseEvent& e) override
@@ -542,7 +530,7 @@ private:
     engine::song::ClipBeats beatsOf (const engine::Node& node) const    { return engine::song::beatsOf (node, *song.tempo()); }
 
     DragZone dragZone = DragZone::body;
-    te::ClipPosition dragStartPos;
+    double dragStartSeconds = 0, dragStartEndSeconds = 0;
     uint64_t dragStartTrack = 0;
     double dragStartBeat = 0.0, dragStartEndBeat = 0.0, dragStartOffset = 0.0, dragStartLoopStart = 0.0, dragStartLoopLength = 0.0;
     bool dragged = false, hoverLoopHandle = false;
@@ -576,8 +564,8 @@ private:
     void applyShuffle()
     {
         auto& song = viewState.song();
-        const auto id = clip->itemID.getRawID();
-        const auto fromStart = dragStartPos.time.getStart().inSeconds(), fromEnd = dragStartPos.time.getEnd().inSeconds();
+        const auto id = clipId;
+        const auto fromStart = dragStartSeconds, fromEnd = dragStartEndSeconds;
         const auto fromTrack = dragStartTrack;
         auto* n = song.clip (id);
 
@@ -718,10 +706,17 @@ private:
             if (dynamic_cast<te::ClipTrack*> (clipRef->getTrack()) != nullptr)
                 engine::edits::splitClip (*clipRef, te::TimePosition::fromSeconds (Playback (edit).getPosition()));
         });
-        m.addItem ("Duplicate", [clipRef]
+        m.addItem ("Duplicate", [&s = song, id = clipId]
         {
-            if (auto dup = engine::edits::duplicateClip (*clipRef))
-                engine::edits::setClipStart (*dup, clipRef->getPosition().getEnd(), false, true);
+            if (auto* n = s.clip (id))
+            {
+                const auto end = engine::song::Clip { *n }.endSeconds();
+                s.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* dup = engine::song::duplicateClip (w, *n))
+                        engine::song::setClipStart (w, *dup, end, false, true);
+                });
+            }
         });
         const bool muted = node() != nullptr && engine::song::Clip { *node() }.disabled();
         m.addItem (muted ? "Unmute Clip" : "Mute Clip", [&s = song, id = clipId, muted]
@@ -1288,7 +1283,7 @@ public:
             return false;
 
         auto f = getDraggedFile (d);
-        return f.existsAsFile() || isSomewhereBeat (f.getFullPathName()) || getDraggedClip (track->edit, d) != nullptr;
+        return f.existsAsFile() || isSomewhereBeat (f.getFullPathName()) || song.clip (getDraggedClipId (d)) != nullptr;
     }
 
     void itemDragEnter (const SourceDetails&) override { isDragOver = true; repaint(); }
@@ -1300,18 +1295,23 @@ public:
         auto t = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) d.localPosition.x)));
 
         // A clip from the clip list: a copy of it goes here
-        if (auto source = getDraggedClip (track->edit, d))
+        if (auto* source = song.clip (getDraggedClipId (d)))
         {
-            auto& edit = track->edit;
-            edit.getUndoManager().beginNewTransaction ("Place " + source->getName());
+            const auto name = source->get ("name");
+            const auto seconds = t;
+            const auto* from = engine::OpenSong::trackOf (*source);
 
-            if (auto dup = engine::edits::duplicateClip (*source))
+            song.change ("Place " + juce::String::fromUTF8 (name.data(), (int) name.size()), [&] (engine::song::Writer& w)
             {
-                engine::edits::setClipStart (*dup, te::TimePosition::fromSeconds (t), false, true);
+                if (auto* dup = engine::song::duplicateClip (w, *source))
+                {
+                    engine::song::setClipStart (w, *dup, seconds, false, true);
 
-                if (auto target = dynamic_cast<te::ClipTrack*> (track.get()); target != nullptr && target != source->getTrack())
-                    engine::edits::moveClip (*dup, *target);
-            }
+                    if (auto* target = song.track (trackId); target != nullptr && target != from)
+                        if (auto* there = w.root().at (target->path()))
+                            engine::song::moveClip (w, *dup, *there);
+                }
+            });
 
             repaint();
             return;
