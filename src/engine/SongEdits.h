@@ -749,6 +749,10 @@ namespace song
     /** A track's fader (its last volume device), or the song's (in MASTERVOLUME) for the master. */
     const Node* faderOf (const Node& song, const Node& track);
 
+    /** A track's level meter (its first "level" device), or the song's output's (on the
+        master's list, MASTERPLUGINS) for the master; null if it has none. */
+    const Node* levelMeterOf (const Node& song, const Node& track);
+
     /** The track a device's sidechain comes from: its id, or "0" for none. */
     void setSidechainSource (Writer&, const Node& device, std::string_view trackId);
 

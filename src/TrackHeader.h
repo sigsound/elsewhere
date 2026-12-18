@@ -667,14 +667,7 @@ public:
             muteButton.onClick = [this] { toggleMute(); refresh(); };
             soloButton.onClick = [this] { clickSolo(); refresh(); };
 
-            if (auto vp = Mixing::findVolume (t))
-            {
-                volume = std::make_unique<ParameterSlider> (*vp->volParam, juce::Slider::LinearBar);
-                pan = std::make_unique<ParameterSlider> (*vp->panParam, juce::Slider::RotaryHorizontalVerticalDrag);
-            }
-
-            if (auto lm = Mixing::findMeter (t))
-                meter = std::make_unique<LevelMeter> (*lm);
+            addMixer();
         }
 
         if (audioTrack != nullptr && ! isReturn())
@@ -707,16 +700,7 @@ public:
         }
 
         if (t.isMasterTrack())
-        {
-            if (auto vp = t.edit.getMasterVolumePlugin())
-            {
-                volume = std::make_unique<ParameterSlider> (*vp->volParam, juce::Slider::LinearBar);
-                pan = std::make_unique<ParameterSlider> (*vp->panParam, juce::Slider::RotaryHorizontalVerticalDrag);
-            }
-
-            if (auto lm = getMasterMeterPlugin (t.edit))
-                meter = std::make_unique<LevelMeter> (*lm);
-        }
+            addMixer();
 
         if (volume != nullptr)
         {
@@ -1224,13 +1208,17 @@ private:
         dragStartHeight = getHeight();
     }
 
-    static te::LevelMeterPlugin* getMasterMeterPlugin (te::Edit& edit)
+    /** The fader, pan and meter as the song has them, by the fader's and meter's ids. */
+    void addMixer()
     {
-        for (auto p : edit.getMasterPluginList())
-            if (auto lm = dynamic_cast<te::LevelMeterPlugin*> (p))
-                return lm;
+        if (auto v = SongMixer::volumeOf (song, trackId), p = SongMixer::panOf (song, trackId); v && p)
+        {
+            volume = std::make_unique<ParameterSlider> (v, juce::Slider::LinearBar);
+            pan = std::make_unique<ParameterSlider> (p, juce::Slider::RotaryHorizontalVerticalDrag);
+        }
 
-        return nullptr;
+        if (const auto lm = SongMixer::meterOf (song, trackId); lm != 0)
+            meter = std::make_unique<LevelMeter> (song.tracktionEdit(), lm);
     }
 
     juce::Colour getTrackColour() const

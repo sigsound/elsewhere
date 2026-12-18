@@ -242,6 +242,29 @@ namespace SongMixer
         auto* f = t != nullptr ? engine::song::faderOf (song.root(), *t) : nullptr;
         return f != nullptr ? (uint64_t) engine::Values::getInt (*f, "id", 0) : 0;
     }
+
+    /** A track's level meter device, or the song's output's for the master (0 if it has none). */
+    inline uint64_t meterOf (engine::OpenSong& song, uint64_t trackId)
+    {
+        auto* t = song.track (trackId);
+        auto* m = t != nullptr ? engine::song::levelMeterOf (song.root(), *t) : nullptr;
+        return m != nullptr ? (uint64_t) engine::Values::getInt (*m, "id", 0) : 0;
+    }
+
+    /** A track's volume, or pan, on its fader, by the fader's id (empty if it has no fader). */
+    inline SongControl volumeOf (engine::OpenSong& song, uint64_t trackId)
+    {
+        auto* t = song.track (trackId);
+        const bool master = t != nullptr && t->hasType ("MASTERTRACK");
+        return SongControl (song.tracktionEdit(), faderOf (song, trackId), master ? "master volume" : "volume");
+    }
+
+    inline SongControl panOf (engine::OpenSong& song, uint64_t trackId)
+    {
+        auto* t = song.track (trackId);
+        const bool master = t != nullptr && t->hasType ("MASTERTRACK");
+        return SongControl (song.tracktionEdit(), faderOf (song, trackId), master ? "master pan" : "pan");
+    }
 }
 
 } // namespace elsewhere

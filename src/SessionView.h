@@ -697,34 +697,19 @@ struct SessionMixer
 
     void make (juce::Component& parent)
     {
-        if (auto* t = song.tracktionTrack (trackId))
+        // The fader, pan and meter as the song has them, by the fader's and meter's ids
+        if (auto v = SongMixer::volumeOf (song, trackId), p = SongMixer::panOf (song, trackId); v && p)
         {
-            te::VolumeAndPanPlugin* vp = nullptr;
+            volume = std::make_unique<ParameterSlider> (v, juce::Slider::LinearVertical);
+            pan = std::make_unique<ParameterSlider> (p, juce::Slider::RotaryHorizontalVerticalDrag);
+            parent.addAndMakeVisible (*volume);
+            parent.addAndMakeVisible (*pan);
+        }
 
-            if (auto* at = dynamic_cast<te::AudioTrack*> (t))         vp = at->getVolumePlugin();
-            else if (auto* ft = dynamic_cast<te::FolderTrack*> (t))   vp = ft->getVolumePlugin();
-
-            if (vp != nullptr)
-            {
-                const auto fader = SongMixer::faderOf (song, trackId);
-                auto controlOf = [&] (te::AutomatableParameter& p)
-                {
-                    SongControl c (song.tracktionEdit(), fader, p.paramID.toStdString());
-                    return c.exists() ? c : SongControl (p);
-                };
-
-                volume = std::make_unique<ParameterSlider> (controlOf (*vp->volParam), juce::Slider::LinearVertical);
-                pan = std::make_unique<ParameterSlider> (controlOf (*vp->panParam), juce::Slider::RotaryHorizontalVerticalDrag);
-                parent.addAndMakeVisible (*volume);
-                parent.addAndMakeVisible (*pan);
-            }
-
-            // (its level as it plays is Tracktion's meter's, until 15h)
-            if (auto* lm = Mixing::findMeter (*t))
-            {
-                meter = std::make_unique<LevelMeter> (*lm);
-                parent.addAndMakeVisible (*meter);
-            }
+        if (const auto lm = SongMixer::meterOf (song, trackId); lm != 0)
+        {
+            meter = std::make_unique<LevelMeter> (song.tracktionEdit(), lm);
+            parent.addAndMakeVisible (*meter);
         }
 
         for (auto send : SongMixer::sendsOf (song, trackId))

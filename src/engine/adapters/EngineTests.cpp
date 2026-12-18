@@ -3456,6 +3456,48 @@ namespace
                    + juce::String (int (undone)) + juce::String (int (oldLoaded)));
     }
 
+    // 15h-6f-6: a track's fader, pan and meter found by the engine from the track's id (the
+    // song's output's too), the very ones Tracktion's volume and meter play
+    void mixerByIds (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("mixer-ids.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (2);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        int checked = 0;
+        juce::StringArray wrong;
+
+        auto expect = [&] (const juce::String& what, uint64_t trackId, te::VolumeAndPanPlugin* vp, te::Plugin* lm)
+        {
+            const auto v = SongMixer::volumeOf (song, trackId), p = SongMixer::panOf (song, trackId);
+            const auto meter = SongMixer::meterOf (song, trackId);
+
+            if (vp == nullptr || ! v || ! p || &v.tracktion() != vp->volParam.get() || &p.tracktion() != vp->panParam.get())
+                wrong.add (what + " fader");
+
+            if ((lm != nullptr ? lm->itemID.getRawID() : 0) != meter)
+                wrong.add (what + " meter");
+
+            ++checked;
+        };
+
+        for (auto* t : te::getAudioTracks (*edit))
+            expect (t->getName(), t->itemID.getRawID(), t->getVolumePlugin(), t->getLevelMeterPlugin());
+
+        te::Plugin* masterMeter = nullptr;
+
+        for (auto p : edit->getMasterPluginList())
+            if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
+                masterMeter = p;
+
+        if (auto* master = edit->getMasterTrack())
+            expect ("the song's output", master->itemID.getRawID(), edit->getMasterVolumePlugin().get(), masterMeter);
+
+        c.check ("mixer by ids: each track's fader, pan and meter found from its id, the ones Tracktion's play ("
+                   + juce::String (checked) + ")",
+                 wrong.isEmpty() && checked == 3, wrong.joinIntoString (", "));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -24941,6 +24983,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("presets by the engine").contains (only))
             presetsByTheEngine (c, engine, outDir);
 
+        if (juce::String ("mixer by ids").contains (only))
+            mixerByIds (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -24988,6 +25033,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     hostedMadeByTheEngine (c, engine, outDir);
     deviceWindowsById (c, engine, outDir);
     presetsByTheEngine (c, engine, outDir);
+    mixerByIds (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

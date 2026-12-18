@@ -4186,6 +4186,14 @@ nothing that plays sound depends on Tracktion's objects.
     given through Tracktion's plug-in, as the plug-in is what reads them. Tests: "presets by
     the engine", an Amp's preset saved, put back and undone.
 
+    15h-6f-6a: the mixer's strips, the track headers and the session view find a track's
+    fader, pan and meter from the track's id (`SongMixer::volumeOf`, `panOf`, `meterOf`, on
+    the engine's `song::faderOf` and `song::levelMeterOf`, the song's output's included),
+    not Tracktion's volume and meter plug-ins. A meter reads the engine's meter for the
+    device's id (`Meters::Tap (edit, id)`), and Tracktion's measurer too only while
+    Tracktion plays the song. The key input by id (15h-6f-6b) and the control surfaces'
+    meters (15h-6f-6c) follow. Tests: "mixer by ids".
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

@@ -19,6 +19,13 @@ namespace elsewhere
 class LevelMeter : public juce::Component, private juce::Timer
 {
 public:
+    /** The meter of a level meter device, by its song and id. */
+    LevelMeter (te::Edit& edit, uint64_t levelMeterDevice, bool vertical = true) : tap (edit, levelMeterDevice), isVertical (vertical)
+    {
+        startTimerHz (30);
+        setInterceptsMouseClicks (false, false);
+    }
+
     LevelMeter (te::Plugin& levelMeterDevice, bool vertical = true) : tap (levelMeterDevice), isVertical (vertical)
     {
         startTimerHz (30);

@@ -86,14 +86,18 @@ std::shared_ptr<Processor> processorFor (te::Plugin& levelMeter)
 }
 
 //==============================================================================
-Tap::Tap (te::Plugin& p) : reader (of (p))
+Tap::Tap (te::Edit& edit, uint64_t levelMeter) : reader (meterFor ({ &edit, levelMeter }))
 {
-    if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (&p))
-    {
-        measurer = &lm->measurer;
-        lm->measurer.addClient (client);
-    }
+    // (Tracktion's own measurer too, for when it plays the song)
+    if (levelMeter != 0)
+        if (auto* lm = dynamic_cast<te::LevelMeterPlugin*> (te::findPluginForID (edit, te::EditItemID::fromRawID (levelMeter)).get()))
+        {
+            measurer = &lm->measurer;
+            lm->measurer.addClient (client);
+        }
 }
+
+Tap::Tap (te::Plugin& p) : Tap (p.edit, p.itemID.getRawID()) {}
 
 Tap::~Tap()
 {

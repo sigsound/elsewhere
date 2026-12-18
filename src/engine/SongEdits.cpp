@@ -2307,6 +2307,21 @@ const Node* faderOf (const Node& song, const Node& track)
     return fader;
 }
 
+const Node* levelMeterOf (const Node& song, const Node& track)
+{
+    const Node* list = &track;
+
+    if (track.hasType ("MASTERTRACK"))
+        list = song.firstChild ("MASTERPLUGINS");
+
+    if (list != nullptr)
+        for (auto* d : devicesOf (*list))
+            if (d->get ("type") == "level")
+                return d;
+
+    return nullptr;
+}
+
 //==============================================================================
 void setSidechainSource (Writer& w, const Node& device, std::string_view trackId)
 {

@@ -43,6 +43,8 @@ int64_t getNumInputBlocksMetered();
 class Tap
 {
 public:
+    /** The meter of a level meter device, by its song and id. */
+    Tap (te::Edit&, uint64_t levelMeter);
     explicit Tap (te::Plugin& levelMeter);
     ~Tap();
 

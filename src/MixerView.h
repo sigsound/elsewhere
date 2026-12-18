@@ -215,36 +215,11 @@ public:
         // Screen readers see each strip as a group named after its track, holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
 
-        te::VolumeAndPanPlugin* vp = nullptr;
-        te::LevelMeterPlugin* lm = nullptr;
-
-        if (isMaster)
+        // The fader, pan and meter as the song has them, by the fader's and meter's ids
+        if (auto v = SongMixer::volumeOf (song, trackId), p = SongMixer::panOf (song, trackId); v && p)
         {
-            vp = t.edit.getMasterVolumePlugin().get();
-
-            for (auto p : t.edit.getMasterPluginList())
-                if (auto m = dynamic_cast<te::LevelMeterPlugin*> (p))
-                    lm = m;
-        }
-        else
-        {
-            vp = audioTrack != nullptr ? audioTrack->getVolumePlugin() : folderTrack != nullptr ? folderTrack->getVolumePlugin() : nullptr;
-            lm = Mixing::findMeter (t);
-        }
-
-        if (vp != nullptr)
-        {
-            // The fader and pan as the song has them, by the fader device's id
-            const auto fader = SongMixer::faderOf (song, trackId);
-            auto controlOf = [&] (te::AutomatableParameter& p)
-            {
-                SongControl c (song.tracktionEdit(), fader, p.paramID.toStdString());
-                return c.exists() ? c : SongControl (p);
-            };
-
-            volumePlugin = vp;
-            volume = std::make_unique<MixerFader> (controlOf (*vp->volParam), juce::Slider::LinearVertical);
-            pan = std::make_unique<ParameterSlider> (controlOf (*vp->panParam), juce::Slider::RotaryHorizontalVerticalDrag);
+            volume = std::make_unique<MixerFader> (v, juce::Slider::LinearVertical);
+            pan = std::make_unique<ParameterSlider> (p, juce::Slider::RotaryHorizontalVerticalDrag);
             volume->setTooltip ("Volume. Double-click to type a level, Option-click for 0 dB");
             pan->setTooltip ("Pan. Double-click to type, Option-click to centre");
             volume->setPopupDisplayEnabled (false, false, nullptr);   // the level under the fader shows it
@@ -253,9 +228,9 @@ public:
             addAndMakeVisible (*pan);
         }
 
-        if (lm != nullptr)
+        if (const auto lm = SongMixer::meterOf (song, trackId); lm != 0)
         {
-            meter = std::make_unique<LevelMeter> (*lm);
+            meter = std::make_unique<LevelMeter> (song.tracktionEdit(), lm);
             addAndMakeVisible (*meter);
         }
 
@@ -614,7 +589,6 @@ private:
     te::AudioTrack* audioTrack = nullptr;
     te::FolderTrack* folderTrack = nullptr;
     bool isMaster = false, isReturn = false, editingName = false;
-    te::VolumeAndPanPlugin::Ptr volumePlugin;
 
     juce::TextButton inputButton, outputButton, addInsert { "+" }, moreInserts;
     juce::OwnedArray<juce::TextButton> insertButtons;
