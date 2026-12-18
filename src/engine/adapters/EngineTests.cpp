@@ -3893,6 +3893,28 @@ namespace
 
         const bool kinds = audioLane.isAudioTrack() && ! folderLane.isAudioTrack() && ! audioLane.isDrumTrack();
 
+        // A double-click on the lane makes a one-bar MIDI clip there, by the track's id, selected, a step
+        bool made = false;
+        {
+            audioLane.setBounds (0, 0, 2000, 60);
+            const auto now = juce::Time::getCurrentTime();
+            const juce::Point<float> p (vs.beatToX (4.5), 30.0f);
+            audioLane.mouseDoubleClick (juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), p, juce::ModifierKeys::leftButtonModifier,
+                                                          0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &audioLane, &audioLane, now, p, now, 2, false));
+            const auto tempo = vs.song().tempo();
+            const auto bar = vs.getBeatsPerBar();
+            const engine::Node* clipNode = nullptr;
+            const auto& trackNode = *vs.song().track (audioId);
+            for (size_t i = 0; i < trackNode.numChildren(); ++i)
+                if (trackNode.child (i).hasType ("MIDICLIP"))
+                    clipNode = &trackNode.child (i);
+            made = clipNode != nullptr && clipNode->hasType ("MIDICLIP")
+                && std::abs (engine::song::Clip { *clipNode }.startSeconds() - tempo->toSeconds (std::floor (4.5 / bar) * bar)) < 1.0e-6
+                && std::abs (engine::song::Clip { *clipNode }.endSeconds() - tempo->toSeconds (std::floor (4.5 / bar) * bar + bar)) < 1.0e-6
+                && vs.selectionManager.getSelection().isSelected ({ engine::Selection::Kind::clip, engine::OpenSong::idOf (*clipNode) })
+                && e.getUndoManager().getUndoDescription() == "Create MIDI clip";
+        }
+
         audio->state.setProperty ("elsewhereDrumTrack", true, nullptr);
         audio->playSlotClips = true;
         const bool drums = audioLane.isDrumTrack() && engine::song::Track { *vs.song().track (audioId) }.playsSessionClips();
@@ -3901,9 +3923,9 @@ namespace
         audioLane.onFileDropped = [&] (const juce::File&, uint64_t track, double) { droppedOn = track; };
         audioLane.filesDropped ({ outDir.getChildFile ("dropped.wav").getFullPathName() }, 10, 5);
 
-        c.check ("lane by id: an audio track's and a folder's lanes know what they are, a drum track, playing Session clips, a dropped file's track by id",
-                 kinds && drums && droppedOn == audioId,
-                 juce::String (kinds ? 1 : 0) + juce::String (drums ? 1 : 0) + juce::String (droppedOn == audioId ? 1 : 0));
+        c.check ("lane by id: an audio track's and a folder's lanes know what they are, a MIDI clip made by a double-click, a drum track, playing Session clips, a dropped file's track by id",
+                 kinds && made && drums && droppedOn == audioId,
+                 juce::String (kinds ? 1 : 0) + juce::String (made ? 1 : 0) + juce::String (drums ? 1 : 0) + juce::String (droppedOn == audioId ? 1 : 0));
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo

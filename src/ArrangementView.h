@@ -1247,17 +1247,17 @@ public:
         }
 
         // Double-click on an empty lane creates a one-bar MIDI clip
-        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
+        if (isAudioTrack())
         {
+            const auto tempo = song.tempo();
             auto bar = viewState.getBeatsPerBar();
             auto startBeat = std::floor (viewState.xToBeat ((float) e.x) / bar) * bar;
-            auto range = te::TimeRange (engine::toTime (at->edit, startBeat), engine::toTime (at->edit, startBeat + bar));
 
-            at->edit.getUndoManager().beginNewTransaction ("Create MIDI clip");
+            song.newStep ("Create MIDI clip");
 
-            if (auto mc = engine::edits::insertMIDIClip (*at, "MIDI Clip", range))
+            if (const auto id = engine::edits::insertMIDIClip (song, trackId, "MIDI Clip", tempo->toSeconds (startBeat), tempo->toSeconds (startBeat + bar)))
             {
-                viewState.selectionManager.selectOnly (mc.get());
+                viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::clip, id });
                 viewState.detailMode = EditViewState::DetailMode::clip;
                 viewState.sendChangeMessage();
             }

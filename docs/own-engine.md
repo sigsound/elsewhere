@@ -3999,6 +3999,11 @@ nothing that plays sound depends on Tracktion's objects.
     Shuffle's delete takes clips out the same way. Views 283 to 276; the bridge up by the
     adapter's 12, so the app 3,393 to 3,398. Tests: "session view", as it was.
 
+    15h-6c-13: a double-click on a lane makes its one-bar MIDI clip by the track's id
+    (`edits::insertMIDIClip` on the open song) and selects it by id. Tests: "lane by id"
+    now makes one, checking where it is, that it's selected and the step's name. Views 276
+    to 274; the app 3,398 to 3,396.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
