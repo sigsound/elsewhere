@@ -5,6 +5,7 @@
 #include "Export.h"
 #include "Project.h"
 #include "Routing.h"
+#include "MixingTracktionTests.h"
 #include "TrackHeader.h"
 #include "devices/CompressorDevice.h"
 

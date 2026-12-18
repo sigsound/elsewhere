@@ -30,6 +30,7 @@
 #include "../drums/DrumTrack.h"
 #include "../drums/DrumSectionEditor.h"
 #include "../Mixing.h"
+#include "../MixingTracktionTests.h"
 #include "../Normalise.h"
 #include "../SessionView.h"
 #include "../ArrangementView.h"

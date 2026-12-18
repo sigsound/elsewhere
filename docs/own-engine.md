@@ -4101,6 +4101,16 @@ nothing that plays sound depends on Tracktion's objects.
     returns and groups, on an engine with the pretend interface's inputs; it fails with the
     input left out).
 
+    15h-6d-3: Insert Return Track by id (`Mixing::createReturnTrack (OpenSong&)`). The
+    first free bus's return goes at the end of the tracks, named for its bus, from the
+    song: the bus it returns (kept out of the undo, as before), its name and colour, and a
+    send to it on every other track. Its return and its Reverb or Tape Echo, set fully wet,
+    go on by id; the bus's name is still Tracktion's (`edits::setAuxBusName`), which its
+    sends and return show. The Tracktion versions of return tracks, solo and meters, used
+    only by the checks now, move to `src/MixingTracktionTests.h`. Mixing 331 to 316; the
+    app 3,340 to 3,325. Tests: "return track by id" (new: 30 steps and 12 undos against
+    Tracktion's way, with new tracks and groups; it fails with the return left dry).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

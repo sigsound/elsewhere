@@ -410,7 +410,11 @@ namespace edits
 
     /** A built-in device on a track's chain, as its `index`th (-1 for the end, before the
         mixer's own devices); its id, or 0. */
-    uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1);
+    uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1,
+                        const std::function<void (juce::ValueTree&)>& setUp = {});
+
+    /** Names a send bus (what its sends and return are called); Tracktion's, until 15h. */
+    void setAuxBusName (OpenSong&, int bus, const juce::String& name);
 
     /** Whether a clip can loop, and whether it does. */
     bool canLoop (OpenSong&, uint64_t clip);

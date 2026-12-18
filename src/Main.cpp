@@ -2633,8 +2633,8 @@ private:
                 // ELSEWHERE_TEST_SENDS=1: two returns, sends turned up, one pre-fader
                 if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_SENDS", {}).isNotEmpty())
                 {
-                    Mixing::createReturnTrack (edit);
-                    Mixing::createReturnTrack (edit);
+                    Mixing::createReturnTrack (mc->getViewState().song());
+                    Mixing::createReturnTrack (mc->getViewState().song());
                     for (auto t : te::getAudioTracks (edit))
                     {
                         auto sends = Mixing::getSends (*t);
@@ -3491,7 +3491,7 @@ private:
             }
             else
             {
-                Mixing::createReturnTrack (edit);
+                Mixing::createReturnTrack (mainComponent->getViewState().song());
 
                 for (auto t : te::getAudioTracks (edit))
                     if (t->getName().startsWith ("hydra"))

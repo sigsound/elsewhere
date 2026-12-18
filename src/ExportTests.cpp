@@ -3,6 +3,7 @@
 
 #include "ExportTests.h"
 #include "Export.h"
+#include "MixingTracktionTests.h"
 #include "ExportBatch.h"
 #include "engine/adapters/OwnEngine.h"
 #include "Normalise.h"

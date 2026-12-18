@@ -2145,8 +2145,8 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmdTalk:           toggleTalking(); break;
         case cmdMidiLearn:      engine::midiLearn::setActive (engine, ! engine::midiLearn::isActive (engine)); break;
         case cmdNewReturnTrack:
-            edit.getUndoManager().beginNewTransaction ("Insert Return Track");
-            if (auto rt = Mixing::createReturnTrack (edit))
+            viewState->song().newStep ("Insert Return Track");
+            if (const auto rt = Mixing::createReturnTrack (viewState->song()))
                 viewState->focusTrack (rt);
             break;
         case cmdGroupTracks:

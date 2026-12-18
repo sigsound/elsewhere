@@ -1954,13 +1954,19 @@ namespace edits
         return 0;
     }
 
-    uint64_t addDevice (OpenSong& song, uint64_t track, const juce::String& type, int index)
+    uint64_t addDevice (OpenSong& song, uint64_t track, const juce::String& type, int index,
+                        const std::function<void (juce::ValueTree&)>& setUp)
     {
         if (auto* t = song.tracktionTrack (track))
-            if (auto* p = addDevice (t->pluginList, type, index))
+            if (auto* p = addDevice (t->pluginList, type, index, nullptr, setUp))
                 return p->itemID.getRawID();
 
         return 0;
+    }
+
+    void setAuxBusName (OpenSong& song, int bus, const juce::String& name)
+    {
+        song.tracktionEdit().setAuxBusName (bus, name);
     }
 
     uint64_t duplicateTrack (OpenSong& song, uint64_t track)

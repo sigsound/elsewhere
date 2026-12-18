@@ -17,6 +17,7 @@
 #include "../../Markers.h"
 #include "../../MidiCapture.h"
 #include "../../Mixing.h"
+#include "../../MixingTracktionTests.h"
 #include "../../NewTrack.h"
 #include "../../Mastering.h"
 #include "../../TrackList.h"
@@ -4637,6 +4638,132 @@ namespace
                    + juce::String (steps) + " steps, with returns and groups; " + juce::String (withInput) + " tracks given an input)",
                  same == steps && withInput > 0,
                  juce::String (same) + " the same; " + firstDifference.substring (0, 3000));
+    }
+
+    // 15h-6d-3: Insert Return Track by id, against Tracktion's way (MixingTracktionTests.h)
+    void returnTrackById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<te::Edit> edit;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+        };
+
+        auto make = [&] (const juce::String& name)
+        {
+            Side s;
+            s.edit = te::createEmptyEdit (engine, outDir.getChildFile (name));
+            s.edit->ensureNumberOfAudioTracks (2);
+            s.selection = std::make_unique<engine::EditSelection> (*s.edit);
+            s.view = std::make_unique<EditViewState> (*s.edit, *s.selection);
+            return s;
+        };
+
+        auto a = make ("return-a.tracktionedit");     // Tracktion's
+        auto b = make ("return-b.tracktionedit");     // by id
+        engine::EditHistory historyB (*b.edit);
+        juce::Random random (6303);
+
+        auto describe = [] (Side& s)
+        {
+            juce::StringArray out;
+
+            for (auto* t : te::getAllTracks (*s.edit))
+            {
+                juce::String line = t->state.getType().toString() + " " + t->getName() + " " + t->getColour().toString()
+                                      + " bus " + t->state[Mixing::returnBusProp].toString()
+                                      + " parent " + (t->getParentTrack() != nullptr ? t->getParentTrack()->getName() : juce::String ("-"));
+
+                for (auto* p : t->pluginList.getPlugins())
+                {
+                    line << " [" << p->getPluginType() << " " << p->state["busNum"].toString();
+
+                    for (auto* param : p->getAutomatableParameters())
+                        if (param->paramID == "mix" || param->paramID == "echo" || param->paramID == "dry")
+                            line << " " << param->paramID << "=" << param->getCurrentValue();
+
+                    line << "]";
+                }
+
+                out.add (line);
+            }
+
+            for (int bus = 0; bus < 8; ++bus)
+                out.add ("bus " + juce::String (bus) + " \"" + s.edit->getAuxBusName (bus) + "\"");
+
+            out.add ("focused " + juce::String (s.view->focusedTracktionTrack() != nullptr ? s.view->focusedTracktionTrack()->getName() : "-"));
+            out.add ("undo \"" + s.edit->getUndoManager().getUndoDescription() + "\"");
+            return out.joinIntoString ("\n");
+        };
+
+        int steps = 0, same = 0, returns = 0, undone = 0, undoneSame = 0;
+        juce::String firstDifference;
+
+        auto compare = [&] (const juce::String& when, int& counter)
+        {
+            const auto da = describe (a), db = describe (b);
+
+            if (da == db)
+                ++counter;
+            else if (firstDifference.isEmpty())
+                firstDifference = when + ":\n" + da + "\n--- by id:\n" + db;
+        };
+
+        for (int step = 0; step < 30; ++step)
+        {
+            const int what = random.nextInt (5);
+
+            if (what <= 2)
+            {
+                // As the command does it: a step, the return focused
+                a.edit->getUndoManager().beginNewTransaction ("Insert Return Track");
+                if (auto* rt = Mixing::createReturnTrack (*a.edit))
+                    a.view->focusTrack (rt);
+
+                b.view->song().newStep ("Insert Return Track");
+                if (const auto rt = Mixing::createReturnTrack (b.view->song()))
+                    b.view->focusTrack (rt);
+
+                ++returns;
+            }
+            else if (what == 3)
+            {
+                const bool midi = random.nextBool();
+                NewTrack::add (*a.view, midi);
+                NewTrack::add (*b.view, midi);
+            }
+            else
+            {
+                auto ta = te::getAudioTracks (*a.edit), tb = te::getAudioTracks (*b.edit);
+
+                if (ta.size() > 2 && ! Mixing::isReturnTrack (*ta[0]) && ! Mixing::isReturnTrack (*ta[1]))
+                {
+                    Mixing::groupTracks (*a.edit, { ta[0], ta[1] });
+                    Mixing::groupTracks (*b.edit, { tb[0], tb[1] });
+                }
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++steps;
+            compare ("step " + juce::String (step), same);
+        }
+
+        // And back, a step at a time
+        for (int i = 0; i < 12; ++i)
+        {
+            a.edit->getUndoManager().undo();
+            b.edit->getUndoManager().undo();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++undone;
+            compare ("undo " + juce::String (i), undoneSame);
+        }
+
+        c.check ("return track by id: Insert Return Track on the first free bus, at the end, named for the bus, its return and a reverb or echo "
+                   "fully wet, a send to it on every other track, as Tracktion's way made it (" + juce::String (steps) + " steps, "
+                   + juce::String (returns) + " returns asked for, with new tracks and groups; " + juce::String (undone) + " undone)",
+                 same == steps && undoneSame == undone && returns > 8,
+                 juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 4000));
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
@@ -26370,6 +26497,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("return track by id").contains (only))
+            returnTrackById (c, engine, outDir);
+
         if (juce::String ("new track by id").contains (only))
         {
             DeviceRig rig (48000.0, 512);     // (for its inputs)
@@ -26447,6 +26577,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         DeviceRig rig (48000.0, 512);     // (for its inputs)
         newTrackById (c, rig.engine, outDir);
     }
+    returnTrackById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

@@ -23,36 +23,9 @@ namespace Mixing
 {
     inline const juce::Identifier returnBusProp { "elsewhereReturnBus" };
 
-    inline int getReturnBus (const te::Track& t)
-    {
-        return engine::returnBusOf (t);
-    }
-
-    inline bool isReturnTrack (const te::Track& t)      { return getReturnBus (t) >= 0; }
+    inline bool isReturnTrack (const te::Track& t)      { return engine::returnBusOf (t) >= 0; }
 
     inline juce::String busLetter (int bus)             { return juce::String::charToString ((juce::juce_wchar) ('A' + bus)); }
-
-    inline juce::Array<te::AudioTrack*> getReturnTracks (te::Edit& edit)
-    {
-        juce::Array<te::AudioTrack*> result;
-
-        for (auto t : te::getAudioTracks (edit))
-            if (isReturnTrack (*t))
-                result.add (t);
-
-        return result;
-    }
-
-    inline juce::Array<int> getReturnBuses (te::Edit& edit)
-    {
-        juce::Array<int> buses;
-
-        for (auto t : getReturnTracks (edit))
-            buses.addIfNotAlreadyThere (getReturnBus (*t));
-
-        buses.sort();
-        return buses;
-    }
 
     inline te::AuxSendPlugin* findSend (te::Track& t, int bus)
     {
@@ -75,48 +48,68 @@ namespace Mixing
         engine::edits::ensureSendsOnAllTracks (edit);
     }
 
-    /** Creates return track A, B, C... with a reverb or delay already loaded. */
-    inline te::AudioTrack* createReturnTrack (te::Edit& edit)
+
+    /** The buses that have a return track, in order. */
+    inline std::vector<int> returnBuses (const engine::OpenSong& song)
     {
-        auto buses = getReturnBuses (edit);
+        std::vector<int> buses;
+
+        for (auto* t : song.tracks())
+            if (const auto bus = engine::song::returnBus (*t); bus >= 0 && std::find (buses.begin(), buses.end(), bus) == buses.end())
+                buses.push_back (bus);
+
+        std::sort (buses.begin(), buses.end());
+        return buses;
+    }
+
+    /** Return track A, B, C... (the first bus free, up to eight) at the end of the tracks, with
+        Elsewhere's Reverb (on A, C...) or Tape Echo (on B, D...) fully wet, and a silent send
+        to it on every other track; part of the step under way. Its id, or 0. */
+    inline uint64_t createReturnTrack (engine::OpenSong& song)
+    {
+        const auto buses = returnBuses (song);
         int bus = 0;
-        while (buses.contains (bus))
+
+        while (std::find (buses.begin(), buses.end(), bus) != buses.end())
             ++bus;
 
         if (bus >= 8)
-            return nullptr;
+            return 0;
 
-        // Returns live at the end of the track list
-        auto track = engine::edits::insertNewAudioTrack (edit, nullptr, te::getAllTracks (edit).getLast());
+        // At the end of the track list (after the master, if there are no others)
+        const auto tracks = song.tracks();
+        const auto* last = tracks.empty() ? song.master() : tracks.back();
+        const auto id = engine::edits::insertNewTrack (song, last != nullptr ? engine::OpenSong::idOf (*last) : 0);
+        auto* made = song.track (id);
 
-        if (track == nullptr)
-            return nullptr;
+        if (made == nullptr)
+            return 0;
 
-        bool isReverb = bus % 2 == 0;
-        auto name = busLetter (bus) + " " + (isReverb ? "Reverb" : "Delay");
-        engine::edits::setProperty (track->edit, track->state, returnBusProp, bus, false);
-        engine::edits::setName (*track, name);
-        engine::edits::setColour (*track, juce::Colour (0xff8b8e94));
-        edit.setAuxBusName (bus, name);
+        const bool isReverb = bus % 2 == 0;
+        const auto name = busLetter (bus) + " " + (isReverb ? "Reverb" : "Delay");
+        const auto path = made->path();
 
-        engine::edits::addDevice (track->pluginList, te::AuxReturnPlugin::xmlTypeName, 0, nullptr,
-                                  [bus] (juce::ValueTree& v) { v.setProperty (te::IDs::busNum, bus, nullptr); });
-
-        // Elsewhere's Reverb or Tape Echo, fully wet as a return should be
-        if (auto* fx = engine::edits::addDevice (track->pluginList, isReverb ? "elsewhereReverb" : "elsewhereEcho", 1))
+        song.change ({}, [&] (engine::song::Writer& w)
         {
-
-            for (auto param : fx->getAutomatableParameters())
+            if (auto* n = w.root().at (path))
             {
-                if (param->paramID == "mix" || param->paramID == "echo")
-                    SongControl (*param).set (param->getValueRange().getEnd());
-                else if (param->paramID == "dry")
-                    SongControl (*param).set (param->getValueRange().getStart());
+                engine::song::setProperty (w, *n, returnBusProp.toString().toStdString(), std::to_string (bus), engine::song::Writer::Undo::no);
+                engine::song::setName (w, *n, name.toStdString());
+                engine::song::setColour (w, *n, 0xff8b8e94);
             }
-        }
+        });
 
-        ensureSendsOnAllTracks (edit);
-        return track.get();
+        engine::edits::setAuxBusName (song, bus, name);
+        engine::edits::addDevice (song, id, "auxreturn", 0, [bus] (juce::ValueTree& v) { v.setProperty ("busNum", bus, nullptr); });
+
+        // Fully wet, as a return should be
+        if (const auto fx = engine::edits::addDevice (song, id, isReverb ? "elsewhereReverb" : "elsewhereEcho", 1))
+            for (const auto* control : { "mix", "echo", "dry" })
+                if (SongControl c (song.tracktionEdit(), fx, control); c.exists())
+                    c.set (std::string_view (control) == "dry" ? c.valueRange().getStart() : c.valueRange().getEnd());
+
+        song.change ({}, [] (engine::song::Writer& w) { engine::song::ensureSendsOnAllTracks (w); });
+        return id;
     }
 
     //==============================================================================
@@ -316,23 +309,6 @@ namespace Mixing
             song.newStep ("Delete track");
             engine::edits::deleteTrack (t);
         }
-    }
-
-    /** A click on a track's solo button. Solos add up, so soloing a
-        guitar and then its return plays both. Cmd-click solos just this track (or, when it's
-        already the only one, un-solos it). */
-    inline void clickSolo (te::Track& track)
-    {
-        engine::edits::clickSolo (track, juce::ModifierKeys::currentModifiers.isCommandDown());
-    }
-
-    inline te::LevelMeterPlugin* findMeter (te::Track& t)
-    {
-        for (auto p : t.pluginList)
-            if (auto m = dynamic_cast<te::LevelMeterPlugin*> (p))
-                return m;
-
-        return nullptr;
     }
 
     /** Every send on a track, in bus order. */
