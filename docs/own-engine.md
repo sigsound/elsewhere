@@ -3912,6 +3912,30 @@ nothing that plays sound depends on Tracktion's objects.
       build them through the engine's edits (keeping Tracktion's runs only as the
       comparison, until 15h-7), and nothing else makes an edit.
 
+    **What's left, measured (from 17 December 2026).** Until now 15h has moved the work to
+    the engine (playing, recording, undo, devices, presets) while Tracktion's edit stayed
+    and adapters kept it in step, so the uses of Tracktion's types in Elsewhere's code
+    haven't fallen: 3,433 in the app when step 15 began (7 December), 3,747 now, and 2,880
+    in the tests. From here every step takes uses away and says how many: each pull request
+    gives the count for its area before and after (`te::` names in `src`, the tests
+    counted apart). An area is done when its count is nought. The areas, in the order
+    they're taken, with their counts today:
+
+    | Area | Uses | Part |
+    |---|---|---|
+    | Views and app UI (arrangement, Session, detail, mixer, headers, windows, selection) | 744 | 15h-6c |
+    | Mixing, routing, takes, comping, mastering, drums, modulators | 372 | 15h-6d |
+    | Importers, exporters, control surfaces, the link to Somewhere, collaboration | 390 | 15h-6g |
+    | App shell and project (`Main`, `MainComponent`, `Project`, `Common`) | 212 | 15h-6g |
+    | Device and control adapters (the wrapper round each device) | 264 | 15h-6f-7 |
+    | Rendering and files | 197 | 15h-6e |
+    | Playback and recording (the playback context, inputs, launching) | 795 | 15h-6e |
+    | The bridge to Tracktion's edit (`EditSongWriter`, the mirror, `SongFromEdit`, ids) | 773 | 15h-6a, 6b |
+    | Tests, which become reference tests | 2,880 | 15h-6h, 15h-7 |
+
+    The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
+    edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
+
     15h-6b-1 is done, the first of the song's upgrades on the engine's tree. Saving already
     goes through the engine's tree and `TreeXml` alone; opening still makes Tracktion's tree
     and runs its upgrades there. Now names from before Elsewhere was renamed (node types,
