@@ -42,6 +42,20 @@ namespace Modulators
             offset.change (want);
     }
 
+    /** A track's LFOs in the song, by id, in order. */
+    inline std::vector<uint64_t> lfosOf (const engine::Node& track)
+    {
+        std::vector<uint64_t> ids;
+
+        for (size_t i = 0; i < track.numChildren(); ++i)
+            if (auto& mods = track.child (i); mods.hasType ("MODIFIERS"))
+                for (size_t j = 0; j < mods.numChildren(); ++j)
+                    if (mods.child (j).hasType ("LFO"))
+                        ids.push_back (engine::OpenSong::idOf (mods.child (j)));
+
+        return ids;
+    }
+
     inline te::LFOModifier::Ptr addLFO (te::Track& track)
     {
         if (track.getModifierList() == nullptr)

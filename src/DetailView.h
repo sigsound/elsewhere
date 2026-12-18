@@ -10,6 +10,7 @@
 #include "Presets.h"
 #include "PluginWindows.h"
 #include "engine/adapters/SongDevice.h"
+#include "engine/adapters/SongInputs.h"
 #include "engine/adapters/SongMixer.h"
 #include "devices/DeviceBase.h"
 #include "Modulators.h"
@@ -501,11 +502,10 @@ private:
                 content.addAndMakeVisible (panel);
             }
 
-            // Modulators come after the devices they move (Tracktion's until 15f-9c-5b-3)
-            if (auto* tt = song.tracktionTrack (watchedTrack))
-                if (auto ml = tt->getModifierList())
-                    for (auto lfo : te::getModifiersOfType<te::LFOModifier> (*ml))
-                        content.addAndMakeVisible (lfoPanels.add (new LfoPanel (song, lfo->itemID.getRawID())));
+            // Modulators come after the devices they move: the track's LFOs
+            if (auto* t = song.track (watchedTrack))
+                for (auto lfo : Modulators::lfosOf (*t))
+                    content.addAndMakeVisible (lfoPanels.add (new LfoPanel (song, lfo)));
         }
 
         addButton.setVisible (watchedTrack != 0);
@@ -1210,7 +1210,6 @@ private:
     uint64_t previewingClip = 0;
     std::unique_ptr<MidiLanes::Lane> lane;
 
-    te::EditItemID itemId() const   { return te::EditItemID::fromRawID (clipId); }
     std::vector<uint64_t> withOthers() const { auto all = others; all.insert (all.begin(), clipId); return all; }
 
     const Node* sequenceOf (uint64_t clip) const
@@ -1400,29 +1399,34 @@ private:
         }
     }
 
-    /** Plays a note on the track of the clip it belongs to (the target's by default), through
-        Tracktion's track until 15f-9c-5. */
+    /** Plays a note on the track of the clip it belongs to (the target's by default). */
     void previewNote (int note, uint64_t on = 0)
     {
         stopPreview();
         previewingClip = on != 0 ? on : clipId;
 
-        if (auto* c = song.tracktionClip (previewingClip))
-            if (auto at = dynamic_cast<te::AudioTrack*> (c->getTrack()))
-            {
-                at->injectLiveMidiMessage (juce::MidiMessage::noteOn (1, note, (juce::uint8) 100), {});
-                previewingNote = note;
-            }
+        if (const auto track = trackOfClip (previewingClip))
+        {
+            SongInputs::playIntoTrack (song, track, juce::MidiMessage::noteOn (1, note, (juce::uint8) 100));
+            previewingNote = note;
+        }
     }
 
     void stopPreview()
     {
         if (previewingNote >= 0)
-            if (auto* c = song.tracktionClip (previewingClip))
-                if (auto at = dynamic_cast<te::AudioTrack*> (c->getTrack()))
-                    at->injectLiveMidiMessage (juce::MidiMessage::noteOff (1, previewingNote), {});
+            if (const auto track = trackOfClip (previewingClip))
+                SongInputs::playIntoTrack (song, track, juce::MidiMessage::noteOff (1, previewingNote));
 
         previewingNote = -1;
+    }
+
+    /** The id of the track a clip is on (or whose slot it's in), or 0. */
+    uint64_t trackOfClip (uint64_t clip) const
+    {
+        auto* n = song.clip (clip);
+        auto* t = n != nullptr ? engine::OpenSong::trackOf (*n) : nullptr;
+        return t != nullptr ? engine::OpenSong::idOf (*t) : 0;
     }
 
     void timerCallback() override

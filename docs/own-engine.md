@@ -4025,6 +4025,12 @@ nothing that plays sound depends on Tracktion's objects.
     seconds. Views 269 to 259; the adapters 8 up (devices) and 1 (files); the app 3,395 to
     3,394. Tests: "audio editors", "warp markers", as they were.
 
+    15h-6c-17: the piano roll auditions a note on its clip's track by id
+    (`SongInputs::playIntoTrack`), and the device chain lists a track's LFOs from the song
+    (`Modulators::lfosOf`). Views 259 to 253; the adapters 1 up; the app 3,394 to 3,389.
+    Tests: "lfos from the song" (new: a track's LFOs, added and undone, as Tracktion's track
+    has them, on every track).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

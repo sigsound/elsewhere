@@ -268,6 +268,14 @@ namespace SongInputs
         return n != nullptr && engine::Values::getBool (*n, "frozenIndividually", false);
     }
 
+    /** Plays a MIDI message into a track right away, as if from its input (a note auditioned
+        in the piano roll, say). */
+    inline void playIntoTrack (engine::OpenSong& song, uint64_t track, const juce::MidiMessage& m)
+    {
+        if (auto* at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
+            at->injectLiveMidiMessage (m, {});
+    }
+
     /** Freezes a track (or unfreezes it); one whose sound goes to another track can't be. */
     inline void setFrozen (engine::OpenSong& song, uint64_t track, bool frozen)
     {

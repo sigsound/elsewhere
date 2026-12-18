@@ -4069,6 +4069,50 @@ namespace
                  differ.isEmpty(), differ.joinIntoString (", "));
     }
 
+    // 15h-6c-17: a track's LFOs listed from the song, as Tracktion's track has them
+    void lfosFromSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("lfos.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (2);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        juce::StringArray differ;
+        int cases = 0;
+
+        auto compare = [&] (const juce::String& what)
+        {
+            for (auto* t : te::getAllTracks (*edit))
+            {
+                std::vector<uint64_t> a;
+                if (auto ml = t->getModifierList())
+                    for (auto l : te::getModifiersOfType<te::LFOModifier> (*ml))
+                        a.push_back (l->itemID.getRawID());
+
+                // (the arranger, chord, marker and tempo tracks aren't the song's tracks, and have none)
+                auto* n = song.track (t->itemID.getRawID());
+                ++cases;
+
+                if (n == nullptr ? ! a.empty() : Modulators::lfosOf (*n) != a)
+                    differ.add (what + " on " + t->getName());
+            }
+        };
+
+        auto tracks = te::getAudioTracks (*edit);
+        compare ("none");
+        edit->getUndoManager().beginNewTransaction();
+        Modulators::addLFO (*tracks[0]);
+        compare ("one");
+        edit->getUndoManager().beginNewTransaction();
+        Modulators::addLFO (*tracks[0]);
+        Modulators::addLFO (*tracks[1]);
+        compare ("three");
+        edit->getUndoManager().undo();
+        compare ("undone");
+
+        c.check ("lfos from the song: a track's LFOs listed from the song as from Tracktion's track (" + juce::String (cases) + " cases)",
+                 differ.isEmpty(), differ.joinIntoString (", "));
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -25725,6 +25769,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("drum map from the song").contains (only))
             drumMapFromSong (c, engine, outDir);
 
+        if (juce::String ("lfos from the song").contains (only))
+            lfosFromSong (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -25787,6 +25834,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     laneById (c, engine, outDir);
     clipMenuById (c, engine, outDir);
     drumMapFromSong (c, engine, outDir);
+    lfosFromSong (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
