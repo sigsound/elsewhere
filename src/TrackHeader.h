@@ -57,12 +57,12 @@ inline void showOutputMenu (engine::OpenSong& song, uint64_t trackId, juce::Comp
 
     m.addItem ("New Bus", [s, trackId]
     {
-        // One undo for the bus and the route into it (the new track is Tracktion's to make, until 15h)
+        // One undo for the bus and the route into it
         s->newStep ("New bus");
 
-        if (auto bus = Routing::createBus (s->tracktionEdit()))
+        if (const auto bus = Routing::createBus (*s))
             if (auto* t = s->track (trackId); t != nullptr)
-                if (auto* b = s->track (bus->itemID.getRawID()))
+                if (auto* b = s->track (bus))
                     s->change ({}, [&] (engine::song::Writer& w) { engine::song::setOutputToTrack (w, s->root(), *t, b); });
     });
 

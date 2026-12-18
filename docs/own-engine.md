@@ -4124,6 +4124,17 @@ nothing that plays sound depends on Tracktion's objects.
     of grouping, ungrouping and moving tracks with returns, and 20 undos, against Tracktion's
     way; it fails when grouped tracks keep their sends).
 
+    15h-6d-5: routing by id. New Bus makes its track from the song (`Routing::createBus
+    (OpenSong&)`): "Bus", "Bus 2"... after the last top-level track that isn't a return,
+    grey, marked a bus (out of the undo, as before), with a send for each return. Export
+    finds a bus's stem by whether any track plays into it, from the song (`Routing::isFed`).
+    The dev tools key and route by id through `SongMixer`. Routing's Tracktion versions
+    (inputs, `dependsOn`, outputs, sidechains), used only by the checks now, move to
+    `src/RoutingTracktionTests.h`; `Routing.h` has no Tracktion left. Mixing 292 to 251; the
+    app 3,304 to 3,263. Tests: "buses by id" (new: 40 random steps of buses, new tracks,
+    groups and outputs, and 15 undos, against Tracktion's way, failing with the bus left
+    unmarked; and 1,734 answers of whether a track is fed, the same as Tracktion's feeders).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

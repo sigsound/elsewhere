@@ -120,6 +120,15 @@ namespace Export
     }
 
     //==============================================================================
+    /** The song a node is in (its root). */
+    inline const engine::Node* rootOf (const engine::Node& n)
+    {
+        auto* r = &n;
+        while (r->parent() != nullptr)
+            r = r->parent();
+        return r;
+    }
+
     /** The tracks heard in the mix that have something to play: the stems. */
     inline juce::Array<te::AudioTrack*> getStemTracks (te::Edit& edit)
     {
@@ -140,7 +149,7 @@ namespace Export
             auto* node = engine::nodeOf (*t);
             bool hasClips = node != nullptr && ! engine::song::Track { *node }.clips().empty();
 
-            if (! hasClips && ! Mixing::isReturnTrack (*t) && Routing::getFeeders (*t).isEmpty())
+            if (! hasClips && ! Mixing::isReturnTrack (*t) && (node == nullptr || ! Routing::isFed (*rootOf (*node), *node)))
                 continue;
 
             tracks.add (t);

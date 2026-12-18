@@ -19,6 +19,7 @@
 #include "../../Mixing.h"
 #include "../../MixingTracktionTests.h"
 #include "../../NewTrack.h"
+#include "../../RoutingTracktionTests.h"
 #include "../../Mastering.h"
 #include "../../TrackList.h"
 #include "../../MixerView.h"
@@ -4921,6 +4922,147 @@ namespace
                    + juce::String (moves) + " moves, with returns; " + juce::String (undone) + " undone)",
                  same == steps && undoneSame == undone && groups > 5 && ungroups > 3 && moves > 5,
                  juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 5000));
+    }
+
+    // 15h-6d-5: New Bus by id against Tracktion's way, and a bus's feeders from the song
+    void busesById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<te::Edit> edit;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+            engine::OpenSong& song() { return view->song(); }
+        };
+
+        auto make = [&] (const juce::String& name)
+        {
+            Side s;
+            s.edit = te::createEmptyEdit (engine, outDir.getChildFile (name));
+            s.edit->ensureNumberOfAudioTracks (5);
+            s.selection = std::make_unique<engine::EditSelection> (*s.edit);
+            s.view = std::make_unique<EditViewState> (*s.edit, *s.selection);
+            Mixing::createReturnTrack (*s.edit);
+            s.edit->getUndoManager().clearUndoHistory();
+            return s;
+        };
+
+        auto a = make ("buses-a.tracktionedit");     // Tracktion's
+        auto b = make ("buses-b.tracktionedit");     // by id
+        engine::EditHistory historyB (*b.edit);
+        juce::Random random (6505);
+
+        auto describe = [] (Side& s)
+        {
+            juce::StringArray out;
+
+            for (auto* t : te::getAllTracks (*s.edit))
+            {
+                juce::String line = t->state.getType().toString() + " " + t->getName() + " " + t->getColour().toString()
+                                      + " bus " + t->state[Routing::busProp].toString()
+                                      + " parent " + (t->getParentTrack() != nullptr ? t->getParentTrack()->getName() : juce::String ("-"));
+
+                if (auto* at = dynamic_cast<te::AudioTrack*> (t))
+                    line << " out " << (at->getOutput().getDestinationTrack() != nullptr ? at->getOutput().getDestinationTrack()->getName() : juce::String ("-"));
+
+                for (auto* p : t->pluginList.getPlugins())
+                    line << " [" << p->getPluginType() << " " << p->state["busNum"].toString() << "]";
+
+                out.add (line);
+            }
+
+            out.add ("undo \"" + s.edit->getUndoManager().getUndoDescription() + "\"");
+            return out.joinIntoString ("\n");
+        };
+
+        auto audioTracks = [] (Side& s) { return te::getAudioTracks (*s.edit); };
+
+        int steps = 0, same = 0, undone = 0, undoneSame = 0, buses = 0, routed = 0, fedChecked = 0, fedSame = 0, fed = 0;
+        juce::String firstDifference, fedDifference;
+
+        auto compare = [&] (const juce::String& when, int& counter)
+        {
+            const auto da = describe (a), db = describe (b);
+
+            if (da == db)
+                ++counter;
+            else if (firstDifference.isEmpty())
+                firstDifference = when + ":\n" + da + "\n--- by id:\n" + db;
+
+            // Which tracks are fed, from the song, as Tracktion's feeders say
+            for (auto* s : { &a, &b })
+                for (auto* t : audioTracks (*s))
+                    if (auto* n = engine::nodeOf (*t))
+                    {
+                        const bool theirs = ! Routing::getFeeders (*t).isEmpty();
+                        const bool ours = Routing::isFed (s->song().root(), *n);
+                        ++fedChecked;
+                        fed += theirs ? 1 : 0;
+
+                        if (theirs == ours)
+                            ++fedSame;
+                        else if (fedDifference.isEmpty())
+                            fedDifference = when + ": " + t->getName() + (theirs ? " fed" : " not fed");
+                    }
+        };
+
+        for (int step = 0; step < 40; ++step)
+        {
+            const int what = random.nextInt (5);
+            const auto ta = audioTracks (a), tb = audioTracks (b);
+
+            if (what == 0)
+            {
+                a.song().newStep ("New bus");
+                Routing::createBus (*a.edit);
+                b.song().newStep ("New bus");
+                Routing::createBus (b.song());
+                ++buses;
+            }
+            else if (what == 1)
+            {
+                const bool midi = random.nextBool();
+                NewTrack::add (*a.view, midi);
+                NewTrack::add (*b.view, midi);
+            }
+            else if (what == 2 && ta.size() > 3)
+            {
+                const int x = random.nextInt (ta.size()), y = random.nextInt (ta.size());
+                Mixing::groupTracks (a.song(), { ta[x]->itemID.getRawID(), ta[y]->itemID.getRawID() });
+                Mixing::groupTracks (b.song(), { tb[x]->itemID.getRawID(), tb[y]->itemID.getRawID() });
+            }
+            else
+            {
+                // A track played into another (a bus, often), or back to Main
+                const int x = random.nextInt (ta.size()), y = random.nextInt (ta.size() + 1);
+                SongMixer::setOutput (a.song(), ta[x]->itemID.getRawID(), y < ta.size() ? ta[y]->itemID.getRawID() : 0);
+                SongMixer::setOutput (b.song(), tb[x]->itemID.getRawID(), y < tb.size() ? tb[y]->itemID.getRawID() : 0);
+                ++routed;
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++steps;
+            compare ("step " + juce::String (step), same);
+        }
+
+        for (int i = 0; i < 15; ++i)
+        {
+            a.edit->getUndoManager().undo();
+            b.edit->getUndoManager().undo();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++undone;
+            compare ("undo " + juce::String (i), undoneSame);
+        }
+
+        c.check ("buses by id: New Bus (named, grey, marked, after the last track that isn't a return, with sends) as Tracktion's way made it ("
+                   + juce::String (steps) + " steps: " + juce::String (buses) + " buses, " + juce::String (routed) + " outputs set, with new tracks and groups; "
+                   + juce::String (undone) + " undone)",
+                 same == steps && undoneSame == undone && buses > 4,
+                 juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 5000));
+
+        c.check ("buses by id: which tracks are fed (played into by another) from the song, as Tracktion's feeders say ("
+                   + juce::String (fedChecked) + " asked, " + juce::String (fed) + " fed)",
+                 fedSame == fedChecked && fed > 20, juce::String (fedSame) + " the same; " + fedDifference);
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
@@ -26654,6 +26796,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("buses by id").contains (only))
+            busesById (c, engine, outDir);
+
         if (juce::String ("groups by id").contains (only))
             groupsById (c, engine, outDir);
 
@@ -26739,6 +26884,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     }
     returnTrackById (c, engine, outDir);
     groupsById (c, engine, outDir);
+    busesById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

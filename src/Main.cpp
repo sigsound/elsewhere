@@ -2743,15 +2743,16 @@ private:
                     if (tracks.size() > 1)
                     {
                         engine::edits::setName (*tracks[1], "Kick");
-                        if (auto* p = engine::edits::addDevice (at->pluginList, CompressorDevice::xmlTypeName, 0))
-                        {
-                            Routing::setSidechain (*p, tracks[1]);
-                        }
+                        auto& song = mc->getViewState().song();
+                        const auto kick = tracks[1]->itemID.getRawID();
 
-                        if (auto bus = Routing::createBus (edit))
+                        if (auto* p = engine::edits::addDevice (at->pluginList, CompressorDevice::xmlTypeName, 0))
+                            SongMixer::setKey (SongDevice (song, p->itemID.getRawID()), kick);
+
+                        if (const auto bus = Routing::createBus (song))
                         {
-                            engine::edits::setName (*bus, "Drum Bus");
-                            Routing::setOutput (*tracks[1], bus);
+                            engine::edits::setName (*song.tracktionTrack (bus), "Drum Bus");
+                            SongMixer::setOutput (song, kick, bus);
                         }
                     }
 
