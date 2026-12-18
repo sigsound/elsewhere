@@ -17,6 +17,7 @@
 #include "../../Markers.h"
 #include "../../MidiCapture.h"
 #include "../../Mixing.h"
+#include "../../NewTrack.h"
 #include "../../Mastering.h"
 #include "../../TrackList.h"
 #include "../../MixerView.h"
@@ -4453,6 +4454,189 @@ namespace
                    + juce::String (lists) + " lists, with groups, hidden tracks and closed groups); a clip duplicated after itself; a track duplicated and taken out",
                  listsSame == lists && duplicated && trackCopied && trackGone,
                  juce::String (listsSame) + " lists the same; " + juce::String (duplicated ? 1 : 0) + juce::String (trackCopied ? 1 : 0) + juce::String (trackGone ? 1 : 0));
+    }
+
+    // 15h-6d-2: New Track, by id, against the app's Tracktion version (kept here)
+    namespace NewTrackTracktion
+    {
+        inline te::Track* lastNonReturn (te::Edit& edit)
+        {
+            te::Track* last = nullptr;
+
+            for (auto t : te::getTopLevelTracks (edit))
+                if ((t->isAudioTrack() || t->isFolderTrack()) && ! Mixing::isReturnTrack (*t))
+                    last = t;
+
+            return last;
+        }
+
+        inline te::AudioTrack* add (EditViewState& view, engine::EditSelection& selection, bool withInstrument)
+        {
+            auto& edit = view.edit;
+            edit.getUndoManager().beginNewTransaction (withInstrument ? "New MIDI Track" : "New Audio Track");
+
+            te::Track* preceding = view.focusedTracktionTrack();
+
+            if (preceding == nullptr || preceding->isMasterTrack() || Mixing::isReturnTrack (*preceding))
+                preceding = lastNonReturn (edit);
+
+            auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
+
+            if (track == nullptr)
+                return nullptr;
+
+            auto index = te::getAudioTracks (edit).indexOf (track.get());
+            engine::edits::setColour (*track, EngineHelpers::trackColourFor (index));
+
+            if (withInstrument)
+            {
+                engine::edits::setName (*track, "MIDI " + juce::String (index + 1));
+                EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
+            }
+            else
+            {
+                engine::edits::setName (*track, "Audio " + juce::String (index + 1));
+
+                for (auto instance : edit.getAllInputDevices())
+                {
+                    if (instance->getInputDevice().getDeviceType() != te::InputDevice::waveDevice)
+                        continue;
+
+                    if (instance->getTargets().isEmpty() && instance->getInputDevice().getName().containsChar ('/') == false)
+                    {
+                        EngineHelpers::assignInputToTrack (*instance, *track);
+                        break;
+                    }
+                }
+            }
+
+            track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
+            Mixing::ensureSends (*track);
+
+            view.focusTrack (track.get());
+            selection.selectOnly (track.get());
+            return track.get();
+        }
+    }
+
+    void newTrackById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<te::Edit> edit;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+        };
+
+        auto make = [&] (const juce::String& name)
+        {
+            Side s;
+            s.edit = te::createEmptyEdit (engine, outDir.getChildFile (name));
+            s.edit->ensureNumberOfAudioTracks (2);
+            s.edit->getTransport().ensureContextAllocated();     // (for its inputs)
+            s.edit->getSceneList().ensureNumberOfScenes (4);
+            for (auto t : te::getAudioTracks (*s.edit))
+                t->getClipSlotList().ensureNumberOfSlots (4);
+            s.selection = std::make_unique<engine::EditSelection> (*s.edit);
+            s.view = std::make_unique<EditViewState> (*s.edit, *s.selection);
+            return s;
+        };
+
+        auto a = make ("newtrack-a.tracktionedit");     // Tracktion's
+        auto b = make ("newtrack-b.tracktionedit");     // by id
+        engine::EditHistory historyB (*b.edit);
+        juce::Random random (6202);
+
+        // What a track is, comparable across the two edits (whose ids differ)
+        auto describe = [] (Side& s)
+        {
+            juce::StringArray out;
+            auto& song = s.view->song();
+
+            for (auto* t : te::getAllTracks (*s.edit))
+            {
+                juce::String line = t->state.getType().toString() + " " + t->getName() + " " + t->getColour().toString()
+                                      + " parent " + (t->getParentTrack() != nullptr ? t->getParentTrack()->getName() : juce::String ("-"));
+
+                for (auto* p : t->pluginList.getPlugins())
+                    line << " [" << p->getPluginType() << (p->isSynth() ? " synth" : "") << "]";
+
+                if (auto* at = dynamic_cast<te::AudioTrack*> (t))
+                {
+                    line << " slots " << at->getClipSlotList().getClipSlots().size();
+
+                    for (auto* in : s.edit->getAllInputDevices())
+                        if (te::isOnTargetTrack (*in, *at, 0))
+                            line << " in " << in->getInputDevice().getName();
+                }
+
+                if (t->itemID.getRawID() == s.view->focusedTrackId())
+                    line << " focused";
+
+                if (song.selection().getSelection().isSelected ({ engine::Selection::Kind::track, t->itemID.getRawID() }))
+                    line << " selected";
+
+                out.add (line);
+            }
+
+            out.add ("undo \"" + s.edit->getUndoManager().getUndoDescription() + "\"");
+            return out.joinIntoString ("\n");
+        };
+
+        int steps = 0, same = 0;
+        juce::String firstDifference;
+
+        for (int step = 0; step < 40; ++step)
+        {
+            const int what = random.nextInt (6);
+            const int pick = random.nextInt (64);
+
+            // The same focus on both (by place), then the same command
+            auto tracksA = te::getAllTracks (*a.edit);
+            auto tracksB = te::getAllTracks (*b.edit);
+            const int focus = pick % (tracksA.size() + 1);
+
+            for (auto [s, tracks] : { std::pair { &a, tracksA }, std::pair { &b, tracksB } })
+                s->view->focusTrack (focus < tracks.size() ? tracks[focus] : (te::Track*) nullptr);
+
+            if (what == 5)
+            {
+                // A return now and then, and a group, so the new track has more to go after
+                Mixing::createReturnTrack (*a.edit);
+                Mixing::createReturnTrack (*b.edit);
+            }
+            else if (what == 4 && tracksA.size() > 3)
+            {
+                Mixing::groupTracks (*a.edit, { tracksA[1], tracksA[2] });
+                Mixing::groupTracks (*b.edit, { tracksB[1], tracksB[2] });
+            }
+            else
+            {
+                const bool midi = what % 2 == 0;
+                NewTrackTracktion::add (*a.view, *a.selection, midi);
+                NewTrack::add (*b.view, midi);
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++steps;
+
+            const auto da = describe (a), db = describe (b);
+
+            if (da == db)
+                ++same;
+            else if (firstDifference.isEmpty())
+                firstDifference = "step " + juce::String (step) + ":\n" + da + "\n--- by id:\n" + db;
+        }
+
+        int withInput = 0;
+        for (auto& line : juce::StringArray::fromLines (describe (b)))
+            withInput += line.contains (" in ") ? 1 : 0;
+
+        c.check ("new track by id: New MIDI and Audio Track after the focused track (or the last, past the master and returns), named, coloured, "
+                   "with an instrument or the next free input, slots and sends, focused and selected, as Tracktion's way made them ("
+                   + juce::String (steps) + " steps, with returns and groups; " + juce::String (withInput) + " tracks given an input)",
+                 same == steps && withInput > 0,
+                 juce::String (same) + " the same; " + firstDifference.substring (0, 3000));
     }
 
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
@@ -26186,6 +26370,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("new track by id").contains (only))
+        {
+            DeviceRig rig (48000.0, 512);     // (for its inputs)
+            newTrackById (c, rig.engine, outDir);
+        }
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -26253,6 +26443,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     automationMenuFromSong (c, engine, outDir);
     reorderStaysWithStep (c, engine, outDir);
     shellEditsById (c, engine, outDir);
+    {
+        DeviceRig rig (48000.0, 512);     // (for its inputs)
+        newTrackById (c, rig.engine, outDir);
+    }
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

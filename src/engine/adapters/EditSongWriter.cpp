@@ -1946,6 +1946,23 @@ namespace edits
             edits::deleteTrack (t);
     }
 
+    uint64_t insertNewTrack (OpenSong& song, uint64_t preceding)
+    {
+        if (auto t = insertNewAudioTrack (song.tracktionEdit(), nullptr, song.tracktionTrack (preceding)))
+            return t->itemID.getRawID();
+
+        return 0;
+    }
+
+    uint64_t addDevice (OpenSong& song, uint64_t track, const juce::String& type, int index)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            if (auto* p = addDevice (t->pluginList, type, index))
+                return p->itemID.getRawID();
+
+        return 0;
+    }
+
     uint64_t duplicateTrack (OpenSong& song, uint64_t track)
     {
         if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))

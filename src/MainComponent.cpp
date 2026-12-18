@@ -4,6 +4,7 @@
 #include "devices/LiveMidi.h"
 #include "MainComponent.h"
 #include "Mixing.h"
+#include "NewTrack.h"
 #include "PluginWindow.h"
 #include "MasteringView.h"
 #include "SomewhereBeat.h"
@@ -140,7 +141,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         auto target = viewState->focusedTracktionTrack();
 
         if (target == nullptr || target->isMasterTrack())
-            target = addTrack (false);
+            target = viewState->song().tracktionTrack (addTrack (false));
 
         if (target != nullptr)
             importFile (f, *target, Playback (project->getEdit()).getPosition());
@@ -164,7 +165,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
                 track = t;
 
         if (track == nullptr)
-            if ((track = addTrack (false)) != nullptr)
+            if ((track = dynamic_cast<te::AudioTrack*> (viewState->song().tracktionTrack (addTrack (false)))) != nullptr)
                 engine::edits::setName (*track, name);
 
         if (track == nullptr)
@@ -227,7 +228,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         auto target = viewState->focusedTracktionTrack();
 
         if (target == nullptr || target->isMasterTrack())
-            target = addTrack (f.hasFileExtension (FileTypes::midi));
+            target = viewState->song().tracktionTrack (addTrack (f.hasFileExtension (FileTypes::midi)));
 
         if (target != nullptr)
             importFile (f, *target, Playback (project->getEdit()).getPosition());
@@ -402,30 +403,34 @@ void MainComponent::setupInputs()
     moves the inputs there; tracks armed by hand keep theirs as well. */
 void MainComponent::routeMidiToFocusedTrack()
 {
-    auto at = dynamic_cast<te::AudioTrack*> (viewState->focusedTracktionTrack());
+    auto& song = viewState->song();
+    const auto id = viewState->focusedTrackId();
+    auto* n = song.track (id);
 
-    if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at) || lastMidiTarget == at)
+    if (n == nullptr || ! n->hasType ("TRACK") || lastMidiTarget == id)
         return;
 
-    SongInputs::routeMidiTo (viewState->song(), at->itemID.getRawID());
-    lastMidiTarget = at;
+    bool instrument = false;
+
+    for (auto* d : SongDevice::chainOf (song.root(), *n))
+        instrument = instrument || SongDevice (song, engine::OpenSong::idOf (*d)).isInstrument();
+
+    if (! instrument)
+        return;
+
+    SongInputs::routeMidiTo (song, id);
+    lastMidiTarget = id;
 }
 
-te::Track* MainComponent::getLastNonReturnTrack()
+uint64_t MainComponent::getLastNonReturnTrack() const
 {
-    te::Track* last = nullptr;
-
-    for (auto t : te::getTopLevelTracks (project->getEdit()))
-        if ((t->isAudioTrack() || t->isFolderTrack()) && ! Mixing::isReturnTrack (*t))
-            last = t;
-
-    return last;
+    return NewTrack::lastTopLevel (viewState->song());
 }
 
 te::AudioTrack* MainComponent::addDrumTrack()
 {
     auto& edit = project->getEdit();
-    auto track = addTrack (true);
+    auto track = dynamic_cast<te::AudioTrack*> (viewState->song().tracktionTrack (addTrack (true)));
     if (track == nullptr)
         return nullptr;
 
@@ -449,54 +454,9 @@ te::AudioTrack* MainComponent::addDrumTrack()
     return track;
 }
 
-te::AudioTrack* MainComponent::addTrack (bool withInstrument)
+uint64_t MainComponent::addTrack (bool withInstrument)
 {
-    auto& edit = project->getEdit();
-    edit.getUndoManager().beginNewTransaction (withInstrument ? "New MIDI Track" : "New Audio Track");
-
-    te::Track* preceding = viewState->focusedTracktionTrack();
-
-    if (preceding == nullptr || preceding->isMasterTrack() || Mixing::isReturnTrack (*preceding))
-        preceding = getLastNonReturnTrack();
-
-    auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
-
-    if (track == nullptr)
-        return nullptr;
-
-    auto index = te::getAudioTracks (edit).indexOf (track.get());
-    engine::edits::setColour (*track, EngineHelpers::trackColourFor (index));
-
-    if (withInstrument)
-    {
-        engine::edits::setName (*track, "MIDI " + juce::String (index + 1));
-        EngineHelpers::insertBuiltInPlugin (*track, EngineHelpers::defaultInstrumentType, 0);
-    }
-    else
-    {
-        engine::edits::setName (*track, "Audio " + juce::String (index + 1));
-
-        // Give each new audio track the next free mono input
-        for (auto instance : edit.getAllInputDevices())
-        {
-            if (instance->getInputDevice().getDeviceType() != te::InputDevice::waveDevice)
-                continue;
-
-            if (instance->getTargets().isEmpty() && instance->getInputDevice().getName().containsChar ('/') == false)
-            {
-                EngineHelpers::assignInputToTrack (*instance, *track);
-                break;
-            }
-        }
-    }
-
-    auto numScenes = edit.getSceneList().getScenes().size();
-    track->getClipSlotList().ensureNumberOfSlots (numScenes);
-    Mixing::ensureSends (*track);
-
-    viewState->focusTrack (track.get());
-    selectionManager->selectOnly (track.get());
-    return track.get();
+    return NewTrack::add (*viewState, withInstrument);
 }
 
 //==============================================================================
@@ -648,7 +608,7 @@ void MainComponent::importSomewhereBeat (const juce::File& folder, double start,
 
         // Sent again from the phone: its new tracks take the old ones' place (one undo step brings them back)
         static const juce::Identifier sentAs ("somewhereSong");
-        te::Track* after = safeThis->getLastNonReturnTrack();
+        te::Track* after = safeThis->viewState->song().tracktionTrack (safeThis->getLastNonReturnTrack());
         if (replacing.isNotEmpty())
         {
             juce::Array<te::Track*> old;
@@ -729,7 +689,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         bool isMidi = f.hasFileExtension (FileTypes::midi);
 
         // Build the track without the default input so importing 20 stems doesn't grab 20 inputs
-        auto preceding = lastTrack != nullptr ? lastTrack : getLastNonReturnTrack();
+        auto preceding = lastTrack != nullptr ? lastTrack : viewState->song().tracktionTrack (getLastNonReturnTrack());
         auto track = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
 
         if (track == nullptr)

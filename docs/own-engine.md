@@ -4089,6 +4089,18 @@ nothing that plays sound depends on Tracktion's objects.
     through groups, hidden tracks and closed groups, the same as from Tracktion's tracks; a
     clip and a track duplicated, a track taken out).
 
+    15h-6d-2: New MIDI Track and New Audio Track by id (`NewTrack::add`, `src/NewTrack.h`).
+    The track goes after the focused one (or the last top-level track that isn't a return),
+    from the song: its name and colour by where it is among the tracks that play clips, a
+    slot for each scene and a send for each return, as song writes in the same step. The
+    instrument goes on through `edits::addDevice` by id; an audio track's free mono input
+    through `SongInputs::giveFreeMonoInput`. `MainComponent::addTrack` and
+    `getLastNonReturnTrack` return ids, and Auto arm follows the focused track by id (an
+    instrument from the song's devices). Mixing 341 to 331; the app 3,348 to 3,340. Tests:
+    "new track by id" (new: 40 steps against the Tracktion version kept in the tests, with
+    returns and groups, on an engine with the pretend interface's inputs; it fails with the
+    input left out).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

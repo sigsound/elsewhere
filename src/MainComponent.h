@@ -165,11 +165,11 @@ public:
     /** Closes any open file chooser (used by the dev self-checks). */
     void dismissFileChooser()       { chooser.reset(); }
 
-    te::AudioTrack* addTrack (bool withInstrument);
+    uint64_t addTrack (bool withInstrument);       // the new track's id, or 0
 
     /** A drum track: Elsewhere Drums plus an 8-bar section to start from. */
     te::AudioTrack* addDrumTrack();
-    te::Track* getLastNonReturnTrack();
+    uint64_t getLastNonReturnTrack() const;       // the last top-level track or group that isn't a return, or 0
 
     /** For the README screenshots (--showcase): collaborators shown as if they were in the
         project, and a view picked directly. */
@@ -286,7 +286,7 @@ private:
     void playbackChanged();
     void timerCallback() override;
 
-    te::SafeSelectable<te::Track> lastMidiTarget;
+    uint64_t lastMidiTarget = 0;
     std::unique_ptr<juce::FileChooser> chooser, referenceChooser;
     void createTracksForImportedFiles (const juce::Array<juce::File>& originals, const juce::Array<juce::File>& local, double start);
 };

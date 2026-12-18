@@ -3071,7 +3071,7 @@ private:
             at (1.0, [=, this]
             {
                 if (role != "A") return;
-                auto t = mainComponent->addTrack (false);
+                auto t = mainComponent->getViewState().song().tracktionTrack (mainComponent->addTrack (false));
                 engine::edits::setName (*t, "net " + juce::String ((juce::int64) juce::Time::currentTimeMillis()));
             });
 
@@ -3181,7 +3181,7 @@ private:
                     else
                     {
                         t->setMute (true);
-                        engine::edits::setName (*mainComponent->addTrack (false), "B track");
+                        engine::edits::setName (*mainComponent->getViewState().song().tracktionTrack (mainComponent->addTrack (false)), "B track");
                     }
                 }
             });
@@ -3446,7 +3446,7 @@ private:
 
             if (role == "A")
             {
-                auto t = mainComponent->addTrack (true);
+                auto t = dynamic_cast<te::AudioTrack*> (mainComponent->getViewState().song().tracktionTrack (mainComponent->addTrack (true)));
                 engine::edits::setName (*t, "A track");
                 engine::edits::setVolumeDb (*t->getVolumePlugin(), -6.0f);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by A");
@@ -3459,7 +3459,7 @@ private:
             }
             else
             {
-                auto t = mainComponent->addTrack (false);
+                auto t = mainComponent->getViewState().song().tracktionTrack (mainComponent->addTrack (false));
                 engine::edits::setName (*t, "B track");
                 engine::edits::setBpm (*edit.tempoSequence.getTempo (0), 128.0);
                 if (auto b = findTrack ("Bass")) engine::edits::setName (*b, "Bass renamed by B");

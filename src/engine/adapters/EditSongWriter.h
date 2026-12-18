@@ -404,6 +404,14 @@ namespace edits
     /** A copy of a track that plays clips, after it (see duplicateTrack above); its id, or 0. */
     uint64_t duplicateTrack (OpenSong&, uint64_t track);
 
+    /** A new track that plays clips, with its fader and meter, after `preceding` (a track's
+        id; 0 for the start of the song); its id, or 0. */
+    uint64_t insertNewTrack (OpenSong&, uint64_t preceding);
+
+    /** A built-in device on a track's chain, as its `index`th (-1 for the end, before the
+        mixer's own devices); its id, or 0. */
+    uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1);
+
     /** Whether a clip can loop, and whether it does. */
     bool canLoop (OpenSong&, uint64_t clip);
     bool isLooping (OpenSong&, uint64_t clip);

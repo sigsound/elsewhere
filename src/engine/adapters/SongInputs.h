@@ -206,6 +206,18 @@ namespace SongInputs
         });
     }
 
+    /** Gives a new track the next free mono audio input (one going to nothing yet), as part of
+        the step under way. */
+    inline void giveFreeMonoInput (engine::OpenSong& song, uint64_t track)
+    {
+        for (auto& in : all (song))
+            if (in.isAudio() && in.instance->getTargets().isEmpty() && ! in.instance->getInputDevice().getName().containsChar ('/'))
+            {
+                [[maybe_unused]] auto res = engine::edits::setTarget (*in.instance, te::EditItemID::fromRawID (track), true, true, 0);
+                return;
+            }
+    }
+
     /** Auto arm: every MIDI input goes to a track, armed, and leaves the other tracks it was
         on, except those armed by hand (and targets that aren't tracks, such as a Session slot
         being recorded into). Not a step, as it never has been. */
