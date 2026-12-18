@@ -99,6 +99,16 @@ public:
     std::optional<juce::String> nameOf (uint64_t id) const;
     std::optional<bool> isInstrument (uint64_t id) const;
 
+    /** How many audio channels a kept device takes in and gives out: one of Elsewhere's two
+        and two (and two more for its key, if it takes one), a hosted plug-in as many as it
+        says (none while it isn't loaded). Nothing for one not kept here. */
+    struct Channels
+    {
+        int ins = 0, outs = 0;
+    };
+
+    std::optional<Channels> channelsOf (uint64_t id) const;
+
     /** A device's controls set from its node in the song from now on, as it changes (once
         it's in the song, if it isn't yet); until then they're as its plug-in sets them. */
     void followSong (const juce::ValueTree& state);

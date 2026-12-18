@@ -4578,6 +4578,58 @@ namespace
         }
     }
 
+    // 15h-6f-6b: whether a device takes a key, and how many inputs it's wired for, the
+    // engine's to say (its device's channels), the same as Tracktion's plug-in says
+    void keysByTheEngine (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("keys.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto track = te::getAudioTracks (*edit)[0];
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        juce::StringArray wrong;
+        int checked = 0, keyed = 0;
+
+        auto compare = [&] (te::Plugin* p, const juce::String& what)
+        {
+            if (p == nullptr)
+                return;
+
+            juce::StringArray ins, outs;
+            p->getChannelNames (&ins, &outs);
+            const SongDevice d (song, p->itemID.getRawID());
+            const auto ch = SongMixer::channelsOf (d);
+
+            if (ch.ins != ins.size() || ch.outs != outs.size())
+                wrong.add (what + " channels " + juce::String (ch.ins) + "/" + juce::String (ch.outs)
+                             + ", Tracktion's " + juce::String (ins.size()) + "/" + juce::String (outs.size()));
+
+            if (SongMixer::canKey (d) != p->canSidechain())
+                wrong.add (what + " key");
+
+            keyed += SongMixer::canKey (d) ? 1 : 0;
+            ++checked;
+        };
+
+        for (auto& entry : DeviceRegistry::getAll())
+            compare (engine::edits::addDevice (track->pluginList, entry.type, 0), entry.type);
+
+        for (auto& surge : findSurge (engine))
+        {
+            KnownPlugins::add (surge.fx);
+            HostedPlugin::setOnForTests (true);
+            compare (engine::edits::addHostedDevice (track->pluginList, surge.fx, 0), surge.fx.name + " (" + surge.format + ")");
+            HostedPlugin::setOnForTests (std::nullopt);
+        }
+
+        compare (track->getVolumePlugin(), "the fader");
+
+        c.check ("keys by the engine: whether each device takes a key, and its inputs, as Tracktion's plug-in says ("
+                   + juce::String (checked) + ", " + juce::String (keyed) + " keyed)",
+                 wrong.isEmpty() && keyed > 0 && checked > 10, wrong.joinIntoString (", "));
+    }
+
+
     //==============================================================================
     /** A hosted plug-in's saved form (engine/HostedPluginState) against JUCE's encodings and
         Tracktion's hosted plug-in: the text its state is kept as, the hash and hex its ids are
@@ -24986,6 +25038,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("mixer by ids").contains (only))
             mixerByIds (c, engine, outDir);
 
+        if (juce::String ("keys by the engine").contains (only))
+            keysByTheEngine (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25034,6 +25089,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceWindowsById (c, engine, outDir);
     presetsByTheEngine (c, engine, outDir);
     mixerByIds (c, engine, outDir);
+    keysByTheEngine (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

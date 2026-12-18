@@ -303,6 +303,22 @@ std::optional<bool> SongDevices::isInstrument (uint64_t id) const
     return {};
 }
 
+std::optional<SongDevices::Channels> SongDevices::channelsOf (uint64_t id) const
+{
+    if (auto d = findDevice (id))
+        return Channels { d->kind().keyed ? 4 : 2, 2 };
+
+    if (auto s = findSound (id))
+    {
+        if (auto* p = s->getHostedPlugin())
+            return Channels { (int) p->getMainInputChannels(), (int) p->getMainOutputChannels() };
+
+        return Channels {};
+    }
+
+    return {};
+}
+
 std::shared_ptr<engine::Processor> SongDevices::find (uint64_t id) const
 {
     const Kept* found = nullptr;

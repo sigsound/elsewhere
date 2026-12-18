@@ -4194,6 +4194,15 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion plays the song. The key input by id (15h-6f-6b) and the control surfaces'
     meters (15h-6f-6c) follow. Tests: "mixer by ids".
 
+    15h-6f-6b: whether a device takes a key, and how many inputs its key is wired for, are
+    the engine's to say: its device's channels (`SongDevices::channelsOf`: one of
+    Elsewhere's has a pair in and out, and a pair more for a key if its kind takes one; a
+    hosted plug-in as many as it says), with Tracktion's plug-in asked only for one of
+    Tracktion's own kinds (the fader, a send). `SongMixer::canKey` and `setKey`, which the
+    device views use by id, no longer ask Tracktion's plug-in. Tests: "keys by the
+    engine", every kind of device, Surge in each format and the fader against Tracktion's
+    plug-in, and the routing suite's keys.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look

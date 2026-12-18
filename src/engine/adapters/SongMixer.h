@@ -126,12 +126,32 @@ namespace SongMixer
     }
 
     //==============================================================================
-    /** Whether a device takes a key input: one on a track (the master's play after every track). */
+    /** How many audio channels a device takes in and gives out: the engine's device's (see
+        SongDevices::channelsOf), or for one of Tracktion's own kinds, Tracktion's plug-in's. */
+    inline SongDevices::Channels channelsOf (const SongDevice& device)
+    {
+        if (auto c = SongDevices::of (device.getSong().tracktionEdit()).channelsOf (device.getId()))
+            return *c;
+
+        juce::StringArray ins, outs;
+
+        if (auto* p = device.tracktion())
+            p->getChannelNames (&ins, &outs);
+
+        return { ins.size(), outs.size() };
+    }
+
+    /** Whether a device takes a key input: one on a track (the master's play after every
+        track) with more inputs than a pair, or than it has outputs. */
     inline bool canKey (const SongDevice& device)
     {
         auto* n = device.node();
-        auto* p = device.tracktion();
-        return n != nullptr && p != nullptr && engine::song::trackOfDevice (*n) != nullptr && p->canSidechain();
+
+        if (n == nullptr || engine::song::trackOfDevice (*n) == nullptr)
+            return false;
+
+        const auto c = channelsOf (device);
+        return c.ins > 2 || c.ins > c.outs;
     }
 
     /** The track keying a device (0 for none), and whether it's one that's gone (undo brings it back). */
@@ -161,10 +181,7 @@ namespace SongMixer
         if (n == nullptr || (source != 0 && ! canKeyFrom (device, source)))
             return;
 
-        // (how many inputs it has is the running device's to say, until 15h)
-        juce::StringArray ins;
-        if (auto* p = device.tracktion())
-            p->getChannelNames (&ins, nullptr);
+        const auto numInputs = channelsOf (device).ins;
 
         song.change (t != nullptr ? "Sidechain from " + nameOf (*t) : juce::String ("No sidechain"), [&] (engine::song::Writer& w)
         {
@@ -187,7 +204,7 @@ namespace SongMixer
             engine::song::setSidechainSource (w, *now, std::to_string (source));
 
             if (auto* again = w.root().at (path))
-                engine::song::addSidechainWires (w, *again, ins.size());
+                engine::song::addSidechainWires (w, *again, numInputs);
         });
     }
 
