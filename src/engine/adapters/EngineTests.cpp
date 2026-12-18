@@ -3743,6 +3743,47 @@ namespace
                  focused && gone && back, juce::String (focused ? 1 : 0) + juce::String (gone ? 1 : 0) + juce::String (back ? 1 : 0));
     }
 
+    // 15h-6c-8: the Session view's launching by the song's ids: a slot's clip found by id, a
+    // track stopped and shared by its id, and a shared action applied by track id and slot
+    void launchingById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("launching.tracktionedit"));
+        auto& e = *edit;
+        e.ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (e)[0];
+        track->setName ("Keys");
+        track->getClipSlotList().ensureNumberOfSlots (2);
+        auto* slot = track->getClipSlotList().getClipSlots()[1];
+        auto clip = te::insertMIDIClip (*slot, "Loop", { 0s, te::TimePosition::fromSeconds (2.0) });
+
+        engine::EditSelection selection (e);
+        engine::OpenSong song (e, selection);
+        const auto trackId = track->itemID.getRawID(), clipId = clip->itemID.getRawID();
+
+        juce::var sent;
+        Launcher::broadcaster() = [&sent] (const juce::var& v) { sent = v; };
+        Launcher::userStopTrack (song, trackId);
+        Launcher::broadcaster() = nullptr;
+
+        bool queued = true;
+        const bool found = Launcher::slotIndexOf (song, clipId) == 1 && Launcher::trackOfClip (song, clipId) == trackId
+                        && ! Launcher::isPlayingOrQueued (song, clipId, queued) && ! queued;
+        const bool shared = sent["a"].toString() == "stopTrack" && (uint64_t) sent["track"].toString().getLargeIntValue() == trackId;
+
+        juce::DynamicObject::Ptr stop = new juce::DynamicObject(), wrong = new juce::DynamicObject();
+        stop->setProperty ("a", "stopTrack");
+        stop->setProperty ("track", juce::String ((juce::int64) trackId));
+        wrong->setProperty ("a", "launch");
+        wrong->setProperty ("track", juce::String ((juce::int64) trackId));
+        wrong->setProperty ("i", 0);        // (an empty slot)
+        const auto applied = Launcher::applyShared (song, juce::var (stop.get()));
+        const auto ignored = Launcher::applyShared (song, juce::var (wrong.get()));
+
+        c.check ("launching by id: a slot's clip found by id, a track stopped and shared by its id, shared actions applied by track id and slot",
+                 found && shared && applied == "stop Keys" && ignored.isEmpty(),
+                 juce::String (found ? 1 : 0) + juce::String (shared ? 1 : 0) + " [" + applied + "] [" + ignored + "]");
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25306,6 +25347,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
+        if (juce::String ("launching by id").contains (only))
+            launchingById (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25361,6 +25405,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipWarpedBySong (c, engine, outDir);
     laneById (c, engine, outDir);
     focusById (c, engine, outDir);
+    launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

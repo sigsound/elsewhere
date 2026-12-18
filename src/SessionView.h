@@ -32,12 +32,6 @@ namespace Launcher
         }
     }
 
-    inline void stopClip (te::Clip& c)                      { engine::Launching::stop (c); }
-    inline void launchClip (te::Clip& c)                    { engine::Launching::launch (c); }
-    inline void stopTrack (te::AudioTrack& t)               { engine::Launching::stopTrack (t); }
-    inline void stopAll (te::Edit& e)                       { engine::Launching::stopAll (e); }
-    inline void launchScene (te::Edit& edit, int scene)     { engine::Launching::launchScene (edit, scene); }
-
     //==============================================================================
     // Shared launching: in a live session, what you launch launches for everyone.
     // Actions are addressed by track + slot/scene position (clip IDs differ per person),
@@ -51,70 +45,95 @@ namespace Launcher
         return f;
     }
 
-    inline void share (const juce::String& action, te::EditItemID track = {}, int index = -1)
+    inline void share (const juce::String& action, uint64_t track = 0, int index = -1)
     {
         if (! broadcaster())
             return;
 
         juce::DynamicObject::Ptr o = new juce::DynamicObject();
         o->setProperty ("a", action);
-        if (track.isValid()) o->setProperty ("track", track.toString());
+        if (track != 0) o->setProperty ("track", juce::String ((juce::int64) track));
         if (index >= 0) o->setProperty ("i", index);
         broadcaster() (juce::var (o.get()));
     }
 
-    inline int slotIndexOf (te::Clip& c)
+    /** Where a clip of the song is in its track's slots, or -1 if it isn't in one. */
+    inline int slotIndexOf (engine::OpenSong& song, uint64_t clip)
     {
-        if (auto at = dynamic_cast<te::AudioTrack*> (c.getTrack()))
-        {
-            auto slots = at->getClipSlotList().getClipSlots();
-            for (int i = 0; i < slots.size(); ++i)
-                if (slots[i]->getClip() == &c)
-                    return i;
-        }
+        if (auto* n = song.clip (clip))
+            if (auto* t = engine::OpenSong::trackOf (*n))
+            {
+                const auto slots = engine::song::slotsOf (*t);
+                for (size_t i = 0; i < slots.size(); ++i)
+                    if (engine::song::clipInSlot (*slots[i]) == n)
+                        return (int) i;
+            }
+
         return -1;
     }
 
+    inline uint64_t trackOfClip (engine::OpenSong& song, uint64_t clip)
+    {
+        if (auto* n = song.clip (clip))
+            if (auto* t = engine::OpenSong::trackOf (*n))
+                return engine::OpenSong::idOf (*t);
+
+        return 0;
+    }
+
     // What the user does (these also tell the other players)
-    inline void userLaunchClip (te::Clip& c)
+    inline void userLaunchClip (engine::OpenSong& song, uint64_t clip)
     {
-        launchClip (c);
-        if (auto t = c.getTrack()) share ("launch", t->itemID, slotIndexOf (c));
+        engine::Launching::launch (song, clip);
+        share ("launch", trackOfClip (song, clip), slotIndexOf (song, clip));
     }
 
-    inline void userStopClip (te::Clip& c)
+    inline void userStopClip (engine::OpenSong& song, uint64_t clip)
     {
-        stopClip (c);
-        if (auto t = c.getTrack()) share ("stopTrack", t->itemID);
+        engine::Launching::stop (song, clip);
+        share ("stopTrack", trackOfClip (song, clip));
     }
 
-    inline void userStopTrack (te::AudioTrack& t)   { stopTrack (t); share ("stopTrack", t.itemID); }
-    inline void userLaunchScene (te::Edit& e, int i) { launchScene (e, i); share ("scene", {}, i); }
-    inline void userStopAll (te::Edit& e)           { stopAll (e); share ("stopAll"); }
+    inline void userStopTrack (engine::OpenSong& song, uint64_t track)  { engine::Launching::stopTrack (song, track); share ("stopTrack", track); }
+    inline void userLaunchScene (engine::OpenSong& song, int i)         { engine::Launching::launchScene (song, i); share ("scene", 0, i); }
+    inline void userStopAll (engine::OpenSong& song)                    { engine::Launching::stopAll (song); share ("stopAll"); }
+
+    inline bool isPlayingOrQueued (engine::OpenSong& song, uint64_t clip, bool& isQueued)
+    {
+        const auto status = engine::Launching::statusOf (song, clip);
+        isQueued = status.queued;
+        return status.playing;
+    }
 
     /** Applies an action from another player. Returns a description (for logs), or empty if ignored. */
-    inline juce::String applyShared (te::Edit& edit, const juce::var& v)
+    inline juce::String applyShared (engine::OpenSong& song, const juce::var& v)
     {
         const auto action = v["a"].toString();
-        const auto trackID = te::EditItemID::fromVar (v["track"]);
+        const auto trackId = (uint64_t) v["track"].toString().getLargeIntValue();
         const int index = v.hasProperty ("i") ? (int) v["i"] : -1;
 
-        te::AudioTrack* track = nullptr;
-        if (trackID.isValid())
-            for (auto at : te::getAudioTracks (edit))
-                if (at->itemID == trackID) track = at;
+        const auto* track = trackId != 0 ? song.track (trackId) : nullptr;
 
-        if (action == "launch" && track != nullptr)
-            if (auto slot = track->getClipSlotList().getClipSlots()[index])
-                if (auto c = slot->getClip())
+        if (track != nullptr && ! track->hasType ("TRACK"))
+            track = nullptr;
+
+        const auto name = track != nullptr ? juce::String (engine::song::Track { *track }.displayName()) : juce::String();
+
+        if (action == "launch" && track != nullptr && index >= 0)
+        {
+            const auto slots = engine::song::slotsOf (*track);
+
+            if ((size_t) index < slots.size())
+                if (auto* c = engine::song::clipInSlot (*slots[(size_t) index]))
                 {
-                    launchClip (*c);
-                    return "launch " + track->getName() + " slot " + juce::String (index + 1);
+                    engine::Launching::launch (song, engine::song::Clip { *c }.id());
+                    return "launch " + name + " slot " + juce::String (index + 1);
                 }
+        }
 
-        if (action == "stopTrack" && track != nullptr)    { stopTrack (*track); return "stop " + track->getName(); }
-        if (action == "scene" && index >= 0)              { launchScene (edit, index); return "scene " + juce::String (index + 1); }
-        if (action == "stopAll")                          { stopAll (edit); return "stop all"; }
+        if (action == "stopTrack" && track != nullptr)    { engine::Launching::stopTrack (song, trackId); return "stop " + name; }
+        if (action == "scene" && index >= 0)              { engine::Launching::launchScene (song, index); return "scene " + juce::String (index + 1); }
+        if (action == "stopAll")                          { engine::Launching::stopAll (song); return "stop all"; }
         return {};
     }
 
@@ -218,72 +237,9 @@ namespace Launcher
                 auto lenBeats = clip->getLengthInBeats().inBeats();
                 auto bars = juce::jmax (1.0, std::round (lenBeats / beatsPerBar));
                 engine::edits::setLoopRangeBeats (*clip, { te::BeatPosition(), te::BeatDuration::fromBeats (bars * beatsPerBar) });
-                launchClip (*clip);
+                engine::Launching::launch (*clip);
             }
         });
-    }
-
-    inline bool isPlayingOrQueued (te::Clip& c, bool& isQueued)
-    {
-        const auto status = engine::Launching::statusOf (c);
-        isQueued = status.queued;
-        return status.playing;
-    }
-
-    //==============================================================================
-    // The same by the song's ids, as the Session view works them (each through the clip
-    // Tracktion plays, until 15h)
-
-    /** Where a clip of the song is in its track's slots, or -1 if it isn't in one. */
-    inline int slotIndexOf (engine::OpenSong& song, uint64_t clip)
-    {
-        if (auto* n = song.clip (clip))
-            if (auto* t = engine::OpenSong::trackOf (*n))
-            {
-                const auto slots = engine::song::slotsOf (*t);
-                for (size_t i = 0; i < slots.size(); ++i)
-                    if (engine::song::clipInSlot (*slots[i]) == n)
-                        return (int) i;
-            }
-
-        return -1;
-    }
-
-    inline uint64_t trackOfClip (engine::OpenSong& song, uint64_t clip)
-    {
-        if (auto* n = song.clip (clip))
-            if (auto* t = engine::OpenSong::trackOf (*n))
-                return engine::OpenSong::idOf (*t);
-
-        return 0;
-    }
-
-    inline void userLaunchClip (engine::OpenSong& song, uint64_t clip)
-    {
-        if (auto* c = song.tracktionClip (clip))
-            userLaunchClip (*c);
-    }
-
-    inline void userStopClip (engine::OpenSong& song, uint64_t clip)
-    {
-        if (auto* c = song.tracktionClip (clip))
-            userStopClip (*c);
-    }
-
-    inline void userStopTrack (engine::OpenSong& song, uint64_t track)
-    {
-        if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
-            userStopTrack (*t);
-    }
-
-    inline void userLaunchScene (engine::OpenSong& song, int i)     { userLaunchScene (song.tracktionEdit(), i); }
-    inline void userStopAll (engine::OpenSong& song)                { userStopAll (song.tracktionEdit()); }
-
-    inline bool isPlayingOrQueued (engine::OpenSong& song, uint64_t clip, bool& isQueued)
-    {
-        isQueued = false;
-        auto* c = song.tracktionClip (clip);
-        return c != nullptr && isPlayingOrQueued (*c, isQueued);
     }
 
     /** Recording into a slot, by id (the engine's recording, which takes Tracktion's track and

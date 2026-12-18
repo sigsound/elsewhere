@@ -5,6 +5,7 @@
 #include "OwnEngine.h"
 #include "SongFromEdit.h"
 #include "SongTempo.h"
+#include "OpenSong.h"
 #include "../../Playback.h"
 
 namespace elsewhere::engine::Launching
@@ -340,6 +341,36 @@ te::LaunchHandle::SplitStatus fromEngine (const Launcher::LaunchHandle::Split& s
         out.playStartTime2 = beat (*s.playStart2);
 
     return out;
+}
+
+//==============================================================================
+void launch (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = song.tracktionClip (clip))
+        launch (*c);
+}
+
+void stop (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = song.tracktionClip (clip))
+        stop (*c);
+}
+
+void stopTrack (OpenSong& song, uint64_t track)
+{
+    if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
+        stopTrack (*t);
+}
+
+void stopAll (OpenSong& song)                       { stopAll (song.tracktionEdit()); }
+void launchScene (OpenSong& song, int sceneIndex)   { launchScene (song.tracktionEdit(), sceneIndex); }
+
+Status statusOf (OpenSong& song, uint64_t clip)
+{
+    if (auto* c = song.tracktionClip (clip))
+        return statusOf (*c);
+
+    return {};
 }
 
 } // namespace elsewhere::engine::Launching

@@ -6,6 +6,8 @@
 #include "../../Common.h"
 #include "../Launcher.h"
 
+namespace elsewhere::engine { class OpenSong; }
+
 namespace elsewhere::engine::Launching
 {
     /** Has the engine keep every clip's launch handle made while it's switched on
@@ -54,6 +56,16 @@ namespace elsewhere::engine::Launching
     };
 
     Status statusOf (te::Clip&);
+
+    //==============================================================================
+    // The same by the song's ids (a clip, a track that plays clips), as the views ask
+
+    void launch (OpenSong&, uint64_t clip);
+    void stop (OpenSong&, uint64_t clip);
+    void stopTrack (OpenSong&, uint64_t track);
+    void stopAll (OpenSong&);
+    void launchScene (OpenSong&, int sceneIndex);
+    Status statusOf (OpenSong&, uint64_t clip);
 
     /** How many launches and stops went through the engine's handles, for the tests. */
     int getNumEngineLaunches();

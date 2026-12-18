@@ -3969,6 +3969,12 @@ nothing that plays sound depends on Tracktion's objects.
     the views' selection helpers that handed out Tracktion's tracks and clips are gone.
     Views 362 to 356; the app 3,470 to 3,464. Tests: "focus by id".
 
+    15h-6c-8: the Session view launches, stops and shares by the song's ids: the engine's
+    launching takes a clip's or a track's id (`Launching::launch`, `stop`, `stopTrack`,
+    `stopAll`, `launchScene`, `statusOf` on the open song), and another player's action is
+    applied by its track's id and slot, from the song. Views 356 to 337 (playback 784 to 785,
+    for the id calls); the app 3,464 to 3,446. Tests: "launching by id".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

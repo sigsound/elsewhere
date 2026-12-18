@@ -193,7 +193,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         if (! live->isSharingLaunches())
             return;
 
-        auto what = Launcher::applyShared (project->getEdit(), v);
+        auto what = Launcher::applyShared (viewState->song(), v);
         if (what.isNotEmpty())
             std::cout << "LIVE-LAUNCH " << from << ": " << what << std::endl;
     };

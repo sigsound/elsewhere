@@ -3604,8 +3604,8 @@ private:
                             c->getSequence().addNote (60, te::BeatPosition(), te::BeatDuration::fromBeats (1.0), 100, 0, nullptr);
                 }
             });
-            juce::Timer::callAfterDelay (20000, [firstSlotClip] { if (auto c = firstSlotClip()) Launcher::userLaunchClip (*c); });
-            juce::Timer::callAfterDelay (30000, [this] { Launcher::userStopAll (mainComponent->getProject().getEdit()); });
+            juce::Timer::callAfterDelay (20000, [this, firstSlotClip] { if (auto c = firstSlotClip()) Launcher::userLaunchClip (mainComponent->getViewState().song(), c->itemID.getRawID()); });
+            juce::Timer::callAfterDelay (30000, [this] { Launcher::userStopAll (mainComponent->getViewState().song()); });
         }
         else
         {
@@ -3622,12 +3622,12 @@ private:
             });
 
             for (int t : { 26000, 36000 })
-                juce::Timer::callAfterDelay (t, [firstSlotClip, t]
+                juce::Timer::callAfterDelay (t, [this, firstSlotClip, t]
                 {
                     auto c = firstSlotClip();
                     bool queued = false;
                     std::cout << "LIVE-LAUNCH-CHECK B T+" << t / 1000 << "s hasClip=" << (c != nullptr)
-                              << " playing=" << (c != nullptr && Launcher::isPlayingOrQueued (*c, queued)) << std::endl;
+                              << " playing=" << (c != nullptr && Launcher::isPlayingOrQueued (mainComponent->getViewState().song(), c->itemID.getRawID(), queued)) << std::endl;
                 });
         }
 
