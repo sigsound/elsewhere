@@ -4367,6 +4367,94 @@ namespace
                  inOrder + " \"" + undoName + "\" / " + undone + " \"" + stillThere + "\" / " + redone);
     }
 
+    // 15h-7a: the app's own commands by id: the tracks Up and Down step through (as they were
+    // found on Tracktion's tracks), a clip duplicated after itself and a track duplicated and
+    // taken out
+    void shellEditsById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("shelledits.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (6);
+        engine::EditSelection selection (*edit);
+        EditViewState vs (*edit, selection);
+        auto& song = vs.song();
+        juce::Random random (7001);
+
+        // As the app found them on Tracktion's tracks, and from the song
+        auto shownBefore = [&]
+        {
+            std::vector<uint64_t> shown;
+            for (auto t : te::getAllTracks (*edit))
+                if ((t->isAudioTrack() || t->isFolderTrack()) && ! vs.isHiddenByCollapsedGroup (*t) && ! EditViewState::isTrackHidden (*t))
+                    shown.push_back (t->itemID.getRawID());
+            if (auto master = edit->getMasterTrack())
+                shown.push_back (master->itemID.getRawID());
+            return shown;
+        };
+
+        auto shownNow = [&]
+        {
+            std::vector<uint64_t> shown;
+            for (auto* t : song.tracks())
+                if (! vs.isHiddenByCollapsedGroup (*t) && ! EditViewState::isTrackHidden (*t))
+                    shown.push_back (engine::OpenSong::idOf (*t));
+            if (auto* master = song.master())
+                shown.push_back (engine::OpenSong::idOf (*master));
+            return shown;
+        };
+
+        int lists = 0, listsSame = 0;
+
+        for (int round = 0; round < 30; ++round)
+        {
+            auto tracks = te::getAudioTracks (*edit);
+            auto* t = tracks[random.nextInt (tracks.size())];
+
+            switch (random.nextInt (3))
+            {
+                case 0: Mixing::groupTracks (*edit, { t, tracks[random.nextInt (tracks.size())] }); break;
+                case 1: EditViewState::setTrackHidden (*t, ! EditViewState::isTrackHidden (*t)); break;
+                default:
+                    for (auto* f : te::getAllTracks (*edit))
+                        if (f->isFolderTrack() && random.nextBool())
+                        {
+                            const auto id = f->itemID.getRawID();
+                            if (vs.collapsedGroups.count (id)) vs.collapsedGroups.erase (id); else vs.collapsedGroups.insert (id);
+                        }
+                    break;
+            }
+
+            ++lists;
+            listsSame += shownBefore() == shownNow() ? 1 : 0;
+        }
+
+        // A clip duplicated after itself, by id
+        auto* first = te::getAudioTracks (*edit)[0];
+        const auto trackId = first->itemID.getRawID();
+        song.newStep ("Add");
+        const auto clip = engine::edits::insertMIDIClip (song, trackId, "One", 2.0, 3.5);
+        song.newStep ("Duplicate");
+        const auto end = song.clip (clip) != nullptr ? engine::song::Clip { *song.clip (clip) }.endSeconds() : 0.0;
+        const auto dup = engine::edits::duplicateClip (song, clip);
+        engine::edits::setClipStart (song, dup, end, false, true);
+        auto* d = song.clip (dup);
+        const bool duplicated = dup != 0 && dup != clip && d != nullptr && engine::song::Clip { *d }.startSeconds() == 3.5
+                                  && engine::song::Clip { *d }.endSeconds() == 5.0 && engine::OpenSong::trackOf (*d) == song.track (trackId);
+
+        // A track duplicated after itself, and taken out
+        const auto before = te::getAudioTracks (*edit).size();
+        song.newStep ("Duplicate track");
+        const auto copy = engine::edits::duplicateTrack (song, trackId);
+        const bool trackCopied = copy != 0 && song.track (copy) != nullptr && te::getAudioTracks (*edit).size() == before + 1;
+        song.newStep ("Delete track");
+        engine::edits::deleteTrack (song, copy);
+        const bool trackGone = song.track (copy) == nullptr && te::getAudioTracks (*edit).size() == before;
+
+        c.check ("shell edits by id: the tracks Up and Down step through, from the song as from Tracktion's tracks ("
+                   + juce::String (lists) + " lists, with groups, hidden tracks and closed groups); a clip duplicated after itself; a track duplicated and taken out",
+                 listsSame == lists && duplicated && trackCopied && trackGone,
+                 juce::String (listsSame) + " lists the same; " + juce::String (duplicated ? 1 : 0) + juce::String (trackCopied ? 1 : 0) + juce::String (trackGone ? 1 : 0));
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -26095,6 +26183,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("undo reorder").contains (only))
             reorderStaysWithStep (c, engine, outDir);
 
+        if (juce::String ("shell edits by id").contains (only))
+            shellEditsById (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -26161,6 +26252,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     eqScreenById (c, engine, outDir);
     automationMenuFromSong (c, engine, outDir);
     reorderStaysWithStep (c, engine, outDir);
+    shellEditsById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

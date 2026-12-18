@@ -277,7 +277,7 @@ private:
     void moveToTransient (bool forwards, int attempt = 0);
 
     /** The tracks in the order the arrangement shows them (groups' hidden tracks left out). */
-    juce::Array<te::Track*> getShownTracks() const;
+    std::vector<uint64_t> getShownTracks() const;     // by id: the tracks shown, top to bottom, then the master
     void selectTrackFromKeyboard (int delta);
     juce::StringArray lastPhones;   // Somewhere phones connected last time, to announce changes
     bool isViewShowing (ViewLayout::MainView v) const  { return layout.view == v; }

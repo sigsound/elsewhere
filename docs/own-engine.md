@@ -4076,6 +4076,19 @@ nothing that plays sound depends on Tracktion's objects.
     name whose first change is a reorder now goes on in the step before
     (`History::continueLastTransaction`). Tests: "undo reorder" (new; fails without it).
 
+    The views area stops at 210 for now. What's left goes with other parts: hosting
+    plug-ins (their windows, menus, presets, scanning: about 90), recording into Session
+    slots and capturing MIDI (recording), the README's demo song (Showcase, a tool), and
+    Tracktion's track overloads still used by other areas.
+
+    15h-6d-1: the app's own commands by id: Delete, Duplicate and Split on the selection, and
+    Up and Down through the shown tracks (from the song, then the master), with new
+    `edits::duplicateClip`, `setClipStart`, `deleteTrack` and `duplicateTrack` on the open
+    song. (MainComponent is counted with mixing, by its name.) Mixing 348 to 341; the bridge
+    up 2; the app 3,353 to 3,348. Tests: "shell edits by id" (new: 30 lists of shown tracks
+    through groups, hidden tracks and closed groups, the same as from Tracktion's tracks; a
+    clip and a track duplicated, a track taken out).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

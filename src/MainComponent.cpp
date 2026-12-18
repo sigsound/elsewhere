@@ -1359,12 +1359,11 @@ void MainComponent::deleteSelected()
         auto* n = song.track (tracks.front().id);
 
         if (n != nullptr && ! engine::OpenSong::isMaster (*n))
-            if (auto* t = song.tracktionTrack (tracks.front().id))
-            {
-                selection.clear();
-                viewState->focusTrack ((te::Track*) nullptr);
-                engine::edits::deleteTrack (t);
-            }
+        {
+            selection.clear();
+            viewState->focusTrack ((uint64_t) 0);
+            engine::edits::deleteTrack (song, tracks.front().id);
+        }
     }
 }
 
@@ -1380,16 +1379,18 @@ void MainComponent::duplicateSelected()
 
         for (auto& item : picked)
         {
-            auto* c = song.tracktionClip (item.id);
+            auto* n = song.clip (item.id);
 
             // A clip in a Session slot isn't copied onto the track
-            if (c == nullptr || c->getClipSlot() != nullptr)
+            if (n == nullptr || (n->parent() != nullptr && n->parent()->hasType ("CLIPSLOT")))
                 continue;
 
-            if (auto dup = engine::edits::duplicateClip (*c))
+            const auto end = engine::song::Clip { *n }.endSeconds();
+
+            if (const auto dup = engine::edits::duplicateClip (song, item.id))
             {
-                engine::edits::setClipStart (*dup, c->getPosition().getEnd(), false, true);
-                copies.push_back ({ engine::Selection::Kind::clip, dup->itemID.getRawID() });
+                engine::edits::setClipStart (song, dup, end, false, true);
+                copies.push_back ({ engine::Selection::Kind::clip, dup });
             }
         }
 
@@ -1401,8 +1402,7 @@ void MainComponent::duplicateSelected()
 
     if (const auto tracks = selection.ofKind (engine::Selection::Kind::track); ! tracks.empty())
         if (auto* n = song.track (tracks.front().id); n != nullptr && n->hasType ("TRACK"))
-            if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (tracks.front().id)))
-                engine::edits::duplicateTrack (*t);
+            engine::edits::duplicateTrack (song, tracks.front().id);
 }
 
 void MainComponent::splitAtPlayhead()
@@ -1419,8 +1419,7 @@ void MainComponent::splitAtPlayhead()
             // Only a clip right on a track (not in a Session slot or inside another clip)
             if (clip.startSeconds() <= pos && pos <= clip.endSeconds()
                  && n->parent() != nullptr && engine::song::Track::isTrack (*n->parent()))
-                if (auto* c = song.tracktionClip (item.id))
-                    engine::edits::splitClip (*c, te::TimePosition::fromSeconds (pos));
+                engine::edits::splitClip (song, item.id, pos);
         }
 }
 
@@ -2241,16 +2240,17 @@ std::vector<juce::Component*> MainComponent::getFocusRegions() const
              clipList.get(), detail.get() };
 }
 
-juce::Array<te::Track*> MainComponent::getShownTracks() const
+std::vector<uint64_t> MainComponent::getShownTracks() const
 {
-    juce::Array<te::Track*> shown;
+    auto& song = viewState->song();
+    std::vector<uint64_t> shown;
 
-    for (auto t : te::getAllTracks (project->getEdit()))
-        if ((t->isAudioTrack() || t->isFolderTrack()) && ! viewState->isHiddenByCollapsedGroup (*t) && ! EditViewState::isTrackHidden (*t))
-            shown.add (t);
+    for (auto* t : song.tracks())
+        if (! viewState->isHiddenByCollapsedGroup (*t) && ! EditViewState::isTrackHidden (*t))
+            shown.push_back (engine::OpenSong::idOf (*t));
 
-    if (auto master = project->getEdit().getMasterTrack())
-        shown.add (master);
+    if (auto* master = song.master())
+        shown.push_back (engine::OpenSong::idOf (*master));
 
     return shown;
 }
@@ -2258,18 +2258,20 @@ juce::Array<te::Track*> MainComponent::getShownTracks() const
 /** Up and Down: select the track above or below the focused one, and say which it is. */
 void MainComponent::selectTrackFromKeyboard (int delta)
 {
-    auto shown = getShownTracks();
+    const auto shown = getShownTracks();
 
-    if (shown.isEmpty())
+    if (shown.empty())
         return;
 
-    const int current = shown.indexOf (viewState->focusedTracktionTrack());
-    const int next = current < 0 ? (delta > 0 ? 0 : shown.size() - 1) : juce::jlimit (0, shown.size() - 1, current + delta);
-    auto* t = shown[next];
+    const auto size = (int) shown.size();
+    const auto found = std::find (shown.begin(), shown.end(), viewState->focusedTrackId());
+    const int current = found == shown.end() ? -1 : (int) (found - shown.begin());
+    const int next = current < 0 ? (delta > 0 ? 0 : size - 1) : juce::jlimit (0, size - 1, current + delta);
+    const auto id = shown[(size_t) next];
 
-    selectionManager->selectOnly (t);
-    viewState->focusTrack (t);
-    if (auto* n = viewState->song().track (t->itemID.getRawID()))
+    selectionManager->getSelection().selectOnly ({ engine::Selection::Kind::track, id });
+    viewState->focusTrack (id);
+    if (auto* n = viewState->song().track (id))
         A11y::announce (TrackSpeech::describe (viewState->song(), *n));
 
     if (onMenuStateChanged)

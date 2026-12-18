@@ -389,6 +389,21 @@ namespace edits
     /** Splits a clip on a track at a time (see splitClip above); the second half's id, or 0. */
     uint64_t splitClip (OpenSong&, uint64_t clip, double seconds);
 
+    /** A copy of a clip, with ids of its own, on its track (see duplicateClip above); its id, or 0. */
+    uint64_t duplicateClip (OpenSong&, uint64_t clip);
+
+    /** Moves a clip's start (see setClipStart above), in seconds. */
+    void setClipStart (OpenSong&, uint64_t clip, double seconds, bool preserveSync, bool keepLength);
+
+    //==============================================================================
+    // Tracks by the open song's ids
+
+    /** Takes a track out (see deleteTrack above). */
+    void deleteTrack (OpenSong&, uint64_t track);
+
+    /** A copy of a track that plays clips, after it (see duplicateTrack above); its id, or 0. */
+    uint64_t duplicateTrack (OpenSong&, uint64_t track);
+
     /** Whether a clip can loop, and whether it does. */
     bool canLoop (OpenSong&, uint64_t clip);
     bool isLooping (OpenSong&, uint64_t clip);

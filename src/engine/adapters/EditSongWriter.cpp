@@ -1925,6 +1925,36 @@ namespace edits
         return made->itemID.getRawID();
     }
 
+    uint64_t duplicateClip (OpenSong& song, uint64_t clip)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            if (auto copy = edits::duplicateClip (*c))
+                return copy->itemID.getRawID();
+
+        return 0;
+    }
+
+    void setClipStart (OpenSong& song, uint64_t clip, double seconds, bool preserveSync, bool keepLength)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            edits::setClipStart (*c, te::TimePosition::fromSeconds (seconds), preserveSync, keepLength);
+    }
+
+    void deleteTrack (OpenSong& song, uint64_t track)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            edits::deleteTrack (t);
+    }
+
+    uint64_t duplicateTrack (OpenSong& song, uint64_t track)
+    {
+        if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
+            if (auto copy = edits::duplicateTrack (*t))
+                return copy->itemID.getRawID();
+
+        return 0;
+    }
+
     uint64_t splitClip (OpenSong& song, uint64_t clip, double seconds)
     {
         if (auto* c = song.tracktionClip (clip); c != nullptr && dynamic_cast<te::ClipTrack*> (c->getTrack()) != nullptr)
