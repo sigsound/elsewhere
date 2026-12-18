@@ -8,6 +8,17 @@
 
 namespace elsewhere::engine
 {
+    class OpenSong;
+    class Waveform;
+
+    /** An audio clip's waveform, by its id: the file it plays (a stretched copy, say), or
+        null for a clip with no file. */
+    std::unique_ptr<Waveform> waveformOf (OpenSong&, uint64_t clip, juce::Component& toRepaint);
+
+    /** Whether the file an audio clip's waveform shows is laid out as the song plays it (a
+        stretched copy, or one it loops), rather than at the file's own speed. */
+    bool showsClipAtSongSpeed (OpenSong&, uint64_t clip);
+
     /** The engine's maker of files' summaries, for the whole app. */
     Summaries& fileSummaries();
 

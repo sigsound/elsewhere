@@ -804,30 +804,58 @@ class GroupOverview
 public:
     explicit GroupOverview (juce::Component& c) : owner (c) {}
 
-    void paint (juce::Graphics& g, te::FolderTrack& group, EditViewState& vs, juce::Rectangle<float> area, bool closed)
+    void paint (juce::Graphics& g, engine::OpenSong& song, uint64_t groupId, EditViewState& vs, juce::Rectangle<float> area, bool closed)
     {
-        juce::Array<te::Clip*> clips;
+        auto* group = song.track (groupId);
 
-        for (auto t : group.getAllSubTracks (true))
-            if (auto ct = dynamic_cast<te::ClipTrack*> (t); ct != nullptr && ! engine::isMuted (*t, true))
-                for (auto c : ct->getClips())
-                    if (auto* n = engine::nodeOf (*c); n != nullptr && ! engine::song::Clip { *n }.disabled())
-                        clips.add (c);
+        if (group == nullptr)
+            return;
 
+        // The clips of every track in it (folders within it too) that's heard and switched on
+        const engine::song::Routing routing (song.root());
+        std::vector<const engine::Node*> clips;
+
+        std::function<void (const engine::Node&)> collect = [&] (const engine::Node& folder)
+        {
+            for (size_t i = 0; i < folder.numChildren(); ++i)
+            {
+                auto& t = folder.child (i);
+
+                if (! engine::song::Track::isTrack (t))
+                    continue;
+
+                if (t.hasType ("FOLDERTRACK"))
+                {
+                    collect (t);
+                    continue;
+                }
+
+                if (routing.isMuted (t, true))
+                    continue;
+
+                for (size_t k = 0; k < t.numChildren(); ++k)
+                    if (auto& c = t.child (k); engine::song::Clip::isClip (c) && ! engine::song::Clip { c }.disabled())
+                        clips.push_back (&c);
+            }
+        };
+
+        collect (*group);
         forgetThumbnailsExcept (clips);
 
-        if (clips.isEmpty())
+        if (clips.empty())
             return;
 
         constexpr float step = 2.0f;
-        const auto colour = Theme::ofTrack (group);
+        const auto colour = Theme::ofTrack (*group);
         const int n = juce::jmax (1, (int) std::ceil (area.getWidth() / step));
         std::vector<float> power ((size_t) n, 0.0f);
         juce::Array<juce::Range<float>> spans;
+        const auto tempo = song.tempo();
 
-        for (auto c : clips)
+        for (auto* c : clips)
         {
-            const auto x1 = vs.timeToX (c->getPosition().getStart().inSeconds()), x2 = vs.timeToX (c->getPosition().getEnd().inSeconds());
+            const engine::song::Clip clip { *c };
+            const auto x1 = vs.timeToX (clip.startSeconds()), x2 = vs.timeToX (clip.endSeconds());
 
             if (x2 < area.getX() || x1 > area.getRight())
                 continue;
@@ -836,10 +864,10 @@ public:
             const int i1 = juce::jlimit (0, n, (int) std::floor ((x1 - area.getX()) / step));
             const int i2 = juce::jlimit (0, n, (int) std::ceil ((x2 - area.getX()) / step));
 
-            if (auto ac = dynamic_cast<te::WaveAudioClip*> (c))
-                addAudio (power, *ac, vs, area.getX(), step, i1, i2);
-            else if (auto mc = dynamic_cast<te::MidiClip*> (c))
-                addNotes (power, *mc, vs, area.getX(), step, i1, i2);
+            if (clip.kind() == engine::song::Clip::Kind::audio)
+                addAudio (power, song, *c, vs, area.getX(), step, i1, i2);
+            else if (clip.kind() == engine::song::Clip::Kind::midi && tempo != nullptr)
+                addNotes (power, *c, engine::song::beatsOf (*c, *tempo), vs, area.getX(), step, i1, i2);
         }
 
         // The clips' extent, merged, as rounded bodies
@@ -874,42 +902,44 @@ public:
 
 private:
     juce::Component& owner;
-    std::map<juce::String, std::unique_ptr<engine::Waveform>> thumbnails;
+    std::map<uint64_t, std::unique_ptr<engine::Waveform>> thumbnails;
 
-    engine::Waveform* thumbnailFor (te::WaveAudioClip& clip)
+    engine::Waveform* thumbnailFor (engine::OpenSong& song, uint64_t clip)
     {
-        auto& t = thumbnails[clip.itemID.toString()];
+        auto& t = thumbnails[clip];
 
         if (t == nullptr)
-            t = std::make_unique<engine::Waveform> (clip.edit.engine, clip.getPlaybackFile(), owner, &clip.edit);
+            t = engine::waveformOf (song, clip, owner);
 
         return t.get();
     }
 
-    void forgetThumbnailsExcept (const juce::Array<te::Clip*>& clips)
+    void forgetThumbnailsExcept (const std::vector<const engine::Node*>& clips)
     {
         for (auto it = thumbnails.begin(); it != thumbnails.end();)
         {
             bool used = false;
-            for (auto c : clips)
-                used = used || c->itemID.toString() == it->first;
+            for (auto* c : clips)
+                used = used || engine::song::Clip { *c }.id() == it->first;
 
             it = used ? std::next (it) : thumbnails.erase (it);
         }
     }
 
-    void addAudio (std::vector<float>& power, te::WaveAudioClip& ac, EditViewState& vs, float x0, float step, int i1, int i2)
+    void addAudio (std::vector<float>& power, engine::OpenSong& song, const engine::Node& node, EditViewState& vs,
+                   float x0, float step, int i1, int i2)
     {
-        auto* th = thumbnailFor (ac);
+        const engine::song::Clip clip { node };
+        auto* th = thumbnailFor (song, clip.id());
 
         if (th == nullptr || th->getNumChannels() == 0 || th->isGeneratingProxy())
             return;
 
         // The same mapping from the timeline onto the file as the clip's own waveform
-        const auto clipStart = ac.getPosition().getStart().inSeconds();
-        const auto offset = ac.getPosition().getOffset().inSeconds();
-        const auto speed = (ac.usesTimeStretchedProxy() || ac.isLooping()) ? 1.0 : ac.getSpeedRatio();
-        const auto gain = ac.getGain();
+        const auto clipStart = clip.startSeconds();
+        const auto offset = clip.offsetSeconds();
+        const auto speed = engine::showsClipAtSongSpeed (song, clip.id()) ? 1.0 : clip.speed();
+        const auto gain = juce::Decibels::decibelsToGain ((float) clip.gainDb());
 
         for (int i = i1; i < i2; ++i)
         {
@@ -929,12 +959,13 @@ private:
         }
     }
 
-    static void addNotes (std::vector<float>& power, te::MidiClip& mc, EditViewState& vs, float x0, float step, int i1, int i2)
+    static void addNotes (std::vector<float>& power, const engine::Node& clip, const engine::song::ClipBeats& beats,
+                          EditViewState& vs, float x0, float step, int i1, int i2)
     {
-        const auto clipStart = mc.getStartBeat().inBeats(), clipEnd = mc.getEndBeat().inBeats();
-        const auto offset = mc.getOffsetInBeats().inBeats();
-        const auto loopLen = mc.isLooping() ? mc.getLoopLengthBeats().inBeats() : 0.0;
-        const auto loopStart = mc.isLooping() ? mc.getLoopStartBeats().inBeats() : 0.0;
+        const auto clipStart = beats.start, clipEnd = beats.end;
+        const auto offset = beats.offset;
+        const auto loopLen = beats.loopLength;
+        const auto loopStart = beats.loopStart;
         const auto decayPx = (float) vs.pixelsPerBeat * 0.6f;
 
         auto addNote = [&] (double startBeat, double endBeat, float velocity)
@@ -954,13 +985,25 @@ private:
             }
         };
 
-        for (auto n : mc.getSequence().getNotes())
+        auto* seq = engine::song::MidiClip { clip }.sequence();
+
+        if (seq == nullptr)
+            return;
+
+        for (size_t k = 0; k < seq->numChildren(); ++k)
         {
-            const float v = (float) n->getVelocity() / 127.0f;
+            auto& nn = seq->child (k);
+
+            if (! nn.hasType ("NOTE"))
+                continue;
+
+            const engine::song::Note note { nn };
+            const float v = (float) note.velocity() / 127.0f;
+            const auto noteStart = note.startBeat(), noteEnd = note.startBeat() + note.lengthBeats();
 
             if (loopLen > 0.0)
             {
-                const auto s = n->getStartBeat().inBeats() - loopStart, e = juce::jmin (n->getEndBeat().inBeats() - loopStart, loopLen);
+                const auto s = noteStart - loopStart, e = juce::jmin (noteEnd - loopStart, loopLen);
                 if (s < 0.0 || s >= loopLen) continue;
 
                 for (double rep = clipStart - offset; rep < clipEnd; rep += loopLen)
@@ -968,7 +1011,7 @@ private:
             }
             else
             {
-                addNote (clipStart + n->getStartBeat().inBeats() - offset, clipStart + n->getEndBeat().inBeats() - offset, v);
+                addNote (clipStart + noteStart - offset, clipStart + noteEnd - offset, v);
             }
         }
     }
@@ -1034,8 +1077,8 @@ public:
         g.fillAll (isSelected ? Theme::lift (Colours::background, 0.04f) : Colours::background);
         paintGrid (g);
 
-        if (auto group = dynamic_cast<te::FolderTrack*> (track.get()))
-            overview.paint (g, *group, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (te::EditItemID::fromRawID (trackId)) > 0);
+        if (auto* n = song.track (trackId); n != nullptr && engine::OpenSong::isFolder (*n))
+            overview.paint (g, song, trackId, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (te::EditItemID::fromRawID (trackId)) > 0);
 
         if (isDragOver)
         {

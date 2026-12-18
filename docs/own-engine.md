@@ -3915,23 +3915,28 @@ nothing that plays sound depends on Tracktion's objects.
     **What's left, measured (from 17 December 2026).** Until now 15h has moved the work to
     the engine (playing, recording, undo, devices, presets) while Tracktion's edit stayed
     and adapters kept it in step, so the uses of Tracktion's types in Elsewhere's code
-    haven't fallen: 3,433 in the app when step 15 began (7 December), 3,747 now, and 2,880
+    haven't fallen: 3,212 in the app when step 15 began (7 December), 3,526 now, and 2,850
     in the tests. From here every step takes uses away and says how many: each pull request
-    gives the count for its area before and after (`te::` names in `src`, the tests
+    gives the count for its area before and after (whole `te::` names in `src`, the tests
     counted apart). An area is done when its count is nought. The areas, in the order
-    they're taken, with their counts today:
+    they're taken, with their counts on 17 December:
 
     | Area | Uses | Part |
     |---|---|---|
-    | Views and app UI (arrangement, Session, detail, mixer, headers, windows, selection) | 744 | 15h-6c |
-    | Mixing, routing, takes, comping, mastering, drums, modulators | 372 | 15h-6d |
-    | Importers, exporters, control surfaces, the link to Somewhere, collaboration | 390 | 15h-6g |
-    | App shell and project (`Main`, `MainComponent`, `Project`, `Common`) | 212 | 15h-6g |
-    | Device and control adapters (the wrapper round each device) | 264 | 15h-6f-7 |
-    | Rendering and files | 197 | 15h-6e |
-    | Playback and recording (the playback context, inputs, launching) | 795 | 15h-6e |
+    | Views and app UI (arrangement, Session, detail, mixer, headers, windows, selection) | 420 | 15h-6c |
+    | Mixing, routing, takes, comping, mastering, drums, modulators | 349 | 15h-6d |
+    | Importers, exporters, control surfaces, the link to Somewhere, collaboration | 278 | 15h-6g |
+    | App shell, project and playing (`Main`, `MainComponent`, `Project`, `Playback`) | 248 | 15h-6g |
+    | Device and control adapters (the wrapper round each device) | 494 | 15h-6f-7 |
+    | Rendering and files | 180 | 15h-6e |
+    | Playback and recording (the playback context, inputs, launching) | 784 | 15h-6e |
     | The bridge to Tracktion's edit (`EditSongWriter`, the mirror, `SongFromEdit`, ids) | 773 | 15h-6a, 6b |
-    | Tests, which become reference tests | 2,880 | 15h-6h, 15h-7 |
+    | Tests, which become reference tests | 2,850 | 15h-6h, 15h-7 |
+
+    15h-6c-1: a closed group's overview is drawn from the song (its tracks' clips, mutes,
+    notes and levels from their nodes); only which file an audio clip plays is still asked
+    of Tracktion, through the waveform's adapter (`waveformOf`, `showsClipAtSongSpeed`).
+    Views 420 to 410; the app 3,526 to 3,518. Tests: "group overview from the song".
 
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.

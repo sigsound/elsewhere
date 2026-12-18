@@ -3498,6 +3498,56 @@ namespace
                  wrong.isEmpty() && checked == 3, wrong.joinIntoString (", "));
     }
 
+    // 15h-6c: a closed group's overview drawn from the song: its tracks' clips as the song
+    // has them, a muted track's left out
+    void groupOverviewFromTheSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("overview.tracktionedit"));
+        auto& e = *edit;
+        auto band = e.insertNewFolderTrack (te::TrackInsertPoint (nullptr, nullptr), nullptr, false);
+        auto keys = e.insertNewAudioTrack (te::TrackInsertPoint (band.get(), nullptr), nullptr);
+        auto quiet = e.insertNewAudioTrack (te::TrackInsertPoint (band.get(), keys.get()), nullptr);
+
+        auto addNotes = [] (te::AudioTrack& t, double from, double to)
+        {
+            if (auto clip = t.insertMIDIClip ({ te::TimePosition::fromSeconds (from), te::TimePosition::fromSeconds (to) }, nullptr))
+                for (int i = 0; i < 4; ++i)
+                    clip->getSequence().addNote (60 + i, te::BeatPosition::fromBeats (i), te::BeatDuration::fromBeats (1.0), 110, 0, nullptr);
+        };
+
+        addNotes (*keys, 0.0, 4.0);         // beats 0 to 8, at 120
+        addNotes (*quiet, 8.0, 12.0);       // beats 16 to 24
+        quiet->setMute (true);
+
+        engine::EditSelection selection (e);
+        EditViewState vs (e, selection);
+        vs.pixelsPerBeat = 24.0;
+        juce::Component owner;
+        GroupOverview overview (owner);
+        juce::Image image (juce::Image::ARGB, 640, 40, true);
+
+        {
+            juce::Graphics g (image);
+            overview.paint (g, vs.song(), band->itemID.getRawID(), vs, image.getBounds().toFloat(), true);
+        }
+
+        auto drawnBetween = [&] (int x1, int x2)
+        {
+            int drawn = 0;
+
+            for (int x = x1; x < x2; ++x)
+                for (int y = 0; y < image.getHeight(); ++y)
+                    drawn += image.getPixelAt (x, y).getAlpha() > 0 ? 1 : 0;
+
+            return drawn;
+        };
+
+        const auto inClip = drawnBetween (4, 188), afterIt = drawnBetween (200, 380), muted = drawnBetween (390, 570);
+        c.check ("group overview from the song: a closed group draws its tracks' clips from the song, a muted track's left out",
+                 inClip > 1000 && afterIt == 0 && muted == 0,
+                 juce::String (inClip) + " " + juce::String (afterIt) + " " + juce::String (muted));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25041,6 +25091,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("keys by the engine").contains (only))
             keysByTheEngine (c, engine, outDir);
 
+        if (juce::String ("group overview from the song").contains (only))
+            groupOverviewFromTheSong (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25090,6 +25143,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     presetsByTheEngine (c, engine, outDir);
     mixerByIds (c, engine, outDir);
     keysByTheEngine (c, engine, outDir);
+    groupOverviewFromTheSong (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

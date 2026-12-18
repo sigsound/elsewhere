@@ -4,6 +4,7 @@
 #include "Waveform.h"
 #include "FileReader.h"
 #include "OwnEngine.h"
+#include "OpenSong.h"
 
 namespace elsewhere::engine
 {
@@ -37,6 +38,20 @@ std::shared_ptr<const Summary> summaryOf (te::Engine& engine, const juce::File& 
 }
 
 //==============================================================================
+std::unique_ptr<Waveform> waveformOf (OpenSong& song, uint64_t clip, juce::Component& toRepaint)
+{
+    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (song.tracktionClip (clip)))
+        return std::make_unique<Waveform> (wc->edit.engine, wc->getPlaybackFile(), toRepaint, &wc->edit);
+
+    return {};
+}
+
+bool showsClipAtSongSpeed (OpenSong& song, uint64_t clip)
+{
+    auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip));
+    return ac != nullptr && (ac->usesTimeStretchedProxy() || ac->isLooping());
+}
+
 Waveform::Waveform (te::Engine& e, const te::AudioFile& f, juce::Component& toRepaint, te::Edit* edit)
     : engine (e), component (toRepaint), file (f)
 {
