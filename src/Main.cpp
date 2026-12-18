@@ -2245,8 +2245,10 @@ private:
             auto albumFile = Mastering::createProject (*engine, dir.getChildFile ("album"), "Coastline");
             {
                 Project album (*engine, albumFile);
+                engine::EditSelection selection (album.getEdit());
+                engine::OpenSong song (album.getEdit(), selection);
                 for (auto& f : files)
-                    Mastering::addSong (album.getEdit(), f);
+                    Mastering::addSong (song, f);
                 album.save (false);
             }
             loadProjectNow (albumFile, false);

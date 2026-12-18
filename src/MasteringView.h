@@ -104,7 +104,7 @@ public:
     void addSongs (const juce::Array<juce::File>& files, int index)
     {
         juce::StringArray skipped;
-        te::AudioTrack* last = nullptr;
+        uint64_t last = 0;
         song().newStep ("Add Songs");
 
         for (auto& f : files)
@@ -115,12 +115,12 @@ public:
                 continue;
             }
 
-            if ((last = Mastering::addSong (edit, f, index)) != nullptr && index >= 0)
+            if ((last = Mastering::addSong (song(), f, index)) != 0 && index >= 0)
                 ++index;
         }
 
-        if (last != nullptr)
-            select (last->itemID.getRawID());
+        if (last != 0)
+            select (last);
 
         album.check();
 

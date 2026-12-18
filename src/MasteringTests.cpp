@@ -3,6 +3,7 @@
 
 #include "MasteringTests.h"
 #include "Mastering.h"
+#include "MasteringTracktionTests.h"
 
 namespace elsewhere::MasteringTests
 {

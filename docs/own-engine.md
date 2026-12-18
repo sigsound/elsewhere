@@ -4159,6 +4159,17 @@ nothing that plays sound depends on Tracktion's objects.
     nudged; and 667 answers of which parts of a take are on the track, the same as
     Tracktion's clips say).
 
+    15h-6d-8: songs added to an album by id. `Mastering::addSong` on the open song puts a
+    track after the last song (or whatever's at the top of the album), names and colours it,
+    points it at its project, gives it its gap and its own mastering chain at the album's
+    loudness, and moves it into place, all part of the step being made. The album view's Add
+    Songs and the dev tools add by id, and Tracktion's versions of adding, moving, spacing,
+    pointing elsewhere and the album's loudness move to the checks'
+    `MasteringTracktionTests.h`. Mixing 197 to 181; the app 3,218 to 3,202. Tests: "album"
+    (now with 28 songs added among its 300 steps, at the end or in a place in the order, the
+    whole song the same as Tracktion's way to a billionth of a second; failing with a song's
+    colour nudged).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

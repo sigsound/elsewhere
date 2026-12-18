@@ -21,6 +21,7 @@
 #include "../../NewTrack.h"
 #include "../../RoutingTracktionTests.h"
 #include "../../Mastering.h"
+#include "../../MasteringTracktionTests.h"
 #include "../../TrackList.h"
 #include "../../MixerView.h"
 #include "../../ArrangementView.h"
@@ -18676,8 +18677,8 @@ namespace
         auto editA = te::loadEditFromState (engine, state.createCopy());
         auto editB = te::loadEditFromState (engine, state.createCopy());
         int same = 0, differing = 0, songsDiffer = 0, steps = 300;
-        int counts[7] = {};
-        const char* kinds[] = { "loudness set", "gaps set", "moved", "pointed elsewhere", "faded", "taken out", "undone or redone" };
+        int counts[8] = {};
+        const char* kinds[] = { "loudness set", "gaps set", "moved", "pointed elsewhere", "faded", "taken out", "undone or redone", "added" };
         juce::String first, firstSong, done;
         {
             engine::EditHistory historyA (*editA), historyB (*editB);
@@ -18722,8 +18723,8 @@ namespace
 
             for (int step = 0; step < steps; ++step)
             {
-                const int weights[] = { 1, 4, 4, 1, 3, 1, 6 };
-                int kind = 0, pick = random.nextInt (20);
+                const int weights[] = { 1, 4, 4, 1, 3, 1, 6, 2 };
+                int kind = 0, pick = random.nextInt (22);
                 while (pick >= weights[kind])
                     pick -= weights[kind++];
 
@@ -18802,6 +18803,17 @@ namespace
                         Mastering::removeSong (song, id);
                         break;
                     }
+                    case 7:
+                    {
+                        // A song added, at the end or in a place in the order, beside the others or not
+                        const auto f = folder.getChildFile ((random.nextBool() ? "Song " : "Elsewhere/Song ") + juce::String (10 + random.nextInt (90)) + "/Song.elsewhere");
+                        const auto at = random.nextInt (3) == 0 ? -1 : random.nextInt (songsA.size() + 1);
+                        editA->getUndoManager().beginNewTransaction ("Add Songs");
+                        Mastering::addSong (*editA, f, at);
+                        song.newStep ("Add Songs");
+                        Mastering::addSong (song, f, at);
+                        break;
+                    }
                     default:
                         if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
                         else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
@@ -18831,15 +18843,15 @@ namespace
                 }
             }
 
-            for (int k = 0; k < 7; ++k)
+            for (int k = 0; k < 8; ++k)
                 done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
         }
 
         c.check ("album: each song is shown from the song as from Tracktion's through " + juce::String (steps)
                    + " steps (" + juce::String (same) + " the same)", differing == 0, first);
-        c.check ("album: the loudness, gaps, order, projects, fades and songs taken out, by id, change the song as Tracktion's way does, "
+        c.check ("album: the loudness, gaps, order, projects, fades, songs added and songs taken out, by id, change the song as Tracktion's way does, "
                    "to a billionth of a second ("
-                   + done + ")", songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[5] > 3, firstSong);
+                   + done + ")", songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[5] > 3 && counts[7] > 10, firstSong);
     }
 
     /** The track menu's actions by id on the song, against Tracktion's tracks: tracks grouped,
