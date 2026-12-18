@@ -6,6 +6,7 @@
 #include "SongState.h"
 #include "FileInfo.h"
 #include "EditHistory.h"
+#include "OpenSong.h"
 #include "HostedPlugin.h"
 #include "../Values.h"
 #include "../../Hosted.h"
@@ -1854,6 +1855,65 @@ namespace edits
             edit.getTransport().looping = false;
 
         edit.recordingPunchInOut = on;
+    }
+
+    //==============================================================================
+    namespace
+    {
+        te::ClipOwner* clipOwnerFor (OpenSong& song, uint64_t id)
+        {
+            if (auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (id)))
+                return t;
+
+            return te::findClipSlotForID (song.tracktionEdit(), te::EditItemID::fromRawID (id));
+        }
+    }
+
+    void removeClip (OpenSong& song, uint64_t clip)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            removeClip (*c);
+    }
+
+    uint64_t insertMIDIClip (OpenSong& song, uint64_t owner, const juce::String& name, double start, double end)
+    {
+        if (auto* o = clipOwnerFor (song, owner))
+            if (auto mc = edits::insertMIDIClip (*o, name, { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) }))
+                return mc->itemID.getRawID();
+
+        return 0;
+    }
+
+    void setLoopRangeBeats (OpenSong& song, uint64_t clip, double startBeat, double lengthBeats)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            setLoopRangeBeats (*c, { te::BeatPosition::fromBeats (startBeat), te::BeatDuration::fromBeats (lengthBeats) });
+    }
+
+    uint64_t copyClipOnto (OpenSong& song, uint64_t clip, uint64_t track, double start, bool onePass)
+    {
+        auto* c = song.tracktionClip (clip);
+        auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (track));
+
+        if (c == nullptr || t == nullptr)
+            return 0;
+
+        auto& edit = song.tracktionEdit();
+        auto state = c->state.createCopy();
+        te::EditItemID::remapIDs (state, nullptr, edit);
+        const auto at = te::TimePosition::fromSeconds (start);
+
+        auto made = edits::insertClipWithState (*t, state);
+
+        if (made == nullptr)
+            return 0;
+
+        setClipStart (*made, at, false, true);
+
+        if (onePass && made->isLooping())
+            setClipLength (*made, te::TimePosition::fromSeconds (song.tempo()->toSeconds ((made->getStartBeat() + made->getLoopLengthBeats()).inBeats())) - at, false);
+
+        return made->itemID.getRawID();
     }
 }
 

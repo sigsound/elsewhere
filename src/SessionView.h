@@ -489,22 +489,18 @@ public:
         viewState.sendChangeMessage();
     }
 
-    /** Creates an empty one-bar looping MIDI clip in this slot, a step (the clip made by the
-        engine, through the slot Tracktion holds, until 15h). */
+    /** Creates an empty one-bar looping MIDI clip in this slot, a step. */
     void createMidiClip()
     {
-        auto& edit = song.tracktionEdit();
+        const auto tempo = song.tempo();
+        const auto& sigs = tempo->timeSigs();
+        const auto bar = sigs.empty() ? 4.0 : sigs.front().numerator * 4.0 / sigs.front().denominator;
+        song.newStep ("Create MIDI clip");
 
-        if (auto* slot = te::findClipSlotForID (edit, te::EditItemID::fromRawID (slotId)))
+        if (const auto id = engine::edits::insertMIDIClip (song, slotId, "MIDI Clip", 0.0, tempo->toSeconds (bar)))
         {
-            auto bar = engine::quarterNotesPerBar (edit);
-            song.newStep ("Create MIDI clip");
-
-            if (auto mc = engine::edits::insertMIDIClip (*slot, "MIDI Clip", te::TimeRange (0s, engine::toTime (edit, bar))))
-            {
-                engine::edits::setLoopRangeBeats (*mc, { 0_bp, te::BeatDuration::fromBeats (bar) });
-                selectClip (mc->itemID.getRawID());
-            }
+            engine::edits::setLoopRangeBeats (song, id, 0.0, bar);
+            selectClip (id);
         }
     }
 
@@ -512,36 +508,22 @@ public:
         lasting one pass of its loop. */
     void copyToArrangement()
     {
-        auto* clip = song.tracktionClip (clipId());
-        auto* at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId));
-
-        if (clip == nullptr || at == nullptr)
+        if (song.clip (clipId()) == nullptr || song.track (trackId) == nullptr)
             return;
 
-        auto& edit = song.tracktionEdit();
-        auto state = clip->state.createCopy();
-        te::EditItemID::remapIDs (state, nullptr, edit);
-        const auto pos = te::TimePosition::fromSeconds (Playback (edit).getPosition());
+        const auto at = Playback (song).getPosition();
         song.newStep ("Copy to Arrangement");
-
-        if (auto newClip = engine::edits::insertClipWithState (*at, state))
-        {
-            engine::edits::setClipStart (*newClip, pos, false, true);
-
-            // Session clips loop forever; in the arrangement give it one loop's length
-            if (newClip->isLooping())
-                engine::edits::setClipLength (*newClip, engine::toTime (edit, (newClip->getStartBeat() + newClip->getLoopLengthBeats()).inBeats()) - pos, false);
-        }
+        engine::edits::copyClipOnto (song, clipId(), trackId, at, true);
     }
 
     /** Deletes its clip, a step. */
     void deleteClip()
     {
-        if (auto* clip = song.tracktionClip (clipId()))
+        if (song.clip (clipId()) != nullptr)
         {
             viewState.selectionManager.deselectAll();
             song.newStep ("Delete clip");
-            engine::edits::removeClip (*clip);
+            engine::edits::removeClip (song, clipId());
         }
     }
 

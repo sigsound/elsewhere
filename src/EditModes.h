@@ -140,8 +140,7 @@ namespace EditModes
             if (shuffle && n->parent() != nullptr && engine::song::Track::isTrack (*n->parent()))
                 removed.push_back ({ engine::OpenSong::idOf (*n->parent()), engine::song::Clip { *n }.startSeconds(), engine::song::Clip { *n }.endSeconds() });
 
-            if (auto* c = song.tracktionClip (id))
-                engine::edits::removeClip (*c);
+            engine::edits::removeClip (song, id);
         }
 
         // Latest first, so each gap closes with the earlier ones still in place

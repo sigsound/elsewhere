@@ -3992,6 +3992,13 @@ nothing that plays sound depends on Tracktion's objects.
     the app 3,419 to 3,393 (tests 2,900 to 2,924, for the references). Tests: "shuffle",
     "audio selection", as they were.
 
+    15h-6c-12: a Session slot makes, copies and deletes its clip by id: the edits adapter takes
+    the open song's ids for taking a clip out, making a MIDI clip on a track or in a slot,
+    looping a clip over its beats, and copying a clip onto a track (`edits::removeClip`,
+    `insertMIDIClip`, `setLoopRangeBeats`, `copyClipOnto`), finding Tracktion's clips inside.
+    Shuffle's delete takes clips out the same way. Views 283 to 276; the bridge up by the
+    adapter's 12, so the app 3,393 to 3,398. Tests: "session view", as it was.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -9,6 +9,8 @@
 
 namespace elsewhere::engine
 {
+class OpenSong;
+
 /**
     The engine's song edits (SongEdits.h) made to an edit while Tracktion's edit holds the song.
 
@@ -361,6 +363,25 @@ namespace edits
     void setLoopRange (te::Edit&, te::TimeRange);
     void setLooping (te::Edit&, bool);
     void setPunching (te::Edit&, bool);
+
+    //==============================================================================
+    // Clips by the open song's ids, made and taken out as above (through the clips Tracktion
+    // plays, until 15h). Each does nothing for an id no longer in the song.
+
+    /** Takes a clip out. */
+    void removeClip (OpenSong&, uint64_t clip);
+
+    /** A new MIDI clip on a track or in a clip slot (`owner`, either's id), from `start` to
+        `end` in seconds; its id, or 0 if none was made. */
+    uint64_t insertMIDIClip (OpenSong&, uint64_t owner, const juce::String& name, double start, double end);
+
+    /** Loops a clip over a range of its beats. */
+    void setLoopRangeBeats (OpenSong&, uint64_t clip, double startBeat, double lengthBeats);
+
+    /** A copy of a clip (a clip slot's, say), with ids of its own, put on a track as a new clip
+        starting at `start`; with `onePass`, a looping one lasts one pass of its loop. Its id,
+        or 0. */
+    uint64_t copyClipOnto (OpenSong&, uint64_t clip, uint64_t track, double start, bool onePass);
 }
 
 } // namespace elsewhere::engine
