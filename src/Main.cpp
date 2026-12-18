@@ -2389,7 +2389,7 @@ private:
         {
             const bool used = peer->handleKeyPress (k);
             out << "  " << name << (used ? "" : " (not used)") << ": focus on " << describeFocus();
-            if (auto* t = mainComponent->getViewState().focusedTrack.get())
+            if (auto* t = mainComponent->getViewState().focusedTracktionTrack())
                 out << "; track " << TrackSpeech::describe (*t);
             out << "\n";
         };

@@ -830,7 +830,7 @@ private:
     //==============================================================================
     te::Track* target()
     {
-        auto* t = viewState.focusedTrack.get();
+        auto* t = viewState.focusedTracktionTrack();
         return t != nullptr && ! t->isMasterTrack() ? t : nullptr;
     }
 

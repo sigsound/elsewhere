@@ -960,7 +960,7 @@ private:
 
         std::optional<uint64_t> focused;
 
-        if (auto* t = viewState.focusedTrack.get())
+        if (auto* t = viewState.focusedTracktionTrack())
             focused = t->itemID.getRawID();
 
         if (focused == lastFocused)

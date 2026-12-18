@@ -90,7 +90,7 @@ namespace Transients
     /** Moves the playhead. Returns false if detection is still running (try again shortly). */
     inline bool moveToNext (EditViewState& evs, bool forwards)
     {
-        auto track = dynamic_cast<te::ClipTrack*> (evs.focusedTrack.get());
+        auto track = dynamic_cast<te::ClipTrack*> (evs.focusedTracktionTrack());
 
         if (track == nullptr)
             return true;

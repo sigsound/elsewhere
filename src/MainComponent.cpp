@@ -137,7 +137,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
     somewhereLink = std::make_unique<SomewhereLink> (*project, *viewState, Settings::file());
     somewhereLink->onSampleDropped = [this] (const juce::File& f)
     {
-        auto target = viewState->focusedTrack.get();
+        auto target = viewState->focusedTracktionTrack();
 
         if (target == nullptr || target->isMasterTrack())
             target = addTrack (false);
@@ -224,7 +224,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
         if (f.hasFileExtension ("elsewhere;tandem"))
             return appActions.openProject (f);
 
-        auto target = viewState->focusedTrack.get();
+        auto target = viewState->focusedTracktionTrack();
 
         if (target == nullptr || target->isMasterTrack())
             target = addTrack (f.hasFileExtension (FileTypes::midi));
@@ -402,7 +402,7 @@ void MainComponent::setupInputs()
     moves the inputs there; tracks armed by hand keep theirs as well. */
 void MainComponent::routeMidiToFocusedTrack()
 {
-    auto at = dynamic_cast<te::AudioTrack*> (viewState->focusedTrack.get());
+    auto at = dynamic_cast<te::AudioTrack*> (viewState->focusedTracktionTrack());
 
     if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at) || lastMidiTarget == at)
         return;
@@ -454,7 +454,7 @@ te::AudioTrack* MainComponent::addTrack (bool withInstrument)
     auto& edit = project->getEdit();
     edit.getUndoManager().beginNewTransaction (withInstrument ? "New MIDI Track" : "New Audio Track");
 
-    te::Track* preceding = viewState->focusedTrack.get();
+    te::Track* preceding = viewState->focusedTracktionTrack();
 
     if (preceding == nullptr || preceding->isMasterTrack() || Mixing::isReturnTrack (*preceding))
         preceding = getLastNonReturnTrack();
@@ -590,7 +590,7 @@ void MainComponent::showImportDialog()
             return;
 
         // A single file goes onto the selected track at the playhead; several become new tracks at bar 1
-        auto target = viewState->focusedTrack.get();
+        auto target = viewState->focusedTracktionTrack();
 
         if (files.size() == 1 && ! files[0].isDirectory() && target != nullptr && ! target->isMasterTrack() && ! te::getAudioTracks (project->getEdit()).isEmpty())
             importFile (files[0], *target, Playback (project->getEdit()).getPosition());
@@ -1608,7 +1608,7 @@ void MainComponent::changeListenerCallback (juce::ChangeBroadcaster* source)
     {
         routeMidiToFocusedTrack();
 
-        if (viewState->detailMode == EditViewState::DetailMode::clip && viewState->getSelectedClip() != nullptr)
+        if (viewState->detailMode == EditViewState::DetailMode::clip && viewState->hasSelectedClip())
             detail->focusPianoRoll();
     }
 
@@ -2206,7 +2206,7 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         }
         case cmdShowAutomation:
-            if (auto t = viewState->focusedTrack.get())
+            if (auto t = viewState->focusedTracktionTrack())
             {
                 auto& lanes = viewState->automationLanes;
                 const auto id = t->itemID.getRawID();
@@ -2264,7 +2264,7 @@ void MainComponent::selectTrackFromKeyboard (int delta)
     if (shown.isEmpty())
         return;
 
-    const int current = shown.indexOf (viewState->focusedTrack.get());
+    const int current = shown.indexOf (viewState->focusedTracktionTrack());
     const int next = current < 0 ? (delta > 0 ? 0 : shown.size() - 1) : juce::jlimit (0, shown.size() - 1, current + delta);
     auto* t = shown[next];
 

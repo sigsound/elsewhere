@@ -3719,6 +3719,30 @@ namespace
                  juce::String (kinds ? 1 : 0) + juce::String (drums ? 1 : 0) + juce::String (droppedOn == audioId ? 1 : 0));
     }
 
+    // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
+    void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("focus.tracktionedit"));
+        auto& e = *edit;
+        e.ensureNumberOfAudioTracks (2);
+        auto* second = te::getAudioTracks (e)[1];
+        const auto id = second->itemID.getRawID();
+
+        engine::EditSelection selection (e);
+        EditViewState vs (e, selection);
+        vs.focusTrack (id);
+        const bool focused = vs.isFocused (id) && vs.focusedTracktionTrack() == second;
+
+        vs.song().change ("Delete", [&] (engine::song::Writer& w) { engine::song::deleteTrack (w, *vs.song().track (id)); });
+        const bool gone = vs.focusedTrackId() == 0 && vs.focusedTracktionTrack() == nullptr && ! vs.isFocused (id);
+
+        e.getUndoManager().undo();
+        const bool back = vs.focusedTrackId() == id && vs.focusedTracktionTrack() != nullptr;
+
+        c.check ("focus by id: a track focused by its id, none once it's deleted, back once that's undone",
+                 focused && gone && back, juce::String (focused ? 1 : 0) + juce::String (gone ? 1 : 0) + juce::String (back ? 1 : 0));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25279,6 +25303,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("lane by id").contains (only))
             laneById (c, engine, outDir);
 
+        if (juce::String ("focus by id").contains (only))
+            focusById (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25333,6 +25360,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipDuplicatedBySong (c, engine, outDir);
     clipWarpedBySong (c, engine, outDir);
     laneById (c, engine, outDir);
+    focusById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

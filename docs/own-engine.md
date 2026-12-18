@@ -3964,6 +3964,11 @@ nothing that plays sound depends on Tracktion's objects.
     the song's tracks by id. Views 381 to 362; the app 3,489 to 3,470. Tests: the
     arrangement's, takes' and automation lanes' checks, as they were.
 
+    15h-6c-7: the focused track is kept by its id (none once the track's gone, and back if
+    that's undone), and Tracktion's track for it is asked for only where it's still needed;
+    the views' selection helpers that handed out Tracktion's tracks and clips are gone.
+    Views 362 to 356; the app 3,470 to 3,464. Tests: "focus by id".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

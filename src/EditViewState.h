@@ -23,6 +23,7 @@ public:
 
 private:
     engine::OpenSong openSong;      // (after the selection it holds)
+    uint64_t focused = 0;           // the focused track's id
 
 public:
 
@@ -219,41 +220,33 @@ public:
     }
 
     //==============================================================================
-    te::Track* getSelectedTrack() const
+    /** Whether a clip is selected. */
+    bool hasSelectedClip() const
     {
-        if (auto t = selectionManager.getFirstItemOfType<te::Track>())
-            return t;
-
-        if (auto c = selectionManager.getFirstItemOfType<te::Clip>())
-            return c->getTrack();
-
-        return nullptr;
+        return ! selectionManager.getSelection().ofKind (engine::Selection::Kind::clip).empty();
     }
-
-    te::Clip* getSelectedClip() const
-    {
-        return selectionManager.getFirstItemOfType<te::Clip>();
-    }
-
-    /** The track the device view shows: kept separately so selecting a clip or plugin
-        doesn't lose track focus. */
-    te::SafeSelectable<te::Track> focusedTrack;
 
     /** The song as the views hold it (see engine::OpenSong). */
     engine::OpenSong& song() noexcept                       { return openSong; }
 
-    bool isFocused (uint64_t trackId) const                 { return focusedTrack != nullptr && focusedTrack->itemID.getRawID() == trackId; }
-    uint64_t focusedTrackId() const                         { return focusedTrack != nullptr ? focusedTrack->itemID.getRawID() : 0; }
-    void focusTrack (uint64_t trackId)                      { focusTrack (openSong.tracktionTrack (trackId)); }
+    /** The track the device view shows, by id: kept apart from what's selected, so selecting a
+        clip or a device doesn't lose it. 0 for none, or once the track's gone. */
+    uint64_t focusedTrackId() const                         { return focused != 0 && openSong.track (focused) != nullptr ? focused : 0; }
+    bool isFocused (uint64_t trackId) const                 { return trackId != 0 && focusedTrackId() == trackId; }
 
-    void focusTrack (te::Track* t)
+    /** Tracktion's track for it, for what's still Tracktion's (adding and importing to it). */
+    te::Track* focusedTracktionTrack() const                { return openSong.tracktionTrack (focusedTrackId()); }
+
+    void focusTrack (uint64_t trackId)
     {
-        if (focusedTrack.get() != t)
+        if (focused != trackId)
         {
-            focusedTrack = t;
+            focused = trackId;
             sendChangeMessage();
         }
     }
+
+    void focusTrack (te::Track* t)                          { focusTrack (t != nullptr ? t->itemID.getRawID() : (uint64_t) 0); }
 
     // Group tracks whose children are hidden
     std::set<uint64_t> collapsedGroups;       // folders closed, by id
