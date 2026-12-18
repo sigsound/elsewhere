@@ -377,7 +377,7 @@ namespace SomewhereBeat
             engine::edits::setName (*track, name);
             engine::edits::setColour (*track, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (track.get())));
             track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
-            Mixing::ensureSends (*track);
+            engine::edits::ensureSends (*track);
             return track.get();
         }
 

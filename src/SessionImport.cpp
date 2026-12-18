@@ -86,7 +86,7 @@ std::unique_ptr<Importer> open (const juce::File& f)
 void removePlaceholderTracks (te::Edit& edit)
 {
     for (auto t : te::getAudioTracks (edit))
-        if (! Mixing::isReturnTrack (*t) && t->getClips().isEmpty())
+        if (! (engine::returnBusOf (*t) >= 0) && t->getClips().isEmpty())
             engine::edits::deleteTrack (t);
 }
 
@@ -233,7 +233,7 @@ void finish (te::Edit& edit, const std::set<te::AudioTrack*>& midiTracks, const 
     for (auto t : te::getAudioTracks (edit))
         t->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
 
-    Mixing::ensureSendsOnAllTracks (edit);
+    engine::edits::ensureSendsOnAllTracks (edit);
 
     for (auto& f : audioFiles)
     {

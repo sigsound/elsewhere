@@ -149,7 +149,7 @@ namespace Export
             auto* node = engine::nodeOf (*t);
             bool hasClips = node != nullptr && ! engine::song::Track { *node }.clips().empty();
 
-            if (! hasClips && ! Mixing::isReturnTrack (*t) && (node == nullptr || ! Routing::isFed (*rootOf (*node), *node)))
+            if (! hasClips && ! (engine::returnBusOf (*t) >= 0) && (node == nullptr || ! Routing::isFed (*rootOf (*node), *node)))
                 continue;
 
             tracks.add (t);

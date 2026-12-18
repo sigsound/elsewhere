@@ -5065,6 +5065,61 @@ namespace
                  fedSame == fedChecked && fed > 20, juce::String (fedSame) + " the same; " + fedDifference);
     }
 
+    // 15h-6d-6: the fader the phone moves, by id, as the one Tracktion's track had
+    void phoneFaderById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("phonefader.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (6);
+        engine::EditSelection selection (*edit);
+        EditViewState view (*edit, selection);
+        auto& song = view.song();
+        juce::Random random (6606);
+
+        auto tracks = te::getAudioTracks (*edit);
+        Mixing::groupTracks (*edit, { tracks[0], tracks[1] });                                       // a submix
+        engine::edits::insertNewFolderTrack (*edit, nullptr, tracks[5], false);                      // a plain group
+        Mixing::createReturnTrack (*edit);
+
+        int asked = 0, same = 0, faders = 0;
+        juce::String firstDifference;
+
+        for (int round = 0; round < 4; ++round)
+        {
+            for (auto* t : te::getAllTracks (*edit))
+            {
+                if (auto* vp = Mixing::findVolume (*t))
+                {
+                    vp->volParam->setParameter (random.nextFloat(), juce::sendNotificationSync);
+                    vp->panParam->setParameter (random.nextFloat() * 2.0f - 1.0f, juce::sendNotificationSync);
+                }
+
+                const auto id = t->itemID.getRawID();
+                auto* vp = Mixing::findVolume (*t);
+                auto vol = SongMixer::volumeOf (song, id);
+                const bool ours = vol && ! t->isMasterTrack();
+                juce::String theirs, mine;
+
+                if (vp != nullptr)
+                    theirs << vp->getSliderPos() << " " << vp->getPan();
+
+                if (ours)
+                    mine << vol.current() << " " << SongMixer::panOf (song, id).current();
+
+                ++asked;
+                faders += vp != nullptr ? 1 : 0;
+
+                if (theirs == mine)
+                    ++same;
+                else if (firstDifference.isEmpty())
+                    firstDifference = t->state.getType().toString() + " " + t->getName() + ": " + theirs + " / " + mine;
+            }
+        }
+
+        c.check ("phone fader by id: the fader and pan the phone shows and moves, from the song, as Tracktion's track's (tracks, a submix, "
+                   "a plain group, a return and the master; " + juce::String (asked) + " asked, " + juce::String (faders) + " with a fader)",
+                 same == asked && faders > 20, juce::String (same) + " the same; " + firstDifference);
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -26796,6 +26851,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("phone fader by id").contains (only))
+            phoneFaderById (c, engine, outDir);
+
         if (juce::String ("buses by id").contains (only))
             busesById (c, engine, outDir);
 
@@ -26885,6 +26943,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     returnTrackById (c, engine, outDir);
     groupsById (c, engine, outDir);
     busesById (c, engine, outDir);
+    phoneFaderById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

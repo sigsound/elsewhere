@@ -2635,14 +2635,22 @@ private:
                 {
                     Mixing::createReturnTrack (mc->getViewState().song());
                     Mixing::createReturnTrack (mc->getViewState().song());
-                    for (auto t : te::getAudioTracks (edit))
+                    auto& song = mc->getViewState().song();
+
+                    for (auto* n : song.tracks())
                     {
-                        auto sends = Mixing::getSends (*t);
+                        if (! n->hasType ("TRACK"))
+                            continue;
+
+                        const auto id = engine::OpenSong::idOf (*n);
+                        const auto sends = SongMixer::sendsOf (song, id);
+
                         if (sends.size() >= 2)
                         {
-                            sends[0]->setGainDb (-6.0f);
-                            sends[1]->setGainDb (-12.0f);
-                            Mixing::setPreFader (*t, *sends[1], true);
+                            SongControl (edit, sends[0], "send level").set (engine::Fader::positionFromDecibels (-6.0f));
+                            SongControl (edit, sends[1], "send level").set (engine::Fader::positionFromDecibels (-12.0f));
+                            song.newStep ("Pre-fader send");
+                            SongMixer::setPreFader (song, id, sends[1], true);
                         }
                     }
                 }
@@ -2819,8 +2827,8 @@ private:
                         engine::edits::addPoint (vol->getCurve(), 8s, 0.5f, 0.0f);
                         vs.automationLanes[t->itemID.getRawID()] = EditViewState::choiceOf (*vol);
 
-                        if (auto send = Mixing::findSend (*t, 0))
-                            send->setGainDb (-6.0f);
+                        if (const auto sends = SongMixer::sendsOf (vs.song(), t->itemID.getRawID()); ! sends.empty())
+                            SongControl (edit, sends.front(), "send level").set (engine::Fader::positionFromDecibels (-6.0f));
                     }
                 }
 
@@ -3733,7 +3741,7 @@ private:
             if (t->getName().startsWith ("03")) keys = t;
             if (t->getName().startsWith ("04")) vocals = t;
             if (t->getName().startsWith ("02")) bass = t;
-            if (Mixing::isReturnTrack (*t)) ret = t;
+            if ((engine::returnBusOf (*t) >= 0)) ret = t;
         }
 
         // Presets: save the return's reverb, change it, load it back

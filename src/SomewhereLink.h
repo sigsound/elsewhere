@@ -16,6 +16,7 @@
 #include "engine/adapters/InputSettings.h"
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/SongMixer.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -851,10 +852,11 @@ private:
         auto colour = Theme::ofTrack (*t);
         o->setProperty ("colour", "#" + colour.toDisplayString (false));
 
-        if (auto* vp = Mixing::findVolume (*t))
+        // (a track's or group's fader; not the master's)
+        if (auto vol = SongMixer::volumeOf (viewState.song(), t->itemID.getRawID()); vol && ! t->isMasterTrack())
         {
-            o->setProperty ("position", vp->getSliderPos());
-            o->setProperty ("pan", vp->getPan());
+            o->setProperty ("position", vol.current());
+            o->setProperty ("pan", SongMixer::panOf (viewState.song(), t->itemID.getRawID()).current());
         }
 
         o->setProperty ("id", t->itemID.toString());
@@ -1413,22 +1415,22 @@ private:
     void setFader (Connection& c, float position)
     {
         if (auto* t = target())
-            if (auto* vp = Mixing::findVolume (*t))
+            if (auto vol = SongMixer::volumeOf (viewState.song(), t->itemID.getRawID()); vol && ! t->isMasterTrack())
             {
                 // One undo step per gesture rather than per message
                 if (juce::Time::getCurrentTime() - c.lastFaderMove > juce::RelativeTime::milliseconds (600))
-                    t->edit.getUndoManager().beginNewTransaction ("Somewhere fader");
+                    viewState.song().newStep ("Somewhere fader");
 
                 c.lastFaderMove = juce::Time::getCurrentTime();
-                SongControl (*vp->volParam).set (juce::jlimit (0.0f, 1.0f, position));
+                vol.set (juce::jlimit (0.0f, 1.0f, position));
             }
     }
 
     void setPan (float pan)
     {
         if (auto* t = target())
-            if (auto* vp = Mixing::findVolume (*t))
-                SongControl (*vp->panParam).set (engine::Fader::panSnappedToCentre (juce::jlimit (-1.0f, 1.0f, pan)));
+            if (auto pan2 = SongMixer::panOf (viewState.song(), t->itemID.getRawID()); pan2 && ! t->isMasterTrack())
+                pan2.set (engine::Fader::panSnappedToCentre (juce::jlimit (-1.0f, 1.0f, pan)));
     }
 
     void moveChaos (Connection& c, float x, float y, bool touching)

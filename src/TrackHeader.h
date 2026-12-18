@@ -146,7 +146,7 @@ inline void bounceTrack (te::AudioTrack& track, te::Edit& edit, EditViewState& e
     }
 
     // The bounce includes the original track's devices and fader
-    Mixing::ensureSends (*newTrack);
+    engine::edits::ensureSends (*newTrack);
     engine::edits::setMuted (track, true);
     evs.focusTrack (newTrack.get());
 }

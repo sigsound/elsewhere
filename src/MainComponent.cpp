@@ -699,7 +699,7 @@ void MainComponent::createTracksForImportedFiles (const juce::Array<juce::File>&
         engine::edits::setName (*track, originals[i].getFileNameWithoutExtension());
         engine::edits::setColour (*track, EngineHelpers::trackColourFor (index));
         track->getClipSlotList().ensureNumberOfSlots (edit.getSceneList().getScenes().size());
-        Mixing::ensureSends (*track);
+        engine::edits::ensureSends (*track);
         lastTrack = track.get();
 
         if (isMidi)

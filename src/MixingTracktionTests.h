@@ -15,6 +15,68 @@ namespace elsewhere
 */
 namespace Mixing
 {
+    inline bool isReturnTrack (const te::Track& t)      { return engine::returnBusOf (t) >= 0; }
+
+    inline te::AuxSendPlugin* findSend (te::Track& t, int bus)
+    {
+        for (auto p : t.pluginList)
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (p))
+                if (s->getBusNumber() == bus)
+                    return s;
+
+        return nullptr;
+    }
+
+    /** Makes sure the track has a (silent, post-fader) send for every return bus. */
+    inline void ensureSends (te::Track& t)
+    {
+        engine::edits::ensureSends (t);
+    }
+
+    inline void ensureSendsOnAllTracks (te::Edit& edit)
+    {
+        engine::edits::ensureSendsOnAllTracks (edit);
+    }
+
+    /** Every send on a track, in bus order. */
+    inline juce::Array<te::AuxSendPlugin*> getSends (te::Track& t)
+    {
+        juce::Array<te::AuxSendPlugin*> sends;
+        for (auto p : t.pluginList)
+            if (auto s = dynamic_cast<te::AuxSendPlugin*> (p))
+                sends.add (s);
+        std::sort (sends.begin(), sends.end(), [] (auto* a, auto* b) { return a->getBusNumber() < b->getBusNumber(); });
+        return sends;
+    }
+
+    inline te::VolumeAndPanPlugin* findVolume (te::Track& t);
+
+    /** A pre-fader send sits before the track's fader, so the fader doesn't change how much is sent. */
+    inline bool isPreFader (te::Track& t, te::AuxSendPlugin& send)
+    {
+        auto vol = findVolume (t);
+        return vol != nullptr && t.pluginList.indexOf (&send) < t.pluginList.indexOf (vol);
+    }
+
+    inline void setPreFader (te::Track& t, te::AuxSendPlugin& send, bool pre)
+    {
+        if (findVolume (t) == nullptr || isPreFader (t, send) == pre)
+            return;
+
+        t.edit.getUndoManager().beginNewTransaction (pre ? "Pre-fader send" : "Post-fader send");
+        engine::edits::setPreFader (t, send, pre);
+    }
+
+    inline te::VolumeAndPanPlugin* findVolume (te::Track& t)
+    {
+        if (auto at = dynamic_cast<te::AudioTrack*> (&t))
+            return at->getVolumePlugin();
+
+        if (auto ft = dynamic_cast<te::FolderTrack*> (&t))
+            return ft->getVolumePlugin();
+
+        return nullptr;
+    }
     inline int getReturnBus (const te::Track& t)
     {
         return engine::returnBusOf (t);

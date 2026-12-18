@@ -4135,6 +4135,16 @@ nothing that plays sound depends on Tracktion's objects.
     groups and outputs, and 15 undos, against Tracktion's way, failing with the bus left
     unmarked; and 1,734 answers of whether a track is fed, the same as Tracktion's feeders).
 
+    15h-6d-6: the rest of `Mixing.h` by id, which has no Tracktion left. The phone's fader
+    and pan (shown and moved) are the track's fader by id (`SongMixer::volumeOf`, `panOf`),
+    not the master's, as before; its fader gesture is a step on the song. The dev tools turn
+    sends up and make one pre-fader by id. Tracks made by import, bounce and Somewhere's
+    beats get their sends through the bridge directly, and a return is known by
+    `engine::returnBusOf`. The Tracktion versions (sends, pre-fader, the fader found on a
+    track) move to `MixingTracktionTests.h`. Mixing 251 to 231; the app shell down 1; the
+    app 3,263 to 3,242. Tests: "phone fader by id" (new: 56 tracks, submixes, plain groups,
+    returns and the master, the same fader and pan as Tracktion's track found).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
