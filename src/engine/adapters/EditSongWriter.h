@@ -382,6 +382,16 @@ namespace edits
         starting at `start`; with `onePass`, a looping one lasts one pass of its loop. Its id,
         or 0. */
     uint64_t copyClipOnto (OpenSong&, uint64_t clip, uint64_t track, double start, bool onePass);
+
+    /** Splits a clip on a track at a time (see splitClip above); the second half's id, or 0. */
+    uint64_t splitClip (OpenSong&, uint64_t clip, double seconds);
+
+    /** Whether a clip can loop, and whether it does. */
+    bool canLoop (OpenSong&, uint64_t clip);
+    bool isLooping (OpenSong&, uint64_t clip);
+
+    /** Loops a clip over what it plays now, or stops it looping (keeping what it plays). */
+    void setLooping (OpenSong&, uint64_t clip, bool);
 }
 
 } // namespace elsewhere::engine

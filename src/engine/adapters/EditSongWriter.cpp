@@ -1915,6 +1915,40 @@ namespace edits
 
         return made->itemID.getRawID();
     }
+
+    uint64_t splitClip (OpenSong& song, uint64_t clip, double seconds)
+    {
+        if (auto* c = song.tracktionClip (clip); c != nullptr && dynamic_cast<te::ClipTrack*> (c->getTrack()) != nullptr)
+            if (auto* second = splitClip (*c, te::TimePosition::fromSeconds (seconds)))
+                return second->itemID.getRawID();
+
+        return 0;
+    }
+
+    bool canLoop (OpenSong& song, uint64_t clip)
+    {
+        auto* c = song.tracktionClip (clip);
+        return c != nullptr && c->canLoop();
+    }
+
+    bool isLooping (OpenSong& song, uint64_t clip)
+    {
+        auto* c = song.tracktionClip (clip);
+        return c != nullptr && c->isLooping();
+    }
+
+    void setLooping (OpenSong& song, uint64_t clip, bool on)
+    {
+        auto* c = song.tracktionClip (clip);
+
+        if (c == nullptr || ! c->canLoop() || c->isLooping() == on)
+            return;
+
+        if (on)
+            setLoopRangeBeats (*c, { te::BeatPosition() + c->getOffsetInBeats(), c->getLengthInBeats() });
+        else
+            disableLooping (*c);
+    }
 }
 
 } // namespace elsewhere::engine

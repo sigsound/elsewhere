@@ -697,14 +697,11 @@ private:
     void showClipMenu()
     {
         juce::PopupMenu m;
-        auto clipRef = clip;
-        auto& edit = clip->edit;
         auto* evs = &viewState;
 
-        m.addItem ("Split at Playhead", [clipRef, &edit]
+        m.addItem ("Split at Playhead", [&s = song, id = clipId]
         {
-            if (dynamic_cast<te::ClipTrack*> (clipRef->getTrack()) != nullptr)
-                engine::edits::splitClip (*clipRef, te::TimePosition::fromSeconds (Playback (edit).getPosition()));
+            engine::edits::splitClip (s, id, Playback (s).getPosition());
         });
         m.addItem ("Duplicate", [&s = song, id = clipId]
         {
@@ -735,13 +732,10 @@ private:
                 }
             });
 
-        if (clip->canLoop())
-            m.addItem ("Loop", true, clip->isLooping(), [clipRef]
+        if (engine::edits::canLoop (song, clipId))
+            m.addItem ("Loop", true, engine::edits::isLooping (song, clipId), [&s = song, id = clipId]
             {
-                if (clipRef->isLooping())
-                    engine::edits::disableLooping (*clipRef);
-                else
-                    engine::edits::setLoopRangeBeats (*clipRef, { te::BeatPosition() + clipRef->getOffsetInBeats(), clipRef->getLengthInBeats() });
+                engine::edits::setLooping (s, id, ! engine::edits::isLooping (s, id));
             });
 
         if (auto* n = node(); n != nullptr && n->hasType ("AUDIOCLIP"))

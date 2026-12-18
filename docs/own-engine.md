@@ -4004,6 +4004,13 @@ nothing that plays sound depends on Tracktion's objects.
     now makes one, checking where it is, that it's selected and the step's name. Views 276
     to 274; the app 3,398 to 3,396.
 
+    15h-6c-14: the clip menu splits and loops by the clip's id: the edits adapter takes the
+    open song's ids for splitting a clip, whether it can loop and does, and looping it over
+    what it plays or stopping (`edits::splitClip`, `canLoop`, `isLooping`, `setLooping`).
+    Views 274 to 271; the bridge 785 to 788; the app as it was, 3,396. Tests: "clip menu by
+    id" (new: 120 steps of splitting, looping and undoing, by id on one song and Tracktion's
+    way on its twin, the songs the same each step).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -3928,6 +3928,101 @@ namespace
                  juce::String (kinds ? 1 : 0) + juce::String (made ? 1 : 0) + juce::String (drums ? 1 : 0) + juce::String (droppedOn == audioId ? 1 : 0));
     }
 
+    // 15h-6c-14: the clip menu's split and loop by the clip's id, as Tracktion's clips did it
+    void clipMenuById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        juce::String xml;
+        const auto sine = outDir.getChildFile ("clipmenu.wav");
+        writeSine (sine, 4.0);
+        {
+            auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("clipmenu.tracktionedit"));
+            edit->ensureNumberOfAudioTracks (2);
+            auto tracks = te::getAudioTracks (*edit);
+            for (int i = 0; i < 4; ++i)
+                tracks[0]->insertMIDIClip ("m" + juce::String (i), { te::TimePosition::fromSeconds (i * 3.0), te::TimePosition::fromSeconds (i * 3.0 + 2.5) }, nullptr);
+            for (int i = 0; i < 3; ++i)
+                tracks[1]->insertWaveClip ("a" + juce::String (i), sine, { { te::TimePosition::fromSeconds (i * 4.0), te::TimePosition::fromSeconds (i * 4.0 + 3.0) } }, false);
+            xml = edit->state.toXmlString();
+        }
+
+        const auto state = juce::ValueTree::fromXml (xml);
+        auto editA = te::loadEditFromState (engine, state.createCopy());
+        auto editB = te::loadEditFromState (engine, state.createCopy());
+        for (auto* e : { editA.get(), editB.get() })
+            e->filePathResolver = [outDir] (const juce::String& p) { return outDir.getChildFile (juce::File (p).getFileName()); };
+
+        engine::EditSelection selection (*editB);
+        engine::OpenSong song (*editB, selection);
+
+        auto songXml = [] (te::Edit& e)
+        {
+            auto copy = e.state.createCopy();
+            copy.removeProperty ("lastSignificantChange", nullptr);
+            return copy.toXmlString();
+        };
+
+        juce::Random random (4242);
+        int splits = 0, loopsOn = 0, loopsOff = 0, same = 0, steps = 120;
+        juce::String first;
+
+        for (int step = 0; step < steps; ++step)
+        {
+            auto clipsA = juce::Array<te::Clip*>();
+            for (auto* t : te::getAudioTracks (*editA))
+                for (auto* cl : t->getClips())
+                    clipsA.add (cl);
+
+            if (clipsA.isEmpty())
+                break;
+
+            auto* a = clipsA[random.nextInt (clipsA.size())];
+            const auto id = a->itemID.getRawID();
+            const int kind = random.nextInt (3);
+
+            if (kind == 0)
+            {
+                const auto r = a->getPosition().time;
+                const auto at = r.getStart().inSeconds() + r.getLength().inSeconds() * (0.2 + 0.6 * random.nextDouble());
+                editA->getUndoManager().beginNewTransaction ("Split");
+                editB->getUndoManager().beginNewTransaction ("Split");
+                engine::edits::splitClip (*a, te::TimePosition::fromSeconds (at));
+                engine::edits::splitClip (song, id, at);
+                ++splits;
+            }
+            else if (kind == 1)
+            {
+                const bool can = a->canLoop() == engine::edits::canLoop (song, id) && a->isLooping() == engine::edits::isLooping (song, id);
+                if (! can && first.isEmpty())
+                    first = "step " + juce::String (step) + ": can loop / looping differ";
+
+                if (a->canLoop())
+                {
+                    const bool on = ! a->isLooping();
+                    editA->getUndoManager().beginNewTransaction ("Loop");
+                    editB->getUndoManager().beginNewTransaction ("Loop");
+                    if (on) engine::edits::setLoopRangeBeats (*a, { te::BeatPosition() + a->getOffsetInBeats(), a->getLengthInBeats() });
+                    else    engine::edits::disableLooping (*a);
+                    engine::edits::setLooping (song, id, on);
+                    ++(on ? loopsOn : loopsOff);
+                }
+            }
+            else
+            {
+                editA->getUndoManager().undo();
+                editB->getUndoManager().undo();
+            }
+
+            if (songXml (*editA) == songXml (*editB))
+                ++same;
+            else if (first.isEmpty())
+                first = "step " + juce::String (step) + " (" + juce::String (kind) + ") the songs differ";
+        }
+
+        c.check ("clip menu by id: split and loop change the song as Tracktion's clips did through " + juce::String (steps) + " steps ("
+                   + juce::String (splits) + " split, " + juce::String (loopsOn) + " looped, " + juce::String (loopsOff) + " unlooped)",
+                 same == steps && first.isEmpty(), juce::String (same) + " the same; " + first);
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -25578,6 +25673,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("lane by id").contains (only))
             laneById (c, engine, outDir);
 
+        if (juce::String ("clip menu by id").contains (only))
+            clipMenuById (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -25638,6 +25736,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipDuplicatedBySong (c, engine, outDir);
     clipWarpedBySong (c, engine, outDir);
     laneById (c, engine, outDir);
+    clipMenuById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
