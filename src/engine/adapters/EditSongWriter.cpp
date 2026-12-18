@@ -1964,6 +1964,49 @@ namespace edits
         return 0;
     }
 
+    uint64_t insertNewFolder (OpenSong& song, uint64_t folder, uint64_t preceding, bool asSubmix)
+    {
+        if (auto f = insertNewFolderTrack (song.tracktionEdit(), song.tracktionTrack (folder), song.tracktionTrack (preceding), asSubmix))
+            return f->itemID.getRawID();
+
+        return 0;
+    }
+
+    void moveTrack (OpenSong& song, uint64_t track, uint64_t folder, uint64_t preceding)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            moveTrack (*t, song.tracktionTrack (folder), song.tracktionTrack (preceding));
+    }
+
+    void moveTracks (OpenSong& song, const std::vector<uint64_t>& ids, uint64_t target, song::Drop where,
+                     const std::function<void (uint64_t, bool)>& moved)
+    {
+        juce::Array<te::Track*> tracks;
+
+        for (auto id : ids)
+            if (auto* t = song.tracktionTrack (id))
+                tracks.add (t);
+
+        if (auto* t = song.tracktionTrack (target); t != nullptr && ! tracks.isEmpty())
+            moveTracks (song.tracktionEdit(), tracks, *t, where, [&] (te::Track& now, bool wasGrouped)
+            {
+                if (moved)
+                    moved (now.itemID.getRawID(), wasGrouped);
+            });
+    }
+
+    void ensureSends (OpenSong& song, uint64_t track)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            ensureSends (*t);
+    }
+
+    void removeSends (OpenSong& song, uint64_t track)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            removeSends (*t);
+    }
+
     void setAuxBusName (OpenSong& song, int bus, const juce::String& name)
     {
         song.tracktionEdit().setAuxBusName (bus, name);

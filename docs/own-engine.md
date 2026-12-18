@@ -4111,6 +4111,19 @@ nothing that plays sound depends on Tracktion's objects.
     app 3,340 to 3,325. Tests: "return track by id" (new: 30 steps and 12 undos against
     Tracktion's way, with new tracks and groups; it fails with the return left dry).
 
+    15h-6d-4: Group, Ungroup and moving tracks by id. `Mixing::groupTracks`, `ungroup` and
+    `moveTracks` on the open song work out from the song which tracks go where (on-screen
+    order, the group's place, its name and colour as the first track's) and keep the sends
+    right: a track that joins a group sends through it, one that leaves gets its own back.
+    The moves and the sends taken off still go through the bridge by id (`edits::moveTrack`,
+    `moveTracks`, `removeSends`, `ensureSends`, `insertNewFolder`), which tidies what Tracktion
+    holds for a send that goes. Group no longer opens an empty step when it's given only
+    returns. The demo song and the dev tools group by id; the Tracktion versions move to the
+    checks' `MixingTracktionTests.h`. Mixing 316 to 292; the bridge up 2; views up 1 (the
+    demo song's lookup); the app 3,325 to 3,304. Tests: "groups by id" (new: 46 random steps
+    of grouping, ungrouping and moving tracks with returns, and 20 undos, against Tracktion's
+    way; it fails when grouped tracks keep their sends).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

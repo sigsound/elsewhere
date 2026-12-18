@@ -113,104 +113,9 @@ namespace Mixing
     }
 
     //==============================================================================
-    /** Wraps the given tracks in a new submix group track, inserted where the first one was. */
-    inline te::FolderTrack* groupTracks (te::Edit& edit, juce::Array<te::Track*> tracks)
-    {
-        tracks.removeIf ([] (te::Track* t) { return t->isMasterTrack() || isReturnTrack (*t) || ! (t->isAudioTrack() || t->isFolderTrack()); });
-
-        if (tracks.isEmpty())
-            return nullptr;
-
-        // Keep the on-screen order
-        auto all = te::getAllTracks (edit);
-        std::sort (tracks.begin(), tracks.end(), [&all] (auto* a, auto* b) { return all.indexOf (a) < all.indexOf (b); });
-
-        auto first = tracks.getFirst();
-        auto allIndex = all.indexOf (first);
-        te::Track* preceding = nullptr;
-
-        for (int i = allIndex; --i >= 0;)
-            if (all[i]->getParentTrack() == first->getParentTrack())
-            {
-                preceding = all[i];
-                break;
-            }
-
-        auto folder = engine::edits::insertNewFolderTrack (edit, first->getParentTrack(), preceding, true);
-
-        if (folder == nullptr)
-            return nullptr;
-
-        engine::edits::setName (*folder, "Group");
-        engine::edits::setColour (*folder, first->getColour());
-
-        te::Track* last = nullptr;
-
-        for (auto t : tracks)
-        {
-            engine::edits::moveTrack (*t, folder.get(), last);
-            last = t;
-
-            // Children send through the group now
-            engine::edits::removeSends (*t);
-        }
-
-        ensureSends (*folder);
-        return folder.get();
-    }
-
-    /** Moves a group's tracks back out and deletes the group. */
-    inline void ungroup (te::Edit&, te::FolderTrack& folder)
-    {
-        auto children = folder.getAllSubTracks (false);
-        te::Track* preceding = &folder;
-
-        for (auto t : children)
-        {
-            engine::edits::moveTrack (*t, folder.getParentTrack(), preceding);
-            preceding = t;
-            ensureSends (*t);
-        }
-
-        engine::edits::deleteTrack (&folder);
-    }
-
-    //==============================================================================
     /** Where dragged tracks land: just before or after another track (alongside it, so in its
         group if it has one), or into a group, after the tracks already in it. */
     using TrackDrop = engine::song::Drop;
-
-    /** The tracks of a drag that can move: tracks and groups, not returns or the master, and not a
-        track whose group is moving too (it goes with its group). In on-screen order. */
-    inline juce::Array<te::Track*> movableTracks (te::Edit& edit, juce::Array<te::Track*> tracks)
-    {
-        return engine::edits::movableTracks (edit, tracks);
-    }
-
-    /** Can these tracks go there? Not onto or into themselves, and not among the returns (just
-        before the first return is fine: that's the end of the other tracks). */
-    inline bool canMoveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, TrackDrop where)
-    {
-        return engine::edits::canMoveTracks (edit, tracks, target, where);
-    }
-
-    /** Moves tracks (keeping their order) and keeps their sends right: a track that joins a group
-        sends through the group, and one that leaves a group gets its own sends back. */
-    inline void moveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, TrackDrop where)
-    {
-        engine::edits::moveTracks (edit, tracks, target, where, [] (te::Track& t, bool wasGrouped)
-        {
-            if (engine::isPartOfSubmix (t))
-            {
-                if (! wasGrouped)
-                    engine::edits::removeSends (t);
-            }
-            else
-            {
-                ensureSends (t);
-            }
-        });
-    }
 
     //==============================================================================
     // The same, for the song's tracks by id (see engine::OpenSong)
@@ -242,58 +147,141 @@ namespace Mixing
         return t != nullptr && engine::song::canMoveTracks (song.root(), nodesOf (song, ids), *t, where);
     }
 
-    /** Moves tracks as one step that can be undone, named for the Undo menu. */
+    /** Moves tracks as one step that can be undone, named for the Undo menu, keeping their
+        sends right: a track that joins a group sends through the group, and one that leaves a
+        group gets its own sends back. */
     inline void moveTracks (engine::OpenSong& song, const std::vector<uint64_t>& ids, uint64_t target, TrackDrop where, const juce::String& undoName)
     {
-        // (the sends kept right are still Tracktion's devices)
-        juce::Array<te::Track*> tracks;
+        if (ids.empty() || song.track (target) == nullptr)
+            return;
 
-        for (auto id : ids)
-            if (auto* t = song.tracktionTrack (id))
-                tracks.add (t);
-
-        if (auto* t = song.tracktionTrack (target); t != nullptr && ! tracks.isEmpty())
+        song.newStep (undoName);
+        engine::edits::moveTracks (song, ids, target, where, [&song] (uint64_t id, bool wasGrouped)
         {
-            song.tracktionEdit().getUndoManager().beginNewTransaction (undoName);
-            moveTracks (song.tracktionEdit(), tracks, *t, where);
-        }
+            auto* n = song.track (id);
+
+            if (n != nullptr && engine::song::Routing (song.root()).isPartOfSubmix (*n))
+            {
+                if (! wasGrouped)
+                    engine::edits::removeSends (song, id);
+            }
+            else
+            {
+                engine::edits::ensureSends (song, id);
+            }
+        });
     }
 
-    /** Tracks by id as Tracktion's (the tracks the engine's adapters work on until 15h). */
-    inline juce::Array<te::Track*> tracktionTracksOf (engine::OpenSong& song, const std::vector<uint64_t>& ids)
-    {
-        juce::Array<te::Track*> tracks;
-
-        for (auto id : ids)
-            if (auto* t = song.tracktionTrack (id))
-                tracks.add (t);
-
-        return tracks;
-    }
-
-    /** Wraps tracks in a new submix group where the first of them was, a step; its id, or 0.
-        (Made through the engine's adapters, which tidy what Tracktion holds for the sends the
-        tracks lose, until 15h.) */
+    /** Wraps tracks (and groups; not returns or the master) in a new submix group where the
+        first of them was, a step: named "Group", coloured as the first, its tracks in their
+        order on screen, sending through it. Its id, or 0. */
     inline uint64_t groupTracks (engine::OpenSong& song, const std::vector<uint64_t>& ids)
     {
-        auto tracks = tracktionTracksOf (song, ids);
+        // Every track in the song, in order on screen (the song's own tracks too)
+        std::vector<const engine::Node*> all;
+        for (auto& t : engine::song::tracksOf (song.root()))
+            all.push_back (&t.node);
 
-        if (tracks.isEmpty())
+        auto indexOf = [&all] (const engine::Node* n) { return (int) (std::find (all.begin(), all.end(), n) - all.begin()); };
+
+        std::vector<const engine::Node*> tracks;
+
+        for (auto id : ids)
+            if (auto* n = song.track (id); n != nullptr && (n->hasType ("TRACK") || n->hasType ("FOLDERTRACK")) && ! engine::song::isReturnTrack (*n)
+                                             && std::find (tracks.begin(), tracks.end(), n) == tracks.end())
+                tracks.push_back (n);
+
+        if (tracks.empty())
             return 0;
 
+        std::sort (tracks.begin(), tracks.end(), [&] (auto* a, auto* b) { return indexOf (a) < indexOf (b); });
+
+        auto parentOf = [&song] (const engine::Node* n) -> const engine::Node*
+        {
+            auto* p = n->parent();
+            return p != nullptr && p != &song.root() ? p : nullptr;
+        };
+
+        auto* first = tracks.front();
+        const engine::Node* preceding = nullptr;
+
+        for (int i = indexOf (first); --i >= 0;)
+            if (parentOf (all[(size_t) i]) == parentOf (first))
+            {
+                preceding = all[(size_t) i];
+                break;
+            }
+
+        const auto colour = engine::song::colourOf (*first);
+        std::vector<uint64_t> ordered;
+        for (auto* t : tracks)
+            ordered.push_back (engine::OpenSong::idOf (*t));
+
+        auto idOrNone = [] (const engine::Node* n) { return n != nullptr ? engine::OpenSong::idOf (*n) : (uint64_t) 0; };
+
         song.newStep ("Group tracks");
-        auto* group = groupTracks (song.tracktionEdit(), tracks);
-        return group != nullptr ? group->itemID.getRawID() : 0;
+        const auto folder = engine::edits::insertNewFolder (song, idOrNone (parentOf (first)), idOrNone (preceding), true);
+
+        if (auto* f = song.track (folder))
+        {
+            const auto path = f->path();
+
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                if (auto* n = w.root().at (path))
+                {
+                    engine::song::setName (w, *n, "Group");
+                    engine::song::setColour (w, *n, colour);
+                }
+            });
+        }
+        else
+        {
+            return 0;
+        }
+
+        uint64_t last = 0;
+
+        for (auto id : ordered)
+        {
+            engine::edits::moveTrack (song, id, folder, last);
+            last = id;
+
+            // Children send through the group now
+            engine::edits::removeSends (song, id);
+        }
+
+        engine::edits::ensureSends (song, folder);
+        return folder;
     }
 
-    /** Moves a group's tracks back out and deletes the group, a step. */
+    /** Moves a group's tracks back out after it, with their own sends, and deletes the group, a step. */
     inline void ungroup (engine::OpenSong& song, uint64_t groupId)
     {
-        if (auto* g = dynamic_cast<te::FolderTrack*> (song.tracktionTrack (groupId)))
+        auto* g = song.track (groupId);
+
+        if (g == nullptr || ! g->hasType ("FOLDERTRACK"))
+            return;
+
+        std::vector<uint64_t> children;
+        for (auto& t : engine::song::tracksOf (*g))
+            if (t.node.parent() == g)
+                children.push_back (engine::OpenSong::idOf (t.node));
+
+        auto* parent = g->parent();
+        const auto outer = parent != nullptr && parent != &song.root() ? engine::OpenSong::idOf (*parent) : (uint64_t) 0;
+
+        song.newStep ("Ungroup");
+        auto preceding = groupId;
+
+        for (auto id : children)
         {
-            song.newStep ("Ungroup");
-            ungroup (song.tracktionEdit(), *g);
+            engine::edits::moveTrack (song, id, outer, preceding);
+            preceding = id;
+            engine::edits::ensureSends (song, id);
         }
+
+        engine::edits::deleteTrack (song, groupId);
     }
 
     /** Deletes a track (and what's in it), a step. */

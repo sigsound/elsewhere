@@ -255,7 +255,8 @@ namespace Showcase
         wave (tr.lead, "Lead Gtr", leadTake, 13, 8);
 
         if (tr.rhythm != nullptr && tr.lead != nullptr)
-            if ((tr.guitars = Mixing::groupTracks (edit, { tr.rhythm, tr.lead })) != nullptr)
+            if ((tr.guitars = dynamic_cast<te::FolderTrack*> (vs.song().tracktionTrack (
+                     Mixing::groupTracks (vs.song(), { tr.rhythm->itemID.getRawID(), tr.lead->itemID.getRawID() })))) != nullptr)
             {
                 engine::edits::setName (*tr.guitars, "Guitars");
                 engine::edits::setColour (*tr.guitars, EngineHelpers::trackColourFor (4));

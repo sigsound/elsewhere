@@ -413,6 +413,22 @@ namespace edits
     uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1,
                         const std::function<void (juce::ValueTree&)>& setUp = {});
 
+    /** A new folder track (a submix, or not) in `folder` after `preceding` (ids; 0 for none),
+        as insertNewFolderTrack above; its id, or 0. */
+    uint64_t insertNewFolder (OpenSong&, uint64_t folder, uint64_t preceding, bool asSubmix);
+
+    /** Moves a track into `folder` (0 for the song) after `preceding` (0 for first), as moveTrack above. */
+    void moveTrack (OpenSong&, uint64_t track, uint64_t folder, uint64_t preceding);
+
+    /** Moves dragged tracks (keeping their order), telling `moved` of each by id, as moveTracks above. */
+    void moveTracks (OpenSong&, const std::vector<uint64_t>& tracks, uint64_t target, song::Drop,
+                     const std::function<void (uint64_t, bool wasPartOfSubmix)>& moved = {});
+
+    /** A track's sends: one for each return (see song::ensureSends), or none (taking what
+        Tracktion holds for each away first, as removeSends above). */
+    void ensureSends (OpenSong&, uint64_t track);
+    void removeSends (OpenSong&, uint64_t track);
+
     /** Names a send bus (what its sends and return are called); Tracktion's, until 15h. */
     void setAuxBusName (OpenSong&, int bus, const juce::String& name);
 

@@ -2707,7 +2707,11 @@ private:
                             previous = t.get();
                         }
 
-                    if (auto group = Mixing::groupTracks (edit, members))
+                    std::vector<uint64_t> ids;
+                    for (auto* m : members)
+                        ids.push_back (m->itemID.getRawID());
+
+                    if (auto group = mc->getViewState().song().tracktionTrack (Mixing::groupTracks (mc->getViewState().song(), ids)))
                     {
                         engine::edits::setName (*group, "Band");
                         group->setColour (EngineHelpers::trackColourFor (4));

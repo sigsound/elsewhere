@@ -102,6 +102,111 @@ namespace Mixing
         ensureSendsOnAllTracks (edit);
         return track.get();
     }
+    /** Wraps the given tracks in a new submix group track, inserted where the first one was. */
+    inline te::FolderTrack* groupTracks (te::Edit& edit, juce::Array<te::Track*> tracks)
+    {
+        tracks.removeIf ([] (te::Track* t) { return t->isMasterTrack() || isReturnTrack (*t) || ! (t->isAudioTrack() || t->isFolderTrack()); });
+
+        if (tracks.isEmpty())
+            return nullptr;
+
+        // Keep the on-screen order
+        auto all = te::getAllTracks (edit);
+        std::sort (tracks.begin(), tracks.end(), [&all] (auto* a, auto* b) { return all.indexOf (a) < all.indexOf (b); });
+
+        auto first = tracks.getFirst();
+        auto allIndex = all.indexOf (first);
+        te::Track* preceding = nullptr;
+
+        for (int i = allIndex; --i >= 0;)
+            if (all[i]->getParentTrack() == first->getParentTrack())
+            {
+                preceding = all[i];
+                break;
+            }
+
+        auto folder = engine::edits::insertNewFolderTrack (edit, first->getParentTrack(), preceding, true);
+
+        if (folder == nullptr)
+            return nullptr;
+
+        engine::edits::setName (*folder, "Group");
+        engine::edits::setColour (*folder, first->getColour());
+
+        te::Track* last = nullptr;
+
+        for (auto t : tracks)
+        {
+            engine::edits::moveTrack (*t, folder.get(), last);
+            last = t;
+
+            // Children send through the group now
+            engine::edits::removeSends (*t);
+        }
+
+        ensureSends (*folder);
+        return folder.get();
+    }
+
+    /** Moves a group's tracks back out and deletes the group. */
+    inline void ungroup (te::Edit&, te::FolderTrack& folder)
+    {
+        auto children = folder.getAllSubTracks (false);
+        te::Track* preceding = &folder;
+
+        for (auto t : children)
+        {
+            engine::edits::moveTrack (*t, folder.getParentTrack(), preceding);
+            preceding = t;
+            ensureSends (*t);
+        }
+
+        engine::edits::deleteTrack (&folder);
+    }
+
+    /** The tracks of a drag that can move: tracks and groups, not returns or the master, and not a
+        track whose group is moving too (it goes with its group). In on-screen order. */
+    inline juce::Array<te::Track*> movableTracks (te::Edit& edit, juce::Array<te::Track*> tracks)
+    {
+        return engine::edits::movableTracks (edit, tracks);
+    }
+
+    /** Can these tracks go there? Not onto or into themselves, and not among the returns (just
+        before the first return is fine: that's the end of the other tracks). */
+    inline bool canMoveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, TrackDrop where)
+    {
+        return engine::edits::canMoveTracks (edit, tracks, target, where);
+    }
+
+    /** Moves tracks (keeping their order) and keeps their sends right: a track that joins a group
+        sends through the group, and one that leaves a group gets its own sends back. */
+    inline void moveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, TrackDrop where)
+    {
+        engine::edits::moveTracks (edit, tracks, target, where, [] (te::Track& t, bool wasGrouped)
+        {
+            if (engine::isPartOfSubmix (t))
+            {
+                if (! wasGrouped)
+                    engine::edits::removeSends (t);
+            }
+            else
+            {
+                ensureSends (t);
+            }
+        });
+    }
+
+    /** Tracks by id as Tracktion's. */
+    inline juce::Array<te::Track*> tracktionTracksOf (engine::OpenSong& song, const std::vector<uint64_t>& ids)
+    {
+        juce::Array<te::Track*> tracks;
+
+        for (auto id : ids)
+            if (auto* t = song.tracktionTrack (id))
+                tracks.add (t);
+
+        return tracks;
+    }
 }
 
 } // namespace elsewhere

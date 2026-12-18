@@ -4766,6 +4766,163 @@ namespace
                  juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 4000));
     }
 
+    // 15h-6d-4: Group, Ungroup and moving tracks by id, against Tracktion's way (MixingTracktionTests.h)
+    void groupsById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        struct Side
+        {
+            std::unique_ptr<te::Edit> edit;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+            engine::OpenSong& song() { return view->song(); }
+        };
+
+        auto make = [&] (const juce::String& name)
+        {
+            Side s;
+            s.edit = te::createEmptyEdit (engine, outDir.getChildFile (name));
+            s.edit->ensureNumberOfAudioTracks (6);
+            int i = 0;
+            for (auto* t : te::getAudioTracks (*s.edit))
+                engine::edits::setColour (*t, EngineHelpers::trackColourFor (i++));
+            s.selection = std::make_unique<engine::EditSelection> (*s.edit);
+            s.view = std::make_unique<EditViewState> (*s.edit, *s.selection);
+            Mixing::createReturnTrack (*s.edit);
+            Mixing::createReturnTrack (*s.edit);
+            s.edit->getUndoManager().clearUndoHistory();
+            return s;
+        };
+
+        auto a = make ("groups-a.tracktionedit");     // Tracktion's
+        auto b = make ("groups-b.tracktionedit");     // by id
+        engine::EditHistory historyB (*b.edit);
+        juce::Random random (6404);
+
+        auto describe = [] (Side& s)
+        {
+            juce::StringArray out;
+
+            for (auto* t : te::getAllTracks (*s.edit))
+            {
+                juce::String line = t->state.getType().toString() + " " + t->getName() + " " + t->getColour().toString()
+                                      + " parent " + (t->getParentTrack() != nullptr ? t->getParentTrack()->getName() : juce::String ("-"));
+
+                for (auto* p : t->pluginList.getPlugins())
+                    line << " [" << p->getPluginType() << " " << p->state["busNum"].toString() << "]";
+
+                out.add (line);
+            }
+
+            out.add ("undo \"" + s.edit->getUndoManager().getUndoDescription() + "\"");
+            return out.joinIntoString ("\n");
+        };
+
+        // The tracks a pick can take, the same on both sides (by place)
+        auto pickable = [] (Side& s)
+        {
+            juce::Array<te::Track*> tracks;
+            for (auto* t : te::getAllTracks (*s.edit))
+                if (t->isAudioTrack() || t->isFolderTrack())
+                    tracks.add (t);
+            return tracks;
+        };
+
+        int steps = 0, same = 0, undone = 0, undoneSame = 0, groups = 0, ungroups = 0, moves = 0;
+        juce::String firstDifference;
+
+        auto compare = [&] (const juce::String& when, int& counter)
+        {
+            const auto da = describe (a), db = describe (b);
+
+            if (da == db)
+                ++counter;
+            else if (firstDifference.isEmpty())
+                firstDifference = when + ":\n" + da + "\n--- by id:\n" + db;
+        };
+
+        for (int step = 0; step < 60; ++step)
+        {
+            const auto ta = pickable (a), tb = pickable (b);
+            const int what = juce::jmin (2, random.nextInt (4));     // moves half the time (many are refused)
+
+            if (what == 0)
+            {
+                const int count = 1 + random.nextInt (3);
+                juce::Array<te::Track*> picked;
+                std::vector<uint64_t> ids;
+
+                for (int i = 0; i < count; ++i)
+                {
+                    const int at = random.nextInt (ta.size());
+                    picked.add (ta[at]);
+                    ids.push_back (tb[at]->itemID.getRawID());
+                }
+
+                // (a step only when there's something to group: the app's old way opened an
+                // empty one for returns alone)
+                bool any = false;
+                for (auto* t : picked)
+                    any = any || ! Mixing::isReturnTrack (*t);
+
+                if (any)
+                    a.song().newStep ("Group tracks");
+
+                Mixing::groupTracks (*a.edit, picked);
+                Mixing::groupTracks (b.song(), ids);
+                ++groups;
+            }
+            else if (what == 1)
+            {
+                std::vector<int> folders;
+                for (int i = 0; i < ta.size(); ++i)
+                    if (ta[i]->isFolderTrack())
+                        folders.push_back (i);
+
+                if (folders.empty())
+                    continue;
+
+                const int at = folders[(size_t) random.nextInt ((int) folders.size())];
+                a.song().newStep ("Ungroup");
+                Mixing::ungroup (*a.edit, *dynamic_cast<te::FolderTrack*> (ta[at]));
+                Mixing::ungroup (b.song(), tb[at]->itemID.getRawID());
+                ++ungroups;
+            }
+            else
+            {
+                const int from = random.nextInt (ta.size()), to = random.nextInt (ta.size());
+                const auto where = (Mixing::TrackDrop) random.nextInt (3);
+                const auto moving = Mixing::movableTracks (*a.edit, { ta[from] });
+
+                if (moving.isEmpty() || ! Mixing::canMoveTracks (*a.edit, moving, *ta[to], where))
+                    continue;
+
+                a.song().newStep ("Move tracks");
+                Mixing::moveTracks (*a.edit, moving, *ta[to], where);
+                Mixing::moveTracks (b.song(), { tb[from]->itemID.getRawID() }, tb[to]->itemID.getRawID(), where, "Move tracks");
+                ++moves;
+            }
+
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++steps;
+            compare ("step " + juce::String (step), same);
+        }
+
+        for (int i = 0; i < 20; ++i)
+        {
+            a.edit->getUndoManager().undo();
+            b.edit->getUndoManager().undo();
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            ++undone;
+            compare ("undo " + juce::String (i), undoneSame);
+        }
+
+        c.check ("groups by id: Group, Ungroup and moving tracks (in and out of groups, keeping sends right) as Tracktion's way did them ("
+                   + juce::String (steps) + " steps: " + juce::String (groups) + " groups, " + juce::String (ungroups) + " ungrouped, "
+                   + juce::String (moves) + " moves, with returns; " + juce::String (undone) + " undone)",
+                 same == steps && undoneSame == undone && groups > 5 && ungroups > 3 && moves > 5,
+                 juce::String (same) + ", " + juce::String (undoneSame) + " the same; " + firstDifference.substring (0, 5000));
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -26497,6 +26654,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("groups by id").contains (only))
+            groupsById (c, engine, outDir);
+
         if (juce::String ("return track by id").contains (only))
             returnTrackById (c, engine, outDir);
 
@@ -26578,6 +26738,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         newTrackById (c, rig.engine, outDir);
     }
     returnTrackById (c, engine, outDir);
+    groupsById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
