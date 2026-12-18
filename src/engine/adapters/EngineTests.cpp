@@ -3658,6 +3658,38 @@ namespace
                  made && undone, juce::String (made ? 1 : 0) + juce::String (undone ? 1 : 0));
     }
 
+    // 15h-6c-4: an audio clip warped and reversed by the song, as the clip menu does
+    void clipWarpedBySong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        const auto sine = outDir.getChildFile ("warped.wav");
+        writeSine (sine, 2.0);
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("warped.tracktionedit"));
+        auto& e = *edit;
+        e.filePathResolver = [outDir] (const juce::String& path)
+        {
+            return juce::File::isAbsolutePath (path) ? juce::File (path) : outDir.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+        };
+        e.ensureNumberOfAudioTracks (1);
+        auto clip = te::getAudioTracks (e)[0]->insertWaveClip ("sine", sine, { { te::TimePosition(), te::TimePosition::fromSeconds (2.0) } }, false);
+
+        engine::EditSelection selection (e);
+        engine::OpenSong song (e, selection);
+        const auto id = clip->itemID.getRawID();
+
+        song.change ("Warp", [&] (engine::song::Writer& w) { engine::song::setAutoTempo (w, *song.clip (id), true); });
+        song.change ("Reverse", [&] (engine::song::Writer& w) { engine::song::setReversed (w, *song.clip (id), true); });
+        const bool set = clip->getAutoTempo() && clip->getIsReversed()
+                      && engine::song::AudioClip { *song.clip (id) }.autoTempo() && engine::song::AudioClip { *song.clip (id) }.reversed();
+
+        e.getUndoManager().undo();
+        const bool oneUndone = clip->getAutoTempo() && ! clip->getIsReversed();
+        e.getUndoManager().undo();
+        const bool bothUndone = ! clip->getAutoTempo() && ! clip->getIsReversed() && ! engine::song::AudioClip { *song.clip (id) }.autoTempo();
+
+        c.check ("clip warped by the song: warped and reversed, Tracktion's clip follows, each undone in a step",
+                 set && oneUndone && bothUndone, juce::String (set ? 1 : 0) + juce::String (oneUndone ? 1 : 0) + juce::String (bothUndone ? 1 : 0));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25210,6 +25242,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("clip duplicated by the song").contains (only))
             clipDuplicatedBySong (c, engine, outDir);
 
+        if (juce::String ("clip warped by the song").contains (only))
+            clipWarpedBySong (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25262,6 +25297,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     groupOverviewFromTheSong (c, engine, outDir);
     clipDrawnFromTheSong (c, engine, outDir);
     clipDuplicatedBySong (c, engine, outDir);
+    clipWarpedBySong (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

@@ -3948,6 +3948,11 @@ nothing that plays sound depends on Tracktion's objects.
     dragged in from the clip list, found by its id. Views 403 to 394; the app 3,512 to 3,503.
     Tests: "clip duplicated by the song".
 
+    15h-6c-4: the clip menu's Warp, Reverse and Normalize work from the song by id
+    (`song::setAutoTempo`, `song::setReversed`; the clips to normalize are this one and the
+    other audio clips selected with it, by the selection's ids). Views 394 to 390; the app
+    3,503 to 3,499. Tests: "clip warped by the song".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

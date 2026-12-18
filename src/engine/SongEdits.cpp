@@ -1415,6 +1415,18 @@ void setClipMuted (Writer& w, const Node& clip, bool muted)
         setProperty (w, clip, "disabled", muted ? "1" : "0");
 }
 
+void setAutoTempo (Writer& w, const Node& clip, bool on)
+{
+    if (AudioClip { clip }.autoTempo() != on)
+        setProperty (w, clip, "autoTempo", on ? "1" : "0");
+}
+
+void setReversed (Writer& w, const Node& clip, bool on)
+{
+    if (AudioClip { clip }.reversed() != on)
+        setProperty (w, clip, "isReversed", on ? "1" : "0");
+}
+
 const Node* clipWithId (const Node& edit, uint64_t id)
 {
     const Node* found = nullptr;

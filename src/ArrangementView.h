@@ -744,25 +744,33 @@ private:
                     engine::edits::setLoopRangeBeats (*clipRef, { te::BeatPosition() + clipRef->getOffsetInBeats(), clipRef->getLengthInBeats() });
             });
 
-        if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
+        if (auto* n = node(); n != nullptr && n->hasType ("AUDIOCLIP"))
         {
-            auto acRef = te::AudioClipBase::Ptr (ac);
-            m.addItem ("Warp (follow tempo)", true, ac->getAutoTempo(), [acRef] { engine::edits::setAutoTempo (*acRef, ! acRef->getAutoTempo()); });
-            m.addItem ("Reverse", true, ac->getIsReversed(), [acRef] { engine::edits::setReversed (*acRef, ! acRef->getIsReversed()); });
+            const engine::song::AudioClip audio { *n };
+            auto set = [&s = song, id = clipId] (auto&& fn)
+            {
+                return [&s, id, fn]
+                {
+                    if (auto* c = s.clip (id))
+                        s.change ({}, [&] (engine::song::Writer& w) { fn (w, *c); });
+                };
+            };
 
-            // This clip, plus the others selected with it
-            juce::Array<te::AudioClipBase::Ptr> toNormalise { acRef };
+            m.addItem ("Warp (follow tempo)", true, audio.autoTempo(),
+                       set ([on = ! audio.autoTempo()] (auto& w, auto& c) { engine::song::setAutoTempo (w, c, on); }));
+            m.addItem ("Reverse", true, audio.reversed(),
+                       set ([on = ! audio.reversed()] (auto& w, auto& c) { engine::song::setReversed (w, c, on); }));
 
-            if (viewState.selectionManager.isSelected (ac))
-                for (auto other : viewState.selectionManager.getItemsOfType<te::AudioClipBase>())
-                    if (other != ac)
-                        toNormalise.add (other);
+            // This clip, plus the other audio clips selected with it
+            std::vector<uint64_t> ids { clipId };
+            const auto& selected = viewState.selectionManager.getSelection();
 
-            std::vector<uint64_t> ids;
-            for (auto& c : toNormalise)
-                ids.push_back (c->itemID.getRawID());
+            if (selected.isSelected (item()))
+                for (auto& other : selected.ofKind (engine::Selection::Kind::clip))
+                    if (auto* o = song.clip (other.id); o != nullptr && other.id != clipId && o->hasType ("AUDIOCLIP"))
+                        ids.push_back (other.id);
 
-            m.addItem (toNormalise.size() > 1 ? "Normalize " + juce::String (toNormalise.size()) + " Clips..." : "Normalize...", [&song = viewState.song(), ids]
+            m.addItem (ids.size() > 1 ? "Normalize " + juce::String ((int) ids.size()) + " Clips..." : "Normalize...", [&song = viewState.song(), ids]
             {
                 Normalise::showForClips (song, ids);
             });

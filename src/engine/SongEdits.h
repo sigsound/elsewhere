@@ -389,6 +389,12 @@ namespace song
     /** Mutes or unmutes a clip (it's kept, silent), a step that undoes. */
     void setClipMuted (Writer&, const Node& clip, bool muted);
 
+    /** Whether an audio clip follows the song's tempo (it's warped to it). */
+    void setAutoTempo (Writer&, const Node& clip, bool on);
+
+    /** Whether an audio clip plays its file backwards. */
+    void setReversed (Writer&, const Node& clip, bool on);
+
     /** A clip anywhere in the song (on a track or in a slot) by its id, or nullptr. */
     const Node* clipWithId (const Node& edit, uint64_t id);
 
