@@ -75,11 +75,27 @@ void EditHistory::changed (const Op& change, const Op& undo)
     // The engine's own edit is the first change heard while it's being made (the mirror hears
     // each change before anything answering it does)
     const bool engineEdit = std::exchange (engineEditPending, false);
+    const bool undoable = juce::ValueTree::isNotifyingUndoableChange();
+    const bool keep = (engineEdit || undoable) && ! kept.isUndoingOrRedoing();
 
-    if ((engineEdit || juce::ValueTree::isNotifyingUndoableChange()) && ! kept.isUndoingOrRedoing())
+    if (onChange)
+        onChange (edit, change, keep, engineEdit, undoable);
+
+    if (keep)
+    {
+        // Tracktion puts a track's clips back in order (by where they start) from a message
+        // after a step that added or moved one, through the UndoManager. If its timer has
+        // already closed the step and begun one with no name, that reorder still belongs to
+        // the step it follows, not to an undo step of its own
+        if (std::exchange (unnamedStepBegun, false) && change.kind == Op::Kind::move && kept.getNumStepsInCurrentTransaction() == 0)
+            kept.continueLastTransaction();
+
         kept.record (change, undo);
+    }
     else
+    {
         kept.rebase (change);
+    }
 }
 
 void EditHistory::apply (const Op& op)
@@ -183,6 +199,7 @@ void EditHistory::transactionBegun (const juce::String& name)
     if (onTransactionBegun)
         onTransactionBegun (edit, name);
 
+    unnamedStepBegun = name.isEmpty();
     kept.beginNewTransaction (name.toStdString());
 }
 
@@ -191,8 +208,8 @@ juce::String EditHistory::getCurrentTransactionName() const     { return juce::S
 int EditHistory::getNumActionsInCurrentTransaction() const      { return (int) kept.getNumStepsInCurrentTransaction(); }
 bool EditHistory::canUndo() const                               { return kept.canUndo(); }
 bool EditHistory::canRedo() const                               { return kept.canRedo(); }
-bool EditHistory::undo()                                        { return kept.undo ([this] (const Op& op) { apply (op); }); }
-bool EditHistory::redo()                                        { return kept.redo ([this] (const Op& op) { apply (op); }); }
+bool EditHistory::undo()                                        { unnamedStepBegun = false; return kept.undo ([this] (const Op& op) { apply (op); }); }
+bool EditHistory::redo()                                        { unnamedStepBegun = false; return kept.redo ([this] (const Op& op) { apply (op); }); }
 bool EditHistory::undoCurrentTransactionOnly()                  { return kept.undoCurrentTransactionOnly ([this] (const Op& op) { apply (op); }); }
 juce::String EditHistory::getUndoDescription() const            { return juce::String (kept.getUndoDescription()); }
 juce::String EditHistory::getRedoDescription() const            { return juce::String (kept.getRedoDescription()); }

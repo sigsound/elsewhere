@@ -42,6 +42,9 @@ public:
         follow where one begins (nothing in the app sets it). */
     static inline std::function<void (te::Edit&, const juce::String& name)> onTransactionBegun;
 
+    /** Told of each change the history hears, whether it kept it and why (the same). */
+    static inline std::function<void (te::Edit&, const Op& change, bool kept, bool engineEdit, bool undoable)> onChange;
+
     /** While one is held, the next change the song hears is the engine's own edit, kept as a
         step to undo (as part of whatever step is under way), with no UndoManager. Changes
         made in answer to it keep their own way of being kept. */
@@ -58,6 +61,7 @@ private:
     History kept;
     const Op* applying = nullptr;
     bool engineEditPending = false;
+    bool unnamedStepBegun = false;     // a step begun with no name (Tracktion's timer), nothing kept in it yet
 
     void changed (const Op& change, const Op& undo);
     void apply (const Op&);

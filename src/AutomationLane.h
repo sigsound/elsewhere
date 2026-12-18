@@ -9,59 +9,105 @@
 #include "engine/SongEdits.h"
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/SongDevice.h"
+#include "engine/adapters/SongMixer.h"
 
 namespace elsewhere
 {
 //==============================================================================
 namespace Automation
 {
-    /** Every automatable parameter on a track, grouped for a popup menu. */
-    inline void addParameterItems (juce::PopupMenu& m, te::Track& track, std::function<void (te::AutomatableParameter&)> choose)
+    /** Whether a control (on its device, by ids) has points in the song. */
+    inline bool hasPoints (engine::OpenSong& song, uint64_t device, const std::string& param)
     {
-        auto addParam = [&choose] (juce::PopupMenu& menu, te::AutomatableParameter* p, const juce::String& label)
+        if (auto* d = SongDevice::find (song.root(), device))
+            for (size_t i = 0; i < d->numChildren(); ++i)
+                if (auto& c = d->child (i); c.hasType ("AUTOMATIONCURVE") && c.get ("paramID") == param)
+                    return ! engine::song::automationOf (c).points.empty();
+
+        return false;
+    }
+
+    /** A track's devices as the menu lists them, in the chain's order (the master's are the
+        song's master devices), with its fader. */
+    inline std::vector<const engine::Node*> devicesFor (engine::OpenSong& song, const engine::Node& track)
+    {
+        const auto* list = track.hasType ("MASTERTRACK") ? song.root().firstChild ("MASTERPLUGINS") : &track;
+        return list != nullptr ? engine::song::devicesOf (*list) : std::vector<const engine::Node*> {};
+    }
+
+    /** Every control on one of the song's tracks that can be automated, by ids, grouped for a
+        popup menu: its fader's volume and pan (not the master's), its sends' levels, and each other device's
+        controls (a dot after one that has automation). */
+    inline void addParameterItems (juce::PopupMenu& m, engine::OpenSong& song, uint64_t trackId,
+                                   std::function<void (EditViewState::AutomationChoice)> choose)
+    {
+        auto* track = song.track (trackId);
+
+        if (track == nullptr)
+            return;
+
+        auto add = [&] (juce::PopupMenu& menu, const SongControl& control, const juce::String& label)
         {
-            auto ptr = te::AutomatableParameter::Ptr (p);
-            menu.addItem (label + (p->hasAutomationPoints() ? "  \xe2\x80\xa2" : ""), [ptr, choose] { choose (*ptr); });
+            const EditViewState::AutomationChoice choice { control.device(), juce::String (control.id()) };
+            menu.addItem (label + (hasPoints (song, choice.device, control.id()) ? "  \xe2\x80\xa2" : ""), [choice, choose] { choose (choice); });
         };
 
-        if (auto vp = Mixing::findVolume (track))
+        // (not the master's fader: its lane would look for the curve on the track)
+        const auto master = track->hasType ("MASTERTRACK");
+        const auto fader = master ? (uint64_t) 0 : SongMixer::faderOf (song, trackId);
+
+        if (fader != 0)
         {
-            addParam (m, vp->volParam.get(), "Volume");
-            addParam (m, vp->panParam.get(), "Pan");
+            if (auto v = SongMixer::volumeOf (song, trackId)) add (m, v, "Volume");
+            if (auto p = SongMixer::panOf (song, trackId))    add (m, p, "Pan");
         }
 
-        for (auto p : track.pluginList)
+        for (auto* d : devicesFor (song, *track))
         {
-            if (auto send = dynamic_cast<te::AuxSendPlugin*> (p))
+            const auto id = (uint64_t) engine::Values::getInt (*d, "id", 0);
+            const auto type = d->get ("type");
+
+            if (type == "auxsend")
             {
-                addParam (m, send->gain.get(), "Send " + Mixing::busLetter (send->getBusNumber()));
+                if (SongControl level (song.tracktionEdit(), id, "send level"); level)
+                    add (m, level, "Send " + Mixing::busLetter (engine::Values::getInt (*d, "busNum", 0)));
+
                 continue;
             }
 
-            if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr || p == Mixing::findVolume (track)
-                 || dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr)
+            if (type == "level" || type == "auxreturn" || id == fader)
                 continue;
 
+            const SongDevice device (song, id);
             juce::PopupMenu sub;
-            for (auto param : p->getAutomatableParameters())
-                addParam (sub, param, param->getParameterName());
+
+            for (auto& control : device.controls())
+                add (sub, control, control.name());
 
             if (sub.getNumItems() > 0)
-                m.addSubMenu (p->getName(), sub);
+                m.addSubMenu (device.name(), sub);
         }
     }
 
-    inline te::AutomatableParameter* getDefaultParameter (te::Track& track)
+    /** The control a track's automation lane starts on: the first in its chain that has
+        automation, or else its fader's volume (not the master's; none if it has neither). */
+    inline std::optional<EditViewState::AutomationChoice> defaultChoice (engine::OpenSong& song, uint64_t trackId)
     {
-        // Prefer a parameter that already has automation
-        for (auto p : track.getAllAutomatableParams())
-            if (p->hasAutomationPoints())
-                return p;
+        auto* track = song.track (trackId);
 
-        if (auto vp = Mixing::findVolume (track))
-            return vp->volParam.get();
+        if (track == nullptr)
+            return {};
 
-        return nullptr;
+        for (auto* d : devicesFor (song, *track))
+            for (auto& control : SongDevice (song, (uint64_t) engine::Values::getInt (*d, "id", 0)).controls())
+                if (hasPoints (song, control.device(), control.id()))
+                    return EditViewState::AutomationChoice { control.device(), juce::String (control.id()) };
+
+        if (! track->hasType ("MASTERTRACK"))
+            if (auto v = SongMixer::volumeOf (song, trackId))
+                return EditViewState::AutomationChoice { v.device(), juce::String (v.id()) };
+
+        return {};
     }
 }
 
@@ -358,15 +404,10 @@ public:
     {
         paramButton.onClick = [this]
         {
-            auto* t = song.tracktionTrack (trackId);
-
-            if (t == nullptr)
-                return;
-
             juce::PopupMenu m;
-            Automation::addParameterItems (m, *t, [this] (te::AutomatableParameter& p)
+            Automation::addParameterItems (m, song, trackId, [this] (EditViewState::AutomationChoice choice)
             {
-                viewState.automationLanes[itemId()] = EditViewState::choiceOf (p);
+                viewState.automationLanes[itemId()] = choice;
                 viewState.sendChangeMessage();
             });
             m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&paramButton));

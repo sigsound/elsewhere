@@ -2206,12 +2206,11 @@ bool MainComponent::perform (const InvocationInfo& info)
             break;
         }
         case cmdShowAutomation:
-            if (auto t = viewState->focusedTracktionTrack())
+            if (const auto id = viewState->focusedTrackId(); viewState->song().track (id) != nullptr)
             {
                 auto& lanes = viewState->automationLanes;
-                const auto id = t->itemID.getRawID();
                 if (lanes.count (id)) lanes.erase (id);
-                else if (auto p = Automation::getDefaultParameter (*t)) lanes[id] = EditViewState::choiceOf (*p);
+                else if (auto choice = Automation::defaultChoice (viewState->song(), id)) lanes[id] = *choice;
                 viewState->sendChangeMessage();
             }
             break;

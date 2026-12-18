@@ -54,6 +54,10 @@ public:
 
     /** Names the open transaction (or the next, if none is open). */
     void setCurrentTransactionName (std::string name);
+
+    /** Takes back a new transaction begun with nothing in it yet: what's recorded next goes
+        on in the newest one (if there's one that can be undone). */
+    void continueLastTransaction() noexcept;
     std::string getCurrentTransactionName() const;
 
     /** How many steps the open transaction has (0 if none is open). */

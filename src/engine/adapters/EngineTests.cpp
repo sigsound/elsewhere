@@ -4155,6 +4155,218 @@ namespace
                  juce::String (none ? 1 : 0) + juce::String (found ? 1 : 0) + juce::String (first ? 1 : 0) + juce::String (shows ? 1 : 0) + juce::String (gone ? 1 : 0));
     }
 
+    // The automation menu and a lane's first control, as they were on Tracktion's track
+    // (the reference for the song's, 15h-6c-22)
+    namespace AutomationTracktion
+    {
+        void addParameterItems (juce::PopupMenu& m, te::Track& track, std::function<void (te::AutomatableParameter&)> choose)
+        {
+            auto addParam = [&choose] (juce::PopupMenu& menu, te::AutomatableParameter* p, const juce::String& label)
+            {
+                auto ptr = te::AutomatableParameter::Ptr (p);
+                menu.addItem (label + (p->hasAutomationPoints() ? "  \xe2\x80\xa2" : ""), [ptr, choose] { choose (*ptr); });
+            };
+
+            if (auto vp = Mixing::findVolume (track))
+            {
+                addParam (m, vp->volParam.get(), "Volume");
+                addParam (m, vp->panParam.get(), "Pan");
+            }
+
+            for (auto p : track.pluginList)
+            {
+                if (auto send = dynamic_cast<te::AuxSendPlugin*> (p))
+                {
+                    addParam (m, send->gain.get(), "Send " + Mixing::busLetter (send->getBusNumber()));
+                    continue;
+                }
+
+                if (dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr || p == Mixing::findVolume (track)
+                     || dynamic_cast<te::AuxReturnPlugin*> (p) != nullptr)
+                    continue;
+
+                juce::PopupMenu sub;
+                for (auto param : p->getAutomatableParameters())
+                    addParam (sub, param, param->getParameterName());
+
+                if (sub.getNumItems() > 0)
+                    m.addSubMenu (p->getName(), sub);
+            }
+        }
+
+        te::AutomatableParameter* getDefaultParameter (te::Track& track)
+        {
+            for (auto p : track.getAllAutomatableParams())
+                if (p->hasAutomationPoints())
+                    return p;
+
+            if (auto vp = Mixing::findVolume (track))
+                return vp->volParam.get();
+
+            return nullptr;
+        }
+    }
+
+    // 15h-6c-22: the automation menu and a lane's first control from the song, by ids, against
+    // Tracktion's: tracks and the master with devices, sends and automation added at random
+    void automationMenuFromSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("automationmenu.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (3);
+        edit->getMasterTrack();
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        juce::Random random (6022);
+        const char* types[] = { "elsewhereFilter", "elsewhereChorus", EqDevice::xmlTypeName, CompressorDevice::xmlTypeName };
+
+        // Each item, as "submenu/label" and the control it chooses
+        using Item = std::pair<juce::String, EditViewState::AutomationChoice>;
+        std::function<void (const juce::PopupMenu&, const juce::String&, std::vector<Item>&)> flatten;
+        flatten = [&flatten] (const juce::PopupMenu& m, const juce::String& under, std::vector<Item>& out)
+        {
+            for (juce::PopupMenu::MenuItemIterator it (m); it.next();)
+            {
+                auto& item = it.getItem();
+
+                if (item.subMenu != nullptr)
+                {
+                    flatten (*item.subMenu, under + item.text + "/", out);
+                }
+                else
+                {
+                    out.push_back ({ under + item.text, {} });
+
+                    if (item.action)
+                        item.action();
+                }
+            }
+        };
+
+        int compared = 0, same = 0, defaultsSame = 0, items = 0;
+        juce::String first;
+
+        for (int round = 0; round < 40; ++round)
+        {
+            auto tracks = te::getAudioTracks (*edit);
+            auto* track = tracks[random.nextInt (tracks.size())];
+
+            switch (random.nextInt (4))
+            {
+                case 0:
+                    track->pluginList.insertPlugin (DeviceRegistry::create (*edit, types[random.nextInt (4)]), random.nextInt (3), nullptr);
+                    break;
+                case 1:
+                {
+                    auto send = edit->getPluginCache().createNewPlugin (te::AuxSendPlugin::xmlTypeName, {});
+                    track->pluginList.insertPlugin (send, -1, nullptr);
+                    if (auto* s = dynamic_cast<te::AuxSendPlugin*> (send.get()))
+                        s->busNumber = random.nextInt (4);
+                    break;
+                }
+                case 2:
+                {
+                    auto params = track->getAllAutomatableParams();
+                    if (! params.isEmpty())
+                        SongControl (*params[random.nextInt (params.size())]).addPoint (random.nextDouble() * 8.0, random.nextFloat());
+                    break;
+                }
+                default:
+                    edit->getMasterPluginList().insertPlugin (DeviceRegistry::create (*edit, types[random.nextInt (4)]), 0, nullptr);
+                    break;
+            }
+
+            juce::Array<te::Track*> all;
+            for (auto* t : tracks) all.add (t);
+            all.add (edit->getMasterTrack());
+
+            for (auto* t : all)
+            {
+                const auto id = t->itemID.getRawID();
+                std::vector<Item> a, b;
+
+                juce::PopupMenu ma, mb;
+                AutomationTracktion::addParameterItems (ma, *t, [&] (te::AutomatableParameter& p) { a.back().second = EditViewState::choiceOf (p); });
+                Automation::addParameterItems (mb, song, id, [&] (EditViewState::AutomationChoice ch) { b.back().second = ch; });
+                flatten (ma, {}, a);
+                flatten (mb, {}, b);
+
+                ++compared;
+                items += (int) a.size();
+
+                if (a == b)
+                    ++same;
+                else if (first.isEmpty())
+                {
+                    first = "round " + juce::String (round) + " " + t->getName() + ": " + juce::String ((int) a.size()) + " / " + juce::String ((int) b.size());
+                    for (size_t i = 0; i < std::max (a.size(), b.size()); ++i)
+                        first << "\n  " << (i < a.size() ? a[i].first + " " + juce::String ((juce::int64) a[i].second.device) + ":" + a[i].second.param : juce::String ("-"))
+                              << " | " << (i < b.size() ? b[i].first + " " + juce::String ((juce::int64) b[i].second.device) + ":" + b[i].second.param : juce::String ("-"));
+                }
+
+                auto* p = AutomationTracktion::getDefaultParameter (*t);
+                const auto expected = p != nullptr ? std::optional<EditViewState::AutomationChoice> (EditViewState::choiceOf (*p)) : std::nullopt;
+                const auto got = Automation::defaultChoice (song, id);
+
+                if (expected == got)
+                    ++defaultsSame;
+                else if (first.isEmpty())
+                    first = "round " + juce::String (round) + " " + t->getName() + ": default "
+                              + (expected ? juce::String ((juce::int64) expected->device) + ":" + expected->param : juce::String ("none")) + " / "
+                              + (got ? juce::String ((juce::int64) got->device) + ":" + got->param : juce::String ("none"));
+            }
+        }
+
+        c.check ("automation menu from the song: the menu (labels, dots and the control each picks) and a lane's first control, by ids, as on Tracktion's tracks ("
+                   + juce::String (compared) + " menus, " + juce::String (items) + " items)",
+                 same == compared && defaultsSame == compared && items > 200,
+                 juce::String (same) + " menus, " + juce::String (defaultsSame) + " defaults the same; " + first);
+    }
+
+    // 15h-6c-22: Tracktion puts a track's clips back in order from a message after a step
+    // that added one out of order; when its timer has closed the step first (as it now and
+    // then does), the reorder still goes with the step, not into an undo step of its own
+    void reorderStaysWithStep (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("reorder.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (*edit)[0];
+        engine::EditHistory history (*edit);
+        auto& um = edit->getUndoManager();
+        auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (50); };
+        auto names = [track]
+        {
+            juce::StringArray n;
+            for (auto* clip : track->getClips())
+                n.add (clip->getName());
+            return n.joinIntoString (",");
+        };
+
+        um.beginNewTransaction ("First");
+        engine::edits::insertMIDIClip (*track, "later", { te::TimePosition::fromSeconds (4.0), te::TimePosition::fromSeconds (5.0) });
+        settle();
+
+        // One that starts sooner, put on the end; the step closed (as by Tracktion's timer)
+        // before Tracktion moves it into place
+        um.beginNewTransaction ("Add clip");
+        engine::edits::insertMIDIClip (*track, "sooner", { te::TimePosition::fromSeconds (1.0), te::TimePosition::fromSeconds (2.0) });
+        um.beginNewTransaction();
+        settle();
+
+        const auto inOrder = names();
+        const auto undoName = um.getUndoDescription();
+        um.undo();
+        settle();
+        const auto undone = names();
+        const auto stillThere = um.getUndoDescription();
+        um.redo();
+        settle();
+        const auto redone = names();
+
+        c.check ("undo: Tracktion's reorder of a track's clips after a step goes with the step, even when its timer closed the step first",
+                 inOrder == "sooner,later" && undoName == "Add clip" && undone == "later" && stillThere == "First" && redone == "sooner,later",
+                 inOrder + " \"" + undoName + "\" / " + undone + " \"" + stillThere + "\" / " + redone);
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -16331,12 +16543,24 @@ namespace
             {
                 std::deque<juce::String> last;
                 int step = 0;
+                juce::UndoManager* um = nullptr;
                 void note (const juce::String& s)   { last.push_back ("[" + juce::String (step) + "] " + s); if (last.size() > 40) last.pop_front(); }
-                void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& p) override  { note (v.getType().toString() + "." + p.toString()); }
-                void valueTreeChildAdded (juce::ValueTree& v, juce::ValueTree& c) override              { note ("+" + c.getType().toString() + " in " + v.getType().toString()); }
-                void valueTreeChildRemoved (juce::ValueTree& v, juce::ValueTree& c, int) override       { note ("-" + c.getType().toString() + " from " + v.getType().toString()); }
+
+                // A write, marked * if it came as an undoable change, with the open transaction after it
+                void write (const juce::String& s)
+                {
+                    note (s + (juce::ValueTree::isNotifyingUndoableChange() ? " *" : "")
+                            + (um != nullptr ? "  {\"" + um->getCurrentTransactionName() + "\" " + juce::String (um->getNumActionsInCurrentTransaction())
+                                                 + ", undo \"" + um->getUndoDescription() + "\"}" : juce::String()));
+                }
+
+                void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& p) override  { write (v.getType().toString() + "." + p.toString()); }
+                void valueTreeChildAdded (juce::ValueTree& v, juce::ValueTree& c) override              { write ("+" + c.getType().toString() + " in " + v.getType().toString()); }
+                void valueTreeChildRemoved (juce::ValueTree& v, juce::ValueTree& c, int) override       { write ("-" + c.getType().toString() + " from " + v.getType().toString()); }
+                void valueTreeChildOrderChanged (juce::ValueTree& v, int from, int to) override         { write ("~" + v.getType().toString() + " child " + juce::String (from) + " to " + juce::String (to)); }
             } writes;
 
+            writes.um = &editB->getUndoManager();
             editB->state.addListener (&writes);
 
             // ...and where each of its transactions begins (and, for one with no name, who began it)
@@ -16356,6 +16580,24 @@ namespace
                 }
 
                 writes.note (s);
+            };
+
+            engine::EditHistory::onChange = [&writes, b = editB.get()] (te::Edit& e, const engine::Op& op, bool kept, bool engineEdit, bool undoable)
+            {
+                if (&e != b || ! (kept || op.name == "lastSignificantChange"))
+                    return;
+
+                const char* kinds[] = { "set", "remove", "insert", "erase", "move" };
+                auto at = engine::EditHistory::of (e) != nullptr ? engine::EditHistory::of (e)->getMirror().sourceAt (op.path) : juce::ValueTree();
+                juce::String where;
+                for (auto v = at; v.isValid(); v = v.getParent())
+                    where = v.getType().toString() + (where.isEmpty() ? "" : "/") + where;
+
+                writes.note ("  (history: " + juce::String (kept ? "kept " : "not kept ") + kinds[(int) op.kind] + " "
+                               + juce::String (op.name.empty() ? juce::String (op.node != nullptr ? op.node->type() : std::string ("child")) : juce::String (op.name))
+                               + (op.index != size_t (-1) ? " #" + juce::String ((int) op.index) : juce::String())
+                               + " at " + where + " (depth " + juce::String ((int) op.path.size()) + ")"
+                               + (engineEdit ? ", the engine's edit" : "") + (undoable ? ", undoable" : "") + ")");
             };
 
             settle();
@@ -16576,6 +16818,7 @@ namespace
             }
 
             engine::EditHistory::onTransactionBegun = nullptr;
+            engine::EditHistory::onChange = nullptr;
             editB->state.removeListener (&writes);
             view.reset();
         }
@@ -21418,6 +21661,14 @@ namespace
                 const auto place = clip != nullptr ? clip->getPosition().time : te::TimeRange();
                 const auto within = place.getStart() + place.getLength() * fraction;
 
+                // (an edit that's parted from the others may not have the clip picked)
+                if (what != 0 && clip == nullptr)
+                {
+                    c.note ("clips split: step " + juce::String (step) + " (" + kinds[what] + "): no clip " + juce::String (pick) + " of "
+                              + juce::String (clipsOf (*e).size()) + " here, " + juce::String (refClips.size()) + " in Tracktion's");
+                    continue;
+                }
+
                 switch (what)
                 {
                     case 0:
@@ -25838,6 +26089,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("eq screen by id").contains (only))
             eqScreenById (c, engine, outDir);
 
+        if (juce::String ("automation menu from the song").contains (only))
+            automationMenuFromSong (c, engine, outDir);
+
+        if (juce::String ("undo reorder").contains (only))
+            reorderStaysWithStep (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -25902,6 +26159,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     drumMapFromSong (c, engine, outDir);
     lfosFromSong (c, engine, outDir);
     eqScreenById (c, engine, outDir);
+    automationMenuFromSong (c, engine, outDir);
+    reorderStaysWithStep (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

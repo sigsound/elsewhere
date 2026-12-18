@@ -298,6 +298,12 @@ void History::beginNewTransaction (std::string name)
     newName = std::move (name);
 }
 
+void History::continueLastTransaction() noexcept
+{
+    if (newTransaction && current() != nullptr)
+        newTransaction = false;
+}
+
 void History::setCurrentTransactionName (std::string name)
 {
     if (newTransaction)

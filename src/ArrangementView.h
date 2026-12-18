@@ -2084,9 +2084,8 @@ private:
 
             if (lanes.count (id))
                 lanes.erase (id);
-            else if (auto* t = viewState.song().tracktionTrack (id))
-                if (auto p = Automation::getDefaultParameter (*t))
-                    lanes[id] = EditViewState::choiceOf (*p);
+            else if (auto choice = Automation::defaultChoice (viewState.song(), id))
+                lanes[id] = *choice;
 
             viewState.sendChangeMessage();
         };

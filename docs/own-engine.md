@@ -4061,6 +4061,21 @@ nothing that plays sound depends on Tracktion's objects.
     the arrangement check logs where each of the engine's undo steps begins, to find what
     sometimes starts one with no name as a clip's added (`EditHistory::onTransactionBegun`).
 
+    15h-6c-22: the automation menu and the control a lane starts on, from the song by ids
+    (`Automation::addParameterItems` and `defaultChoice` on the open song): a track's fader's
+    volume and pan, its sends' levels and each other device's controls, a dot after one that
+    has points in the song. Views 220 to 210; the app 3,362 to 3,353. Tests: "automation
+    menu from the song" (new: 160 menus, 5,268 items, and the first control, as on
+    Tracktion's tracks).
+
+    With it, the engine's history keeps Tracktion's reorder of a track's clips with the step
+    it follows. After a step that adds a clip out of order, Tracktion moves it into place
+    from a message, through the UndoManager; when Tracktion's timer had already closed the
+    step, the moves became an undo step of their own with no name (the arrangement check's
+    flake at step 659), and undoing it only put the clips out of order. A step begun with no
+    name whose first change is a reorder now goes on in the step before
+    (`History::continueLastTransaction`). Tests: "undo reorder" (new; fails without it).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
