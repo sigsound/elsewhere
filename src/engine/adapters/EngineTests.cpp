@@ -4023,6 +4023,52 @@ namespace
                  same == steps && first.isEmpty(), juce::String (same) + " the same; " + first);
     }
 
+    // 15h-6c-15: a drum track's note map from the song, as from Tracktion's track: its chosen
+    // layout, or from its first instrument
+    void drumMapFromSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("drummap.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (*edit)[0];
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        const auto id = track->itemID.getRawID();
+
+        juce::StringArray differ;
+        int cases = 0;
+
+        auto compare = [&] (const juce::String& what)
+        {
+            const auto a = DrumTrack::noteMapFor (*track);
+            const auto b = DrumTrack::noteMapFor (*song.track (id), [&] (const engine::Node& d) { return SongDevice (song, engine::OpenSong::idOf (d)).isInstrument(); });
+            ++cases;
+
+            for (int i = 0; i < (int) drums::Piece::count; ++i)
+                if (a ((drums::Piece) i) != b ((drums::Piece) i))
+                {
+                    differ.add (what);
+                    return;
+                }
+        };
+
+        compare ("nothing");
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereFilter"), 0, nullptr);
+        compare ("an effect");
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewhereDrums"), 0, nullptr);
+        compare ("the drums");
+        track->pluginList.insertPlugin (DeviceRegistry::create (*edit, "elsewherePoly"), 0, nullptr);
+        compare ("another instrument before the drums");
+
+        for (auto* chosen : { "gm", "c1", "36,38,42,46,49,51,45,47,50,37,39,56", "1,2", "" })
+        {
+            track->state.setProperty (DrumTrack::noteMapProp, chosen, nullptr);
+            compare (juce::String ("chosen ") + chosen);
+        }
+
+        c.check ("drum map from the song: a track's note map from the song as from Tracktion's track (" + juce::String (cases) + " cases)",
+                 differ.isEmpty(), differ.joinIntoString (", "));
+    }
+
     // 15h-6c-7: the focused track kept by its id: gone with the track, back with it on an undo
     void focusById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
@@ -25676,6 +25722,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("clip menu by id").contains (only))
             clipMenuById (c, engine, outDir);
 
+        if (juce::String ("drum map from the song").contains (only))
+            drumMapFromSong (c, engine, outDir);
+
         if (juce::String ("focus by id").contains (only))
             focusById (c, engine, outDir);
 
@@ -25737,6 +25786,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     clipWarpedBySong (c, engine, outDir);
     laneById (c, engine, outDir);
     clipMenuById (c, engine, outDir);
+    drumMapFromSong (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

@@ -392,6 +392,10 @@ namespace edits
 
     /** Loops a clip over what it plays now, or stops it looping (keeping what it plays). */
     void setLooping (OpenSong&, uint64_t clip, bool);
+
+    /** How many beats an audio clip's file says it holds (0 for one that says nothing, or
+        isn't audio). */
+    double fileBeats (OpenSong&, uint64_t clip);
 }
 
 } // namespace elsewhere::engine

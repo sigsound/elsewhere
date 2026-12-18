@@ -13,6 +13,7 @@
 #include "engine/adapters/Waveform.h"
 #include "engine/adapters/SongTempo.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/SongDevice.h"
 
 namespace elsewhere
 {
@@ -114,9 +115,9 @@ class ArrangementClip : public juce::Component, public juce::SettableTooltipClie
 public:
     /** The clip on the timeline for one of the song's clips, by id. */
     ArrangementClip (EditViewState& evs, uint64_t id)
-        : viewState (evs), song (evs.song()), clipId (id), clip (song.tracktionClip (id))
+        : viewState (evs), song (evs.song()), clipId (id)
     {
-        jassert (clip != nullptr);
+        jassert (song.clip (id) != nullptr);
 
         thumbnail = engine::waveformOf (song, clipId, *this);
 
@@ -217,9 +218,9 @@ public:
                     const auto clipBeats = beatsOf (*n).end - beatsOf (*n).start;
                     change ([&] (auto& w, auto& node) { engine::song::setMidiLoop (w, node, loopStart, length, clipBeats); });
                 }
-                else if (auto* acb = dynamic_cast<te::AudioClipBase*> (clip.get()))
+                else if (n->hasType ("AUDIOCLIP"))
                 {
-                    const auto loopBeats = acb->getLoopInfo().getNumBeats();     // (what the file says of itself)
+                    const auto loopBeats = engine::edits::fileBeats (song, clipId);     // (what the file says of itself)
                     change ([&] (auto& w, auto& node) { engine::song::setAudioLoop (w, node, loopStart, length, loopBeats); });
                 }
 
@@ -253,7 +254,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
-        if (DrumTrack::isSection (*clip))
+        if (auto* n = node(); n != nullptr && DrumTrack::isSection (*n))
             return paintDrumSection (g);
 
         auto* node = this->node();
@@ -348,11 +349,12 @@ public:
     /** Drum sections: named and coloured like song sections, with their hits in three rows. */
     void paintDrumSection (juce::Graphics& g)
     {
-        const auto label = DrumTrack::getLabel (clip->state);
         auto* node = this->node();
 
         if (node == nullptr)
             return;
+
+        const auto label = DrumTrack::getLabel (*node);
 
         auto colour = getColour (*node);
         const bool selected = isSelected();
@@ -363,7 +365,7 @@ public:
         auto r = paintTintBody (g, colour);
         auto title = r.removeFromTop (juce::jmin (16.0f, r.getHeight() * 0.35f));
 
-        const auto settings = DrumTrack::readSettings (clip->state);
+        const auto settings = DrumTrack::readSettings (*node);
         g.setColour (Theme::tintLabel (colour));
         g.setFont (juce::FontOptions (11.0f, juce::Font::bold));
         g.drawText (label.toLowerCase() + juce::String::fromUTF8 (" \xc2\xb7 ") + juce::String (drums::styleName (settings.style)).toLowerCase(),
@@ -372,9 +374,9 @@ public:
         // The hits as dots in three rows, bigger and stronger the harder they're played
         auto* seq = engine::song::MidiClip { *node }.sequence();
 
-        if (seq != nullptr && clip->getTrack() != nullptr && r.getHeight() > 12.0f)
+        if (auto* track = engine::OpenSong::trackOf (*node); seq != nullptr && track != nullptr && r.getHeight() > 12.0f)
         {
-            const auto map = DrumTrack::noteMapFor (*clip->getTrack());
+            const auto map = DrumTrack::noteMapFor (*track, [this] (const engine::Node& d) { return SongDevice (song, engine::OpenSong::idOf (d)).isInstrument(); });
             const auto startBeat = beatsOf (*node).start;
             const float rowH = (r.getHeight() - 4.0f) / 3.0f;
 
@@ -490,7 +492,7 @@ public:
         // Spot: a click (not a drag) asks where the clip should start
         if (! dragged && dragZone == DragZone::body && ! e.mods.isPopupMenu() && ! e.mods.isAnyModifierKeyDown()
              && viewState.editMode == EditViewState::EditMode::spot && e.getNumberOfClicks() == 1)
-            EditModes::showSpotDialog (viewState.song(), clip->itemID.getRawID());
+            EditModes::showSpotDialog (viewState.song(), clipId);
 
         dragged = false;
 
@@ -511,7 +513,6 @@ private:
     EditViewState& viewState;
     engine::OpenSong& song;
     const uint64_t clipId;
-    te::Clip::Ptr clip;     // Tracktion's, for its file, drum sections and the menu's audio actions (until 15f-9c-5)
     std::unique_ptr<engine::Waveform> thumbnail;
 
     const engine::Node* node() const        { return song.clip (clipId); }

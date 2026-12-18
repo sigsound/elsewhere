@@ -4011,6 +4011,13 @@ nothing that plays sound depends on Tracktion's objects.
     id" (new: 120 steps of splitting, looping and undoing, by id on one song and Tracktion's
     way on its twin, the songs the same each step).
 
+    15h-6c-15: a clip on the timeline keeps only its id: a drum section is drawn from the song
+    (its label, its settings, and the note map of its track, from the track's chosen layout
+    or its first instrument: `DrumTrack::noteMapFor` on the song's track), and the beats an
+    audio clip's file holds come from the adapter (`edits::fileBeats`). Views 271 to 269; the
+    bridge 788 to 789; the app 3,396 to 3,395. Tests: "drum map from the song" (new: 9 cases
+    of chosen layouts and instruments, the same as from Tracktion's track).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

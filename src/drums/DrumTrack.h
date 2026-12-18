@@ -164,6 +164,30 @@ namespace DrumTrack
         return drums::gmNote;
     }
 
+    /** The same for one of the song's tracks: its chosen layout, or automatic from its first
+        device that's an instrument (`isInstrument` says which of its devices are). */
+    inline std::function<int (drums::Piece)> noteMapFor (const engine::Node& track, const std::function<bool (const engine::Node& device)>& isInstrument)
+    {
+        const auto chosen = juce::String::fromUTF8 (std::string (track.get (noteMapProp.toString().toRawUTF8())).c_str());
+
+        if (chosen == "gm")  return drums::gmNote;
+        if (chosen == "c1")  return chromaticNote;
+
+        if (chosen.containsChar (','))
+        {
+            auto notes = parseCustomMap (chosen);
+            if (notes.size() == (int) drums::Piece::count)
+                return [notes] (drums::Piece p) { return notes[(int) p]; };
+        }
+
+        for (auto* d : engine::song::devicesOf (track))
+            if (isInstrument (*d))
+                return d->get ("type") == "elsewhereDrums" ? std::function<int (drums::Piece)> (elsewhereDrumsNote)
+                                                           : std::function<int (drums::Piece)> (drums::gmNote);
+
+        return drums::gmNote;
+    }
+
     /** Which piece a note is, for drawing sections (reverse of the note map). */
     inline std::optional<drums::Piece> pieceForNote (const std::function<int (drums::Piece)>& map, int note)
     {

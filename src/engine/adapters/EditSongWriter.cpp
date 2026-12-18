@@ -1949,6 +1949,13 @@ namespace edits
         else
             disableLooping (*c);
     }
+    double fileBeats (OpenSong& song, uint64_t clip)
+    {
+        if (auto* acb = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+            return acb->getLoopInfo().getNumBeats();
+
+        return 0.0;
+    }
 }
 
 } // namespace elsewhere::engine
