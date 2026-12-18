@@ -1734,10 +1734,10 @@ private:
 
         const auto bar2 = edit.tempoSequence.toTime (te::tempo::BarsAndBeats { 1, {} }).inSeconds();
         const auto isBar2 = [&] (std::optional<double> t) { return t.has_value() && near (*t, bar2); };
-        check ("spot parses bars", isBar2 (EditModes::parseSpotBars (edit, "2.1.1")) && isBar2 (EditModes::parseSpotBars (edit, "2")));
+        check ("spot parses bars", isBar2 (EditModes::parseSpotBars (*shuffleSong.tempo(), "2.1.1")) && isBar2 (EditModes::parseSpotBars (*shuffleSong.tempo(), "2")));
         check ("spot parses time", near (*EditModes::parseSpotTime ("1:02.5"), 62.5) && near (*EditModes::parseSpotTime ("7.25"), 7.25));
-        check ("spot rejects junk", ! EditModes::parseSpotBars (edit, "abc") && ! EditModes::parseSpotTime ("x1"));
-        check ("spot round trip", isBar2 (EditModes::parseSpotBars (edit, EditModes::formatSpotBars (edit, bar2))));
+        check ("spot rejects junk", ! EditModes::parseSpotBars (*shuffleSong.tempo(), "abc") && ! EditModes::parseSpotTime ("x1"));
+        check ("spot round trip", isBar2 (EditModes::parseSpotBars (*shuffleSong.tempo(), EditModes::formatSpotBars (*shuffleSong.tempo(), bar2))));
 
         // The Edit menu's commands on the clips picked, by id: duplicate puts a copy just after
         // each and picks the copies, split cuts the picked clip at the playhead, delete takes

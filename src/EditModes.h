@@ -14,99 +14,8 @@ namespace elsewhere
 /** What Shuffle and Spot do to clips (see EditViewState::EditMode). */
 namespace EditModes
 {
-    inline juce::Array<te::Clip*> getOtherClips (te::ClipTrack& track, const te::Clip* except)
-    {
-        juce::Array<te::Clip*> list;
-
-        for (auto c : track.getClips())
-            if (c != except)
-                list.add (c);
-
-        std::sort (list.begin(), list.end(), [] (auto a, auto b) { return a->getPosition().getStart() < b->getPosition().getStart(); });
-        return list;
-    }
-
-    /** Moves every clip on the track that starts at or after `from` by `delta`. */
-    inline void shiftClipsFrom (te::ClipTrack& track, te::TimePosition from, te::TimeDuration delta, const te::Clip* except = nullptr)
-    {
-        if (delta == te::TimeDuration())
-            return;
-
-        auto clips = getOtherClips (track, except);
-
-        // Moving right, go from the end so clips never pass over each other
-        if (delta > te::TimeDuration())
-            std::reverse (clips.begin(), clips.end());
-
-        for (auto c : clips)
-            if (c->getPosition().getStart() >= from - te::TimeDuration::fromSeconds (1.0e-6))
-                engine::edits::setClipStart (*c, juce::jmax (te::TimePosition(), c->getPosition().getStart() + delta), false, true);
-    }
-
-    /** Closes the gap a clip leaves behind (after it's deleted or moved away). */
-    inline void closeGap (te::ClipTrack& track, te::TimeRange removed, const te::Clip* except = nullptr)
-    {
-        shiftClipsFrom (track, removed.getEnd(), te::TimeDuration() - removed.getLength(), except);
-    }
-
-    /** Shuffle drop: the clip slots in at the clip boundary nearest where it was dropped, and the
-        clips after it move along to make room. `from` is where it came from (on `fromTrack`). */
-    inline void shuffleDrop (te::Clip& clip, te::ClipTrack* fromTrack, te::TimeRange from)
-    {
-        auto track = dynamic_cast<te::ClipTrack*> (clip.getTrack());
-
-        if (track == nullptr)
-            return;
-
-        // The hole it left closes up first
-        if (fromTrack != nullptr)
-            closeGap (*fromTrack, from, &clip);
-
-        auto others = getOtherClips (*track, &clip);
-
-        if (others.isEmpty())
-            return;
-
-        auto dropped = clip.getPosition().getStart();
-        auto len = clip.getPosition().getLength();
-
-        // Boundaries: every other clip's start and end
-        auto best = others.getFirst()->getPosition().getStart();
-
-        for (auto c : others)
-            for (auto b : { c->getPosition().getStart(), c->getPosition().getEnd() })
-                if (std::abs ((b - dropped).inSeconds()) < std::abs ((best - dropped).inSeconds()))
-                    best = b;
-
-        shiftClipsFrom (*track, best, len, &clip);
-        engine::edits::setClipStart (clip, best, false, true);
-    }
-
-    /** Deletes clips; in Shuffle the clips after each one close up. */
-    inline void deleteClips (const juce::Array<te::Clip*>& clips, bool shuffle)
-    {
-        struct Removed { te::ClipTrack::Ptr track; te::TimeRange range; };
-        std::vector<Removed> removed;
-
-        for (auto c : clips)
-        {
-            if (shuffle && c->getClipSlot() == nullptr)
-                if (auto ct = dynamic_cast<te::ClipTrack*> (c->getTrack()))
-                    removed.push_back ({ ct, c->getPosition().time });
-
-            engine::edits::removeClip (*c);
-        }
-
-        // Latest first, so each gap closes with the earlier ones still in place
-        std::sort (removed.begin(), removed.end(), [] (auto& a, auto& b) { return a.range.getStart() > b.range.getStart(); });
-
-        for (auto& r : removed)
-            closeGap (*r.track, r.range);
-    }
-
-    //==============================================================================
-    // The same on the song, by id: the clips moved by the song's own edits, joining the step
-    // being made. (A clip taken out goes through the clip Tracktion plays until 15h, which
+    // On the song, by id: the clips moved by the song's own edits, joining the step being
+    // made. (A clip taken out goes through the clip Tracktion plays until 15h, which
     // drops what Tracktion keeps for it.)
 
     /** A track's clips in the Arrangement but one, by id, earliest first. */
@@ -243,9 +152,10 @@ namespace EditModes
     }
 
     //==============================================================================
-    inline juce::String formatSpotBars (te::Edit& edit, double t)
+    /** A time as "5.1.3" (bar, beat, sixteenth), by the song's tempo. */
+    inline juce::String formatSpotBars (const engine::TempoMap& tempo, double t)
     {
-        auto bb = engine::toBarsAndBeats (edit, t);
+        auto bb = tempo.toBarsAndBeats (t);
         auto wholeBeats = (int) std::floor (bb.beats);
         auto sixteenths = (bb.beats - wholeBeats) * 4.0;
         auto rounded = std::round (sixteenths * 100.0) / 100.0;
@@ -256,7 +166,7 @@ namespace EditModes
     }
 
     /** "5.1.3" (bar, beat, sixteenth; the beat and sixteenth are optional) to a time. */
-    inline std::optional<double> parseSpotBars (te::Edit& edit, const juce::String& text)
+    inline std::optional<double> parseSpotBars (const engine::TempoMap& tempo, const juce::String& text)
     {
         auto parts = juce::StringArray::fromTokens (text.trim(), ".", {});
         parts.removeEmptyStrings();
@@ -274,7 +184,7 @@ namespace EditModes
         engine::BarsAndBeats bb;
         bb.bars = bar - 1;
         bb.beats = (beat - 1.0) + (sixteenth - 1.0) / 4.0;
-        return engine::secondsAt (edit, bb);
+        return tempo.toSeconds (bb);
     }
 
     /** "1:23.456", "83.456" or "1:23" to a time. */
@@ -302,10 +212,10 @@ namespace EditModes
         if (n == nullptr)
             return;
 
-        auto& edit = song.tracktionEdit();
+        const auto tempo = song.tempo();
         const auto start = engine::song::Clip { *n }.startSeconds();
         const auto name = n->get ("name");
-        auto barsText = formatSpotBars (edit, start);
+        auto barsText = formatSpotBars (*tempo, start);
         auto timeText = EngineHelpers::formatTime (start);
 
         auto* aw = Theme::newAlertWindow ("Spot Clip", "Move \"" + juce::String::fromUTF8 (name.data(), (int) name.size()) + "\" to start at:");
@@ -324,7 +234,7 @@ namespace EditModes
 
             // Whichever field was changed wins; the time is the more exact one
             auto newStart = time != timeText ? parseSpotTime (time)
-                          : bars != barsText ? parseSpotBars (song.tracktionEdit(), bars)
+                          : bars != barsText ? parseSpotBars (*song.tempo(), bars)
                           : std::optional<double>();
 
             if (! newStart)

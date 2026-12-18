@@ -778,6 +778,101 @@ namespace
         }
     }
 
+    /** Shuffle's edits on Tracktion's clips, as the app made them before it made them on the
+        song by id (the references for EditModes). */
+    namespace EditModesTracktion
+    {
+        inline juce::Array<te::Clip*> getOtherClips (te::ClipTrack& track, const te::Clip* except)
+        {
+            juce::Array<te::Clip*> list;
+
+            for (auto c : track.getClips())
+                if (c != except)
+                    list.add (c);
+
+            std::sort (list.begin(), list.end(), [] (auto a, auto b) { return a->getPosition().getStart() < b->getPosition().getStart(); });
+            return list;
+        }
+
+        /** Moves every clip on the track that starts at or after `from` by `delta`. */
+        inline void shiftClipsFrom (te::ClipTrack& track, te::TimePosition from, te::TimeDuration delta, const te::Clip* except = nullptr)
+        {
+            if (delta == te::TimeDuration())
+                return;
+
+            auto clips = getOtherClips (track, except);
+
+            // Moving right, go from the end so clips never pass over each other
+            if (delta > te::TimeDuration())
+                std::reverse (clips.begin(), clips.end());
+
+            for (auto c : clips)
+                if (c->getPosition().getStart() >= from - te::TimeDuration::fromSeconds (1.0e-6))
+                    engine::edits::setClipStart (*c, juce::jmax (te::TimePosition(), c->getPosition().getStart() + delta), false, true);
+        }
+
+        /** Closes the gap a clip leaves behind (after it's deleted or moved away). */
+        inline void closeGap (te::ClipTrack& track, te::TimeRange removed, const te::Clip* except = nullptr)
+        {
+            shiftClipsFrom (track, removed.getEnd(), te::TimeDuration() - removed.getLength(), except);
+        }
+
+        /** Shuffle drop: the clip slots in at the clip boundary nearest where it was dropped, and the
+            clips after it move along to make room. `from` is where it came from (on `fromTrack`). */
+        inline void shuffleDrop (te::Clip& clip, te::ClipTrack* fromTrack, te::TimeRange from)
+        {
+            auto track = dynamic_cast<te::ClipTrack*> (clip.getTrack());
+
+            if (track == nullptr)
+                return;
+
+            // The hole it left closes up first
+            if (fromTrack != nullptr)
+                closeGap (*fromTrack, from, &clip);
+
+            auto others = getOtherClips (*track, &clip);
+
+            if (others.isEmpty())
+                return;
+
+            auto dropped = clip.getPosition().getStart();
+            auto len = clip.getPosition().getLength();
+
+            // Boundaries: every other clip's start and end
+            auto best = others.getFirst()->getPosition().getStart();
+
+            for (auto c : others)
+                for (auto b : { c->getPosition().getStart(), c->getPosition().getEnd() })
+                    if (std::abs ((b - dropped).inSeconds()) < std::abs ((best - dropped).inSeconds()))
+                        best = b;
+
+            shiftClipsFrom (*track, best, len, &clip);
+            engine::edits::setClipStart (clip, best, false, true);
+        }
+
+        /** Deletes clips; in Shuffle the clips after each one close up. */
+        inline void deleteClips (const juce::Array<te::Clip*>& clips, bool shuffle)
+        {
+            struct Removed { te::ClipTrack::Ptr track; te::TimeRange range; };
+            std::vector<Removed> removed;
+
+            for (auto c : clips)
+            {
+                if (shuffle && c->getClipSlot() == nullptr)
+                    if (auto ct = dynamic_cast<te::ClipTrack*> (c->getTrack()))
+                        removed.push_back ({ ct, c->getPosition().time });
+
+                engine::edits::removeClip (*c);
+            }
+
+            // Latest first, so each gap closes with the earlier ones still in place
+            std::sort (removed.begin(), removed.end(), [] (auto& a, auto& b) { return a.range.getStart() > b.range.getStart(); });
+
+            for (auto& r : removed)
+                closeGap (*r.track, r.range);
+        }
+    }
+
     namespace TrackDragTracktion
     {
         /** What a drag from `t` moves: every selected track if `t` is one of them, otherwise just `t`. */
@@ -16987,7 +17082,7 @@ namespace
                             }
 
                         editA->getUndoManager().beginNewTransaction ("Delete");
-                        EditModes::deleteClips (pickedA, kind == 0);
+                        EditModesTracktion::deleteClips (pickedA, kind == 0);
                         song.newStep ("Delete");
                         EditModes::deleteClips (song, pickedB, kind == 0);
                         break;
@@ -17008,7 +17103,7 @@ namespace
                             engine::edits::moveClip (*clipA, *toTrack);
                         settle();   // (a clip moved to another track is made again there)
                         if (auto* moved = te::findClipForID (*editA, te::EditItemID::fromRawID (id)))
-                            EditModes::shuffleDrop (*moved, fromTrack, from);
+                            EditModesTracktion::shuffleDrop (*moved, fromTrack, from);
 
                         song.newStep ("Move");
                         engine::edits::setClipStart (*clipB, to, false, true);
@@ -17027,7 +17122,7 @@ namespace
 
                         editA->getUndoManager().beginNewTransaction ("Trim");
                         engine::edits::setClipEnd (*clipA, end, false);
-                        EditModes::shiftClipsFrom (*track, from.getEnd(), clipA->getPosition().getEnd() - from.getEnd(), clipA);
+                        EditModesTracktion::shiftClipsFrom (*track, from.getEnd(), clipA->getPosition().getEnd() - from.getEnd(), clipA);
 
                         song.newStep ("Trim");
                         engine::edits::setClipEnd (*song.tracktionClip (id), end, false);
@@ -18345,7 +18440,7 @@ namespace
                 juce::Array<te::Clip*> clips;
                 for (auto* ac : isolateA (range))
                     clips.add (ac);
-                EditModes::deleteClips (clips, shuffle);
+                EditModesTracktion::deleteClips (clips, shuffle);
             };
 
             auto drawnA = [&]

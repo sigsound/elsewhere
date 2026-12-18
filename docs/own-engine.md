@@ -3986,6 +3986,12 @@ nothing that plays sound depends on Tracktion's objects.
     track's id (`Launching::backToArrangement` on the open song). Views 315 to 309; the app
     3,424 to 3,419. Tests: "headers", as they were.
 
+    15h-6c-11: Shuffle and Spot work only on the song: the versions of Shuffle's edits on
+    Tracktion's clips are kept only in the tests, as the references the "shuffle" checks
+    compare against, and Spot reads and writes bars by the song's tempo map. Views 309 to 283;
+    the app 3,419 to 3,393 (tests 2,900 to 2,924, for the references). Tests: "shuffle",
+    "audio selection", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
