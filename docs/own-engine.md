@@ -4170,6 +4170,21 @@ nothing that plays sound depends on Tracktion's objects.
     whole song the same as Tracktion's way to a billionth of a second; failing with a song's
     colour nudged).
 
+    15h-6d-9: the album's renders, loudness and export by id. `Mastering::Album` works on the
+    open song: it finds each song's project, its render (the file its clip plays, through
+    the bridge) and when it was rendered from the song, renders the ones that changed, puts
+    each finished render on its track (a new clip, or the clip's file, offset and length
+    replaced), and keeps its measurements on the song without making steps to undo. Matching
+    loudness sets each song's chain and the album's by the device's id. The album's export is
+    planned from the song, and a new mastering project is made by id (with the bridge's new
+    `edits::addMasterDevice`). What's left of Tracktion in `Mastering.h` is opening a song's
+    own project to render it. Tracktion's versions move to the checks'
+    `MasteringTracktionTests.h`. Mixing 181 to 119; the app 3,202 to 3,140. Tests: "album"
+    (now with 37 renders put on songs among its 300 steps, the whole song the same as
+    Tracktion's way; failing with a render's length nudged by a millisecond) and the
+    mastering tests (the album rendered, measured, matched, rendered again and relinked
+    through the song, and its export planned from the song as Tracktion's way planned it).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

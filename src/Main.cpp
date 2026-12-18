@@ -2261,8 +2261,8 @@ private:
                 auto* mm = mainComponent;
                 bool done = mm != nullptr;
                 if (done)
-                    for (auto* t : Mastering::getSongs (mm->getProject().getEdit()))
-                        done = done && Mastering::clipOf (*t) != nullptr;
+                    for (auto id : Mastering::songsOf (mm->getViewState().song()))
+                        done = done && Mastering::clipOf (mm->getViewState().song(), id) != 0;
 
                 if (done || ++*tries > 180)
                 {

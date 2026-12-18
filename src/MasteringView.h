@@ -27,7 +27,7 @@ class MasteringView : public juce::Component,
                       private juce::ChangeListener
 {
 public:
-    explicit MasteringView (EditViewState& evs) : viewState (evs), edit (evs.edit), album (evs.edit),
+    explicit MasteringView (EditViewState& evs) : viewState (evs), edit (evs.edit), album (evs.song()),
                                                   timeline (*this), strip (*this), list (*this), overview (*this)
     {
         setTitle ("Album");
@@ -94,8 +94,8 @@ public:
     //==============================================================================
     void chooseSongs()
     {
-        chooser = std::make_unique<juce::FileChooser> ("Add songs to " + Mastering::nameOf (edit),
-                                                       Mastering::folderOf (edit).getParentDirectory(), juce::String ("*") + Project::fileExtension);
+        chooser = std::make_unique<juce::FileChooser> ("Add songs to " + Mastering::nameOf (song()),
+                                                       Mastering::folderOf (song()).getParentDirectory(), juce::String ("*") + Project::fileExtension);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
                                 | juce::FileBrowserComponent::canSelectMultipleItems,
                               [this] (const juce::FileChooser& fc) { addSongs (fc.getResults(), -1); });
@@ -269,7 +269,7 @@ private:
     {
         auto expected = Mastering::songFileOf (song(), id);
         chooser = std::make_unique<juce::FileChooser> ("Where is " + Mastering::songNameOf (song(), id) + "?",
-                                                       expected.getParentDirectory().exists() ? expected.getParentDirectory() : Mastering::folderOf (edit).getParentDirectory(),
+                                                       expected.getParentDirectory().exists() ? expected.getParentDirectory() : Mastering::folderOf (song()).getParentDirectory(),
                                                        juce::String ("*") + Project::fileExtension);
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                               [this, id] (const juce::FileChooser& fc)
@@ -1152,13 +1152,13 @@ namespace MasteringExport
     class DialogContent : public juce::Component
     {
     public:
-        DialogContent (te::Edit& e, Export::Settings s) : edit (e), settings (s)
+        DialogContent (engine::OpenSong& s, Export::Settings settingsToUse) : song (s), settings (settingsToUse)
         {
             what.addItemList ({ "Each song and the whole album", "Each song", "The whole album" }, 1);
             what.setSelectedItemIndex (0, juce::dontSendNotification);
             what.onChange = [this] { update(); };
 
-            const bool mp3 = Export::canWriteMp3 (edit.engine);
+            const bool mp3 = Export::canWriteMp3 (song.tracktionEdit().engine);
             for (auto f : { Export::Format::wav, Export::Format::aiff, Export::Format::flac, Export::Format::mp3, Export::Format::ogg })
                 format.addItem (Export::formatName (f) + (f == Export::Format::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()), (int) f + 1);
             format.setItemEnabled ((int) Export::Format::mp3 + 1, mp3);
@@ -1219,7 +1219,7 @@ namespace MasteringExport
 
         Export::Plan makePlan (const juce::File& folder) const
         {
-            return Mastering::planExport (edit, settings, folder, getWhat() != What::album, getWhat() != What::songs);
+            return Mastering::planExport (song, settings, folder, getWhat() != What::album, getWhat() != What::songs);
         }
 
         void paint (juce::Graphics& g) override
@@ -1248,7 +1248,7 @@ namespace MasteringExport
 
     private:
         static constexpr int rowH = 34, labelW = 100;
-        te::Edit& edit;
+        engine::OpenSong& song;
         Export::Settings settings;
         juce::ComboBox what, format, depth, rate, aiTraining;
         juce::ToggleButton dither;
@@ -1282,8 +1282,8 @@ namespace MasteringExport
         void update()
         {
             dither.setEnabled (settings.canDither());
-            auto songs = Mastering::getSongs (edit).size();
-            auto folder = Mastering::newExportFolder (Mastering::folderOf (edit).getChildFile ("Exports"), Mastering::nameOf (edit));
+            auto songs = Mastering::songsOf (song).size();
+            auto folder = Mastering::newExportFolder (Mastering::folderOf (song).getChildFile ("Exports"), Mastering::nameOf (song));
             auto ext = Export::extensionFor (settings.format);
             juce::String text;
 
@@ -1296,7 +1296,7 @@ namespace MasteringExport
                 text << "Writes ";
 
             if (getWhat() != What::songs)
-                text << "the whole album as one file (" << Mastering::albumFileName (Mastering::nameOf (edit), ext) << ")";
+                text << "the whole album as one file (" << Mastering::albumFileName (Mastering::nameOf (song), ext) << ")";
 
             text << ", to Exports/" << folder.getFileName() << ", " << Export::describeFormat (settings) << ".";
             text << "\nEach song keeps the loudness its chain gives it; the songs end where their clips (and fades) do.";
@@ -1311,7 +1311,7 @@ namespace MasteringExport
         }
     };
 
-    inline void showDialog (te::Edit& edit, Mastering::Album& album)
+    inline void showDialog (engine::OpenSong& song, Mastering::Album& album)
     {
         if (album.isBusy())
         {
@@ -1322,24 +1322,24 @@ namespace MasteringExport
 
         auto settings = Export::lastSettings();
 
-        if (auto rate = engine::AudioDevices::getSampleRate (edit.engine); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
+        if (auto rate = engine::AudioDevices::getSampleRate (song.tracktionEdit().engine); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
             settings.sampleRate = rate;
 
-        auto name = Mastering::nameOf (edit);
-        auto content = std::make_shared<DialogContent> (edit, settings);
+        auto name = Mastering::nameOf (song);
+        auto content = std::make_shared<DialogContent> (song, settings);
         auto* aw = Theme::newAlertWindow ("Export Album", name);
         aw->addCustomComponent (content.get());
         aw->addButton ("Export", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([content, &edit, name] (int result)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([content, &song, name] (int result)
         {
             if (result != 1)
                 return;
 
             Export::lastSettings() = content->getSettings();
             Export::lastSettings().chosen = true;
-            auto folder = Mastering::newExportFolder (Mastering::folderOf (edit).getChildFile ("Exports"), name);
+            auto folder = Mastering::newExportFolder (Mastering::folderOf (song).getChildFile ("Exports"), name);
             auto plan = content->makePlan (folder);
 
             if (plan.jobs.empty())
@@ -1351,7 +1351,7 @@ namespace MasteringExport
 
             // Each song has a file of its own: show the folder when it's done
             plan.numStems = std::max (plan.numStems, 1);
-            auto progress = std::make_shared<Export::Progress> (edit, std::move (plan));
+            auto progress = std::make_shared<Export::Progress> (song.tracktionEdit(), std::move (plan));
             auto* pw = Theme::newAlertWindow ("Exporting", name);
             pw->addCustomComponent (progress.get());
             pw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
@@ -1375,6 +1375,6 @@ namespace MasteringExport
     }
 }
 
-inline void MasteringView::showExport()     { MasteringExport::showDialog (edit, album); }
+inline void MasteringView::showExport()     { MasteringExport::showDialog (song(), album); }
 
 } // namespace elsewhere

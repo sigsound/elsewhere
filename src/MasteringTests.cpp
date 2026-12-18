@@ -202,7 +202,12 @@ namespace
         auto* second = Mastering::addSong (edit, quiet);
         log.check (first != nullptr && second != nullptr && Mastering::chainOf (*first) != nullptr, "each song gets its own mastering chain");
 
-        auto album = std::make_unique<Mastering::Album> (edit);
+        engine::EditSelection selection (edit);
+        engine::OpenSong song (edit, selection);
+        const auto firstId = first->itemID.getRawID(), secondId = second->itemID.getRawID();
+        log.check (Mastering::chainOf (song, firstId) != 0 && Mastering::albumChainOf (song) != 0, "the song finds each song's chain and the album's");
+
+        auto album = std::make_unique<Mastering::Album> (song);
         auto rendered = [&]
         {
             return ! album->isBusy() && Mastering::clipOf (*first) != nullptr && Mastering::clipOf (*second) != nullptr;
@@ -250,7 +255,28 @@ namespace
         s.reserveRights = false;
         auto folder = Mastering::newExportFolder (project.getFolder().getChildFile ("Exports"), "Test Album");
         log.check (folder.getFileName() == "Test Album", "exports go in a folder named after the album");
-        auto plan = Mastering::planExport (edit, s, folder, true, true);
+        auto plan = Mastering::planExport (song, s, folder, true, true);
+
+        // Planned from the song as Tracktion's way planned it
+        {
+            auto theirs = Mastering::planExport (edit, s, folder, true, true);
+            auto describe = [] (const Export::Plan& pl)
+            {
+                juce::StringArray d;
+                for (auto& job : pl.jobs)
+                {
+                    juce::String tracks, muted;
+                    for (auto id : job.job.spec.tracks) tracks << juce::String (id) << ",";
+                    for (auto id : job.job.spec.mutedTracks) muted << juce::String (id) << ",";
+                    d.add (juce::String (job.job.name) + " " + job.destination().getFileName() + " tracks " + tracks + " muted " + muted
+                             + " " + juce::String (job.job.spec.time ? job.job.spec.time->first : -1.0, 6) + "-" + juce::String (job.job.spec.time ? job.job.spec.time->second : -1.0, 6)
+                             + " tails " + juce::String ((int) job.job.spec.includeTails) + " master " + juce::String ((int) job.job.spec.useMasterPlugins));
+                }
+                d.add ("stems " + juce::String (pl.numStems) + " mix " + pl.mixFile.getFileName() + " problems " + pl.problems.joinIntoString ("; "));
+                return d.joinIntoString ("\n");
+            };
+            log.check (describe (plan) == describe (theirs), "the export is planned from the song as Tracktion's way planned it:\n" + describe (plan) + "\n--- Tracktion's:\n" + describe (theirs));
+        }
         juce::StringArray names;
         for (auto& job : plan.jobs)
             names.add (job.destination().getFileName());
@@ -270,7 +296,7 @@ namespace
         auto oldRender = Mastering::clipOf (*first)->getSourceFileReference().getFile();
         loud.setLastModificationTime (juce::Time::getCurrentTime() + juce::RelativeTime::seconds (5));
         album->check();
-        log.check (album->getStatus (*first) == Mastering::Album::Status::waiting || album->getStatus (*first) == Mastering::Album::Status::rendering,
+        log.check (album->getStatus (firstId) == Mastering::Album::Status::waiting || album->getStatus (firstId) == Mastering::Album::Status::rendering,
                    "a song saved since its render is rendered again");
         waitFor ([&] { return ! album->isBusy(); });
         auto newRender = Mastering::clipOf (*first)->getSourceFileReference().getFile();
@@ -281,9 +307,9 @@ namespace
         auto movedTo = root.getChildFile ("Elsewhere/Quiet Song Project");
         movedTo.getParentDirectory().createDirectory();
         quiet.getParentDirectory().moveFileTo (movedTo);
-        log.check (album->getStatus (*second) == Mastering::Album::Status::missing, "a song whose project has gone is missing");
+        log.check (album->getStatus (secondId) == Mastering::Album::Status::missing, "a song whose project has gone is missing");
         Mastering::relink (*second, movedTo.getChildFile ("Quiet Song.elsewhere"));
-        log.check (album->getStatus (*second) != Mastering::Album::Status::missing && Mastering::refOf (*second).relative == "../Elsewhere/Quiet Song Project/Quiet Song.elsewhere",
+        log.check (album->getStatus (secondId) != Mastering::Album::Status::missing && Mastering::refOf (*second).relative == "../Elsewhere/Quiet Song Project/Quiet Song.elsewhere",
                    "relinked, it's found again (" + Mastering::refOf (*second).relative + ")");
 
         album.reset();

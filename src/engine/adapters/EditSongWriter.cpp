@@ -1964,6 +1964,14 @@ namespace edits
         return 0;
     }
 
+    uint64_t addMasterDevice (OpenSong& song, const juce::String& type, int index)
+    {
+        if (auto* p = addDevice (song.tracktionEdit().getMasterPluginList(), type, index))
+            return p->itemID.getRawID();
+
+        return 0;
+    }
+
     uint64_t insertNewFolder (OpenSong& song, uint64_t folder, uint64_t preceding, bool asSubmix)
     {
         if (auto f = insertNewFolderTrack (song.tracktionEdit(), song.tracktionTrack (folder), song.tracktionTrack (preceding), asSubmix))

@@ -413,6 +413,9 @@ namespace edits
     uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1,
                         const std::function<void (juce::ValueTree&)>& setUp = {});
 
+    /** A built-in device on the master's chain, as its `index`th (-1 for the end); its id, or 0. */
+    uint64_t addMasterDevice (OpenSong&, const juce::String& type, int index = -1);
+
     /** A new folder track (a submix, or not) in `folder` after `preceding` (ids; 0 for none),
         as insertNewFolderTrack above; its id, or 0. */
     uint64_t insertNewFolder (OpenSong&, uint64_t folder, uint64_t preceding, bool asSubmix);

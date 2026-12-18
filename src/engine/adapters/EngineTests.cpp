@@ -18657,6 +18657,9 @@ namespace
         folder.createDirectory();
         auto render = folder.getChildFile ("render.wav");
         writeSine (render, 6.0);
+        auto otherRender = folder.getChildFile ("Renders/render 2.wav");
+        otherRender.getParentDirectory().createDirectory();
+        writeSine (otherRender, 7.0);
 
         juce::String xml;
         {
@@ -18677,8 +18680,8 @@ namespace
         auto editA = te::loadEditFromState (engine, state.createCopy());
         auto editB = te::loadEditFromState (engine, state.createCopy());
         int same = 0, differing = 0, songsDiffer = 0, steps = 300;
-        int counts[8] = {};
-        const char* kinds[] = { "loudness set", "gaps set", "moved", "pointed elsewhere", "faded", "taken out", "undone or redone", "added" };
+        int counts[9] = {};
+        const char* kinds[] = { "loudness set", "gaps set", "moved", "pointed elsewhere", "faded", "taken out", "undone or redone", "added", "renders put on" };
         juce::String first, firstSong, done;
         {
             engine::EditHistory historyA (*editA), historyB (*editB);
@@ -18723,8 +18726,8 @@ namespace
 
             for (int step = 0; step < steps; ++step)
             {
-                const int weights[] = { 1, 4, 4, 1, 3, 1, 6, 2 };
-                int kind = 0, pick = random.nextInt (22);
+                const int weights[] = { 1, 4, 4, 1, 3, 1, 6, 2, 3 };
+                int kind = 0, pick = random.nextInt (25);
                 while (pick >= weights[kind])
                     pick -= weights[kind++];
 
@@ -18814,6 +18817,18 @@ namespace
                         Mastering::addSong (song, f, at);
                         break;
                     }
+                    case 8:
+                    {
+                        // A song's render finished: a new clip, or the clip's audio replaced
+                        const auto file = random.nextBool() ? render : otherRender;
+                        const auto seconds = 1.0 + random.nextInt (40) / 8.0;
+                        const auto from = (juce::int64) 1700000000000 + random.nextInt (1000000);
+                        editA->getUndoManager().beginNewTransaction ("Update");
+                        Mastering::applyRender (*t, file, from, seconds);
+                        song.newStep ("Update");
+                        Mastering::Album::applyRender (song, id, file, from, seconds);
+                        break;
+                    }
                     default:
                         if (random.nextBool())  { editA->getUndoManager().undo(); editB->getUndoManager().undo(); }
                         else                    { editA->getUndoManager().redo(); editB->getUndoManager().redo(); }
@@ -18843,15 +18858,15 @@ namespace
                 }
             }
 
-            for (int k = 0; k < 8; ++k)
+            for (int k = 0; k < 9; ++k)
                 done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
         }
 
         c.check ("album: each song is shown from the song as from Tracktion's through " + juce::String (steps)
                    + " steps (" + juce::String (same) + " the same)", differing == 0, first);
-        c.check ("album: the loudness, gaps, order, projects, fades, songs added and songs taken out, by id, change the song as Tracktion's way does, "
+        c.check ("album: the loudness, gaps, order, projects, fades, songs added, renders put on and songs taken out, by id, change the song as Tracktion's way does, "
                    "to a billionth of a second ("
-                   + done + ")", songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[5] > 3 && counts[7] > 10, firstSong);
+                   + done + ")", songsDiffer == 0 && counts[1] > 20 && counts[2] > 20 && counts[5] > 3 && counts[7] > 10 && counts[8] > 15, firstSong);
     }
 
     /** The track menu's actions by id on the song, against Tracktion's tracks: tracks grouped,

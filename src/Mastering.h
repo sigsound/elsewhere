@@ -49,8 +49,6 @@ namespace Mastering
     constexpr double defaultGap = 2.0, defaultTarget = -14.0;
     constexpr const char* rendersFolder = "Renders";
 
-    inline bool isMastering (const te::Edit& edit)     { return (bool) edit.state.getProperty (masteringId, false); }
-
     /** Quick check of a project file, without loading it. */
     inline bool isMasteringFile (const juce::File& f)
     {
@@ -59,13 +57,15 @@ namespace Mastering
         return head.contains (juce::String (masteringId.toString()) + "=\"1\"");
     }
 
-    inline juce::File folderOf (const te::Edit& edit)
+    inline juce::File folderOf (engine::OpenSong& song)
     {
+        auto& edit = song.tracktionEdit();
         return edit.editFileRetriever ? edit.editFileRetriever().getParentDirectory() : juce::File();
     }
 
-    inline juce::String nameOf (const te::Edit& edit)
+    inline juce::String nameOf (engine::OpenSong& song)
     {
+        auto& edit = song.tracktionEdit();
         return edit.editFileRetriever ? edit.editFileRetriever().getFileNameWithoutExtension() : juce::String ("Album");
     }
 
@@ -128,85 +128,6 @@ namespace Mastering
     }
 
     //==============================================================================
-    // Songs in the album
-
-    inline bool isSong (const te::Track& t)
-    {
-        return t.state.hasProperty (songPathId) || t.state.hasProperty (songFileId);
-    }
-
-    /** The songs, in album order. */
-    inline juce::Array<te::AudioTrack*> getSongs (te::Edit& edit)
-    {
-        juce::Array<te::AudioTrack*> songs;
-
-        for (auto t : te::getAudioTracks (edit))
-            if (isSong (*t))
-                songs.add (t);
-
-        return songs;
-    }
-
-    inline SongRef refOf (const te::Track& t)      { return { t.state[songPathId].toString(), t.state[songFileId].toString() }; }
-
-    inline juce::File songFileOf (te::Track& t)    { return resolve (refOf (t), folderOf (t.edit)); }
-
-    inline juce::String songNameOf (te::Track& t)
-    {
-        auto name = t.getName().trim();
-        return name.isNotEmpty() ? name : songFileOf (t).getFileNameWithoutExtension();
-    }
-
-    inline te::WaveAudioClip* clipOf (te::AudioTrack& t)
-    {
-        for (auto c : t.getClips())
-            if (auto w = dynamic_cast<te::WaveAudioClip*> (c))
-                return w;
-
-        return nullptr;
-    }
-
-    inline double gapOf (const te::Track& t)       { return (double) t.state.getProperty (gapId, defaultGap); }
-
-    /** The song's length on the timeline: its clip, or its last render before there's a clip. */
-    inline double lengthOf (te::AudioTrack& t)
-    {
-        if (auto c = clipOf (t))
-            return c->getPosition().getLength().inSeconds();
-
-        return (double) t.state.getProperty (lengthId, 0.0);
-    }
-
-    inline std::optional<double> getProperty (const te::Track& t, const juce::Identifier& id)
-    {
-        if (! t.state.hasProperty (id))
-            return std::nullopt;
-
-        return (double) t.state[id];
-    }
-
-    inline double targetOf (const te::Edit& edit)   { return (double) edit.state.getProperty (targetId, defaultTarget); }
-
-    /** The song's own mastering chain, and the album's (the master track's). */
-    inline MasterDevice* chainOf (te::Track& t)
-    {
-        for (auto p : t.pluginList)
-            if (auto m = deviceOf<MasterDevice> (p))
-                return m;
-
-        return nullptr;
-    }
-
-    inline MasterDevice* albumChainOf (te::Edit& edit)
-    {
-        for (auto p : edit.getMasterPluginList())
-            if (auto m = deviceOf<MasterDevice> (p))
-                return m;
-
-        return nullptr;
-    }
-
-    //==============================================================================
     // The timeline: each song starts its gap after the one before ends
 
     struct Slot
@@ -230,48 +151,6 @@ namespace Mastering
         }
 
         return starts;
-    }
-
-    /** Puts every song's clip where the order and the gaps say. */
-    inline void arrange (te::Edit& edit)
-    {
-        auto songs = getSongs (edit);
-        std::vector<Slot> slots;
-
-        for (auto t : songs)
-            slots.push_back ({ gapOf (*t), lengthOf (*t) });
-
-        auto starts = layout (slots);
-
-        for (int i = 0; i < songs.size(); ++i)
-            if (auto c = clipOf (*songs[i]))
-                if (std::abs (c->getPosition().getStart().inSeconds() - starts[(size_t) i]) > 1.0e-6)
-                    engine::edits::setClipStart (*c, te::TimePosition::fromSeconds (starts[(size_t) i]), false, true);
-    }
-
-    inline te::TimeRange rangeOf (te::AudioTrack& t)
-    {
-        if (auto c = clipOf (t))
-            return c->getEditTimeRange();
-
-        return {};
-    }
-
-    /** A time on the timeline, in seconds, as a render's asked for it. */
-    inline std::pair<double, double> secondsOf (te::TimeRange r)
-    {
-        return { r.getStart().inSeconds(), r.getEnd().inSeconds() };
-    }
-
-    /** The end of the last song to finish. */
-    inline te::TimePosition albumEnd (te::Edit& edit)
-    {
-        te::TimePosition end;
-
-        for (auto t : getSongs (edit))
-            end = std::max (end, rangeOf (*t).getEnd());
-
-        return end;
     }
 
     //==============================================================================
@@ -305,11 +184,13 @@ namespace Mastering
         return it == songs.end() ? -1 : (int) (it - songs.begin());
     }
 
-    inline juce::String textOf (const Node& n, const juce::Identifier& id)
+    inline juce::String textOf (const Node& n, std::string_view name)
     {
-        const auto v = n.get (id.toString().toRawUTF8());
+        const auto v = n.get (name);
         return juce::String::fromUTF8 (v.data(), (int) v.size());
     }
+
+    inline juce::String textOf (const Node& n, const juce::Identifier& id)     { return textOf (n, std::string_view (id.toString().toRawUTF8())); }
 
     inline SongRef refOf (const Node& t)                       { return { textOf (t, songPathId), textOf (t, songFileId) }; }
     inline double gapOf (const Node& t)                        { return engine::Values::getDouble (t, gapId.toString().toRawUTF8(), defaultGap); }
@@ -327,7 +208,7 @@ namespace Mastering
     inline juce::File songFileOf (engine::OpenSong& song, uint64_t id)
     {
         auto* n = song.track (id);
-        return n != nullptr ? resolve (refOf (*n), folderOf (song.tracktionEdit())) : juce::File();
+        return n != nullptr ? resolve (refOf (*n), folderOf (song)) : juce::File();
     }
 
     inline juce::String songNameOf (engine::OpenSong& song, uint64_t id)
@@ -376,6 +257,34 @@ namespace Mastering
             end = std::max (end, rangeOf (song, id).second);
 
         return end;
+    }
+
+    /** A song's chain (its own MasterDevice), and the album's (on the master), by id; or 0. */
+    inline uint64_t chainIn (const Node* list)
+    {
+        if (list != nullptr)
+            for (auto* d : engine::song::devicesOf (*list))
+                if (d->get ("type") == std::string_view (MasterDevice::xmlTypeName))
+                    return (uint64_t) textOf (*d, std::string_view ("id")).getLargeIntValue();
+
+        return 0;
+    }
+
+    inline uint64_t chainOf (const engine::OpenSong& song, uint64_t id)     { return chainIn (song.track (id)); }
+    inline uint64_t albumChainOf (const engine::OpenSong& song)             { return chainIn (song.root().firstChild ("MASTERPLUGINS")); }
+
+    /** The file a song's clip plays (its last render), or none. */
+    inline juce::File renderOf (engine::OpenSong& song, uint64_t id)
+    {
+        auto* c = song.clip (clipOf (song, id));
+        return c != nullptr ? engine::edits::fileFromSource (song, c->get ("source")) : juce::File();
+    }
+
+    /** The song project's time its render was made from (0 for none). */
+    inline juce::int64 renderedFromOf (const engine::OpenSong& song, uint64_t id)
+    {
+        auto* n = song.track (id);
+        return n != nullptr ? textOf (*n, renderedFromId).getLargeIntValue() : 0;
     }
 
     namespace detail
@@ -508,7 +417,7 @@ namespace Mastering
         if (n == nullptr)
             return;
 
-        const auto ref = makeRef (file, folderOf (song.tracktionEdit()));
+        const auto ref = makeRef (file, folderOf (song));
         const auto path = n->path();
 
         song.change ("Find Song", [&] (engine::song::Writer& w)
@@ -540,7 +449,7 @@ namespace Mastering
         if (made == nullptr)
             return 0;
 
-        const auto ref = makeRef (file, folderOf (song.tracktionEdit()));
+        const auto ref = makeRef (file, folderOf (song));
         const auto path = made->path();
         const auto first = songs.empty();
 
@@ -797,12 +706,13 @@ namespace Mastering
     /** Each song mastered, as its own file (its chain, then the album's, its fades and nothing of
         the songs either side), and the whole album as one: the format comes from the settings;
         their loudness target doesn't apply, as the songs' chains set their loudness. */
-    inline Export::Plan planExport (te::Edit& edit, const Export::Settings& s, const juce::File& folder,
+    inline Export::Plan planExport (engine::OpenSong& song, const Export::Settings& s, const juce::File& folder,
                                     bool eachSong, bool wholeAlbum)
     {
         Export::Plan p;
         p.folder = folder;
         auto ext = Export::extensionFor (s.format);
+        auto& edit = song.tracktionEdit();
 
         if (s.reserveRights)
             p.notice = RightsNotice::Notice { edit.getEditMetadata().artist };
@@ -820,49 +730,49 @@ namespace Mastering
             }
         };
 
-        juce::Array<te::AudioTrack*> songs;
+        std::vector<uint64_t> songs;
         juce::StringArray names;
 
-        for (auto t : getSongs (edit))
+        for (auto id : songsOf (song))
         {
-            if (clipOf (*t) == nullptr)
+            if (clipOf (song, id) == 0)
             {
-                p.problems.add (songNameOf (*t) + ": not rendered yet");
+                p.problems.add (songNameOf (song, id) + ": not rendered yet");
                 continue;
             }
 
-            songs.add (t);
-            names.add (songNameOf (*t));
+            songs.push_back (id);
+            names.add (songNameOf (song, id));
         }
 
         if (eachSong)
         {
             auto files = songFileNames (names, ext);
 
-            for (int i = 0; i < songs.size(); ++i)
+            for (size_t i = 0; i < songs.size(); ++i)
             {
                 auto spec = Export::renderSpecFor (s);
-                spec.tracks = { engine::RenderPlanning::idOf (songs[i]->itemID) };
-                spec.time = secondsOf (rangeOf (*songs[i]));
+                spec.tracks = { songs[i] };
+                spec.time = rangeOf (song, songs[i]);
                 spec.includeTails = false;      // the song ends where its clip (and fade) does
                 spec.useMasterPlugins = true;
-                spec.destination = folder.getChildFile (files[i]).getFullPathName().toStdString();
-                add (spec, names[i]);
+                spec.destination = folder.getChildFile (files[(int) i]).getFullPathName().toStdString();
+                add (spec, names[(int) i]);
                 ++p.numStems;
             }
         }
 
-        if (wholeAlbum && ! songs.isEmpty())
+        if (wholeAlbum && ! songs.empty())
         {
             auto spec = Export::renderSpecFor (s);
-            spec.time = std::pair { 0.0, albumEnd (edit).inSeconds() };
+            spec.time = std::pair { 0.0, albumEnd (song) };
             spec.useMasterPlugins = true;
 
-            for (auto t : te::getAudioTracks (edit))
-                if (! isSong (*t))
-                    spec.mutedTracks.push_back (engine::RenderPlanning::idOf (t->itemID));
+            for (auto& t : engine::song::tracksOf (song.root()))
+                if (t.kind() == engine::song::Track::Kind::audio && ! isSong (t.node))
+                    spec.mutedTracks.push_back (t.id());
 
-            spec.destination = folder.getChildFile (albumFileName (nameOf (edit), ext)).getFullPathName().toStdString();
+            spec.destination = folder.getChildFile (albumFileName (nameOf (song), ext)).getFullPathName().toStdString();
             p.mixFile = juce::File (spec.destination);
             add (spec, "Full album");
         }
@@ -899,16 +809,27 @@ namespace Mastering
         file.getParentDirectory().getChildFile (rendersFolder).createDirectory();
 
         Project p (engine, file);
-        auto& edit = p.getEdit();
-        engine::edits::setProperty (edit, edit.state, masteringId, true, false);
-        engine::edits::setProperty (edit, edit.state, targetId, defaultTarget, false);
+        engine::EditSelection selection (p.getEdit());
+        engine::OpenSong song (p.getEdit(), selection);
 
-        for (auto t : te::getAudioTracks (edit))
-            engine::edits::deleteTrack (t);
+        song.change ({}, [] (engine::song::Writer& w)
+        {
+            engine::song::setProperty (w, w.root(), masteringId.toString().toRawUTF8(), "1", engine::song::Writer::Undo::no);
+            engine::song::setProperty (w, w.root(), targetId.toString().toRawUTF8(), engine::Values::fromDouble (defaultTarget), engine::song::Writer::Undo::no);
+        });
 
-        engine::edits::addDevice (edit.getMasterPluginList(), MasterDevice::xmlTypeName, 0);
+        std::vector<uint64_t> tracks;
 
-        edit.getUndoManager().clearUndoHistory();
+        for (auto& t : engine::song::tracksOf (song.root()))
+            if (t.kind() == engine::song::Track::Kind::audio)
+                tracks.push_back (t.id());
+
+        for (auto id : tracks)
+            engine::edits::deleteTrack (song, id);
+
+        engine::edits::addMasterDevice (song, MasterDevice::xmlTypeName, 0);
+
+        p.getEdit().getUndoManager().clearUndoHistory();
         p.save (false);
         return file;
     }
@@ -928,7 +849,7 @@ namespace Mastering
     public:
         enum class Status { upToDate, waiting, rendering, missing, failed };
 
-        explicit Album (te::Edit& e) : edit (e)
+        explicit Album (engine::OpenSong& s) : song (s)
         {
             cleanUpRenders();
             startTimer (2000);
@@ -949,44 +870,26 @@ namespace Mastering
         std::function<void()> onChange;
 
         /** Rendering a song's mix: where it is, or what went wrong. */
-        Status getStatus (te::AudioTrack& t) const
-        {
-            if (! songFileOf (t).existsAsFile())
-                return Status::missing;
-
-            if (t.itemID == renderingId)
-                return Status::rendering;
-
-            if (failures.count (t.itemID))
-                return Status::failed;
-
-            if (std::find (toRender.begin(), toRender.end(), t.itemID) != toRender.end())
-                return Status::waiting;
-
-            return clipOf (t) != nullptr ? Status::upToDate : Status::waiting;
-        }
-
         Status getStatus (uint64_t id) const
         {
-            auto* t = findSong (te::EditItemID::fromRawID (id));
-            return t != nullptr ? getStatus (*t) : Status::missing;
+            if (song.track (id) == nullptr || ! songFileOf (song, id).existsAsFile())
+                return Status::missing;
+
+            if (id == renderingId)
+                return Status::rendering;
+
+            if (failures.count (id))
+                return Status::failed;
+
+            if (std::find (toRender.begin(), toRender.end(), id) != toRender.end())
+                return Status::waiting;
+
+            return clipOf (song, id) != 0 ? Status::upToDate : Status::waiting;
         }
 
         juce::String getError (uint64_t id) const
         {
-            auto* t = findSong (te::EditItemID::fromRawID (id));
-            return t != nullptr ? getError (*t) : juce::String();
-        }
-
-        void renderAgain (uint64_t id)
-        {
-            if (auto* t = findSong (te::EditItemID::fromRawID (id)))
-                renderAgain (*t);
-        }
-
-        juce::String getError (te::AudioTrack& t) const
-        {
-            auto it = failures.find (t.itemID);
+            auto it = failures.find (id);
             return it != failures.end() ? it->second : juce::String();
         }
 
@@ -995,31 +898,27 @@ namespace Mastering
             return renderQueue != nullptr ? renderQueue->getTotalProgress() : 0.0f;
         }
 
-        bool isBusy() const     { return renderingId.isValid() || ! toRender.empty() || isMeasuring(); }
+        bool isBusy() const     { return renderingId != 0 || ! toRender.empty() || isMeasuring(); }
 
         /** Looks for songs that changed or appeared, and renders them. */
         void check()
         {
-            for (auto t : getSongs (edit))
+            for (auto id : songsOf (song))
             {
-                auto song = songFileOf (*t);
+                auto file = songFileOf (song, id);
 
-                if (! song.existsAsFile() || t->itemID == renderingId)
+                if (! file.existsAsFile() || id == renderingId)
                     continue;
 
-                auto clip = clipOf (*t);
-                auto render = clip != nullptr ? clip->getSourceFileReference().getFile() : juce::File();
-                auto from = (juce::int64) t->state.getProperty (renderedFromId, (juce::int64) 0);
-
-                if (! needsRender (song, render, from))
+                if (! needsRender (file, renderOf (song, id), renderedFromOf (song, id)))
                     continue;
 
                 // Failed for this version already: wait for it to change
-                if (auto it = failedAt.find (t->itemID); it != failedAt.end() && it->second == songModTime (song))
+                if (auto it = failedAt.find (id); it != failedAt.end() && it->second == songModTime (file))
                     continue;
 
-                if (std::find (toRender.begin(), toRender.end(), t->itemID) == toRender.end())
-                    toRender.push_back (t->itemID);
+                if (std::find (toRender.begin(), toRender.end(), id) == toRender.end())
+                    toRender.push_back (id);
             }
 
             changed();
@@ -1027,11 +926,21 @@ namespace Mastering
         }
 
         /** Renders a song again even though it looks up to date. */
-        void renderAgain (te::AudioTrack& t)
+        void renderAgain (uint64_t id)
         {
-            failures.erase (t.itemID);
-            failedAt.erase (t.itemID);
-            engine::edits::removeProperty (t.edit, t.state, renderedFromId, false);
+            failures.erase (id);
+            failedAt.erase (id);
+
+            if (auto* n = song.track (id))
+            {
+                const auto path = n->path();
+                song.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* t = w.root().at (path))
+                        engine::song::removeProperty (w, *t, renderedFromId.toString().toRawUTF8(), engine::song::Writer::Undo::no);
+                });
+            }
+
             check();
         }
 
@@ -1049,19 +958,19 @@ namespace Mastering
 
             matching = match;
             round = 0;
-            Playback (edit).stopAndDisconnect();
+            Playback (song).stopAndDisconnect();
 
             if (match)
             {
-                edit.getUndoManager().beginNewTransaction ("Match Loudness");
-                auto target = (float) juce::jlimit (-20.0, -6.0, targetOf (edit));
+                song.newStep ("Match Loudness");
+                auto target = (float) juce::jlimit (-20.0, -6.0, targetOf (song));
 
-                for (auto t : getSongs (edit))
-                    if (auto chain = chainOf (*t))
-                        SongControl (chain->target.param()).set (target);
+                for (auto id : songsOf (song))
+                    if (auto chain = chainOf (song, id))
+                        SongControl (song.tracktionEdit(), chain, "target").set (target);
 
-                if (auto album = albumChainOf (edit))
-                    SongControl (album->target.param()).set (target);
+                if (auto album = albumChainOf (song))
+                    SongControl (song.tracktionEdit(), album, "target").set (target);
             }
 
             startMeasuring();
@@ -1078,7 +987,7 @@ namespace Mastering
         /** The sample rate renders are made at: the interface's, or 48 kHz. */
         double renderRate() const
         {
-            auto rate = engine::AudioDevices::getSampleRate (edit.engine);
+            auto rate = engine::AudioDevices::getSampleRate (song.tracktionEdit().engine);
             return rate >= 44100.0 && rate <= 192000.0 ? rate : 48000.0;
         }
 
@@ -1092,42 +1001,66 @@ namespace Mastering
 
         /** Puts a finished render on the song's track: a new clip, or the clip's audio replaced
             (keeping its fades and gain). */
-        static void applyRender (te::AudioTrack& t, const juce::File& render, juce::int64 renderedFrom, double seconds)
+        static void applyRender (engine::OpenSong& song, uint64_t id, const juce::File& render, juce::int64 renderedFrom, double seconds)
         {
-            auto& um = t.edit.getUndoManager();
-            auto length = te::TimeDuration::fromSeconds (seconds);
+            if (song.track (id) == nullptr)
+                return;
 
-            if (auto clip = clipOf (t))
+            if (const auto clip = clipOf (song, id))
             {
-                clip->getSourceFileReference().setToFile (render, te::SourceFileReference::PathStyle::alwaysRelative, false);
-                engine::edits::setClipOffset (*clip, {});
-                engine::edits::setClipLength (*clip, length, true);
+                const auto path = song.clip (clip)->path();
+                const auto source = engine::edits::sourceForFile (song, render);
+
+                song.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* c = w.root().at (path))
+                    {
+                        engine::song::setProperty (w, *c, "source", source);
+                        engine::song::setClipOffset (w, *w.root().at (path), 0.0);
+                        engine::song::setClipLength (w, *w.root().at (path), seconds, true);
+                    }
+                });
             }
-            else if (auto c = engine::edits::insertWaveClip (t, songNameOf (t), render, { { te::TimePosition(), length }, {} }))
+            else if (const auto made = engine::edits::insertWaveClip (song, id, songNameOf (song, id), render, 0.0, seconds, 0.0))
             {
-                engine::edits::setAutoTempo (*c, false);    // a song's mix plays as it was rendered
-                engine::edits::setFadeIn (*c, te::TimeDuration());
-                engine::edits::setFadeOut (*c, te::TimeDuration());
+                const auto path = song.clip (made)->path();
+
+                song.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* c = w.root().at (path))
+                    {
+                        engine::song::setAutoTempo (w, *c, false);    // a song's mix plays as it was rendered
+                        engine::song::setProperty (w, *w.root().at (path), "autoTempo", "0");   // (said, though it's off already)
+                        engine::song::setFadeIn (w, *w.root().at (path), 0.0);
+                        engine::song::setFadeOut (w, *w.root().at (path), 0.0);
+                    }
+                });
             }
 
-            engine::edits::setProperty (t.edit, t.state, renderedFromId, renderedFrom, true);
-            engine::edits::setProperty (t.edit, t.state, lengthId, seconds, true);
-            engine::edits::removeProperty (t.edit, t.state, masterLufsId, true);    // measured from the old one
-            engine::edits::removeProperty (t.edit, t.state, masterPeakId, true);
-            arrange (t.edit);
+            const auto path = song.track (id)->path();
+
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                engine::song::setProperty (w, *w.root().at (path), renderedFromId.toString().toRawUTF8(), std::to_string (renderedFrom));
+                detail::setValue (w, path, lengthId, seconds);
+                engine::song::removeProperty (w, *w.root().at (path), masterLufsId.toString().toRawUTF8());    // measured from the old one
+                engine::song::removeProperty (w, *w.root().at (path), masterPeakId.toString().toRawUTF8());
+            });
+
+            arrange (song);
         }
 
     private:
-        te::Edit& edit;
+        engine::OpenSong& song;
         std::shared_ptr<bool> alive = std::make_shared<bool> (true);
         juce::ThreadPool pool { 1 };
 
-        std::deque<te::EditItemID> toRender;
-        te::EditItemID renderingId;
+        std::deque<uint64_t> toRender;
+        uint64_t renderingId = 0;
         std::unique_ptr<te::Edit> songEdit;
         std::unique_ptr<engine::RenderQueue> renderQueue;
-        std::map<te::EditItemID, juce::String> failures;
-        std::map<te::EditItemID, juce::int64> failedAt;
+        std::map<uint64_t, juce::String> failures;
+        std::map<uint64_t, juce::int64> failedAt;
 
         std::unique_ptr<engine::RenderQueue> measureQueue;
         std::atomic<bool> cancelMeasuring { false };
@@ -1144,12 +1077,21 @@ namespace Mastering
 
         void timerCallback() override   { check(); }
 
-        te::AudioTrack* findSong (te::EditItemID id) const
+        /** A measurement kept on the song's track, not a step to undo. */
+        void setUnkept (uint64_t id, const juce::Identifier& name, double value)
         {
-            return dynamic_cast<te::AudioTrack*> (te::findTrackForID (edit, id));
+            if (auto* n = song.track (id))
+            {
+                const auto path = n->path();
+                song.change ({}, [&] (engine::song::Writer& w)
+                {
+                    if (auto* t = w.root().at (path))
+                        engine::song::setProperty (w, *t, name.toString().toRawUTF8(), engine::Values::fromDouble (value), engine::song::Writer::Undo::no);
+                });
+            }
         }
 
-        void fail (te::EditItemID id, juce::int64 version, const juce::String& why)
+        void fail (uint64_t id, juce::int64 version, const juce::String& why)
         {
             failures[id] = why;
             failedAt[id] = version;
@@ -1157,33 +1099,32 @@ namespace Mastering
 
         void renderNext()
         {
-            if (renderingId.isValid() || toRender.empty())
+            if (renderingId != 0 || toRender.empty())
                 return;
 
             auto id = toRender.front();
             toRender.pop_front();
-            auto* t = findSong (id);
 
-            if (t == nullptr)
+            if (song.track (id) == nullptr)
                 return renderNext();
 
-            auto song = songFileOf (*t);
-            auto version = songModTime (song);     // taken first: a save while rendering renders again
+            auto file = songFileOf (song, id);
+            auto version = songModTime (file);     // taken first: a save while rendering renders again
             failures.erase (id);
 
-            songEdit = Project::openForRendering (edit.engine, song);
+            songEdit = Project::openForRendering (song.tracktionEdit().engine, file);
 
             if (songEdit == nullptr)
             {
-                fail (id, version, "Couldn't open " + song.getFileName());
+                fail (id, version, "Couldn't open " + file.getFileName());
                 return later();
             }
 
             auto length = songEdit->getLength();
 
-            if (length <= te::TimeDuration::fromSeconds (0.01))
+            if (length.inSeconds() <= 0.01)
             {
-                fail (id, version, "Nothing plays in " + song.getFileNameWithoutExtension());
+                fail (id, version, "Nothing plays in " + file.getFileNameWithoutExtension());
                 songEdit.reset();
                 return later();
             }
@@ -1196,7 +1137,7 @@ namespace Mastering
             spec.includeTails = true;
             spec.channelLayout = "stereo";
             spec.useMasterPlugins = true;   // the song as it sounds in its own project
-            auto destination = renderFileFor (folderOf (edit), songNameOf (*t), version);
+            auto destination = renderFileFor (folderOf (song), songNameOf (song, id), version);
             destination.getParentDirectory().createDirectory();
             spec.destination = destination.getFullPathName().toStdString();
 
@@ -1236,33 +1177,28 @@ namespace Mastering
             juce::MessageManager::callAsync ([this, a = alive] { if (*a) renderNext(); });
         }
 
-        void renderFinished (te::EditItemID id, juce::int64 version, engine::RenderQueue::Job& job)
+        void renderFinished (uint64_t id, juce::int64 version, engine::RenderQueue::Job& job)
         {
             auto state = job.getState();
             auto file = job.getFile();
             auto error = job.getError();
             renderQueue.reset();
             songEdit.reset();
-            renderingId = {};
+            renderingId = 0;
 
-            if (auto* t = findSong (id))
+            if (song.track (id) != nullptr)
             {
                 if (state == engine::RenderQueue::Job::State::completed && file.existsAsFile())
-                {
                     measureMix (id, file, version);
-                }
                 else if (state != engine::RenderQueue::Job::State::cancelled)
-                {
                     fail (id, version, error.isNotEmpty() ? error : juce::String ("The render didn't finish"));
-                    juce::ignoreUnused (t);
-                }
             }
 
             later();
         }
 
         /** The render's loudness, off the message thread; then it goes on the timeline. */
-        void measureMix (te::EditItemID id, const juce::File& file, juce::int64 version)
+        void measureMix (uint64_t id, const juce::File& file, juce::int64 version)
         {
             ++measuring;
             pool.addJob ([this, id, file, version, a = alive]
@@ -1276,7 +1212,7 @@ namespace Mastering
 
                     --measuring;
 
-                    if (auto* t = findSong (id))
+                    if (song.track (id) != nullptr)
                     {
                         if (! m.ok || m.seconds <= 0.0)
                         {
@@ -1285,9 +1221,9 @@ namespace Mastering
                         else
                         {
                             // Its own step, so undoing what you did last doesn't take it back
-                            edit.getUndoManager().beginNewTransaction ("Update " + songNameOf (*t));
-                            applyRender (*t, file, version, m.seconds);
-                            engine::edits::setProperty (t->edit, t->state, mixLufsId, m.lufs, false);
+                            song.newStep ("Update " + songNameOf (song, id));
+                            applyRender (song, id, file, version, m.seconds);
+                            setUnkept (id, mixLufsId, m.lufs);
                         }
                     }
 
@@ -1300,32 +1236,31 @@ namespace Mastering
         void startMeasuring()
         {
             cancelMeasuring = false;
-            measureFolder = folderOf (edit).getChildFile (rendersFolder).getChildFile ("Measuring");
+            measureFolder = folderOf (song).getChildFile (rendersFolder).getChildFile ("Measuring");
             measureFolder.createDirectory();
             measureQueue = std::make_unique<engine::RenderQueue>();
-            auto songs = getSongs (edit);
             int n = 0;
 
-            for (auto t : songs)
+            for (auto id : songsOf (song))
             {
-                if (clipOf (*t) == nullptr)
+                if (clipOf (song, id) == 0)
                     continue;
 
                 engine::RenderPlan::Spec spec;
                 spec.format = engine::RenderPlan::Format::wav;
                 spec.bitDepth = 32;
                 spec.sampleRate = renderRate();
-                spec.tracks = { engine::RenderPlanning::idOf (t->itemID) };
-                spec.time = secondsOf (rangeOf (*t));
+                spec.tracks = { id };
+                spec.time = rangeOf (song, id);
                 spec.includeTails = false;
                 spec.channelLayout = "stereo";
                 spec.useMasterPlugins = true;
-                spec.destination = measureFolder.getChildFile (t->itemID.toString() + ".wav").getFullPathName().toStdString();
+                spec.destination = measureFolder.getChildFile (juce::String (id) + ".wav").getFullPathName().toStdString();
                 juce::String problem;
 
-                if (auto job = engine::RenderPlanning::plan (edit, spec, problem))
+                if (auto job = engine::RenderPlanning::plan (song.tracktionEdit(), spec, problem))
                     {
-                        job->job.name = t->itemID.toString().toStdString();
+                        job->job.name = std::to_string (id);
                         measureQueue->addJob (std::move (*job));
                         ++n;
                     }
@@ -1344,7 +1279,7 @@ namespace Mastering
 
             measureQueue->onJobFinished = [this] (engine::RenderQueue::Job& job)
             {
-                auto id = te::EditItemID::fromVar (job.getName());
+                const auto id = (uint64_t) job.getName().getLargeIntValue();
 
                 if (job.getState() != engine::RenderQueue::Job::State::completed)
                     return;
@@ -1363,10 +1298,10 @@ namespace Mastering
                         --measuring;
                         ++done;
 
-                        if (auto* t = findSong (id); t != nullptr && m.ok)
+                        if (m.ok)
                         {
-                            engine::edits::setProperty (t->edit, t->state, masterLufsId, m.lufs, false);
-                            engine::edits::setProperty (t->edit, t->state, masterPeakId, m.truePeak, false);
+                            setUnkept (id, masterLufsId, m.lufs);
+                            setUnkept (id, masterPeakId, m.truePeak);
                         }
 
                         measured();
@@ -1409,25 +1344,24 @@ namespace Mastering
                 return changed();
             }
 
-            auto songs = getSongs (edit);
             std::vector<double> lufs;
             std::vector<float> gains;
-            juce::Array<MasterDevice*> chains;
+            std::vector<SongControl> chains;
 
-            for (auto t : songs)
+            for (auto id : songsOf (song))
             {
-                auto chain = chainOf (*t);
-                auto m = getProperty (*t, masterLufsId);
+                const auto chain = chainOf (song, id);
+                auto m = getProperty (*song.track (id), masterLufsId);
 
-                if (chain == nullptr || ! m.has_value() || clipOf (*t) == nullptr)
+                if (chain == 0 || ! m.has_value() || clipOf (song, id) == 0)
                     continue;
 
-                chains.add (chain);
+                chains.emplace_back (song.tracktionEdit(), chain, "gain");
                 lufs.push_back (*m);
-                gains.push_back (chain->inputGain.get());
+                gains.push_back (chains.back().current());
             }
 
-            auto target = targetOf (edit);
+            auto target = targetOf (song);
 
             if (isMatched (lufs, target, 0.3) || ++round >= 4)
             {
@@ -1438,8 +1372,8 @@ namespace Mastering
 
             auto newGains = matchGains (lufs, gains, target);
 
-            for (int i = 0; i < chains.size(); ++i)
-                SongControl (chains[i]->inputGain.param()).set (newGains[(size_t) i]);
+            for (size_t i = 0; i < chains.size(); ++i)
+                chains[i].set (newGains[i]);
 
             startMeasuring();
         }
@@ -1447,13 +1381,13 @@ namespace Mastering
         /** Renders nothing plays any more (left by earlier versions of songs). */
         void cleanUpRenders()
         {
-            auto folder = folderOf (edit).getChildFile (rendersFolder);
+            auto folder = folderOf (song).getChildFile (rendersFolder);
             folder.getChildFile ("Measuring").deleteRecursively();
             std::set<juce::String> used;
 
-            for (auto t : getSongs (edit))
-                if (auto c = clipOf (*t))
-                    used.insert (c->getSourceFileReference().getFile().getFullPathName());
+            for (auto id : songsOf (song))
+                if (clipOf (song, id) != 0)
+                    used.insert (renderOf (song, id).getFullPathName());
 
             for (auto f : folder.findChildFiles (juce::File::findFiles, false, "*.wav"))
                 if (used.count (f.getFullPathName()) == 0)
