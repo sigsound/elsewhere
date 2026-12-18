@@ -3548,6 +3548,79 @@ namespace
                  juce::String (inClip) + " " + juce::String (afterIt) + " " + juce::String (muted));
     }
 
+    // 15h-6c-2: a clip on the timeline draws its waveform, level and fades from the song
+    void clipDrawnFromTheSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        const auto sine = outDir.getChildFile ("clip drawn.wav");
+        writeSine (sine, 4.0);
+
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("clip drawn.tracktionedit"));
+        auto& e = *edit;
+        e.filePathResolver = [outDir] (const juce::String& path)
+        {
+            return juce::File::isAbsolutePath (path) ? juce::File (path) : outDir.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+        };
+        e.ensureNumberOfAudioTracks (1);
+        auto* track = te::getAudioTracks (e)[0];
+        auto clip = track->insertWaveClip ("sine", sine, { { te::TimePosition(), te::TimePosition::fromSeconds (4.0) } }, false);
+
+        engine::EditSelection selection (e);
+        EditViewState vs (e, selection);
+        vs.pixelsPerBeat = 40.0;
+        const auto id = clip->itemID.getRawID();
+
+        auto draw = [&]
+        {
+            ArrangementClip comp (vs, id);
+            comp.setBounds (0, 0, 320, 120);
+
+            for (int i = 0; i < 150; ++i)
+            {
+                engine::fileSummaries().waitUntilDone();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+            }
+
+            juce::Image image (juce::Image::ARGB, 320, 120, true);
+            juce::Graphics g (image);
+            comp.paint (g);
+            return image;
+        };
+
+        // How tall the waveform's drawn, in the clip's middle, in pixels of the clip's colour
+        auto waveHeight = [] (const juce::Image& image)
+        {
+            const auto body = image.getPixelAt (160, 110);
+            int tallest = 0;
+
+            for (int x = 140; x < 180; ++x)
+            {
+                int n = 0;
+                for (int y = 20; y < 116; ++y)
+                    n += image.getPixelAt (x, y) != body ? 1 : 0;
+                tallest = juce::jmax (tallest, n);
+            }
+
+            return tallest;
+        };
+
+        const auto first = draw();
+        const auto loud = waveHeight (first);
+        vs.song().change ({}, [&] (engine::song::Writer& w) { engine::song::setClipGain (w, *vs.song().clip (id), -12.0f); });
+        const auto quiet = waveHeight (draw());
+
+        const auto before = draw();
+        vs.song().change ({}, [&] (engine::song::Writer& w) { engine::song::setFadeIn (w, *vs.song().clip (id), 2.0); });
+        const auto faded = draw();
+        int changed = 0;
+        for (int x = 2; x < 150; ++x)
+            for (int y = 0; y < 120; ++y)
+                changed += faded.getPixelAt (x, y) != before.getPixelAt (x, y) ? 1 : 0;
+
+        c.check ("clip drawn from the song: its waveform at its level, quieter at -12 dB, and its fade-in drawn",
+                 loud > 20 && quiet > 0 && quiet < loud * 0.6 && changed > 50,
+                 juce::String (loud) + " " + juce::String (quiet) + " " + juce::String (changed));
+    }
+
     void deviceKinds (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         juce::StringArray wrong;
@@ -25094,6 +25167,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("group overview from the song").contains (only))
             groupOverviewFromTheSong (c, engine, outDir);
 
+        if (juce::String ("clip drawn from the song").contains (only))
+            clipDrawnFromTheSong (c, engine, outDir);
+
         if (juce::String ("device controls").contains (only))
             deviceControls (c, engine, outDir);
 
@@ -25144,6 +25220,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     mixerByIds (c, engine, outDir);
     keysByTheEngine (c, engine, outDir);
     groupOverviewFromTheSong (c, engine, outDir);
+    clipDrawnFromTheSong (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
     oldEffectsOpenAsDevices (c, engine, outDir);
     importedFeaturesConvertOnOpen (c, engine, outDir);

@@ -52,6 +52,12 @@ bool showsClipAtSongSpeed (OpenSong& song, uint64_t clip)
     return ac != nullptr && (ac->usesTimeStretchedProxy() || ac->isLooping());
 }
 
+void followClipFile (Waveform& w, OpenSong& song, uint64_t clip)
+{
+    if (auto* wc = dynamic_cast<te::WaveAudioClip*> (song.tracktionClip (clip)))
+        w.setNewFile (wc->getPlaybackFile());
+}
+
 Waveform::Waveform (te::Engine& e, const te::AudioFile& f, juce::Component& toRepaint, te::Edit* edit)
     : engine (e), component (toRepaint), file (f)
 {

@@ -3938,6 +3938,11 @@ nothing that plays sound depends on Tracktion's objects.
     of Tracktion, through the waveform's adapter (`waveformOf`, `showsClipAtSongSpeed`).
     Views 420 to 410; the app 3,526 to 3,518. Tests: "group overview from the song".
 
+    15h-6c-2: a clip on the timeline draws its waveform, level and fades from its node, works
+    out a drag's times from the song's tempo, and mutes and deletes by id. The waveform's file
+    comes through the adapter (`waveformOf`, `followClipFile`). Views 410 to 403; the app
+    3,518 to 3,512. Tests: "clip drawn from the song".
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

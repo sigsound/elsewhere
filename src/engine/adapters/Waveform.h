@@ -19,6 +19,10 @@ namespace elsewhere::engine
         stretched copy, or one it loops), rather than at the file's own speed. */
     bool showsClipAtSongSpeed (OpenSong&, uint64_t clip);
 
+    /** Points a clip's waveform at the file it plays now (after it's been stretched again,
+        say); nothing if that's the file it shows. */
+    void followClipFile (Waveform&, OpenSong&, uint64_t clip);
+
     /** The engine's maker of files' summaries, for the whole app. */
     Summaries& fileSummaries();
 

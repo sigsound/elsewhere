@@ -128,8 +128,7 @@ public:
     {
         jassert (clip != nullptr);
 
-        if (auto wc = dynamic_cast<te::WaveAudioClip*> (clip.get()))
-            thumbnail = std::make_unique<engine::Waveform> (clip->edit.engine, wc->getPlaybackFile(), *this, &clip->edit);
+        thumbnail = engine::waveformOf (song, clipId, *this);
 
         viewState.selectionManager.addChangeListener (this);
     }
@@ -189,7 +188,8 @@ public:
             return;
 
         const engine::song::Clip c { *n };
-        auto toSeconds = [this] (double beat) { return engine::toTime (clip->edit, beat).inSeconds(); };
+        const auto tempo = song.tempo();
+        auto toSeconds = [&tempo] (double beat) { return tempo->toSeconds (beat); };
         auto change = [&] (auto&& fn) { song.change ({}, [&] (engine::song::Writer& w) { fn (w, *n); }); };
 
         switch (dragZone)
@@ -259,9 +259,8 @@ public:
     /** Called by the lane when the clip's audio source may have changed. */
     void updateThumbnail()
     {
-        if (auto wc = dynamic_cast<te::WaveAudioClip*> (clip.get()))
-            if (thumbnail != nullptr)
-                thumbnail->setNewFile (wc->getPlaybackFile());
+        if (thumbnail != nullptr)
+            engine::followClipFile (*thumbnail, song, clipId);
     }
 
     void paint (juce::Graphics& g) override
@@ -298,9 +297,9 @@ public:
         {
             drawMidiNotes (g, *node, beats, content, colour);
         }
-        else if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
+        else if (node->hasType ("AUDIOCLIP"))
         {
-            drawWaveform (g, *ac, content, colour);
+            drawWaveform (g, *node, content, colour);
         }
 
         // A looped clip: the first pass in full, the repeats after it faded, and a handle where
@@ -335,8 +334,8 @@ public:
             paintSelection (g);
 
         // Fade handles
-        if (auto ac = dynamic_cast<te::AudioClipBase*> (clip.get()))
-            drawFades (g, *ac);
+        if (node->hasType ("AUDIOCLIP"))
+            drawFades (g, *node);
 
         // Comment badge
         if (viewState.getCommentCount)
@@ -540,7 +539,7 @@ private:
     }
 
     /** The clip in beats, as the song has it now. */
-    engine::song::ClipBeats beatsOf (const engine::Node& node) const    { return engine::song::beatsOf (node, *engine::tempoOf (clip->edit)); }
+    engine::song::ClipBeats beatsOf (const engine::Node& node) const    { return engine::song::beatsOf (node, *song.tempo()); }
 
     DragZone dragZone = DragZone::body;
     te::ClipPosition dragStartPos;
@@ -633,7 +632,7 @@ private:
         return DragZone::body;
     }
 
-    void drawWaveform (juce::Graphics& g, te::AudioClipBase& ac, juce::Rectangle<float> r, juce::Colour colour)
+    void drawWaveform (juce::Graphics& g, const engine::Node& node, juce::Rectangle<float> r, juce::Colour colour)
     {
         if (thumbnail == nullptr)
             return;
@@ -648,25 +647,22 @@ private:
         }
 
         g.setColour (colour);
-        auto gain = ac.getGain();
+        const engine::song::AudioClip clip { node };
+        const auto gain = juce::Decibels::decibelsToGain ((float) clip.gainDb());
 
-        // The playback file already includes warping/looping for auto-tempo clips; for plain
-        // clips we map the visible part of the clip onto the source file.
-        auto clipLen = ac.getPosition().getLength();
-        auto offset = ac.getPosition().getOffset();
-        auto speed = ac.getSpeedRatio();
+        // A stretched or looped clip's file is already laid out as it plays; for a plain one
+        // the part of the file it plays is found from its offset and speed
+        const auto length = clip.lengthSeconds(), offset = clip.offsetSeconds();
 
-        if (ac.usesTimeStretchedProxy() || ac.isLooping())
+        if (engine::showsClipAtSongSpeed (song, clipId))
         {
-            auto t2 = te::TimePosition::fromSeconds (thumbnail->getTotalLength());
-            auto len = juce::jmin (t2, te::toPosition (clipLen + offset));
-            drawChannels (g, r, { te::toPosition (offset), len }, gain);
+            const auto end = juce::jmin (thumbnail->getTotalLength(), length + offset);
+            drawChannels (g, r, { te::TimePosition::fromSeconds (offset), te::TimePosition::fromSeconds (end) }, gain);
         }
         else
         {
-            auto start = te::TimePosition::fromSeconds (offset.inSeconds() * speed);
-            auto end = te::TimePosition::fromSeconds ((offset + clipLen).inSeconds() * speed);
-            drawChannels (g, r, { start, end }, gain);
+            const auto speed = clip.speed();
+            drawChannels (g, r, { te::TimePosition::fromSeconds (offset * speed), te::TimePosition::fromSeconds ((offset + length) * speed) }, gain);
         }
     }
 
@@ -685,16 +681,17 @@ private:
         }
     }
 
-    void drawFades (juce::Graphics& g, te::AudioClipBase& ac)
+    void drawFades (juce::Graphics& g, const engine::Node& node)
     {
-        auto len = ac.getPosition().getLength().inSeconds();
+        const engine::song::AudioClip clip { node };
+        const auto len = clip.lengthSeconds();
         if (len <= 0.0) return;
 
         auto r = getLocalBounds().toFloat();
         g.setColour (Colours::text.withAlpha (0.8f));
 
-        auto fadeIn = ac.getFadeIn().inSeconds();
-        auto fadeOut = ac.getFadeOut().inSeconds();
+        const auto fadeIn = clip.fadeInSeconds();
+        const auto fadeOut = clip.fadeOutSeconds();
 
         if (fadeIn > 0.0)
         {
@@ -726,11 +723,15 @@ private:
             if (auto dup = engine::edits::duplicateClip (*clipRef))
                 engine::edits::setClipStart (*dup, clipRef->getPosition().getEnd(), false, true);
         });
-        const bool muted = engine::nodeOf (*clip) != nullptr && engine::song::Clip { *engine::nodeOf (*clip) }.disabled();
-        m.addItem (muted ? "Unmute Clip" : "Mute Clip", [clipRef, muted] { engine::edits::setClipMuted (*clipRef, ! muted); });
+        const bool muted = node() != nullptr && engine::song::Clip { *node() }.disabled();
+        m.addItem (muted ? "Unmute Clip" : "Mute Clip", [&s = song, id = clipId, muted]
+        {
+            if (auto* n = s.clip (id))
+                s.change ({}, [&] (engine::song::Writer& w) { engine::song::setClipMuted (w, *n, ! muted); });
+        });
 
         if (viewState.addComment)
-            m.addItem ("Add Comment...", [id = clip->itemID.getRawID(), evs]
+            m.addItem ("Add Comment...", [id = clipId, evs]
             {
                 if (auto* n = evs->song().clip (id))
                 {
@@ -777,11 +778,11 @@ private:
             m.addSubMenu (t->getParentFolderTrack() != nullptr ? "Group Colour" : "Track Colour", colourMenu (*t));
 
         m.addSeparator();
-        m.addItem ("Delete", [clipRef, evs]
+        m.addItem ("Delete", [id = clipId, evs]
         {
             evs->selectionManager.deselectAll();
             evs->song().newStep ("Delete");
-            EditModes::deleteClips (evs->song(), { clipRef->itemID.getRawID() }, evs->editMode == EditViewState::EditMode::shuffle);
+            EditModes::deleteClips (evs->song(), { id }, evs->editMode == EditViewState::EditMode::shuffle);
         });
 
         m.showMenuAsync ({}, [clipRef] (int result)
