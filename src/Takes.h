@@ -409,7 +409,7 @@ namespace Takes
                     // Several passes: open the lanes so they're there to comp
                     if (absorbRecording (*trackRef, *wc) > 1)
                     {
-                        viewState.takeLanes.insert (trackRef->itemID);
+                        viewState.takeLanes.insert (trackRef->itemID.getRawID());
                         viewState.sendChangeMessage();
                     }
                 }

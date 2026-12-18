@@ -2209,8 +2209,9 @@ bool MainComponent::perform (const InvocationInfo& info)
             if (auto t = viewState->focusedTrack.get())
             {
                 auto& lanes = viewState->automationLanes;
-                if (lanes.count (t->itemID)) lanes.erase (t->itemID);
-                else if (auto p = Automation::getDefaultParameter (*t)) lanes[t->itemID] = EditViewState::choiceOf (*p);
+                const auto id = t->itemID.getRawID();
+                if (lanes.count (id)) lanes.erase (id);
+                else if (auto p = Automation::getDefaultParameter (*t)) lanes[id] = EditViewState::choiceOf (*p);
                 viewState->sendChangeMessage();
             }
             break;

@@ -1066,7 +1066,7 @@ private:
     bool isMaster = false;
 
     const engine::Node* node() const        { return song.track (trackId); }
-    te::EditItemID itemId() const           { return te::EditItemID::fromRawID (trackId); }
+    uint64_t itemId() const                 { return trackId; }
     engine::Selection::Item item() const    { return { engine::Selection::Kind::track, trackId }; }
     engine::Selection& selection()          { return viewState.selectionManager.getSelection(); }
     bool isSelected() const                 { return viewState.selectionManager.getSelection().isSelected (item()); }
@@ -1268,7 +1268,7 @@ private:
 
         if (audioTrack != nullptr)
         {
-            auto numTakes = Takes::getNumTakes (viewState.song(), itemId().getRawID());
+            auto numTakes = Takes::getNumTakes (viewState.song(), itemId());
             takesButton.setButtonText (juce::String (numTakes));
             takesButton.setTooltip (juce::String (numTakes) + (numTakes == 1 ? " take" : " takes") + ": show the take lanes to comp them");
             takesButton.setToggleState (viewState.takeLanes.count (itemId()) > 0, juce::dontSendNotification);

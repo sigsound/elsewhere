@@ -256,7 +256,7 @@ public:
     }
 
     // Group tracks whose children are hidden
-    std::set<te::EditItemID> collapsedGroups;
+    std::set<uint64_t> collapsedGroups;       // folders closed, by id
 
     /** The piano roll shows other tracks' notes faintly behind the clip being edited, apart from
         the tracks turned off here. */
@@ -279,10 +279,10 @@ public:
 
     /** The parameter a track's automation lane shows, as Tracktion's device has it (the devices
         are Tracktion's until 15f-9c-5), or null. */
-    te::AutomatableParameter* parameterFor (te::EditItemID track) const
+    te::AutomatableParameter* parameterFor (uint64_t track) const
     {
         auto it = automationLanes.find (track);
-        auto* t = it != automationLanes.end() ? te::findTrackForID (edit, track) : nullptr;
+        auto* t = it != automationLanes.end() ? openSong.tracktionTrack (track) : nullptr;
 
         if (t != nullptr)
             for (auto* p : t->getAllAutomatableParams())
@@ -293,17 +293,17 @@ public:
     }
 
     // Tracks showing an automation lane, and which parameter it shows
-    std::map<te::EditItemID, AutomationChoice> automationLanes;
+    std::map<uint64_t, AutomationChoice> automationLanes;     // by track id
     static constexpr int automationLaneHeight = 70;
 
     /** Tracks showing their take lanes (the takes kept from recording, for comping). */
-    std::set<te::EditItemID> takeLanes;
+    std::set<uint64_t> takeLanes;     // by track id
     static constexpr int takeLaneHeight = 38;
 
     bool isHiddenByCollapsedGroup (te::Track& t) const
     {
         for (auto p = t.getParentTrack(); p != nullptr; p = p->getParentTrack())
-            if (collapsedGroups.count (p->itemID))
+            if (collapsedGroups.count (p->itemID.getRawID()))
                 return true;
 
         return false;
@@ -312,20 +312,20 @@ public:
     bool isHiddenByCollapsedGroup (const engine::Node& track) const
     {
         for (auto* p = engine::song::Track { track }.folder(); p != nullptr; p = engine::song::Track { *p }.folder())
-            if (collapsedGroups.count (te::EditItemID::fromRawID (engine::OpenSong::idOf (*p))))
+            if (collapsedGroups.count (engine::OpenSong::idOf (*p)))
                 return true;
 
         return false;
     }
 
     // Track heights, keyed by track ID
-    std::map<te::EditItemID, int> trackHeights;
+    std::map<uint64_t, int> trackHeights;
     static constexpr int defaultTrackHeight = 90;    // room for the name, fader and input rows
     static constexpr int minTrackHeight = 26;
 
-    int getTrackHeight (te::Track& t) const     { return getTrackHeight (t.itemID); }
+    int getTrackHeight (te::Track& t) const     { return getTrackHeight (t.itemID.getRawID()); }
 
-    int getTrackHeight (te::EditItemID id) const
+    int getTrackHeight (uint64_t id) const
     {
         auto it = trackHeights.find (id);
         return it != trackHeights.end() ? it->second : defaultTrackHeight;

@@ -15641,7 +15641,8 @@ namespace
                         if (track->isFolderTrack())
                         {
                             auto& set = viewB.collapsedGroups;
-                            if (set.count (track->itemID)) set.erase (track->itemID); else set.insert (track->itemID);
+                            const auto id = track->itemID.getRawID();
+                            if (set.count (id)) set.erase (id); else set.insert (id);
                             viewB.sendChangeMessage();
                         }
                         break;
@@ -15956,7 +15957,8 @@ namespace
                             if (t->isFolderTrack())
                             {
                                 auto& set = viewB.collapsedGroups;
-                                if (set.count (t->itemID)) set.erase (t->itemID); else set.insert (t->itemID);
+                                const auto id = t->itemID.getRawID();
+                                if (set.count (id)) set.erase (id); else set.insert (id);
                                 viewB.sendChangeMessage();
                                 break;
                             }
@@ -18362,7 +18364,7 @@ namespace
             auto trackA = [&] (uint64_t id) { return dynamic_cast<te::AudioTrack*> (te::findTrackForID (*editA, te::EditItemID::fromRawID (id))); };
             auto* volA = Mixing::findVolume (*trackA (autoTrack))->volParam.get();
             auto* volB = Mixing::findVolume (*dynamic_cast<te::AudioTrack*> (te::findTrackForID (*editB, te::EditItemID::fromRawID (autoTrack))))->volParam.get();
-            viewB.automationLanes[te::EditItemID::fromRawID (autoTrack)] = EditViewState::choiceOf (*volB);
+            viewB.automationLanes[autoTrack] = EditViewState::choiceOf (*volB);
 
             const int width = 1000, height = EditViewState::automationLaneHeight;
             auto lane = std::make_unique<AutomationLane> (viewB, autoTrack);

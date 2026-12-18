@@ -887,7 +887,7 @@ private:
     juce::OwnedArray<MixerStrip> strips;
     std::unique_ptr<MixerStrip> master;
     std::optional<uint64_t> lastFocused;
-    std::set<te::EditItemID> lastCollapsed;
+    std::set<uint64_t> lastCollapsed;
 
     void rebuild()
     {

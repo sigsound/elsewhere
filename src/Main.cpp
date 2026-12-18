@@ -2680,7 +2680,7 @@ private:
                         Takes::comp (*at, takes.front(), { ts.toTime (20_bp).inSeconds(), ts.toTime (24_bp).inSeconds() });
                     }
 
-                    mc->getViewState().takeLanes.insert (at->itemID);
+                    mc->getViewState().takeLanes.insert (at->itemID.getRawID());
                     Playback (edit).setPunching (true);
                     engine::edits::setLoopRange (edit, { ts.toTime (20_bp), ts.toTime (28_bp) });
                     mc->getViewState().sendChangeMessage();
@@ -2712,7 +2712,7 @@ private:
                         group->setColour (EngineHelpers::trackColourFor (4));
 
                         if (groupTest == "closed")
-                            mc->getViewState().collapsedGroups.insert (group->itemID);
+                            mc->getViewState().collapsedGroups.insert (group->itemID.getRawID());
 
                         mc->getViewState().sendChangeMessage();
                     }
@@ -2811,7 +2811,7 @@ private:
                         engine::edits::addPoint (vol->getCurve(), 0s, 0.2f, 0.0f);
                         engine::edits::addPoint (vol->getCurve(), 4s, 0.9f, 0.0f);
                         engine::edits::addPoint (vol->getCurve(), 8s, 0.5f, 0.0f);
-                        vs.automationLanes[t->itemID] = EditViewState::choiceOf (*vol);
+                        vs.automationLanes[t->itemID.getRawID()] = EditViewState::choiceOf (*vol);
 
                         if (auto send = Mixing::findSend (*t, 0))
                             send->setGainDb (-6.0f);

@@ -372,7 +372,7 @@ namespace Showcase
 
         // The guitars as one combined waveform, so the whole song fits
         if (tr.guitars != nullptr)
-            vs.collapsedGroups.insert (tr.guitars->itemID);
+            vs.collapsedGroups.insert (tr.guitars->itemID.getRawID());
 
         Playback (edit).setPosition (bars (edit, 13, 13).getStart().inSeconds());
         vs.selectionManager.deselectAll();

@@ -3959,6 +3959,11 @@ nothing that plays sound depends on Tracktion's objects.
     drum section or a MIDI clip on a double-click still goes to Tracktion's track by the id.
     Views 390 to 381; the app 3,499 to 3,489. Tests: "lane by id".
 
+    15h-6c-6: what the views remember of each track (closed groups, automation and take lanes
+    open, track heights) is kept by the track's id, and the arrangement's rows are made from
+    the song's tracks by id. Views 381 to 362; the app 3,489 to 3,470. Tests: the
+    arrangement's, takes' and automation lanes' checks, as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

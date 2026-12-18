@@ -80,13 +80,13 @@ public:
 
     ~AutomationLane() override  { song.removeListener (this); }
 
-    te::AutomatableParameter* getParam() const   { return viewState.parameterFor (te::EditItemID::fromRawID (trackId)); }
+    te::AutomatableParameter* getParam() const   { return viewState.parameterFor (trackId); }
 
     /** The song's curve for the parameter a track's lane shows (on its device, by ids), or
         null if it has no points yet. */
     static const engine::Node* curveOf (engine::OpenSong& song, const EditViewState& vs, uint64_t trackId)
     {
-        auto it = vs.automationLanes.find (te::EditItemID::fromRawID (trackId));
+        auto it = vs.automationLanes.find (trackId);
         auto* track = song.track (trackId);
 
         if (it == vs.automationLanes.end() || track == nullptr)
@@ -410,7 +410,7 @@ private:
     const uint64_t trackId;
     juce::TextButton paramButton, clearButton { "Clear" };
 
-    te::EditItemID itemId() const   { return te::EditItemID::fromRawID (trackId); }
+    uint64_t itemId() const         { return trackId; }
 };
 
 } // namespace elsewhere

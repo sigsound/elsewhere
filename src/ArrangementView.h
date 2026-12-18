@@ -1091,7 +1091,7 @@ public:
         paintGrid (g);
 
         if (auto* n = song.track (trackId); n != nullptr && engine::OpenSong::isFolder (*n))
-            overview.paint (g, song, trackId, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (te::EditItemID::fromRawID (trackId)) > 0);
+            overview.paint (g, song, trackId, viewState, getLocalBounds().toFloat(), viewState.collapsedGroups.count (trackId) > 0);
 
         if (isDragOver)
         {
@@ -1973,13 +1973,13 @@ private:
     juce::String getStructureSignature() const
     {
         juce::String sig;
-        for (auto& [id, choice] : viewState.automationLanes) sig << id.toString() << ":" << juce::String ((juce::int64) choice.device) << "/" << choice.param << ",";
+        for (auto& [id, choice] : viewState.automationLanes) sig << juce::String ((juce::int64) id) << ":" << juce::String ((juce::int64) choice.device) << "/" << choice.param << ",";
         sig << "|";
-        for (auto& id : viewState.collapsedGroups) sig << id.toString() << ",";
+        for (auto id : viewState.collapsedGroups) sig << juce::String ((juce::int64) id) << ",";
         sig << "|";
-        for (auto& id : viewState.takeLanes)
-            if (viewState.song().track (id.getRawID()) != nullptr)
-                sig << id.toString() << ":" << Takes::getNumLanes (viewState.song(), id.getRawID()) << ",";
+        for (auto id : viewState.takeLanes)
+            if (viewState.song().track (id) != nullptr)
+                sig << juce::String ((juce::int64) id) << ":" << Takes::getNumLanes (viewState.song(), id) << ",";
         return sig;
     }
 
@@ -2048,12 +2048,11 @@ private:
 
     void addRow (uint64_t id)
     {
-        auto* tracktionTrack = viewState.song().tracktionTrack (id);
+        auto* node = viewState.song().track (id);
 
-        if (tracktionTrack == nullptr)
+        if (node == nullptr || viewState.song().tracktionTrack (id) == nullptr)
             return;
 
-        auto& t = *tracktionTrack;  // (for the automation and take lanes until 15f-9c-4)
         Row row;
         row.header = std::make_unique<TrackHeader> (viewState, id);
         row.lane = std::make_unique<TrackLane> (viewState, id);
@@ -2083,15 +2082,15 @@ private:
             }
         };
 
-        auto trackRef = te::Track::Ptr (&t);
-        row.header->onToggleAutomation = [this, trackRef]
+        row.header->onToggleAutomation = [this, id]
         {
             auto& lanes = viewState.automationLanes;
 
-            if (lanes.count (trackRef->itemID))
-                lanes.erase (trackRef->itemID);
-            else if (auto p = Automation::getDefaultParameter (*trackRef))
-                lanes[trackRef->itemID] = EditViewState::choiceOf (*p);
+            if (lanes.count (id))
+                lanes.erase (id);
+            else if (auto* t = viewState.song().tracktionTrack (id))
+                if (auto p = Automation::getDefaultParameter (*t))
+                    lanes[id] = EditViewState::choiceOf (*p);
 
             viewState.sendChangeMessage();
         };
@@ -2099,10 +2098,8 @@ private:
         content.addAndMakeVisible (*row.header);
         content.addAndMakeVisible (*row.lane);
 
-        if (dynamic_cast<te::AudioTrack*> (&t) != nullptr && viewState.takeLanes.count (t.itemID))
+        if (node->hasType ("TRACK") && viewState.takeLanes.count (id))
         {
-            const auto id = t.itemID.getRawID();
-
             for (int i = 0, n = Takes::getNumLanes (viewState.song(), id); i < n; ++i)
             {
                 content.addAndMakeVisible (*row.takeHeaders.emplace_back (std::make_unique<Takes::LaneHeader> (viewState.song(), id, i)));
@@ -2110,10 +2107,10 @@ private:
             }
         }
 
-        if (viewState.automationLanes.count (t.itemID))
+        if (viewState.automationLanes.count (id))
         {
-            row.automationHeader = std::make_unique<AutomationLaneHeader> (viewState, t.itemID.getRawID());
-            row.automationLane = std::make_unique<AutomationLane> (viewState, t.itemID.getRawID());
+            row.automationHeader = std::make_unique<AutomationLaneHeader> (viewState, id);
+            row.automationLane = std::make_unique<AutomationLane> (viewState, id);
             content.addAndMakeVisible (*row.automationHeader);
             content.addAndMakeVisible (*row.automationLane);
         }
@@ -2129,7 +2126,7 @@ private:
 
         for (auto& r : rows)
         {
-            auto h = viewState.getTrackHeight (te::EditItemID::fromRawID (r.header->getTrackId()));
+            auto h = viewState.getTrackHeight (r.header->getTrackId());
 
             if (r.header->isMasterTrack())
                 y += 6; // small gap above master
