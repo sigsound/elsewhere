@@ -7,6 +7,9 @@
 #include "Hosted.h"
 #include "LegacyNames.h"
 #include "OldEffects.h"
+#include "devices/DeviceBase.h"
+#include "engine/TreeXml.h"
+#include "engine/adapters/ValueTreeMirror.h"
 
 namespace elsewhere
 {
@@ -51,32 +54,38 @@ namespace Library
         return files;
     }
 
-    inline bool savePreset (te::Plugin& p, const juce::String& name)
+    /** Saves a device's preset to a file: what the engine keeps of it (its node, and every control's
+        value), written by the engine (engine::song::presetOf). */
+    inline bool savePresetTo (te::Plugin& p, const juce::File& file)
     {
-        p.flushPluginStateToValueTree();
-        auto folder = getPresetFolder (p);
-        folder.createDirectory();
+        p.flushPluginStateToValueTree();      // (a hosted plug-in's settings, from the plug-in)
+        engine::EditSongWriter w (p.edit);
+        auto* node = w.nodeFor (p.state);
 
-        auto v = p.state.createCopy();
+        if (node == nullptr)
+            return false;
 
-        // Built-in devices don't store values that are at their default, so record every
-        // parameter explicitly; otherwise loading the preset couldn't reset those knobs
-        juce::ValueTree params ("ELSEWHERE_PARAMS");
+        // Every control's value, as a device doesn't keep one at its default
+        std::vector<engine::song::PresetValue> values;
+
         for (auto param : p.getAutomatableParameters())
-        {
-            juce::ValueTree item ("PARAM");
-            item.setProperty ("id", param->paramID, nullptr);
-            item.setProperty ("value", param->getCurrentValue(), nullptr);
-            params.appendChild (item, nullptr);
-        }
-        v.appendChild (params, nullptr);
+            values.push_back ({ param->paramID.toStdString(), engine::toText (juce::var (SongControl (*param).current())) });
 
-        if (auto xml = v.createXml())
-            return xml->writeTo (folder.getChildFile (juce::File::createLegalFileName (name) + presetExtension));
-
-        return false;
+        return engine::Xml::writeFile (*engine::song::presetOf (*node, values), file.getFullPathName().toStdString());
     }
 
+    /** Saves a device's preset by name, in its folder (see getPresetFolder). */
+    inline bool savePreset (te::Plugin& p, const juce::String& name)
+    {
+        auto folder = getPresetFolder (p);
+        folder.createDirectory();
+        return savePresetTo (p, folder.getChildFile (juce::File::createLegalFileName (name) + presetExtension));
+    }
+
+    /** Puts a saved preset on a device, as one step to undo. One of Elsewhere's devices (or
+        Tracktion's own kinds) has it put back by the engine on its node (engine::song::putPreset);
+        a hosted plug-in, or one of Tracktion's instruments, is given its settings by
+        Tracktion's plug-in. */
     inline bool loadPreset (te::Plugin& p, const juce::File& f)
     {
         auto xml = juce::XmlDocument::parse (f);
@@ -90,43 +99,51 @@ namespace Library
         if (! v.isValid() || v[te::IDs::type].toString() != p.state[te::IDs::type].toString())
             return false;
 
-        auto pluginState = v.createCopy();
-        pluginState.removeChild (pluginState.getChildWithName ("ELSEWHERE_PARAMS"), nullptr);
-
         p.edit.getUndoManager().beginNewTransaction ("Load preset");
+
+        auto setControls = [&p] (const std::vector<engine::song::PresetValue>& values)
+        {
+            for (auto param : p.getAutomatableParameters())
+                for (auto& value : values)
+                    if (param->paramID.toStdString() == value.id)
+                        SongControl (*param).set (juce::String (value.value).getFloatValue());
+        };
+
+        auto listed = [] (const juce::ValueTree& preset)
+        {
+            std::vector<engine::song::PresetValue> values;
+            auto params = preset.getChildWithName ("ELSEWHERE_PARAMS");
+
+            for (auto item : params)
+                values.push_back ({ item["id"].toString().toStdString(), item["value"].toString().toStdString() });
+
+            return values;
+        };
 
         if (hosted::isHosted (p)
              || dynamic_cast<te::FourOscPlugin*> (&p) != nullptr
              || dynamic_cast<te::SamplerPlugin*> (&p) != nullptr)
         {
+            auto pluginState = v.createCopy();
+            pluginState.removeChild (pluginState.getChildWithName ("ELSEWHERE_PARAMS"), nullptr);
             p.restorePluginStateFromValueTree (pluginState);
+
+            if (! hosted::isHosted (p))
+                setControls (listed (v));
+
+            return true;
         }
-        else
+
+        engine::EditSongWriter w (p.edit);
+
+        if (auto* node = w.nodeFor (p.state))
         {
-            // Built-in effects keep their settings as properties on the plugin state
-            for (int i = 0; i < v.getNumProperties(); ++i)
-            {
-                auto id = v.getPropertyName (i);
-
-                if (id != te::IDs::id && id != te::IDs::type && ! id.toString().startsWith ("window"))
-                    engine::edits::setProperty (p.edit, p.state, id, v[id], true);
-            }
+            const bool own = deviceOf<ElsewhereDevice> (&p) != nullptr;
+            setControls (engine::song::putPreset (w, *node, *engine::toNode (v), own));
+            return true;
         }
 
-        if (! hosted::isHosted (p))
-        {
-            auto params = v.getChildWithName ("ELSEWHERE_PARAMS");
-
-            for (auto param : p.getAutomatableParameters())
-            {
-                auto item = params.getChildWithProperty ("id", param->paramID);
-
-                if (item.isValid())
-                    SongControl (*param).set ((float) item["value"]);
-            }
-        }
-
-        return true;
+        return false;
     }
 
     //==============================================================================

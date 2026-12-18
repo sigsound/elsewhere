@@ -639,6 +639,24 @@ namespace song
     /** Whether a device can be turned off (a level meter, a freeze point or a patch bay
         can't: setDeviceEnabled leaves one on). */
     bool canBeTurnedOff (const Node& device) noexcept;
+
+    /** A control's value as a preset lists it: its id and its value as text. */
+    struct PresetValue
+    {
+        std::string id, value;
+    };
+
+    /** A device's preset, as Elsewhere has always saved one: a copy of its node (its settings,
+        as the song keeps them) with every control's value listed in an ELSEWHERE_PARAMS child
+        (a PARAM with its "id" and "value" for each), so one at its default, which the song
+        doesn't keep, is put back too. */
+    std::unique_ptr<Node> presetOf (const Node& device, const std::vector<PresetValue>& controls);
+
+    /** Puts a preset (presetOf's) on a device: each of its settings but the device's id, type
+        and window position, then each control's value where the song keeps it (see
+        keptValueOf; `ownDevice` for one of Elsewhere's). Returns the controls' values the song
+        doesn't keep, for the device to be told of them some other way. */
+    std::vector<PresetValue> putPreset (Writer&, const Node& device, const Node& preset, bool ownDevice);
     /** Moves a clip onto the end of another track (as the very one), as clips have always
         moved between tracks. Returns it. */
     const Node* moveClip (Writer&, const Node& clip, const Node& track);

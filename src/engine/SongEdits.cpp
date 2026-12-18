@@ -1889,6 +1889,59 @@ bool canBeTurnedOff (const Node& device) noexcept
 }
 
 //==============================================================================
+std::unique_ptr<Node> presetOf (const Node& device, const std::vector<PresetValue>& controls)
+{
+    auto preset = device.clone();
+
+    // (a list from the device as it was, which a newer one replaces)
+    if (auto* old = preset->firstChild ("ELSEWHERE_PARAMS"))
+        preset->take ((size_t) preset->indexOf (*old));
+
+    auto params = std::make_unique<Node> ("ELSEWHERE_PARAMS");
+
+    for (auto& c : controls)
+    {
+        auto item = std::make_unique<Node> ("PARAM");
+        item->set ("id", c.id);
+        item->set ("value", c.value);
+        params->insert (std::move (item));
+    }
+
+    preset->insert (std::move (params));
+    return preset;
+}
+
+std::vector<PresetValue> putPreset (Writer& w, const Node& device, const Node& preset, bool ownDevice)
+{
+    const auto path = device.path();
+    auto at = [&] { return w.root().at (path); };
+
+    for (auto& p : preset.properties())
+        if (p.name != "id" && p.name != "type" && ! p.name.starts_with ("window"))
+            if (auto* d = at())
+                setProperty (w, *d, p.name, p.value);
+
+    std::vector<PresetValue> notKept;
+
+    if (auto* params = preset.firstChild ("ELSEWHERE_PARAMS"))
+        for (size_t i = 0; i < params->numChildren(); ++i)
+        {
+            const auto& item = params->child (i);
+            const PresetValue value { std::string (item.get ("id")), std::string (item.get ("value")) };
+
+            if (auto* d = at())
+            {
+                if (auto property = keptValueOf (*d, value.id, ownDevice))
+                    setProperty (w, *d, *property, value.value);
+                else
+                    notKept.push_back (value);
+            }
+        }
+
+    return notKept;
+}
+
+//==============================================================================
 const Node* moveClip (Writer& w, const Node& clip, const Node& track)
 {
     if (! Clip::isClip (clip) || clip.parent() == nullptr || clip.parent() == &track)

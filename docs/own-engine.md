@@ -4175,6 +4175,17 @@ nothing that plays sound depends on Tracktion's objects.
     for its name, its going and its saved state, until 15h-6f-7. Tests: "device windows by
     id", the device suite's panels, and the host suite's windows.
 
+    15h-6f-5: a device's preset is kept and put back by the engine, on the device's node.
+    Saving writes the device's node with every control's value listed
+    (`engine::song::presetOf`, written by the engine's XML writer), the same to the byte as
+    presets have always been saved. Loading puts each setting on the node, then each
+    control's value where the song keeps it (`engine::song::putPreset`), as one step to
+    undo; the engine's controls follow the node, as they do for undo and collaboration.
+    A control the song doesn't keep (one of Tracktion's own kinds) is set through
+    `SongControl`. A hosted plug-in's settings, and Tracktion's own instruments', are still
+    given through Tracktion's plug-in, as the plug-in is what reads them. Tests: "presets by
+    the engine", an Amp's preset saved, put back and undone.
+
 16. **Benchmarks.** How the engine stands against Tracktion, measured: CPU per block live and the time
     to render, for the songs from step 7's comparison and larger ones, at several block sizes and
     thread counts, growing from `--perf-test` (which runs on both engines from 9d-3). First to look
