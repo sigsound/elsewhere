@@ -3981,6 +3981,11 @@ nothing that plays sound depends on Tracktion's objects.
     against. Views 337 to 315; the app 3,446 to 3,424 (tests 2,889 to 2,900, for the
     references). Tests: "track list", "headers", "track menus", as they were.
 
+    15h-6c-10: a track's header keeps only its id: what kind of track it is and whether it's
+    playing its Session clips come from the song, and "Back to Arrangement" goes by the
+    track's id (`Launching::backToArrangement` on the open song). Views 315 to 309; the app
+    3,424 to 3,419. Tests: "headers", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

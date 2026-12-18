@@ -66,6 +66,7 @@ namespace elsewhere::engine::Launching
     void stopAll (OpenSong&);
     void launchScene (OpenSong&, int sceneIndex);
     Status statusOf (OpenSong&, uint64_t clip);
+    void backToArrangement (OpenSong&, uint64_t track);
 
     /** How many launches and stops went through the engine's handles, for the tests. */
     int getNumEngineLaunches();

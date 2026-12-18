@@ -15980,10 +15980,25 @@ namespace
                                     "a track hidden or shown", "the group closed or opened", "a clip looped", "a track added", "a track deleted" };
             juce::Random random (717);
             std::deque<juce::String> recent;
+
+            // What's written to the engine's side, for when the two parts (the last few writes, by
+            // the tree's type and the property), to find what writes outside a step
+            struct Writes : juce::ValueTree::Listener
+            {
+                std::deque<juce::String> last;
+                int step = 0;
+                void note (const juce::String& s)   { last.push_back ("[" + juce::String (step) + "] " + s); if (last.size() > 12) last.pop_front(); }
+                void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& p) override  { note (v.getType().toString() + "." + p.toString()); }
+                void valueTreeChildAdded (juce::ValueTree& v, juce::ValueTree& c) override              { note ("+" + c.getType().toString() + " in " + v.getType().toString()); }
+                void valueTreeChildRemoved (juce::ValueTree& v, juce::ValueTree& c, int) override       { note ("-" + c.getType().toString() + " from " + v.getType().toString()); }
+            } writes;
+
+            editB->state.addListener (&writes);
             settle();
 
             for (int step = 0; step < steps; ++step)
             {
+                writes.step = step;
                 const int kind = juce::jmin (random.nextInt (17), 11) % 11;    // (drags most often)
                 const int pick = random.nextInt (1000), other = random.nextInt (1000);
                 const auto zone = zones[random.nextInt (6)];
@@ -16182,11 +16197,21 @@ namespace
 
                     for (auto& r : recent)
                         firstSong << "\n  " << r;
+
+                    juce::Array<const juce::UndoableAction*> open;
+                    editB->getUndoManager().getActionsInCurrentTransaction (open);
+                    firstSong << "\n  the engine's side's open transaction: " << open.size() << " actions";
+                    for (auto* a : open)
+                        firstSong << " " << typeid (*a).name();
+                    firstSong << "\n  its last writes:";
+                    for (auto& w : writes.last)
+                        firstSong << "\n    " << w;
                     folder.getChildFile ("tracktion's way.xml").replaceWithText (xa);
                     folder.getChildFile ("the engine's.xml").replaceWithText (xb);
                 }
             }
 
+            editB->state.removeListener (&writes);
             view.reset();
         }
 

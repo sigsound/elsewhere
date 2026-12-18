@@ -365,6 +365,12 @@ void stopTrack (OpenSong& song, uint64_t track)
 void stopAll (OpenSong& song)                       { stopAll (song.tracktionEdit()); }
 void launchScene (OpenSong& song, int sceneIndex)   { launchScene (song.tracktionEdit(), sceneIndex); }
 
+void backToArrangement (OpenSong& song, uint64_t track)
+{
+    if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
+        backToArrangement (*t);
+}
+
 Status statusOf (OpenSong& song, uint64_t clip)
 {
     if (auto* c = song.tracktionClip (clip))

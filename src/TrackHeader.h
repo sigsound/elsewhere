@@ -11,6 +11,7 @@
 #include "Normalise.h"
 #include "Takes.h"
 #include "engine/adapters/AudioDevices.h"
+#include "engine/adapters/Launching.h"
 #include "engine/adapters/SongInputs.h"
 #include "engine/adapters/RenderPlanning.h"
 #include "engine/adapters/RenderQueue.h"
@@ -512,10 +513,9 @@ public:
 
     /** The header for one of the song's tracks, by id (one that plays clips, a group or the master). */
     TrackHeader (EditViewState& evs, uint64_t id)
-        : viewState (evs), song (evs.song()), trackId (id), track (song.tracktionTrack (id))
+        : viewState (evs), song (evs.song()), trackId (id)
     {
-        jassert (track != nullptr);
-        auto& t = *track;   // (its devices, input and menus are still Tracktion's until 15f-9c-5)
+        jassert (song.track (id) != nullptr);
 
         name.setFont (juce::FontOptions (13.0f));
         name.setMinimumHorizontalScale (1.0f);     // long names end in "..." rather than squeezing
@@ -531,10 +531,14 @@ public:
         // Screen readers see each header as a group named after its track, holding its controls
         setFocusContainerType (juce::Component::FocusContainerType::focusContainer);
 
-        audioTrack = dynamic_cast<te::AudioTrack*> (&t);
-        folderTrack = dynamic_cast<te::FolderTrack*> (&t);
-        isMaster = t.isMasterTrack();
-        bool hasMixer = audioTrack != nullptr || folderTrack != nullptr;
+        if (auto* n = node())
+        {
+            audioTrack = n->hasType ("TRACK");
+            folderTrack = engine::OpenSong::isFolder (*n);
+            isMaster = engine::OpenSong::isMaster (*n);
+        }
+
+        bool hasMixer = audioTrack || folderTrack;
 
         if (hasMixer)
         {
@@ -547,7 +551,7 @@ public:
             addMixer();
         }
 
-        if (audioTrack != nullptr && ! isReturn())
+        if (audioTrack && ! isReturn())
         {
             addAndMakeVisible (armButton);
             armButton.onClick = [this]
@@ -568,7 +572,7 @@ public:
         }
 
         // The output shows in the wide headers (Record & Mix)
-        if (audioTrack != nullptr || folderTrack != nullptr)
+        if (audioTrack || folderTrack)
         {
             outputButton.onClick = [this] { showOutputMenu (song, trackId, &outputButton); };
             outputButton.setColour (juce::TextButton::buttonColourId, Colours::panelDark);
@@ -576,7 +580,7 @@ public:
             addChildComponent (outputButton);
         }
 
-        if (t.isMasterTrack())
+        if (isMaster)
             addMixer();
 
         if (volume != nullptr)
@@ -589,7 +593,7 @@ public:
         if (meter != nullptr)
             addAndMakeVisible (*meter);
 
-        if (folderTrack != nullptr)
+        if (folderTrack)
         {
             collapseButton.setToggleable (true);
             collapseButton.onClick = [this]
@@ -601,14 +605,14 @@ public:
             addAndMakeVisible (collapseButton);
         }
 
-        if (audioTrack != nullptr)
+        if (audioTrack)
         {
             arrangementButton.setTitle ("Back to Arrangement");
             arrangementButton.setTooltip ("This track is playing Session clips, so its Arrangement clips are silent. "
                                           "Click to go back to the Arrangement.");
             arrangementButton.setColour (juce::TextButton::buttonColourId, Colours::accent);
             arrangementButton.setColour (juce::TextButton::textColourOffId, Colours::textInverse);
-            arrangementButton.onClick = [this] { EngineHelpers::backToArrangement (*audioTrack); refresh(); };
+            arrangementButton.onClick = [this] { engine::Launching::backToArrangement (song, trackId); refresh(); };
             addChildComponent (arrangementButton);
         }
 
@@ -650,7 +654,6 @@ public:
     }
 
     /** Tracktion's track, for the Arrangement until it holds ids (15f-9c-3). */
-    te::Track* getTrack() const     { return track.get(); }
 
     std::function<void()> onToggleAutomation;
 
@@ -691,7 +694,7 @@ public:
         if (! isMaster)
         {
             g.setColour (getTrackColour());
-            g.fillEllipse (colourDisc.toFloat().withSizeKeepingCentre (folderTrack != nullptr ? 13.0f : 11.0f, folderTrack != nullptr ? 13.0f : 11.0f));
+            g.fillEllipse (colourDisc.toFloat().withSizeKeepingCentre (folderTrack ? 13.0f : 11.0f, folderTrack ? 13.0f : 11.0f));
         }
 
         if (isReturn())
@@ -781,7 +784,7 @@ public:
         r.removeFromRight (6);
         auto top = r.removeFromTop (20);
 
-        if (folderTrack != nullptr)
+        if (folderTrack)
             collapseButton.setBounds (top.removeFromLeft (18).reduced (1));
 
         colourDisc = top.removeFromLeft (20);
@@ -813,8 +816,8 @@ public:
         // Wide headers have the input and output side by side
         auto wide = getWidth() >= 260;
         auto showRouting = showMixer && getHeight() >= 6 + 20 + 3 + 18 + 3 + 16 + 6;
-        inputButton.setVisible (showRouting && audioTrack != nullptr && ! isReturn());
-        outputButton.setVisible (showRouting && wide && (audioTrack != nullptr || folderTrack != nullptr));
+        inputButton.setVisible (showRouting && audioTrack && ! isReturn());
+        outputButton.setVisible (showRouting && wide && (audioTrack || folderTrack));
 
         if (showMixer)
         {
@@ -937,9 +940,7 @@ private:
     EditViewState& viewState;
     engine::OpenSong& song;
     const uint64_t trackId;
-    te::Track::Ptr track;       // Tracktion's, for its devices, input and menus (until 15f-9c-5)
-    te::AudioTrack* audioTrack = nullptr;
-    te::FolderTrack* folderTrack = nullptr;
+    bool audioTrack = false, folderTrack = false;   // what kind of track it is, from the song
     bool isMaster = false;
 
     const engine::Node* node() const        { return song.track (trackId); }
@@ -980,7 +981,7 @@ private:
         sendsPending = false;
         sends.clear();
 
-        if (isReturn() || isMaster || ! (audioTrack != nullptr || folderTrack != nullptr))
+        if (isReturn() || isMaster || ! (audioTrack || folderTrack))
             return;
 
         // Sends are listed right-to-left from the pan knob, so add them in reverse
@@ -1059,7 +1060,7 @@ private:
     std::optional<Mixing::TrackDrop> dropPlaceFor (const SourceDetails& d) const
     {
         auto y = d.localPosition.y;
-        auto where = folderTrack != nullptr ? (y < getHeight() / 4 ? Mixing::TrackDrop::before : Mixing::TrackDrop::into)
+        auto where = folderTrack ? (y < getHeight() / 4 ? Mixing::TrackDrop::before : Mixing::TrackDrop::into)
                                             : (y < getHeight() / 2 ? Mixing::TrackDrop::before : Mixing::TrackDrop::after);
 
         if (! Mixing::canMoveTracks (song, TrackDrag::idsIn (song, d.description), trackId, where))
@@ -1114,7 +1115,7 @@ private:
         muteButton.setToggleState (engine::song::Track { *n }.muted(), juce::dontSendNotification);
         soloButton.setToggleState (engine::song::Track { *n }.soloed(), juce::dontSendNotification);
 
-        if (audioTrack != nullptr)
+        if (audioTrack)
         {
             armButton.setToggleState (SongInputs::isArmed (song, trackId), juce::dontSendNotification);
             inputButton.setButtonText ("In: " + SongInputs::inputName (song, trackId));
@@ -1123,7 +1124,7 @@ private:
         if (outputButton.isVisible())
             outputButton.setButtonText ("Out: " + SongMixer::outputName (song, trackId));
 
-        if (folderTrack != nullptr)
+        if (folderTrack)
         {
             // A chevron: pointing right when the group is closed, down when it's open
             juce::Path chevron;
@@ -1143,7 +1144,7 @@ private:
 
         automationButton.setToggleState (viewState.automationLanes.count (itemId()) > 0, juce::dontSendNotification);
 
-        if (audioTrack != nullptr)
+        if (audioTrack)
         {
             auto numTakes = Takes::getNumTakes (viewState.song(), itemId());
             takesButton.setButtonText (juce::String (numTakes));
@@ -1157,9 +1158,11 @@ private:
             }
         }
 
-        if (audioTrack != nullptr && arrangementButton.isVisible() != EngineHelpers::isPlayingSessionClips (*audioTrack))
+        const bool playingSession = audioTrack && node() != nullptr && engine::song::Track { *node() }.playsSessionClips();
+
+        if (audioTrack && arrangementButton.isVisible() != playingSession)
         {
-            arrangementButton.setVisible (EngineHelpers::isPlayingSessionClips (*audioTrack));
+            arrangementButton.setVisible (playingSession);
             resized();
         }
 
