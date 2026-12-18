@@ -46,6 +46,14 @@ public:
     explicit SongControl (te::AutomatableParameter& p) : param (&p)  { findOwn(); }
 
     bool exists() const noexcept                    { return param != nullptr; }
+
+    /** Whether it's still in the song as found: its device not taken out (and put back by an
+        undo, as another) since. */
+    bool isCurrent() const
+    {
+        auto* plugin = param != nullptr ? param->getPlugin() : nullptr;
+        return plugin != nullptr && te::findPluginForID (plugin->edit, plugin->itemID).get() == plugin;
+    }
     explicit operator bool() const noexcept         { return exists(); }
 
     bool operator== (const SongControl& o) const
@@ -208,6 +216,21 @@ public:
     }
 
     void setNormalised (float n) const              { set (param->valueRange.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, n))); }
+
+    /** The span its automation's drawn over, and a value kept to it (on a step, for a control
+        that has them). */
+    juce::Range<float> valueRange() const           { return param->getValueRange(); }
+    float snap (float v) const                      { return param->getValueRange().clipValue (param->snapToState (v)); }
+
+    /** Its automation: a point added (the first starting its curve) and one taken out (the
+        last taking the curve with it), each joining the step being made. The added point's
+        index. */
+    int addPoint (double seconds, float v, float curve = 0.0f) const
+    {
+        return engine::edits::addPoint (param->getCurve(), te::TimePosition::fromSeconds (seconds), v, curve);
+    }
+
+    void removePoint (int index) const              { engine::edits::removePoint (param->getCurve(), index); }
 
     /** Tracktion's parameter, for what's still Tracktion's (see above). */
     te::AutomatableParameter& tracktion() const     { return *param; }

@@ -4031,6 +4031,15 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: "lfos from the song" (new: a track's LFOs, added and undone, as Tracktion's track
     has them, on every track).
 
+    15h-6c-18: an automation lane holds the control it shows (a `SongControl`, by the
+    device's id and the control's, from `EditViewState::controlFor`), found again only when
+    the choice changes or its device goes or comes back as another (`SongControl::isCurrent`).
+    The control gives the span it's drawn over, keeps a value to its steps, and starts or
+    ends its curve with its first or last point (`valueRange`, `snap`, `addPoint`,
+    `removePoint`); the lane's header names it from the song (the device's name, a send's
+    bus). Views 253 to 248; the adapters 2 up; the app 3,389 to 3,386. Tests: "automation
+    and take lanes", as they were.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

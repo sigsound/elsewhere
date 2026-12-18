@@ -7,6 +7,7 @@
 #include "engine/adapters/SongTempo.h"
 #include "engine/adapters/EditSelection.h"
 #include "engine/adapters/OpenSong.h"
+#include "engine/adapters/SongControl.h"
 #include "engine/Values.h"
 
 namespace elsewhere
@@ -268,6 +269,17 @@ public:
     {
         auto* device = p.getPlugin();
         return { device != nullptr ? device->itemID.getRawID() : 0, p.paramID };
+    }
+
+    /** The control a track's automation lane shows (one that doesn't exist if it shows none). */
+    SongControl controlFor (uint64_t track)
+    {
+        auto it = automationLanes.find (track);
+
+        if (it == automationLanes.end() || openSong.track (track) == nullptr)
+            return {};
+
+        return SongControl (openSong.tracktionEdit(), it->second.device, it->second.param.toStdString());
     }
 
     /** The parameter a track's automation lane shows, as Tracktion's device has it (the devices

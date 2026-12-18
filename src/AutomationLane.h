@@ -8,6 +8,7 @@
 #include "Theme.h"
 #include "engine/SongEdits.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/SongDevice.h"
 
 namespace elsewhere
 {
@@ -80,7 +81,23 @@ public:
 
     ~AutomationLane() override  { song.removeListener (this); }
 
-    te::AutomatableParameter* getParam() const   { return viewState.parameterFor (trackId); }
+    /** The control the lane shows (found again when the choice changes or its device goes,
+        or comes back as another). */
+    SongControl getControl() const
+    {
+        auto it = viewState.automationLanes.find (trackId);
+
+        if (it == viewState.automationLanes.end())
+            return {};
+
+        if (! (cachedChoice == it->second) || ! cached.isCurrent())
+        {
+            cached = viewState.controlFor (trackId);
+            cachedChoice = it->second;
+        }
+
+        return cached;
+    }
 
     /** The song's curve for the parameter a track's lane shows (on its device, by ids), or
         null if it has no points yet. */
@@ -121,10 +138,10 @@ public:
     void paint (juce::Graphics& g) override
     {
         g.fillAll (Colours::background.darker (0.15f));
-        auto param = getParam();
+        const auto control = getControl();
         auto* track = song.track (trackId);
 
-        if (param == nullptr || track == nullptr)
+        if (! control || track == nullptr)
             return;
 
         auto colour = Theme::ofTrack (*track);
@@ -139,7 +156,7 @@ public:
         if (num == 0)
         {
             // Flat line at the current value
-            auto y = valueToY (param->getCurrentValue());
+            auto y = valueToY (control.current());
             g.setColour (colour.withAlpha (0.5f));
             g.drawHorizontalLine (juce::roundToInt (y), 0.0f, (float) getWidth());
             g.setColour (Colours::textDim);
@@ -183,7 +200,7 @@ public:
             auto pt = getPointPosition (automation, draggingIndex);
             g.setColour (Colours::text);
             g.setFont (juce::FontOptions (11.0f));
-            g.drawText (param->valueToString (automation.points[(size_t) draggingIndex].value),
+            g.drawText (control.text (automation.points[(size_t) draggingIndex].value),
                         juce::Rectangle<float> (pt.x + 6.0f, juce::jlimit (0.0f, (float) getHeight() - 14.0f, pt.y - 16.0f), 90.0f, 14.0f).toNearestInt(),
                         juce::Justification::centredLeft);
         }
@@ -194,8 +211,8 @@ public:
 
     void mouseDown (const juce::MouseEvent& e) override
     {
-        auto param = getParam();
-        if (param == nullptr)
+        const auto control = getControl();
+        if (! control)
             return;
 
         song.newStep ("Edit automation");
@@ -208,8 +225,8 @@ public:
 
             if (auto* curve = curveOf (song, viewState, trackId))
                 song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = (int) engine::song::addPoint (w, *curve, time, value, 0.0f); });
-            else    // the parameter's first point starts its curve, Tracktion's way (until 15f-9c-5)
-                draggingIndex = engine::edits::addPoint (param->getCurve(), te::TimePosition::fromSeconds (time), value, 0.0f);
+            else    // the control's first point starts its curve
+                draggingIndex = control.addPoint (time, value);
         }
 
         repaint();
@@ -217,14 +234,14 @@ public:
 
     void mouseDrag (const juce::MouseEvent& e) override
     {
-        auto param = getParam();
+        const auto control = getControl();
         auto* curve = curveOf (song, viewState, trackId);
 
-        if (param == nullptr || curve == nullptr || draggingIndex < 0)
+        if (! control || curve == nullptr || draggingIndex < 0)
             return;
 
         auto time = viewState.beatToTime (viewState.snapBeat (viewState.xToBeat ((float) e.x), e.mods.isCommandDown()));
-        const auto value = param->getValueRange().clipValue (param->snapToState (yToValue ((float) e.y)));
+        const auto value = control.snap (yToValue ((float) e.y));
         song.change ({}, [&] (engine::song::Writer& w) { draggingIndex = engine::song::movePoint (w, *curve, draggingIndex, time, value, false); });
         repaint();
     }
@@ -237,10 +254,10 @@ public:
 
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
-        auto param = getParam();
+        const auto control = getControl();
         auto* curve = curveOf (song, viewState, trackId);
 
-        if (param == nullptr || curve == nullptr)
+        if (! control || curve == nullptr)
             return;
 
         auto index = findPointNear (e.position);
@@ -249,9 +266,9 @@ public:
         {
             song.newStep ("Delete automation point");
 
-            // The last point takes the curve out with it, as Tracktion's parameter expects (until 15f-9c-5)
+            // The last point takes the curve out with it
             if (automationNow().points.size() <= 1)
-                engine::edits::removePoint (param->getCurve(), index);
+                control.removePoint (index);
             else
                 song.change ({}, [&] (engine::song::Writer& w) { engine::song::removePoint (w, *curve, (size_t) index); });
 
@@ -265,13 +282,15 @@ private:
     engine::OpenSong& song;
     const uint64_t trackId;
     int draggingIndex = -1;
+    mutable SongControl cached;
+    mutable EditViewState::AutomationChoice cachedChoice;
 
     juce::Rectangle<float> valueArea() const    { return getLocalBounds().toFloat().reduced (0.0f, 5.0f); }
 
     float valueToY (float v) const
     {
-        auto param = getParam();
-        auto range = param != nullptr ? param->getValueRange() : juce::Range<float> (0.0f, 1.0f);
+        const auto control = getControl();
+        auto range = control ? control.valueRange() : juce::Range<float> (0.0f, 1.0f);
         auto norm = range.getLength() > 0.0f ? (v - range.getStart()) / range.getLength() : 0.0f;
         auto a = valueArea();
         return a.getBottom() - juce::jlimit (0.0f, 1.0f, norm) * a.getHeight();
@@ -279,8 +298,8 @@ private:
 
     float yToValue (float y) const
     {
-        auto param = getParam();
-        auto range = param != nullptr ? param->getValueRange() : juce::Range<float> (0.0f, 1.0f);
+        const auto control = getControl();
+        auto range = control ? control.valueRange() : juce::Range<float> (0.0f, 1.0f);
         auto a = valueArea();
         auto norm = juce::jlimit (0.0f, 1.0f, (a.getBottom() - y) / a.getHeight());
         return range.getStart() + norm * range.getLength();
@@ -361,7 +380,7 @@ public:
         refresh();
     }
 
-    te::AutomatableParameter* getParam() const   { return viewState.parameterFor (itemId()); }
+    SongControl getControl() const      { return viewState.controlFor (itemId()); }
 
     /** Deletes all the shown parameter's automation, as the Clear button does. */
     void clear()
@@ -372,16 +391,22 @@ public:
 
     void refresh()
     {
-        if (auto p = getParam())
-        {
-            auto* track = song.tracktionTrack (trackId);
-            auto owner = p->getPlugin();
-            auto label = p->getParameterName();
+        const auto control = getControl();
+        auto* track = song.track (trackId);
 
-            if (owner != nullptr && track != nullptr && owner != Mixing::findVolume (*track) && dynamic_cast<te::AuxSendPlugin*> (owner) == nullptr)
-                label = owner->getName() + ": " + label;
-            else if (auto send = dynamic_cast<te::AuxSendPlugin*> (owner))
-                label = "Send " + Mixing::busLetter (send->getBusNumber());
+        if (control && track != nullptr)
+        {
+            const SongDevice device (song, control.device());
+            auto* owner = device.node();
+            auto label = control.name();
+
+            // (the master's fader isn't one of its devices, so it's named with its device)
+            const auto* fader = engine::OpenSong::isMaster (*track) ? nullptr : engine::song::faderOf (song.root(), *track);
+
+            if (owner != nullptr && owner != fader && owner->get ("type") != "auxsend")
+                label = device.name() + ": " + label;
+            else if (owner != nullptr && owner->get ("type") == "auxsend")
+                label = "Send " + Mixing::busLetter (engine::Values::getInt (*owner, "busNum", 0));
 
             paramButton.setButtonText (label);
         }
