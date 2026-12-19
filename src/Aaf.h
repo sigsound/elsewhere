@@ -32,7 +32,8 @@ namespace Aaf
 
         juce::String getError() const override;
         bool extractAudio (const juce::File& destDir, std::function<bool (double)> progress = {}) override;
-        SessionImport::Summary build (te::Edit&) override;
+        SessionImport::Summary build (SessionImport::Builder&) override;
+        using SessionImport::Importer::build;
 
     private:
         struct Impl;

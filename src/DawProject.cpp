@@ -474,7 +474,7 @@ struct Importer::Impl
         Unit unit = Unit::beats;                 // unit of times inside the current element
         Affine map;                              // local time -> arrangement time
         double w0 = -inf, w1 = inf;              // visible window, arrangement time
-        te::AudioTrack* track = nullptr;
+        uint64_t track = 0;                      // an audio track's id
         juce::String name;
         bool disabled = false;
         double gain = 1.0, transpose = 0.0;     // Elsewhere's own clip attributes (from converted formats)
@@ -483,7 +483,7 @@ struct Importer::Impl
 
     struct Piece
     {
-        te::AudioTrack* track;
+        uint64_t track;
         juce::File file;
         double t0, t1, s0, s1;                   // timeline seconds -> source seconds
         bool stretch, disabled;
@@ -492,30 +492,29 @@ struct Importer::Impl
         double fadeIn = 0, fadeOut = 0;
     };
 
-    te::Edit* edit = nullptr;
+    SessionImport::Builder* out = nullptr;
     Unit arrangementUnit = Unit::beats;
-    std::map<juce::String, te::Track*> trackForId;
+    std::map<juce::String, uint64_t> trackForId;
+    std::set<uint64_t> audioTracks;
     std::vector<double> tempoChanges;            // arrangement time; audio warped in beats is split at these
     std::vector<Piece> pieces;
-    std::set<te::AudioTrack*> midiTracks;
+    std::set<uint64_t> midiTracks;
     juce::Array<juce::File> usedFiles;
     ImportSummary summary;
 
-    te::TempoSequence& tempo() const            { return edit->tempoSequence; }
-
     double toSeconds (double g) const
     {
-        return arrangementUnit == Unit::seconds ? g : tempo().toTime (te::BeatPosition::fromBeats (g)).inSeconds();
+        return arrangementUnit == Unit::seconds ? g : out->toSeconds (g);
     }
 
     double toBeats (double g) const
     {
-        return arrangementUnit == Unit::beats ? g : tempo().toBeats (te::TimePosition::fromSeconds (g)).inBeats();
+        return arrangementUnit == Unit::beats ? g : out->toBeats (g);
     }
 
     double bpmAt (double g) const
     {
-        return tempo().getBpmAt (te::TimePosition::fromSeconds (std::max (0.0, toSeconds (g))));
+        return out->bpmAt (std::max (0.0, toSeconds (g)));
     }
 
     /** Arrangement units per one unit of u, around arrangement time g. */
@@ -530,7 +529,6 @@ struct Importer::Impl
     //==============================================================================
     void buildTempo()
     {
-        auto& ts = tempo();
         double minBpm = 20.0, maxBpm = 999.0;
 
         if (auto* transport = project->getChildByName ("Transport"))
@@ -539,12 +537,11 @@ struct Importer::Impl
             {
                 minBpm = num (*t, "min", minBpm);
                 maxBpm = num (*t, "max", maxBpm);
-                engine::edits::setBpm (*ts.getTempo (0), juce::jlimit (20.0, 999.0, num (*t, "value", 120.0)));
+                out->setFirstBpm (juce::jlimit (20.0, 999.0, num (*t, "value", 120.0)));
             }
 
             if (auto* sig = transport->getChildByName ("TimeSignature"))
-                engine::edits::setTimeSignature (*ts.getTimeSig (0), juce::String ((int) num (*sig, "numerator", 4)) + "/"
-                                                      + juce::String ((int) num (*sig, "denominator", 4)));
+                out->setFirstTimeSignature ((int) num (*sig, "numerator", 4), (int) num (*sig, "denominator", 4));
         }
 
         auto* arrangement = project->getChildByName ("Arrangement");
@@ -568,18 +565,18 @@ struct Importer::Impl
                 auto value = num (*p, "value", 120.0);
                 auto bpm = juce::jlimit (20.0, 999.0, normalised ? minBpm + value * (maxBpm - minBpm) : value);
                 auto time = num (*p, "time");
-                auto beat = unit == Unit::beats ? time : ts.toBeats (te::TimePosition::fromSeconds (time)).inBeats();
+                auto beat = unit == Unit::beats ? time : out->toBeats (time);
 
                 // The point's interpolation says how it moves on to the next one. Tracktion: 1 jumps, 0 ramps.
                 auto curve = p->getStringAttribute ("interpolation") == "linear" ? 0.0f : 1.0f;
 
                 if (beat < 1.0e-6)
                 {
-                    engine::edits::setTempo (*ts.getTempo (0), bpm, curve);
+                    out->setFirstTempo (bpm, curve);
                 }
                 else
                 {
-                    engine::edits::insertTempo (ts, te::BeatPosition::fromBeats (beat), bpm, curve);
+                    out->insertTempo (beat, bpm, curve);
                 }
             }
         }
@@ -591,35 +588,35 @@ struct Importer::Impl
             for (auto* p : automation->getChildWithTagNameIterator ("TimeSignaturePoint"))
             {
                 auto time = num (*p, "time");
-                auto beat = unit == Unit::beats ? time : ts.toBeats (te::TimePosition::fromSeconds (time)).inBeats();
-                auto sig = juce::String ((int) num (*p, "numerator", 4)) + "/" + juce::String ((int) num (*p, "denominator", 4));
+                auto beat = unit == Unit::beats ? time : out->toBeats (time);
+                const int numerator = (int) num (*p, "numerator", 4), denominator = (int) num (*p, "denominator", 4);
 
                 if (beat < 1.0e-6)
-                    engine::edits::setTimeSignature (*ts.getTimeSig (0), sig);
-                else if (auto s = engine::edits::insertTimeSig (ts, te::BeatPosition::fromBeats (beat)))
-                    engine::edits::setTimeSignature (*s, sig);
+                    out->setFirstTimeSignature (numerator, denominator);
+                else
+                    out->insertTimeSignature (beat, numerator, denominator);
             }
         }
     }
 
     void findTempoChanges()
     {
-        auto& ts = tempo();
-        auto toArrangement = [this, &ts] (double beat)
+        const auto tempos = out->tempos();
+        auto toArrangement = [this] (double beat)
         {
-            return arrangementUnit == Unit::beats ? beat : ts.toTime (te::BeatPosition::fromBeats (beat)).inSeconds();
+            return arrangementUnit == Unit::beats ? beat : out->toSeconds (beat);
         };
 
-        for (int i = 1; i < ts.getNumTempos(); ++i)
-            tempoChanges.push_back (toArrangement (ts.getTempo (i)->getStartBeat().inBeats()));
+        for (size_t i = 1; i < tempos.size(); ++i)
+            tempoChanges.push_back (toArrangement (tempos[i].beat));
 
         // Ramps: split every beat, so stretched audio follows the curve closely
-        for (int i = 0; i + 1 < ts.getNumTempos(); ++i)
+        for (size_t i = 0; i + 1 < tempos.size(); ++i)
         {
-            auto* t = ts.getTempo (i);
+            auto& t = tempos[i];
 
-            if (std::abs (std::abs (t->getCurve()) - 1.0f) > 1.0e-4f)
-                for (auto b = std::floor (t->getStartBeat().inBeats()) + 1.0; b < ts.getTempo (i + 1)->getStartBeat().inBeats(); b += 1.0)
+            if (std::abs (std::abs (t.curve) - 1.0f) > 1.0e-4f)
+                for (auto b = std::floor (t.beat) + 1.0; b < tempos[i + 1].beat; b += 1.0)
                     tempoChanges.push_back (toArrangement (b));
         }
 
@@ -627,29 +624,27 @@ struct Importer::Impl
     }
 
     //==============================================================================
-    void applyChannel (const juce::XmlElement& channel, te::VolumeAndPanPlugin* volume, te::Track* track)
+    /** A channel's fader on a track (0 for the song's output), and its mute and solo on a track (not the output's). */
+    void applyChannel (const juce::XmlElement& channel, uint64_t track)
     {
-        if (volume != nullptr)
-        {
-            if (auto* v = channel.getChildByName ("Volume"))
-                engine::edits::setVolumeDb (*volume, volumeDb (*v));
+        if (auto* v = channel.getChildByName ("Volume"))
+            out->setVolumeDb (track, volumeDb (*v));
 
-            if (auto* p = channel.getChildByName ("Pan"))
-                engine::edits::setPan (*volume, panValue (*p));
-        }
+        if (auto* p = channel.getChildByName ("Pan"))
+            out->setPan (track, panValue (*p));
 
-        if (track != nullptr)
+        if (track != 0)
         {
             if (auto* m = channel.getChildByName ("Mute"))
-                engine::edits::setMuted (*track, flag (*m, "value", false));
+                out->setMuted (track, flag (*m, "value", false));
 
-            engine::edits::setSoloed (*track, flag (channel, "solo", false));
+            out->setSoloed (track, flag (channel, "solo", false));
         }
     }
 
-    void buildTracks (const juce::XmlElement& parent, te::FolderTrack* folder)
+    void buildTracks (const juce::XmlElement& parent, uint64_t folder)
     {
-        te::Track* preceding = nullptr;
+        uint64_t preceding = 0;
 
         for (auto* e : parent.getChildIterator())
         {
@@ -657,7 +652,7 @@ struct Importer::Impl
             if (e->hasTagName ("Channel"))
             {
                 if (e->getStringAttribute ("role") == "master")
-                    applyChannel (*e, edit->getMasterVolumePlugin().get(), nullptr);
+                    applyChannel (*e, 0);
 
                 continue;
             }
@@ -670,7 +665,7 @@ struct Importer::Impl
 
             if (role == "master")
             {
-                applyChannel (*channel, edit->getMasterVolumePlugin().get(), nullptr);
+                applyChannel (*channel, 0);
                 continue;
             }
 
@@ -681,36 +676,30 @@ struct Importer::Impl
             }
 
             bool isGroup = e->getStringAttribute ("contentType").contains ("tracks") || e->getChildByName ("Track") != nullptr;
-            te::Track* track = nullptr;
-            te::VolumeAndPanPlugin* volume = nullptr;
+            uint64_t track = 0;
             if (isGroup)
             {
-                if (auto ft = engine::edits::insertNewFolderTrack (*edit, folder, preceding, true))
-                {
-                    track = ft.get();
-                    volume = ft->getVolumePlugin();
-                }
+                track = out->insertGroup (folder, preceding);
             }
-            else if (auto at = engine::edits::insertNewAudioTrack (*edit, folder, preceding))
+            else if ((track = out->insertTrack (folder, preceding)) != 0)
             {
-                track = at.get();
-                volume = at->getVolumePlugin();
+                audioTracks.insert (track);
                 ++summary.tracks;
             }
 
-            if (track == nullptr)
+            if (track == 0)
                 continue;
 
             preceding = track;
-            engine::edits::setName (*track, e->getStringAttribute ("name", isGroup ? "Group" : "Track"));
+            out->setName (track, e->getStringAttribute ("name", isGroup ? "Group" : "Track"));
 
             if (auto c = parseColour (e->getStringAttribute ("color")))
-                engine::edits::setColour (*track, *c);
+                out->setColour (track, *c);
             else
-                engine::edits::setColour (*track, EngineHelpers::trackColourFor (te::getAllTracks (*edit).indexOf (track)));
+                out->setColour (track, EngineHelpers::trackColourFor (out->indexAmongAllTracks (track)));
 
             if (channel != nullptr)
-                applyChannel (*channel, volume, track);
+                applyChannel (*channel, track);
 
             trackForId[e->getStringAttribute ("id")] = track;
 
@@ -718,7 +707,7 @@ struct Importer::Impl
                 trackForId[channel->getStringAttribute ("id")] = track;
 
             if (isGroup)
-                buildTracks (*e, dynamic_cast<te::FolderTrack*> (track));
+                buildTracks (*e, track);
         }
     }
 
@@ -738,9 +727,9 @@ struct Importer::Impl
             if (auto id = e.getStringAttribute ("track"); id.isNotEmpty())
             {
                 auto it = trackForId.find (id);
-                ctx.track = it != trackForId.end() ? dynamic_cast<te::AudioTrack*> (it->second) : nullptr;
+                ctx.track = it != trackForId.end() && audioTracks.count (it->second) > 0 ? it->second : 0;
 
-                if (ctx.track == nullptr)
+                if (ctx.track == 0)
                     return;     // a return, the master or a group: nothing to place
             }
 
@@ -859,7 +848,7 @@ struct Importer::Impl
     /** Places audio whose content (seconds) is a piecewise-linear function of local time. */
     void addAudio (const juce::XmlElement& audio, const Context& ctx, std::vector<std::pair<double, double>> warp)
     {
-        if (ctx.track == nullptr)
+        if (ctx.track == 0)
             return;
 
         auto* fileElement = audio.getChildByName ("File");
@@ -877,7 +866,7 @@ struct Importer::Impl
         }
 
         auto file = found->second;
-        auto af = engine::FileInfo::of (edit->engine, file);
+        auto af = out->infoOf (file);
 
         if (! af->valid)
         {
@@ -952,7 +941,7 @@ struct Importer::Impl
         if (t1 - t0 < 1.0e-4 || s1 - s0 < 1.0e-6)
             return;     // empty, or played backwards (not supported)
 
-        auto af = engine::FileInfo::of (edit->engine, file);
+        auto af = out->infoOf (file);
         auto fileLength = af->lengthInSeconds();
 
         // Keep within the file
@@ -986,7 +975,7 @@ struct Importer::Impl
 
     void addNotes (const juce::XmlElement& notes, const Context& ctx)
     {
-        if (ctx.track == nullptr)
+        if (ctx.track == 0)
             return;
 
         struct Note { double g0, g1; int key, velocity; };
@@ -1015,10 +1004,9 @@ struct Importer::Impl
         if (! std::isfinite (c0) || ! std::isfinite (c1) || c1 <= c0)
             return;
 
-        auto range = te::TimeRange (te::TimePosition::fromSeconds (toSeconds (c0)), te::TimePosition::fromSeconds (toSeconds (c1)));
-        auto clip = engine::edits::insertMIDIClip (*ctx.track, ctx.name.isNotEmpty() ? ctx.name : ctx.track->getName(), range);
+        auto clip = out->insertMidiClip (ctx.track, ctx.name.isNotEmpty() ? ctx.name : out->nameOf (ctx.track), toSeconds (c0), toSeconds (c1));
 
-        if (clip == nullptr)
+        if (clip == 0)
             return;
 
         auto startBeat = toBeats (c0);
@@ -1030,8 +1018,8 @@ struct Importer::Impl
             notesToAdd.push_back ({ n.key, b0 - startBeat, std::max (1.0e-3, b1 - b0), n.velocity, 0 });
         }
 
-        engine::edits::replaceNotes (*clip, notesToAdd, false);
-        engine::edits::setClipMuted (*clip, ctx.disabled);
+        out->replaceNotes (clip, notesToAdd);
+        out->setClipMuted (clip, ctx.disabled);
         midiTracks.insert (ctx.track);
         ++summary.midiClips;
     }
@@ -1098,11 +1086,11 @@ struct Importer::Impl
         {
             auto& p = run.front();
             auto name = p.name.isNotEmpty() ? p.name : p.file.getFileNameWithoutExtension();
-            te::WaveAudioClip::Ptr clip;
+            uint64_t clip = 0;
 
             if (run.size() == 1)
             {
-                clip = SessionImport::addAudioClip (*p.track, name, p.file, p.t0, p.t1, p.s0, (p.s1 - p.s0) / (p.t1 - p.t0), p.stretch);
+                clip = out->addAudioClip (p.track, name, p.file, p.t0, p.t1, p.s0, (p.s1 - p.s0) / (p.t1 - p.t0), p.stretch);
             }
             else
             {
@@ -1111,21 +1099,21 @@ struct Importer::Impl
                 for (auto& piece : run)
                     points.push_back ({ piece.t1, piece.s1 });
 
-                clip = SessionImport::addWarpedAudioClip (*p.track, name, p.file, points);
+                clip = out->addWarpedAudioClip (p.track, name, p.file, points);
             }
 
-            if (clip == nullptr)
+            if (clip == 0)
                 continue;
 
-            engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (p.fadeIn));
-            engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (run.back().fadeOut));
-            engine::edits::setClipMuted (*clip, p.disabled);
+            out->setFadeIn (clip, p.fadeIn);
+            out->setFadeOut (clip, run.back().fadeOut);
+            out->setClipMuted (clip, p.disabled);
 
             if (p.gain != 1.0)
-                engine::edits::setClipGain (*clip, juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
+                out->setClipGain (clip, juce::Decibels::gainToDecibels ((float) p.gain, -100.0f));
 
             if (p.transpose != 0.0)
-                engine::edits::setPitchChange (*clip, (float) p.transpose);
+                out->setPitchChange (clip, (float) p.transpose);
 
             ++summary.audioClips;
         }
@@ -1263,10 +1251,10 @@ bool Importer::extractAudio (const juce::File& destDir, std::function<bool (doub
     return true;
 }
 
-ImportSummary Importer::build (te::Edit& edit)
+ImportSummary Importer::build (SessionImport::Builder& out)
 {
     auto& d = *impl;
-    d.edit = &edit;
+    d.out = &out;
     d.summary = {};
 
     if (d.project == nullptr)
@@ -1275,12 +1263,12 @@ ImportSummary Importer::build (te::Edit& edit)
     if (auto* app = d.project->getChildByName ("Application"))
         d.summary.applicationName = app->getStringAttribute ("name");
 
-    SessionImport::removePlaceholderTracks (edit);
+    out.removePlaceholderTracks();
 
     d.buildTempo();
 
     if (auto* structure = d.project->getChildByName ("Structure"))
-        d.buildTracks (*structure, nullptr);
+        d.buildTracks (*structure, 0);
 
     if (auto* arrangement = d.project->getChildByName ("Arrangement"))
     {
@@ -1296,7 +1284,7 @@ ImportSummary Importer::build (te::Edit& edit)
     }
 
     d.createAudioClips();
-    SessionImport::finish (edit, d.midiTracks, d.usedFiles, d.summary);
+    out.finish (d.midiTracks, d.usedFiles, d.summary);
     d.summary.notes.add ("Plug-ins, sends and automation aren't brought across.");
     return d.summary;
 }

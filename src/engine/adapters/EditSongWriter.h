@@ -412,6 +412,22 @@ namespace edits
         id; 0 for the start of the song); its id, or 0. */
     uint64_t insertNewTrack (OpenSong&, uint64_t preceding);
 
+    /** The same in a folder (0 for none), after `preceding` (0 for the folder's start). */
+    uint64_t insertNewTrack (OpenSong&, uint64_t folder, uint64_t preceding);
+
+    /** An audio clip played at a speed other than its file's (seconds of the file per second),
+        stretched to keep its pitch or played faster or slower; not for one that follows the
+        tempo. */
+    void setPlaySpeed (OpenSong&, uint64_t clip, double speed, bool stretch);
+
+    /** An audio clip's speed changing along the way: points map the song's seconds to the
+        file's, in order, from the clip's start to its end. Plays a warped copy, rendered in
+        the background. */
+    void warpToPoints (OpenSong&, uint64_t clip, const std::vector<std::pair<double, double>>& songToFile);
+
+    /** How far an audio clip's pitch is moved (semitones, within four octaves either way). */
+    void setPitchChange (OpenSong&, uint64_t clip, float semitones);
+
     /** A built-in device on a track's chain, as its `index`th (-1 for the end, before the
         mixer's own devices); its id, or 0. */
     uint64_t addDevice (OpenSong&, uint64_t track, const juce::String& type, int index = -1,

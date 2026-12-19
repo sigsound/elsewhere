@@ -227,32 +227,31 @@ struct Importer::Impl
         return true;
     }
 
-    SessionImport::Summary build (te::Edit& edit)
+    SessionImport::Summary build (SessionImport::Builder& out)
     {
         SessionImport::Summary summary;
         summary.applicationName = "Pro Tools";
         summary.missingFiles = missing;
 
-        SessionImport::removePlaceholderTracks (edit);
+        out.removePlaceholderTracks();
 
-        te::Track* preceding = nullptr;
+        uint64_t preceding = 0;
         juce::Array<juce::File> used;
 
         for (auto& t : tracks)
         {
-            auto at = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
+            auto at = out.insertTrack (0, preceding);
 
-            if (at == nullptr)
+            if (at == 0)
                 continue;
 
-            preceding = at.get();
+            preceding = at;
             ++summary.tracks;
-            engine::edits::setName (*at, t.name);
-            engine::edits::setColour (*at, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
+            out.setName (at, t.name);
+            out.setColour (at, EngineHelpers::trackColourFor (out.indexAmongAudioTracks (at)));
 
             if (t.pan)
-                if (auto* volume = at->getVolumePlugin())
-                    engine::edits::setPan (*volume, (float) *t.pan);
+                out.setPan (at, (float) *t.pan);
 
             for (auto& r : t.regions)
             {
@@ -265,12 +264,12 @@ struct Importer::Impl
                 auto start = (double) r.start / rate;
                 auto name = r.name.isNotEmpty() ? r.name : it->second.getFileNameWithoutExtension();
 
-                if (SessionImport::addAudioClip (*at, name, it->second, start, start + (double) r.length / rate, (double) r.offset / rate) != nullptr)
+                if (out.addAudioClip (at, name, it->second, start, start + (double) r.length / rate, (double) r.offset / rate) != 0)
                     ++summary.audioClips;
             }
         }
 
-        SessionImport::finish (edit, {}, used, summary);
+        out.finish ({}, used, summary);
 
         summary.notes.add ("Pro Tools sessions don't give Elsewhere their tempo. Set it in the transport bar: the audio stays where it is.");
         summary.notes.add ("Fades, clip gain, volume, pan and plug-ins aren't brought across from a Pro Tools session"
@@ -301,9 +300,9 @@ bool Importer::extractAudio (const juce::File& destDir, std::function<bool (doub
     return impl->error.isEmpty() && impl->extract (destDir, progress);
 }
 
-SessionImport::Summary Importer::build (te::Edit& edit)
+SessionImport::Summary Importer::build (SessionImport::Builder& out)
 {
-    return impl->build (edit);
+    return impl->build (out);
 }
 
 } // namespace elsewhere::ProTools

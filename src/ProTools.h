@@ -34,7 +34,8 @@ namespace ProTools
 
         juce::String getError() const override;
         bool extractAudio (const juce::File& destDir, std::function<bool (double)> progress = {}) override;
-        SessionImport::Summary build (te::Edit&) override;
+        SessionImport::Summary build (SessionImport::Builder&) override;
+        using SessionImport::Importer::build;
 
         /** What the reader found, as JSON (for the self-test). */
         juce::var getSessionData() const;

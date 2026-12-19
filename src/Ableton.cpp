@@ -540,9 +540,9 @@ bool Importer::extractAudio (const juce::File& destDir, std::function<bool (doub
     return getError().isEmpty() && impl->inner->extractAudio (destDir, std::move (progress));
 }
 
-SessionImport::Summary Importer::build (te::Edit& edit)
+SessionImport::Summary Importer::build (SessionImport::Builder& out)
 {
-    auto summary = impl->inner->build (edit);
+    auto summary = impl->inner->build (out);
     summary.skippedReturnTracks = impl->returnTracks;
     summary.notes.clear();
 

@@ -4,6 +4,7 @@
 #include "CubaseTests.h"
 #include "Cubase.h"
 #include "Project.h"
+#include "SessionImportTracktionTests.h"
 
 namespace elsewhere::CubaseTests
 {
@@ -361,7 +362,15 @@ int run (te::Engine& engine, const juce::File& outDir)
 
     Project project (engine, editFile);
     auto& edit = project.getEdit();
-    auto summary = importer.build (edit);
+    elsewhere::engine::EditSelection selection (edit);
+    elsewhere::engine::OpenSong song (edit, selection);
+    auto summary = importer.build (song);
+
+    {
+        juce::String detail;
+        log.check (SessionImport::tracktionWay::importedByIdAsTracktion (engine, cpr, outDir.getChildFile ("both ways"), detail),
+                   cpr.getFileName() + " imported by id just as Tracktion's way imported it (" + detail + ")");
+    }
     log.info (summary.describe().replace ("\n", "\n        "));
 
     log.check (summary.applicationName == "Cubase Studio 4.1.1", "application: " + summary.applicationName);

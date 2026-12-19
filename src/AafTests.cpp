@@ -4,6 +4,7 @@
 #include "AafTests.h"
 #include "Aaf.h"
 #include "Project.h"
+#include "SessionImportTracktionTests.h"
 
 namespace elsewhere::AafTests
 {
@@ -92,7 +93,15 @@ int run (te::Engine& engine, const juce::File& fixtureDir)
 
     Project project (engine, editFile);
     auto& edit = project.getEdit();
-    auto summary = importer.build (edit);
+    elsewhere::engine::EditSelection selection (edit);
+    elsewhere::engine::OpenSong song (edit, selection);
+    auto summary = importer.build (song);
+
+    {
+        juce::String detail;
+        log.check (SessionImport::tracktionWay::importedByIdAsTracktion (engine, aafFile, fixtureDir.getChildFile ("both ways"), detail),
+                   aafFile.getFileName() + " imported by id just as Tracktion's way imported it (" + detail + ")");
+    }
     log.info (summary.describe().replace ("\n", "\n        "));
     log.check (summary.missingFiles.isEmpty(), "found every file, including the moved external ones");
     log.check (summary.applicationName.isNotEmpty(), "read the application name: " + summary.applicationName);

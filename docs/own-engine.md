@@ -4307,6 +4307,24 @@ nothing that plays sound depends on Tracktion's objects.
     declared in headers of their own; `OldEffects.cpp` and `ImportedFeatures.cpp` keep what
     the app runs. The checks are unchanged.
 
+    15h-6g-4: songs from other apps imported by id. Each importer (DAWproject, and Cubase
+    and Ableton Live through it, Pro Tools and AAF) reads its file as before and makes the
+    song through a `SessionImport::Builder`: the tempo and time signatures, tracks and groups
+    with their names, colours, faders, mute and solo, MIDI clips and their notes, audio
+    clips (played at a speed, or warped to points) with their fades, gain and pitch, and the
+    finishing touches (a synth for MIDI tracks, clip slots, sends). The app's `SongBuilder`
+    makes them in the song, by id; three new adapters cover a track made inside a group, a
+    clip's play speed and warping a clip to points. The DAWproject reader keeps every track
+    and clip by id, so its audio is placed track by track in the order the tracks were made
+    rather than the order they happened to be in memory. Measuring the mix's headroom stays
+    with rendering. The checks build with a `TracktionBuilder`, the old code as it was
+    (`SessionImportTracktionTests.h`), and import each session into two copies of one new
+    project, Tracktion's way and by id: the DAWproject, Cubase and Ableton Live fixtures and
+    ptformat's sample Pro Tools sessions come out the same, and the summaries match. Left
+    out of the comparison: the transport's start and loop points, which Tracktion's tempo
+    change rewrote where they already were. The AAF check runs where its
+    fixture is made. Failing with the by-id fade-in doubled.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

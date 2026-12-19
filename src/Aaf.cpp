@@ -1261,26 +1261,26 @@ struct Importer::Impl
     }
 
     //==============================================================================
-    SessionImport::Summary build (te::Edit& edit)
+    SessionImport::Summary build (SessionImport::Builder& out)
     {
         SessionImport::Summary summary;
         summary.applicationName = applicationName;
         summary.missingFiles = missing;
 
-        SessionImport::removePlaceholderTracks (edit);
+        out.removePlaceholderTracks();
 
-        te::Track* preceding = nullptr;
+        uint64_t preceding = 0;
         juce::Array<juce::File> used;
 
         for (size_t i = 0; i < tracks.size(); ++i)
         {
             auto& t = tracks[i];
-            auto at = engine::edits::insertNewAudioTrack (edit, nullptr, preceding);
+            auto at = out.insertTrack (0, preceding);
 
-            if (at == nullptr)
+            if (at == 0)
                 continue;
 
-            preceding = at.get();
+            preceding = at;
             ++summary.tracks;
 
             // Mono tracks of a stereo pair: pan them apart (by the file names) unless the AAF says
@@ -1308,16 +1308,12 @@ struct Importer::Impl
             if (sameAsNeighbour && pan && std::abs (*pan) > 0.99)
                 name << (*pan < 0 ? " L" : " R");
 
-            engine::edits::setName (*at, name);
-            engine::edits::setColour (*at, EngineHelpers::trackColourFor (te::getAudioTracks (edit).indexOf (at.get())));
+            out.setName (at, name);
+            out.setColour (at, EngineHelpers::trackColourFor (out.indexAmongAudioTracks (at)));
+            out.setVolumeDb (at, (float) t.volumeDb);
 
-            if (auto* volume = at->getVolumePlugin())
-            {
-                engine::edits::setVolumeDb (*volume, (float) t.volumeDb);
-
-                if (pan)
-                    engine::edits::setPan (*volume, (float) *pan);
-            }
+            if (pan)
+                out.setPan (at, (float) *pan);
 
             for (auto& c : t.clips)
             {
@@ -1328,18 +1324,18 @@ struct Importer::Impl
 
                 used.addIfNotAlreadyThere (e.local);
 
-                if (auto clip = SessionImport::addAudioClip (*at, c.name.isNotEmpty() ? c.name : e.local.getFileNameWithoutExtension(),
-                                                              e.local, c.start, c.end, c.sourceStart))
+                if (auto clip = out.addAudioClip (at, c.name.isNotEmpty() ? c.name : e.local.getFileNameWithoutExtension(),
+                                                  e.local, c.start, c.end, c.sourceStart))
                 {
-                    engine::edits::setClipGain (*clip, (float) c.gainDb);
-                    engine::edits::setFadeIn (*clip, te::TimeDuration::fromSeconds (std::min (c.fadeIn, c.end - c.start)));
-                    engine::edits::setFadeOut (*clip, te::TimeDuration::fromSeconds (std::min (c.fadeOut, c.end - c.start)));
+                    out.setClipGain (clip, (float) c.gainDb);
+                    out.setFadeIn (clip, std::min (c.fadeIn, c.end - c.start));
+                    out.setFadeOut (clip, std::min (c.fadeOut, c.end - c.start));
                     ++summary.audioClips;
                 }
             }
         }
 
-        SessionImport::finish (edit, {}, used, summary);
+        out.finish ({}, used, summary);
 
         summary.notes.add ("AAF files don't include the tempo. Set it in the transport bar: the audio stays where it is.");
 
@@ -1369,9 +1365,9 @@ bool Importer::extractAudio (const juce::File& destDir, std::function<bool (doub
     return impl->error.isEmpty() && impl->extract (destDir, progress);
 }
 
-SessionImport::Summary Importer::build (te::Edit& edit)
+SessionImport::Summary Importer::build (SessionImport::Builder& out)
 {
-    return impl->build (edit);
+    return impl->build (out);
 }
 
 } // namespace elsewhere::Aaf

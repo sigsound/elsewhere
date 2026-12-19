@@ -1343,7 +1343,7 @@ public:
 
                 auto& project = mainComponent->getProject();
                 auto& edit = project.getEdit();
-                auto summary = importer->build (edit);
+                auto summary = importer->build (mainComponent->getViewState().song());
                 summary.headroomDb = SessionImport::addHeadroom (edit);
                 edit.getUndoManager().clearUndoHistory();
                 saveProject();

@@ -6,6 +6,7 @@
 #include "Mixing.h"
 #include "Project.h"
 #include "SessionImport.h"
+#include "SessionImportTracktionTests.h"
 
 namespace elsewhere::DawProjectTests
 {
@@ -302,8 +303,16 @@ namespace
         log.check (importer.extractAudio (editFile.getParentDirectory().getChildFile ("Samples/Imported")), "copied the audio");
 
         auto project = std::make_unique<Project> (engine, editFile);
-        summary = importer.build (project->getEdit());
+        {
+            elsewhere::engine::EditSelection selection (project->getEdit());
+            elsewhere::engine::OpenSong song (project->getEdit(), selection);
+            summary = importer.build (song);
+        }
         log.info (summary.describe().replace ("\n", "\n        "));
+
+        juce::String detail;
+        log.check (SessionImport::tracktionWay::importedByIdAsTracktion (engine, file, dir.getSiblingFile (dir.getFileName() + " both ways"), detail),
+                   file.getFileName() + " imported by id just as Tracktion's way imported it (" + detail + ")");
         return project;
     }
 }
@@ -432,7 +441,14 @@ int run (te::Engine& engine, const juce::File& outDir)
         // From 1 s on the timeline: the file's first second over 2 s (half speed), then 2 s at normal speed.
         // So the bursts should land at 1 + 1.0 = 2.0 s, 1 + 2.5 = 3.5 s and 1 + 3.5 = 4.5 s
         auto track = te::getAudioTracks (warpEdit).getFirst();
-        auto clip = SessionImport::addWarpedAudioClip (*track, "Warped", clickFile, { { 1.0, 0.0 }, { 3.0, 1.0 }, { 5.0, 3.0 } });
+        te::WaveAudioClip::Ptr clip;
+        {
+            elsewhere::engine::EditSelection selection (warpEdit);
+            elsewhere::engine::OpenSong song (warpEdit, selection);
+            SessionImport::SongBuilder builder (song);
+            const auto id = builder.addWarpedAudioClip (track->itemID.getRawID(), "Warped", clickFile, { { 1.0, 0.0 }, { 3.0, 1.0 }, { 5.0, 3.0 } });
+            clip = dynamic_cast<te::WaveAudioClip*> (te::findClipForID (warpEdit, te::EditItemID::fromRawID (id)));
+        }
         log.check (clip != nullptr && clip->getWarpTime(), "made a clip with warp markers");
 
         // Waits for the file it plays (rendered in the background) to change and appear
@@ -515,6 +531,26 @@ int run (te::Engine& engine, const juce::File& outDir)
             clip->setPitchChange (12.0f);
             waitForPlaybackFile();
             renderAndCheck ("warp-transposed-render.wav", 2000.0);
+        }
+    }
+
+    // Pro Tools sessions (ptformat's samples, where the source is at hand), Tracktion's way and by id
+    log.text << "\nPro Tools sessions both ways\n";
+    {
+        const auto bins = juce::File (__FILE__).getParentDirectory().getSiblingFile ("libs/ptformat/bins");
+
+        for (auto& session : bins.findChildFiles (juce::File::findFiles, false, "*.ptx;*.ptf;*.pts"))
+        {
+            // (some are sessions Elsewhere can't read at all)
+            if (auto opened = SessionImport::open (session); opened == nullptr || opened->getError().isNotEmpty())
+            {
+                log.info (session.getFileName() + " isn't one Elsewhere opens: skipped");
+                continue;
+            }
+
+            juce::String detail;
+            log.check (SessionImport::tracktionWay::importedByIdAsTracktion (engine, session, outDir.getChildFile ("Pro Tools both ways").getChildFile (session.getFileNameWithoutExtension()), detail),
+                       session.getFileName() + " imported by id just as Tracktion's way imported it (" + detail + ")");
         }
     }
 

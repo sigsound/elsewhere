@@ -4,6 +4,7 @@
 #include "AbletonTests.h"
 #include "Ableton.h"
 #include "Project.h"
+#include "SessionImportTracktionTests.h"
 
 namespace elsewhere::AbletonTests
 {
@@ -209,8 +210,16 @@ namespace
             xml->writeTo (outDir.getChildFile (set.getFileNameWithoutExtension() + "-as-dawproject.xml"));
 
         auto project = std::make_unique<Project> (engine, editFile);
-        summary = importer.build (project->getEdit());
+        {
+            elsewhere::engine::EditSelection selection (project->getEdit());
+            elsewhere::engine::OpenSong song (project->getEdit(), selection);
+            summary = importer.build (song);
+        }
         log.info (summary.describe().replace ("\n", "\n        "));
+
+        juce::String detail;
+        log.check (SessionImport::tracktionWay::importedByIdAsTracktion (engine, set, outDir.getSiblingFile (outDir.getFileName() + " both ways"), detail),
+                   set.getFileName() + " imported by id just as Tracktion's way imported it (" + detail + ")");
         return project;
     }
 }

@@ -7,6 +7,8 @@
 #include "Ableton.h"
 #include "Cubase.h"
 #include "Project.h"
+#include "engine/adapters/EditSelection.h"
+#include "engine/adapters/OpenSong.h"
 
 namespace elsewhere::ImportInspector
 {
@@ -46,7 +48,9 @@ int run (te::Engine& engine, const juce::File& session, const juce::File& outDir
 
     Project project (engine, editFile);
     auto& edit = project.getEdit();
-    auto summary = importer->build (edit);
+    elsewhere::engine::EditSelection selection (edit);
+    elsewhere::engine::OpenSong song (edit, selection);
+    auto summary = importer->build (song);
     summary.headroomDb = SessionImport::addHeadroom (edit);
     project.save();
 

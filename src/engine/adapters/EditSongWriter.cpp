@@ -1963,6 +1963,56 @@ namespace edits
         return 0;
     }
 
+    uint64_t insertNewTrack (OpenSong& song, uint64_t folder, uint64_t preceding)
+    {
+        if (auto t = insertNewAudioTrack (song.tracktionEdit(), song.tracktionTrack (folder), song.tracktionTrack (preceding)))
+            return t->itemID.getRawID();
+
+        return 0;
+    }
+
+    void setPlaySpeed (OpenSong& song, uint64_t clip, double speed, bool stretch)
+    {
+        if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+        {
+            setTimeStretchMode (*c, stretch ? te::TimeStretcher::defaultMode : te::TimeStretcher::disabled);
+            setSpeedRatio (*c, speed);
+        }
+    }
+
+    void warpToPoints (OpenSong& song, uint64_t clip, const std::vector<std::pair<double, double>>& points)
+    {
+        auto* c = dynamic_cast<te::WaveAudioClip*> (song.tracktionClip (clip));
+
+        if (c == nullptr || points.size() < 2)
+            return;
+
+        // Warp time runs with the timeline, lined up with the file where the clip starts, so the
+        // clip plays its warped copy from there at normal speed. The file before that point is
+        // left unwarped (it isn't heard).
+        const auto start = points.front().first, end = points.back().first, offset = points.front().second;
+        auto& warp = c->getWarpTimeManager();
+        warp.state.getChildWithName (te::IDs::WARPMARKERS).removeAllChildren (nullptr);
+        warp.insertMarker ({});
+
+        for (auto& [t, s] : points)
+            if (s > 1.0e-9)
+                warp.insertMarker ({ te::TimePosition::fromSeconds (s), te::TimePosition::fromSeconds (offset + t - start) });
+
+        warp.setWarpEndMarkerTime (te::TimePosition::fromSeconds (offset + end - start));
+        setTimeStretchMode (*c, te::TimeStretcher::defaultMode);
+        c->setWarpTime (true);
+        c->updateSourceFile();      // start rendering the warped copy it'll play
+        setClipPosition (*c, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
+                               te::TimeDuration::fromSeconds (offset) });
+    }
+
+    void setPitchChange (OpenSong& song, uint64_t clip, float semitones)
+    {
+        if (auto* c = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (clip)))
+            setPitchChange (*c, semitones);
+    }
+
     uint64_t addDevice (OpenSong& song, uint64_t track, const juce::String& type, int index,
                         const std::function<void (juce::ValueTree&)>& setUp)
     {

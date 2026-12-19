@@ -40,7 +40,8 @@ namespace DawProject
 
         juce::String getError() const override;
         bool extractAudio (const juce::File& destDir, std::function<bool (double)> progress = {}) override;
-        ImportSummary build (te::Edit&) override;
+        ImportSummary build (SessionImport::Builder&) override;
+        using SessionImport::Importer::build;
 
     private:
         struct Impl;
