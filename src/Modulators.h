@@ -19,23 +19,30 @@ namespace elsewhere
 */
 namespace Modulators
 {
-    /** Elsewhere's wave choices, as indices into te::LFOModifier::Wave. */
+    /** Elsewhere's wave choices, as the LFO numbers them (engine::Lfo::Wave). */
     inline const std::vector<std::pair<juce::String, int>>& waves()
     {
+        using L = engine::Lfo;
         static const std::vector<std::pair<juce::String, int>> w = {
-            { "Sine", te::LFOModifier::waveSine }, { "Triangle", te::LFOModifier::waveTriangle },
-            { "Saw Up", te::LFOModifier::waveSawUp }, { "Saw Down", te::LFOModifier::waveSawDown },
-            { "Square", te::LFOModifier::waveSquare }, { "Random", te::LFOModifier::random },
-            { "Smooth", te::LFOModifier::noise } };
+            { "Sine", L::sine }, { "Triangle", L::triangle }, { "Saw Up", L::sawUp }, { "Saw Down", L::sawDown },
+            { "Square", L::square }, { "Random", L::random }, { "Smooth", L::smooth } };
         return w;
     }
 
-    /** Keeps a bipolar LFO centred on the knob whatever the depth (the engine's LFO adds
-        its offset before converting to bipolar). */
-    inline void centre (te::LFOModifier& lfo)
+    /** The lengths an LFO's rate can be given in, as the LFO numbers them (engine::Lfo::Rate). */
+    inline juce::StringArray rateTypes()
+    {
+        return { "Hertz", "4 Bars", "2 Bars", "1 Bar", "1/2 T", "1/2", "1/2 D", "1/4 T", "1/4", "1/4 D",
+                 "1/8 T", "1/8", "1/8 D", "1/16 T", "1/16", "1/16 D", "1/32 T", "1/32", "1/32 D",
+                 "1/64 T", "1/64", "1/64 D" };
+    }
+
+    /** Keeps a bipolar LFO centred on the knob whatever the depth (the LFO adds its offset
+        before converting to bipolar). */
+    inline void centre (const SongModulator& lfo)
     {
         // (as part of whatever step changed the depth, and only if it moves)
-        const SongControl depth (*lfo.depthParam), bipolar (*lfo.bipolarParam), offset (*lfo.offsetParam);
+        const auto depth = lfo.control ("depth"), bipolar = lfo.control ("biopolar"), offset = lfo.control ("offset");
         const auto want = bipolar.value() > 0.5f ? (1.0f - depth.value()) * 0.5f : 0.0f;
 
         if (std::abs (offset.value() - want) > 1.0e-6f)
@@ -56,27 +63,26 @@ namespace Modulators
         return ids;
     }
 
-    inline te::LFOModifier::Ptr addLFO (te::Track& track)
+    /** Puts a new LFO on the end of a track's modulators, by id: its id, or 0 for a track
+        that can't have one. */
+    inline uint64_t addLFO (engine::OpenSong& song, uint64_t track)
     {
-        if (track.getModifierList() == nullptr)
-            return {};
+        const auto id = engine::edits::insertModulator (song, track, "LFO", -1);
 
-        auto m = engine::edits::insertModulator (track, juce::ValueTree (te::IDs::LFO), -1, nullptr);
-        te::LFOModifier::Ptr lfo (dynamic_cast<te::LFOModifier*> (m.get()));
-
-        if (lfo != nullptr)
+        if (id != 0)
         {
             // Sensible start: a 1-bar sine synced to the song, swinging both ways around the knob
-            SongControl (*lfo->rateTypeParam).set ((float) te::ModifierCommon::bar);
-            SongControl (*lfo->rateParam).set (1.0f);
-            SongControl (*lfo->syncTypeParam).set ((float) te::ModifierCommon::transport);
-            SongControl (*lfo->depthParam).set (1.0f);
-            SongControl (*lfo->bipolarParam).set (1.0f);
-            SongControl (*lfo->phaseParam).set (0.0f);
-            centre (*lfo);
+            const SongModulator lfo (song, id);
+            lfo.control ("rateType").set ((float) engine::Lfo::bar);
+            lfo.control ("rate").set (1.0f);
+            lfo.control ("syncType").set ((float) engine::Lfo::transport);
+            lfo.control ("depth").set (1.0f);
+            lfo.control ("biopolar").set (1.0f);
+            lfo.control ("phase").set (0.0f);
+            centre (lfo);
         }
 
-        return lfo;
+        return id;
     }
 }
 
@@ -85,7 +91,7 @@ namespace Modulators
 class LfoDisplay : public juce::Component, private juce::Timer
 {
 public:
-    LfoDisplay (te::LFOModifier& l) : lfo (&l)  { startTimerHz (30); }
+    explicit LfoDisplay (const SongModulator& l) : lfo (l)  { startTimerHz (30); }
 
     void paint (juce::Graphics& g) override
     {
@@ -95,19 +101,19 @@ public:
         r.reduce (4, 6);
 
         const auto colour = Colours::modulation;
-        const int wave = juce::roundToInt (lfo->waveParam->getCurrentValue());
-        const bool bipolar = lfo->bipolarParam->getCurrentValue() > 0.5f;
-        const float depth = lfo->depthParam->getCurrentValue();
+        const int wave = juce::roundToInt (lfo.control ("wave").current());
+        const bool bipolar = lfo.control ("biopolar").current() > 0.5f;
+        const float depth = lfo.control ("depth").current();
 
         auto shape = [&] (float ph) -> float
         {
             switch (wave)
             {
-                case te::LFOModifier::waveSine:     return 0.5f + 0.5f * std::sin (ph * juce::MathConstants<float>::twoPi);
-                case te::LFOModifier::waveTriangle: return 1.0f - std::abs (2.0f * ph - 1.0f);
-                case te::LFOModifier::waveSawUp:    return ph;
-                case te::LFOModifier::waveSawDown:  return 1.0f - ph;
-                case te::LFOModifier::waveSquare:   return ph < 0.5f ? 1.0f : 0.0f;
+                case engine::Lfo::sine:     return 0.5f + 0.5f * std::sin (ph * juce::MathConstants<float>::twoPi);
+                case engine::Lfo::triangle: return 1.0f - std::abs (2.0f * ph - 1.0f);
+                case engine::Lfo::sawUp:    return ph;
+                case engine::Lfo::sawDown:  return 1.0f - ph;
+                case engine::Lfo::square:   return ph < 0.5f ? 1.0f : 0.0f;
                 default:                            return 0.5f + 0.4f * std::sin (ph * 13.0f) * std::cos (ph * 7.0f);
             }
         };
@@ -134,15 +140,14 @@ public:
 
         // Live position
         // As the engine plays it, when it does
-        const auto shown = engine::LivePlayback::shownModulator (*lfo);
-        auto phase = shown ? shown->first : lfo->getCurrentPhase();
-        auto pos = juce::Point<float> (r.getX() + r.getWidth() * phase, toY (shown ? shown->second : lfo->getCurrentValue()));
+        const auto [phase, value] = lfo.now();
+        auto pos = juce::Point<float> (r.getX() + r.getWidth() * phase, toY (value));
         g.setColour (Colours::text);
         g.fillEllipse (juce::Rectangle<float> (7, 7).withCentre (pos));
     }
 
 private:
-    te::LFOModifier::Ptr lfo;
+    SongModulator lfo;
     void timerCallback() override   { repaint(); }
 };
 
@@ -156,11 +161,11 @@ class LfoPanel : public juce::Component,
 public:
     /** The panel for one of the song's LFOs, by its id. */
     LfoPanel (engine::OpenSong& s, uint64_t id)
-        : modulator (s, id), lfo (dynamic_cast<te::LFOModifier*> (modulator.tracktion())), display (*lfo),
+        : modulator (s, id), display (modulator),
           rate (modulator.control ("rate"), "Hz", colour()), depth (modulator.control ("depth"), "Depth", colour()),
           phase (modulator.control ("phase"), "Phase", colour()), bipolar (modulator.control ("biopolar"), "Bipolar", colour())
     {
-        jassert (lfo != nullptr);
+        jassert (modulator.exists());
 
         for (auto& [name, w] : Modulators::waves())
         {
@@ -171,7 +176,7 @@ public:
             addAndMakeVisible (b);
         }
 
-        rateType.addItemList (te::ModifierCommon::getRateTypeChoices(), 1);
+        rateType.addItemList (Modulators::rateTypes(), 1);
         rateType.changeItemText (1, "Hz (free)");
         rateType.onChange = [this] { chooseRateType (rateType.getSelectedId() - 1); };
         addAndMakeVisible (rateType);
@@ -361,7 +366,6 @@ public:
 
 private:
     SongModulator modulator;
-    te::LFOModifier::Ptr lfo;     // the LFO running, for its display (Tracktion's until 15h)
     LfoDisplay display;
     DeviceUI::Knob rate, depth, phase;
     DeviceUI::Toggle bipolar;
@@ -527,7 +531,7 @@ private:
             return;
 
         if (std::exchange (recentre, false))
-            Modulators::centre (*lfo);
+            Modulators::centre (modulator);
 
         // (a row being dragged keeps its slider)
         for (auto* r : rows)

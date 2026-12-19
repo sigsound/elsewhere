@@ -2317,14 +2317,16 @@ private:
                 }
             }
 
-            if (auto lfo = Modulators::addLFO (track))
+            auto& song = mainComponent->getViewState().song();
+
+            if (auto lfo = Modulators::addLFO (song, track.itemID.getRawID()))
             {
                 {
-                    LfoPanel panel (mainComponent->getViewState().song(), lfo->itemID.getRawID());
+                    LfoPanel panel (song, lfo);
                     panel.setSize (LfoPanel::idealWidth, height);
                     save (panel, "device_lfo" + suffix);
                 }
-                lfo->remove();
+                SongModulator (song, lfo).remove();
             }
         }
 
@@ -2789,10 +2791,12 @@ private:
                         engine::edits::addDevice (at->pluginList, d.type, index++);
 
                     // ...and an LFO moving the first device's first knob
-                    if (auto lfo = Modulators::addLFO (*at))
+                    auto& song = mc->getViewState().song();
+
+                    if (auto lfo = Modulators::addLFO (song, at->itemID.getRawID()))
                         if (auto first = at->pluginList[0])
                             if (auto p = first->getAutomatableParameters()[1])
-                                p->addModifier (*lfo, 0.4f);
+                                SongModulator (song, lfo).move (first->itemID.getRawID(), p->paramID.toStdString(), 0.4f);
 
                     mc->getViewState().selectionManager.deselectAll();
                     mc->getViewState().detailMode = EditViewState::DetailMode::devices;

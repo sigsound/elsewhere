@@ -1700,6 +1700,15 @@ namespace edits
     }
 
     //==============================================================================
+    uint64_t insertModulator (OpenSong& song, uint64_t track, const std::string& type, int index)
+    {
+        if (auto* t = song.tracktionTrack (track))
+            if (auto m = insertModulator (*t, juce::ValueTree (juce::Identifier (type)), index, nullptr))
+                return m->itemID.getRawID();
+
+        return 0;
+    }
+
     te::Modifier::Ptr insertModulator (te::Track& track, juce::ValueTree v, int index, engine::EditSelection* sm)
     {
         auto* list = track.getModifierList();

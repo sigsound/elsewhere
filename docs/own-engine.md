@@ -4221,6 +4221,20 @@ nothing that plays sound depends on Tracktion's objects.
     sections among its 300 steps, the whole song the same as Tracktion's way; failing with
     a section's notes nudged).
 
+    15h-6d-12: modulators by id. `Modulators.h` works on the song: an LFO's waves and the
+    lengths its rate can be given in are the engine's own (`engine::Lfo`), it's kept centred
+    through its SongModulator's controls, and `addLFO (song, track)` puts one on a track by
+    id (through the new bridge `edits::insertModulator (OpenSong&, track, type, index)`),
+    returning its id. The LFO panel's wave display reads its controls from the song and
+    where it is now from `SongModulator::now()` (the engine's, or Tracktion's when the engine
+    isn't playing it). A SongModulator keeps Tracktion's modulator alive while it's held, so
+    a panel's knobs stay safe to read between an LFO being deleted and the panel letting go
+    (what the panel's own hold on it did before). The device menu's LFO, and the dev tools,
+    add by id. Tracktion's versions move to the checks' `ModulatorsTracktionTests.h`.
+    Mixing 54 to 28; device and control adapters 512 to 514; the app 3,075 to 3,051.
+    Tests: "modulators" (its LFOs added by id on the song's side, the song the same as
+    Tracktion's way through 300 steps; failing with a new LFO's depth nudged).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

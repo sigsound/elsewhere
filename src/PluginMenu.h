@@ -181,7 +181,8 @@ namespace PluginMenu
     }
 
     /** Shows the menu and inserts the chosen plugin into the track's chain at the given index (-1 = end, before the mixer). */
-    inline void showForTrack (te::Track& track, int index, juce::Component* target = nullptr, std::function<void (te::Plugin&)> onAdded = {})
+    inline void showForTrack (te::Track& track, int index, juce::Component* target = nullptr, std::function<void (te::Plugin&)> onAdded = {},
+                              std::function<void()> addLfo = {})
     {
         auto trackRef = te::Track::Ptr (&track);
 
@@ -194,11 +195,11 @@ namespace PluginMenu
         });
 
         // Modulators live on the track rather than in the plugin chain
-        if (track.getModifierList() != nullptr)
+        if (track.getModifierList() != nullptr && addLfo != nullptr)
         {
             menu.addSectionHeader ("Modulators");
             juce::PopupMenu::Item lfo ("LFO (move any knob on this track)");
-            lfo.action = [trackRef] { Modulators::addLFO (*trackRef); };
+            lfo.action = addLfo;
             lfo.setColour (Colours::modulation);
             menu.addItem (lfo);
         }
@@ -212,7 +213,8 @@ namespace PluginMenu
                               std::function<void (uint64_t device)> onAdded = {})
     {
         if (auto* t = song.tracktionTrack (track))
-            showForTrack (*t, index, target, [onAdded] (te::Plugin& p) { if (onAdded) onAdded (p.itemID.getRawID()); });
+            showForTrack (*t, index, target, [onAdded] (te::Plugin& p) { if (onAdded) onAdded (p.itemID.getRawID()); },
+                          [&song, track] { Modulators::addLFO (song, track); });
     }
 }
 

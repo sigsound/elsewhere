@@ -32,6 +32,7 @@
 #include "../../TakesTracktionTests.h"
 #include "../../ImportsTracktionTests.h"
 #include "../../drums/DrumTrackTracktionTests.h"
+#include "../../ModulatorsTracktionTests.h"
 #include "../../Comments.h"
 #include "../../ClipList.h"
 #include "../../TransportBar.h"
@@ -1874,7 +1875,7 @@ namespace
                         umA.beginNewTransaction ("Add LFO");
                         Modulators::addLFO (*te::getAudioTracks (*editA)[0]);
                         songB.newStep ("Add LFO");
-                        Modulators::addLFO (*te::getAudioTracks (*editB)[0]);
+                        Modulators::addLFO (songB, te::getAudioTracks (*editB)[0]->itemID.getRawID());
                         rebuildAfter = true;
                         ++added;
                         break;

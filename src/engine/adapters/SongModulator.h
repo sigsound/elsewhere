@@ -6,6 +6,8 @@
 #include "OpenSong.h"
 #include "SongControl.h"
 #include "SongDevice.h"
+#include "LivePlayback.h"
+#include "../Modulation.h"
 
 namespace elsewhere
 {
@@ -20,7 +22,7 @@ namespace elsewhere
 class SongModulator
 {
 public:
-    SongModulator (engine::OpenSong& s, uint64_t modulatorId) : song (&s), id (modulatorId) {}
+    SongModulator (engine::OpenSong& s, uint64_t modulatorId) : song (&s), id (modulatorId), running (tracktion()) {}
 
     uint64_t getId() const noexcept                 { return id; }
     engine::OpenSong& getSong() const noexcept      { return *song; }
@@ -60,6 +62,24 @@ public:
                 return m;
 
         return nullptr;
+    }
+
+    /** Where it is now: its place in its cycle (0 to 1) and its output, as the engine plays
+        it live, or as Tracktion's runs when the engine isn't playing it (0, 0 if it's gone). */
+    std::pair<float, float> now() const
+    {
+        if (auto* m = tracktion())
+        {
+            if (const auto shown = engine::LivePlayback::shownModulator (*m))
+                return *shown;
+
+            if (auto* lfo = dynamic_cast<te::LFOModifier*> (m))
+                return { lfo->getCurrentPhase(), lfo->getCurrentValue() };
+
+            return { 0.0f, m->getCurrentValue() };
+        }
+
+        return { 0.0f, 0.0f };
     }
 
     /** One of its own controls ("wave", "rate", "rateType", "syncType", "depth", "biopolar",
@@ -159,6 +179,10 @@ public:
 private:
     engine::OpenSong* song;
     uint64_t id;
+
+    // Tracktion's modulator, kept while this is, so its controls (a panel's knobs) stay safe
+    // to read after it's taken out of the song, until whatever shows it lets go (until 15h)
+    te::Modifier::Ptr running;
 
     const engine::Node* assignment (uint64_t device, const std::string& controlId) const
     {

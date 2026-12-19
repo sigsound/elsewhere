@@ -346,6 +346,10 @@ namespace edits
         given a selection. */
     te::Modifier::Ptr insertModulator (te::Track&, juce::ValueTree, int index, engine::EditSelection*);
 
+    /** The same for one of the song's tracks by id, a new modulator of a type ("LFO"): its id,
+        or 0 for a track that can't have one. */
+    uint64_t insertModulator (OpenSong&, uint64_t track, const std::string& type, int index);
+
     /** Freezes a track (or unfreezes it) on its own; one whose sound goes to another track
         can't be, as Tracktion has said. */
     void setFrozen (te::AudioTrack&, bool);
