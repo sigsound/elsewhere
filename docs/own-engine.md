@@ -4461,6 +4461,21 @@ nothing that plays sound depends on Tracktion's objects.
     latency as Tracktion's build has them. Failing with the MIDI outputs left out: the
     track sent to a MIDI output found differently, and its MIDI not sent.
 
+    15h-6e-5c: while the engine plays a song's whole block, a change to the song (a device
+    added or taken away, a clip moved, a track added) has the engine build the song anew
+    alone, with its inputs as they are now, and make the plan it plays the whole block by from
+    the song (`planFor`), in place of Tracktion building a graph to ask it for its part
+    (Tracktion's transport asks first, `hostRebuilds`, a new patch). Tracktion's last graph
+    stays, unplayed. Tracktion still builds one when the engine isn't playing the whole block,
+    or wouldn't once it's changed, when the device's rate or block size has changed, or when
+    an input's one only Tracktion plays; then the plan's still compared with its build. The
+    new plan's swapped in at once, so a change no longer has Tracktion's graph play the blocks
+    between its build starting and the song's node being prepared. Tests: the live changes'
+    instrument taken away and put back as it plays, heard gone and back, every block played
+    whole, built by the engine alone with no graph from Tracktion; and the same heard with
+    Tracktion building them. Failing with the song left as it was: the instrument still heard
+    once it's gone.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -222,7 +222,8 @@ namespace
     LiveInputs& liveInputsForEngine (te::Engine& engine);
 
     std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 }, hostDrivenBlocks { 0 };
-    std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 };
+    std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 }, songRebuildsAlone { 0 };
+    std::atomic<bool> songsRebuiltAlone { true };
     std::atomic<bool> muteLateBlocks { true };
     std::atomic<bool> inputsSkippedWhenUnused { true };
     std::atomic<int> planLatenciesCompared { 0 }, planLatencyDifferences { 0 };
@@ -500,7 +501,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     };
 
     //==============================================================================
-    bool rebuildInputsAlone (te::Edit&);
+    bool rebuildInputsAlone (te::Edit&, bool inputsChanged = true);
 
     /** One song as the engine plays it live: the player that runs on the audio thread, and
         the song and graph it was last given. Kept while any of Tracktion's graphs for the
@@ -817,6 +818,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         }
 
         HostGraph* getHostGraph() const noexcept    { return hostGraph.load (std::memory_order_acquire); }
+
+        /** Whether the engine plays the song's whole block itself now. Main thread. */
+        bool playsWhole() const noexcept            { return currentHostGraph != nullptr && currentHostGraph->eligible; }
+
+        /** The rate and block size the song was last built for. */
+        ProcessSpec getSpec() const noexcept        { return spec; }
 
         /** Why the engine doesn't play the whole block itself; empty if it does. Main thread. */
         const char* whyNotHosted() const noexcept   { return currentHostGraph == nullptr ? "Tracktion plays the song" : currentHostGraph->whyNot; }
@@ -1293,6 +1300,141 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         int numSamples = 0;
     };
 
+    static bool hasInsert (te::Edit& edit)
+    {
+        for (auto* p : te::getAllPlugins (edit, false))
+            if (dynamic_cast<te::InsertPlugin*> (p) != nullptr)
+                return true;
+
+        return false;
+    }
+
+    /** What the engine plays in place of Tracktion's graph for a song, if it can, as the song
+        has it: the whole of it as late as the latest of what the song plays into (its main
+        output, or another it sends to), and the other outputs it sends to. Main thread. */
+    std::shared_ptr<HostGraph> planFor (LiveSong& song, double sampleRate, int blockSize, bool tracktionInputs)
+    {
+        auto plan = std::make_shared<HostGraph>();
+        plan->sampleRate = sampleRate;
+        plan->songLatency = song.getLatencySamples();
+        plan->latency = plan->songLatency;
+
+        struct Out { int key; int latency; te::OutputDevice* device; };
+        std::vector<Out> outs;
+
+        for (auto [key, latency] : song.getTapLatencies())
+            if (auto* d = otherOutputFor (song.getEdit().engine, key))
+                outs.push_back ({ key, latency, d });
+
+        for (auto& o : outs)
+            plan->latency = std::max (plan->latency, o.latency);
+
+        auto refuse = [&plan] (const char* why) { plan->whyNot = why; return plan; };
+
+        auto& edit = song.getEdit();
+        auto& dm = edit.engine.getDeviceManager();
+        auto* device = dm.getDefaultWaveOutDevice();
+        auto* context = edit.getCurrentPlaybackContext();
+
+        if (! isOwn() || device == nullptr || ! device->isEnabled() || context == nullptr)
+            return refuse ("the engine's off, or there's no main output");
+
+        if (edit.getIsPreviewEdit())
+            return refuse ("a preview");
+
+        if (tracktionInputs)
+            return refuse ("an input Tracktion plays");
+
+        if (edit.masterFadeIn.get() > te::TimeDuration() || edit.masterFadeOut.get() > te::TimeDuration()
+             || edit.getRackList().size() > 0 || hasInsert (edit))
+            return refuse ("a master fade, a rack or an insert");
+
+        for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
+            if (auto* m = dm.getMidiOutDevice (i); m != nullptr && m->isEnabled()
+                 && (m->isSendingClock() || m->isSendingTimecode() || m->isSendingControllerMidiClock()))
+                return refuse ("MIDI clock or timecode sent");
+
+        // The click, if it goes anywhere, on the main output
+        for (int i = 0; i < dm.getNumOutputDevices(); ++i)
+            if (auto* d = dm.getOutputDeviceAt (i); d != nullptr && d != device && edit.isClickTrackDevice (*d))
+                return refuse ("the click on another output");
+
+        const auto& channels = device->getChannels();
+
+        if ((int) channels.size() != 2 || (int) channels.size() > HostGraph::maxChannels)
+            return refuse ("the main output's channels aren't the song's");
+
+        plan->numDeviceChannels = (int) channels.size();
+
+        for (size_t c = 0; c < channels.size(); ++c)
+            plan->deviceIndex[c] = channels[c].indexInDevice;
+
+        ProcessSpec spec;
+        spec.sampleRate = sampleRate;
+        spec.maxBlockSize = std::max (blockSize, 16384);     // as long as a block the engine plays whole can be
+
+        auto delayFor = [&spec] (int samples) -> std::unique_ptr<Delay>
+        {
+            if (samples <= 0)
+                return {};
+
+            auto d = std::make_unique<Delay> (samples);
+            d->prepare (spec);
+            return d;
+        };
+
+        plan->mainDelay = delayFor (plan->latency - plan->songLatency);
+
+        // What the song sends to other outputs
+        for (auto& o : outs)
+        {
+            HostGraph::Tap t;
+            t.buffer = std::make_shared<TapBuffer> (o.key, 2, blockSize);
+
+            if (auto* wave = dynamic_cast<te::WaveOutputDevice*> (o.device))
+            {
+                const auto& waveChannels = wave->getChannels();
+
+                if (waveChannels.size() != 2)
+                    return refuse ("another output's channels aren't the song's");
+
+                for (size_t c = 0; c < 2; ++c)
+                    t.deviceIndex[c] = waveChannels[c].indexInDevice;
+            }
+            else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)))
+            {
+                t.midiOut = out;
+                t.midi.reserve (1024);
+            }
+            else
+            {
+                return refuse ("an output the engine can't play into");
+            }
+
+            // An audio output's sound comes out with the main output's, as Tracktion's graph
+            // lines them up; a MIDI output's is handed over as it's played, as Tracktion's is
+            // (its sending schedules it), so it isn't held back
+            if (t.midiOut == nullptr)
+                t.delay = delayFor (plan->latency - o.latency);
+
+            Player::Tap arg;
+            arg.key = t.buffer->key;
+            arg.audio = { t.buffer->pointers.data(), (int) t.buffer->pointers.size(), 0 };
+            arg.midi = &t.buffer->midi;
+            plan->tapArgs.push_back (arg);
+            plan->taps.push_back (std::move (t));
+        }
+
+        plan->clickHere = edit.isClickTrackDevice (*device);
+
+        if (plan->clickHere)
+            song.prepareHostClick (sampleRate);
+
+        plan->eligible = true;
+        plan->whyNot = "";
+        return plan;
+    }
+
     //==============================================================================
     /** Where the engine's song sits in Tracktion's graph: every track and the song's output
         chain, playing into the main output. The tracks' live inputs play in Tracktion's graph
@@ -1357,6 +1499,16 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 r->prepare (info.sampleRate, info.blockSize);
 
             song->setHostGraph (hostGraphFor (info));
+        }
+
+        /** Whether one of the tracks' live inputs is a node Tracktion's graph plays. */
+        bool hasTracktionInputs() const noexcept
+        {
+            for (auto& i : inputs)
+                if (i.slot != nullptr)
+                    return true;
+
+            return false;
         }
 
         void process (ProcessContext& pc) override
@@ -1427,166 +1579,40 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::vector<std::shared_ptr<TapBuffer>> taps;
         std::vector<Player::Tap> tapArgs;
 
-        static bool hasInsert (te::Edit& edit)
-        {
-            for (auto* p : te::getAllPlugins (edit, false))
-                if (dynamic_cast<te::InsertPlugin*> (p) != nullptr)
-                    return true;
-
-            return false;
-        }
-
-        /** What the engine plays in place of the graph this is in, if it can. */
+        /** What the engine plays in place of the graph this is in, if it can: as the song has
+            it, compared with Tracktion's graph build (each other output the song plays into, as
+            late, and the whole of it as late as Tracktion's graph lines it up). */
         std::shared_ptr<HostGraph> hostGraphFor (const tracktion::graph::PlaybackInitialisationInfo& info)
         {
-            auto plan = std::make_shared<HostGraph>();
-            plan->sampleRate = info.sampleRate;
-            plan->songLatency = getNodeProperties().latencyNumSamples;
+            auto plan = planFor (*song, info.sampleRate, info.blockSize, hasTracktionInputs());
 
-            // The whole of it as late as the latest of what the song plays into: its main output,
-            // or another it sends to (compared with Tracktion's graph, which lines them all up)
-            plan->latency = plan->songLatency;
-
-            // The other outputs the song sends to, as it has them (compared with those
-            // Tracktion's graph build found for it: each output the song plays into, as late)
-            struct Out { int key; int latency; te::OutputDevice* device; };
-            std::vector<Out> outs;
+            std::vector<std::pair<int, int>> ours, theirs;
 
             for (auto [key, latency] : song->getTapLatencies())
-                if (auto* d = otherOutputFor (song->getEdit().engine, key))
-                    outs.push_back ({ key, latency, d });
+                if (otherOutputFor (song->getEdit().engine, key) != nullptr)
+                    ours.emplace_back (key, latency);
 
-            {
-                auto ours = outs;
-                std::vector<Out> theirs;
+            for (auto& tap : taps)
+                theirs.emplace_back (tap->key, tap->latency);
 
-                for (auto& tap : taps)
-                    theirs.push_back ({ tap->key, tap->latency, tap->device });
+            std::sort (ours.begin(), ours.end());
+            std::sort (theirs.begin(), theirs.end());
+            bool same = ours == theirs;
 
-                auto byKey = [] (const Out& a, const Out& b) { return a.key < b.key; };
-                std::sort (ours.begin(), ours.end(), byKey);
-                std::sort (theirs.begin(), theirs.end(), byKey);
-                const bool same = std::equal (ours.begin(), ours.end(), theirs.begin(), theirs.end(), [] (const Out& a, const Out& b)
-                                              { return a.key == b.key && a.latency == b.latency && a.device == b.device; });
-                planOutputsCompared.fetch_add (1, std::memory_order_relaxed);
+            for (auto& tap : taps)
+                same = same && otherOutputFor (song->getEdit().engine, tap->key) == tap->device;
 
-                if (! same)
-                    planOutputDifferences.fetch_add (1, std::memory_order_relaxed);
-            }
+            planOutputsCompared.fetch_add (1, std::memory_order_relaxed);
 
-            for (auto& o : outs)
-                plan->latency = std::max (plan->latency, o.latency);
+            if (! same)
+                planOutputDifferences.fetch_add (1, std::memory_order_relaxed);
 
-            const auto theirs = info.nodeGraph.rootNode != nullptr ? info.nodeGraph.rootNode->getNodeProperties().latencyNumSamples : 0;
+            const auto tracktions = info.nodeGraph.rootNode != nullptr ? info.nodeGraph.rootNode->getNodeProperties().latencyNumSamples : 0;
             planLatenciesCompared.fetch_add (1, std::memory_order_relaxed);
 
-            if (theirs != plan->latency)
+            if (tracktions != plan->latency)
                 planLatencyDifferences.fetch_add (1, std::memory_order_relaxed);
 
-            auto refuse = [&plan] (const char* why) { plan->whyNot = why; return plan; };
-
-            auto& edit = song->getEdit();
-            auto& dm = edit.engine.getDeviceManager();
-            auto* device = dm.getDefaultWaveOutDevice();
-            auto* context = edit.getCurrentPlaybackContext();
-
-            if (! isOwn() || device == nullptr || ! device->isEnabled() || context == nullptr)
-                return refuse ("the engine's off, or there's no main output");
-
-            if (edit.getIsPreviewEdit())
-                return refuse ("a preview");
-
-            for (auto& i : inputs)
-                if (i.slot != nullptr)
-                    return refuse ("an input Tracktion plays");
-
-            if (edit.masterFadeIn.get() > te::TimeDuration() || edit.masterFadeOut.get() > te::TimeDuration()
-                 || edit.getRackList().size() > 0 || hasInsert (edit))
-                return refuse ("a master fade, a rack or an insert");
-
-            for (int i = 0; i < dm.getNumMidiOutDevices(); ++i)
-                if (auto* m = dm.getMidiOutDevice (i); m != nullptr && m->isEnabled()
-                     && (m->isSendingClock() || m->isSendingTimecode() || m->isSendingControllerMidiClock()))
-                    return refuse ("MIDI clock or timecode sent");
-
-            // The click, if it goes anywhere, on the main output
-            for (int i = 0; i < dm.getNumOutputDevices(); ++i)
-                if (auto* d = dm.getOutputDeviceAt (i); d != nullptr && d != device && edit.isClickTrackDevice (*d))
-                    return refuse ("the click on another output");
-
-            const auto& channels = device->getChannels();
-
-            if ((int) channels.size() != getNodeProperties().numberOfChannels || (int) channels.size() > HostGraph::maxChannels)
-                return refuse ("the main output's channels aren't the song's");
-
-            plan->numDeviceChannels = (int) channels.size();
-
-            for (size_t c = 0; c < channels.size(); ++c)
-                plan->deviceIndex[c] = channels[c].indexInDevice;
-
-            ProcessSpec spec;
-            spec.sampleRate = info.sampleRate;
-            spec.maxBlockSize = std::max (info.blockSize, 16384);     // as long as a block the engine plays whole can be
-
-            auto delayFor = [&spec] (int samples) -> std::unique_ptr<Delay>
-            {
-                if (samples <= 0)
-                    return {};
-
-                auto d = std::make_unique<Delay> (samples);
-                d->prepare (spec);
-                return d;
-            };
-
-            plan->mainDelay = delayFor (plan->latency - plan->songLatency);
-
-            // What the song sends to other outputs
-            for (auto& o : outs)
-            {
-                HostGraph::Tap t;
-                t.buffer = std::make_shared<TapBuffer> (o.key, 2, info.blockSize);
-
-                if (auto* wave = dynamic_cast<te::WaveOutputDevice*> (o.device))
-                {
-                    const auto& waveChannels = wave->getChannels();
-
-                    if (waveChannels.size() != 2)
-                        return refuse ("another output's channels aren't the song's");
-
-                    for (size_t c = 0; c < 2; ++c)
-                        t.deviceIndex[c] = waveChannels[c].indexInDevice;
-                }
-                else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)))
-                {
-                    t.midiOut = out;
-                    t.midi.reserve (1024);
-                }
-                else
-                {
-                    return refuse ("an output the engine can't play into");
-                }
-
-                // An audio output's sound comes out with the main output's, as Tracktion's graph
-                // lines them up; a MIDI output's is handed over as it's played, as Tracktion's is
-                // (its sending schedules it), so it isn't held back
-                if (t.midiOut == nullptr)
-                    t.delay = delayFor (plan->latency - o.latency);
-
-                Player::Tap arg;
-                arg.key = t.buffer->key;
-                arg.audio = { t.buffer->pointers.data(), (int) t.buffer->pointers.size(), 0 };
-                arg.midi = &t.buffer->midi;
-                plan->tapArgs.push_back (arg);
-                plan->taps.push_back (std::move (t));
-            }
-
-            plan->clickHere = edit.isClickTrackDevice (*device);
-
-            if (plan->clickHere)
-                song->prepareHostClick (info.sampleRate);
-
-            plan->eligible = true;
-            plan->whyNot = "";
             return plan;
         }
     };
@@ -1920,7 +1946,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         now heard, without Tracktion building one, where every input's the engine's and the
         MIDI inputs it plays are the same ones (each keeps its receiver in the song's node).
         False if Tracktion's to build it. Main thread. */
-    bool rebuildInputsAlone (te::Edit& edit)
+    bool rebuildInputsAlone (te::Edit& edit, bool inputsChanged)
     {
         auto context = edit.getCurrentPlaybackContext();
 
@@ -2030,7 +2056,45 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         if (! song->rebuildWith (std::move (channels)))
             return false;
 
-        inputRebuilds.fetch_add (1, std::memory_order_relaxed);
+        if (inputsChanged)
+            inputRebuilds.fetch_add (1, std::memory_order_relaxed);
+
+        return true;
+    }
+
+    /** The song changed while the engine plays its whole block: built anew by the engine with
+        its inputs as they are now, and the plan it plays by made from it, without Tracktion
+        building a graph (its last goes unplayed, as the engine plays every block). False if
+        Tracktion's to build one: the engine's not playing the whole block now, or wouldn't once
+        it's changed, the device's rate or block size has changed, or an input's one only
+        Tracktion plays. Main thread. */
+    bool rebuildSongAlone (te::Edit& edit)
+    {
+        if (! songsRebuiltAlone.load() || ! isOwn() || edit.getCurrentPlaybackContext() == nullptr)
+            return false;
+
+        auto found = liveSongs().find (&edit);
+        auto song = found != liveSongs().end() ? found->second.lock() : nullptr;
+
+        if (song == nullptr || ! song->isLive() || ! song->playsWhole())
+            return false;
+
+        auto& dm = edit.engine.getDeviceManager();
+        const auto spec = song->getSpec();
+
+        if (! juce::exactlyEqual (dm.getSampleRate(), spec.sampleRate) || dm.getBlockSize() != spec.maxBlockSize)
+            return false;
+
+        if (! rebuildInputsAlone (edit, false))
+            return false;
+
+        auto plan = planFor (*song, spec.sampleRate, spec.maxBlockSize, false);
+
+        if (! plan->eligible)
+            return false;
+
+        song->setHostGraph (std::move (plan));
+        songRebuildsAlone.fetch_add (1, std::memory_order_relaxed);
         return true;
     }
 
@@ -3014,6 +3078,8 @@ int64_t LivePlayback::getNumSongGuestBlocks() noexcept      { return songGuestBl
 int64_t LivePlayback::getNumHostDrivenBlocks() noexcept     { return hostDrivenBlocks.load(); }
 int64_t LivePlayback::getNumSongGraphsFromTracktion() noexcept { return songGraphsFromTracktion.load(); }
 int64_t LivePlayback::getNumInputRebuilds() noexcept        { return inputRebuilds.load(); }
+int64_t LivePlayback::getNumSongRebuildsAlone() noexcept    { return songRebuildsAlone.load(); }
+void LivePlayback::rebuildSongsAlone (bool b) noexcept      { songsRebuiltAlone.store (b); }
 int64_t LivePlayback::getNumSongGuestMutedBlocks() noexcept { return songGuestMutedBlocks.load(); }
 void LivePlayback::muteWhenLate (bool shouldMute) noexcept  { muteLateBlocks.store (shouldMute); }
 void LivePlayback::skipUnusedInputs (bool skip) noexcept    { inputsSkippedWhenUnused.store (skip); }
@@ -3301,6 +3367,11 @@ void LivePlayback::install (te::Engine& engine)
             return std::make_shared<EngineTiming> (own->getTransport(), context);
 
         return {};
+    };
+
+    te::TransportControl::hostRebuilds = [] (te::TransportControl& tc)
+    {
+        return rebuildSongAlone (tc.edit);
     };
 
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)

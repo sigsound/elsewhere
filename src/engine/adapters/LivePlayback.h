@@ -126,6 +126,12 @@ namespace elsewhere::engine
         int64_t getNumSongGraphsFromTracktion() noexcept;
         int64_t getNumInputRebuilds() noexcept;
 
+        /** How many times the engine has built a song anew alone as it changed, with the plan
+            it plays the whole block by, without Tracktion building a graph; and whether it does
+            (true, unless a test has Tracktion build them, to compare). */
+        int64_t getNumSongRebuildsAlone() noexcept;
+        void rebuildSongsAlone (bool) noexcept;
+
         /** Makes each block the engine's song guest plays take this much longer, for tests of
             what happens when blocks run late (0 for none). */
         void stallBlocksForTests (int microseconds) noexcept;

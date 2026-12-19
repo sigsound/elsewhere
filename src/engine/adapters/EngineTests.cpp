@@ -13380,7 +13380,8 @@ namespace
                 for (int n : { 48, 55, 60 })
                     clip->getSequence().addNote (n, te::BeatPosition::fromBeats (beat), te::BeatDuration::fromBeats (0.9), 100, 0, nullptr);
 
-        track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+        auto poly = edit->getPluginCache().createNewPlugin ("elsewherePoly", {});
+        track->pluginList.insertPlugin (poly, 0, nullptr);
 
         Playback playback (*edit);
         playback.connect();
@@ -13443,6 +13444,41 @@ namespace
         settle();
         const auto unmuted = pump (40);
         c.check ("live changes: unmuting brings it back", unmuted > 0.01f, juce::String (unmuted));
+
+        // The song changed as it plays (its instrument taken away, then put back): heard straight
+        // away, the engine building the song anew alone, with the plan it plays the whole block
+        // by, and Tracktion building no graph; and the same heard with Tracktion building them
+        for (const bool alone : { true, false })
+        {
+            const juce::String how = alone ? "built anew by the engine alone" : "with Tracktion building its graph";
+            engine::LivePlayback::rebuildSongsAlone (alone);
+            const auto graphs0 = engine::LivePlayback::getNumSongGraphsFromTracktion();
+            const auto rebuilt0 = engine::LivePlayback::getNumSongRebuildsAlone();
+            const auto whole0 = engine::LivePlayback::getNumHostedBlocks();
+
+            if (poly != nullptr)
+                poly->deleteFromParent();
+
+            settle();
+            const auto without = pump (40);
+            poly = edit->getPluginCache().createNewPlugin ("elsewherePoly", {});
+            track->pluginList.insertPlugin (poly, 0, nullptr);
+            settle();
+            const auto with = pump (120);     // (its last half over a beat: the next chord starts it again)
+            const auto fromTracktion = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphs0;
+            const auto rebuilt = engine::LivePlayback::getNumSongRebuildsAlone() - rebuilt0;
+            const auto whole = engine::LivePlayback::getNumHostedBlocks() - whole0;
+
+            c.check ("live changes, " + how + ": its instrument taken away as it plays is heard gone, and put back, heard again",
+                     without == 0.0f && with > 0.01f, juce::String (without) + ", " + juce::String (with));
+            c.check ("live changes, " + how + ": the engine plays every block whole",
+                     whole >= 160, juce::String (whole) + " of 160, " + engine::LivePlayback::whyNotWhole (*edit));
+            c.check ("live changes, " + how + (alone ? ": Tracktion builds no graph" : ": the engine builds none alone"),
+                     alone ? (rebuilt >= 2 && fromTracktion == 0) : (rebuilt == 0 && fromTracktion >= 2),
+                     juce::String (rebuilt) + " built by the engine alone, " + juce::String (fromTracktion) + " by Tracktion");
+        }
+
+        engine::LivePlayback::rebuildSongsAlone (true);
 
         // Switched over to Tracktion as it plays: the sound carries on, from Tracktion
         engine::setOwn (false);
