@@ -4200,6 +4200,27 @@ nothing that plays sound depends on Tracktion's objects.
     song the same as Tracktion's way, and the clips, tracks, unread files and names they give
     back the same; failing with an import nudged by a millisecond).
 
+    15h-6d-11: the drum track by id. `DrumTrack.h` works on the song: a section's notes are
+    made again from its settings, its place and the track's kit (`regenerate`), a section is
+    made between two beats (`createSection`, with its own seed or one given) and made an
+    ordinary MIDI clip (`convertToMidi`, its settings taken away last first, so an undo puts
+    them back as they were). The new `DrumTrack::SongWatcher` listens to the song in place of
+    Tracktion's tree: a section's settings, place or length, the track's kit notes, an
+    instrument added or taken off and a tempo or time signature change make its notes again
+    (from the tempo as the song has it then: what's kept from Tracktion's tree may not have
+    heard of the change yet), joining the step being made, or not as a step for a
+    collaborator's change, and never during an undo. A fix in `EditHistory::EngineEdit`: an
+    edit made in answer to another, by something listening to the song (which hears a change
+    before the history does), no longer uses up the other's mark as the engine's own edit,
+    which had left the first change out of the step. New Drum Track, a section drawn or
+    double-clicked in the arrangement, the section editor's kit notes and Convert to MIDI,
+    the showcase song and the dev tools work by id; Tracktion's versions move to the checks'
+    `DrumTrackTracktionTests.h`. Mixing 88 to 54; views 211 to 210; the app 3,110 to 3,075.
+    Tests: "drum sections" (its by-id side now made again by the engine's watcher on the
+    song, and with sections moved and resized, tempo and time signature changes and new
+    sections among its 300 steps, the whole song the same as Tracktion's way; failing with
+    a section's notes nudged).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

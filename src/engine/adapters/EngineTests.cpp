@@ -31,6 +31,7 @@
 #include "../../Takes.h"
 #include "../../TakesTracktionTests.h"
 #include "../../ImportsTracktionTests.h"
+#include "../../drums/DrumTrackTracktionTests.h"
 #include "../../Comments.h"
 #include "../../ClipList.h"
 #include "../../TransportBar.h"
@@ -19682,16 +19683,17 @@ namespace
         auto editA = te::loadEditFromState (engine, state.createCopy());
         auto editB = te::loadEditFromState (engine, state.createCopy());
         int same = 0, differing = 0, songsDiffer = 0, steps = 300;
-        int counts[12] = {};
+        int counts[15] = {};
         const char* kinds[] = { "style chosen", "renamed", "feel dragged", "part switched", "variation dragged", "fills dragged",
                                 "swing dragged", "fill or crash switched", "new variation", "kit notes chosen", "undone or redone",
-                                "converted to MIDI" };
+                                "converted to MIDI", "moved or resized", "tempo changed", "new sections" };
         juce::String first, firstSong, done;
         {
             engine::EditHistory historyA (*editA), historyB (*editB);
-            DrumTrack::Watcher watcherA (*editA, [] { return false; }), watcherB (*editB, [] { return false; });
+            DrumTrack::Watcher watcherA (*editA, [] { return false; });
             engine::EditSelection selB (*editB);
             EditViewState viewB (*editB, selB);
+            DrumTrack::SongWatcher watcherB (viewB.song(), [] { return false; });     // the engine's, on the song
             auto editor = std::make_unique<DrumSectionEditor> (viewB.song(), idX);
             editor->setSize (1000, 230);
             auto settle = [] { juce::MessageManager::getInstance()->runDispatchLoopUntil (10); };
@@ -19734,14 +19736,14 @@ namespace
 
             for (int step = 0; step < steps; ++step)
             {
-                const int weights[] = { 3, 2, 3, 2, 3, 2, 2, 2, 2, 2, 5, 1 };
-                int kind = 0, pick = random.nextInt (29);
+                const int weights[] = { 3, 2, 3, 2, 3, 2, 2, 2, 2, 3, 5, 2, 3, 2, 2 };
+                int kind = 0, pick = random.nextInt (38);
                 while (pick >= weights[kind])
                     pick -= weights[kind++];
 
                 const bool isSection = DrumTrack::isSection (clipA()->state);
 
-                if (! isSection && kind != 10)
+                if (! isSection && kind < 10)
                     kind = 10;      // (a clip converted to MIDI has nothing to set: undo brings the section back)
 
                 switch (kind)
@@ -19805,6 +19807,51 @@ namespace
                         DrumTrack::convertToMidi (*clipA());
                         editor->convertToMidi();
                         break;
+                    case 12:
+                    {
+                        // The section moved or made longer: its notes follow its place
+                        const auto start = random.nextInt (16) * 0.25, length = 2.0 + random.nextInt (24) * 0.25;
+                        editA->getUndoManager().beginNewTransaction ("Move");
+                        viewB.song().newStep ("Move");
+
+                        if (random.nextBool())
+                        {
+                            engine::edits::setClipStart (*clipA(), te::TimePosition::fromSeconds (start), false, true);
+                            engine::edits::setClipStart (viewB.song(), idX, start, false, true);
+                        }
+                        else
+                        {
+                            engine::edits::setClipLength (*clipA(), te::TimeDuration::fromSeconds (length), true);
+                            const auto path = viewB.song().clip (idX)->path();
+                            viewB.song().change ({}, [&] (engine::song::Writer& w) { engine::song::setClipLength (w, *w.root().at (path), length, true); });
+                        }
+                        break;
+                    }
+                    case 13:
+                    {
+                        // A tempo or time signature change: every section holds other beats now
+                        const auto bpm = 80 + random.nextInt (90);
+                        const bool sig = random.nextInt (3) == 0;
+                        const auto numerator = 3 + random.nextInt (4);
+                        editA->getUndoManager().beginNewTransaction ("Tempo");
+                        viewB.song().newStep ("Tempo");
+                        auto first = [] (te::Edit& e, const char* type) { return e.state.getChildWithName ("TEMPOSEQUENCE").getChildWithName (type); };
+
+                        engine::edits::setProperty (*editA, first (*editA, sig ? "TIMESIG" : "TEMPO"), sig ? "numerator" : "bpm", sig ? numerator : bpm, true);
+                        engine::edits::setProperty (*editB, first (*editB, sig ? "TIMESIG" : "TEMPO"), sig ? "numerator" : "bpm", sig ? numerator : bpm, true);
+                        break;
+                    }
+                    case 14:
+                    {
+                        // Another section further on, with its own seed
+                        const double startBeat = 16.0 + random.nextInt (16) * 4.0; const int seed = random.nextInt (1000000) + 1;
+                        const auto style = (drums::Style) random.nextInt ((int) drums::Style::count);
+                        editA->getUndoManager().beginNewTransaction ("Create drum section");
+                        DrumTrack::createSection (*te::getAudioTracks (*editA)[0], startBeat, startBeat + 8.0, "Bridge", style, seed);
+                        viewB.song().newStep ("Create drum section");
+                        DrumTrack::createSection (viewB.song(), te::getAudioTracks (*editB)[0]->itemID.getRawID(), startBeat, startBeat + 8.0, "Bridge", style, seed);
+                        break;
+                    }
                     default: break;
                 }
 
@@ -19833,14 +19880,14 @@ namespace
 
             editor.reset();
 
-            for (int k = 0; k < 12; ++k)
+            for (int k = 0; k < 15; ++k)
                 done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
         }
 
         c.check ("drum sections: the editor shows what Tracktion's clip has through " + juce::String (steps)
                    + " steps (" + juce::String (same) + " the same)", differing == 0, first);
-        c.check ("drum sections: its edits change the song by id, notes and all, just as on Tracktion's clip (" + done + ")",
-                 songsDiffer == 0 && counts[2] > 10 && counts[9] > 5 && counts[11] > 2, firstSong);
+        c.check ("drum sections: its edits change the song by id, notes and all (made again by the engine's watcher on the song), just as on Tracktion's clip (" + done + ")",
+                 songsDiffer == 0 && counts[2] > 5 && counts[9] > 5 && counts[11] > 2 && counts[12] > 10 && counts[13] > 5 && counts[14] > 5, firstSong);
     }
 
     /** Warp markers, on the song by id, against Tracktion's warp time manager: warping turned

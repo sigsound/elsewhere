@@ -41,7 +41,7 @@ MainComponent::MainComponent (te::Engine& e, const juce::File& editFile, AppActi
 
     // Collaboration (only active if this project has sharing turned on)
     collab = std::make_unique<Collab::Session> (*project, Collab::Identity::load (Settings::file()));
-    drumWatcher = std::make_unique<DrumTrack::Watcher> (edit, [c = collab.get()] { return c->isApplyingRemote(); });
+    drumWatcher = std::make_unique<DrumTrack::SongWatcher> (viewState->song(), [c = collab.get()] { return c->isApplyingRemote(); });
     project->beforeSave = [this] { collab->prepareForSave(); };
     project->afterSave = [this] { collab->writeSnapshot(); };
     project->mayWriteMainFile = [this] { return collab->isKeeperOfProjectFile(); };
@@ -349,6 +349,7 @@ MainComponent::~MainComponent()
     somewhereLink.reset();
     presence.reset();
     live.reset();
+    drumWatcher.reset();    // (it asks the collaboration, and listens to the song)
     collab.reset();
     detail.reset();
     session.reset();
@@ -410,31 +411,46 @@ uint64_t MainComponent::getLastNonReturnTrack() const
     return NewTrack::lastTopLevel (viewState->song());
 }
 
-te::AudioTrack* MainComponent::addDrumTrack()
+uint64_t MainComponent::addDrumTrack()
 {
-    auto& edit = project->getEdit();
-    auto track = dynamic_cast<te::AudioTrack*> (viewState->song().tracktionTrack (addTrack (true)));
+    auto& song = viewState->song();
+    const auto id = addTrack (true);
+    auto* track = song.track (id);
+
     if (track == nullptr)
-        return nullptr;
+        return 0;
 
     // Swap the default synth for Elsewhere Drums, and mark the track as a drum track
-    for (auto p : juce::Array<te::Plugin*> (track->pluginList.getPlugins().begin(), track->pluginList.getPlugins().size()))
-        if (p->isSynth())
-            engine::edits::deleteDevice (*p);
+    std::vector<std::vector<size_t>> instruments;
+    for (auto* d : engine::song::devicesOf (*track))
+        if (DrumTrack::isInstrumentDevice (song, *d))
+            instruments.push_back (d->path());
 
-    if (auto* drums = engine::edits::addDevice (track->pluginList, "elsewhereDrums", 0))
+    song.change ({}, [&] (engine::song::Writer& w)
     {
+        for (auto it = instruments.rbegin(); it != instruments.rend(); ++it)
+            if (auto* d = w.root().at (*it))
+                engine::song::deleteDevice (w, *d);
+    });
 
-        // Kick + crash together can reach full scale: start with some headroom
-        if (auto vol = drums->getAutomatableParameterByID ("volume"))
-            SongControl (*vol).set (-6.0f);
+    // Kick + crash together can reach full scale: start with some headroom
+    if (const auto drums = engine::edits::addDevice (song, id, "elsewhereDrums", 0))
+        if (SongControl volume (project->getEdit(), drums, "volume"); volume.exists())
+            volume.set (-6.0f);
+
+    if (auto* t = song.track (id))
+    {
+        const auto path = t->path();
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            engine::song::setProperty (w, *w.root().at (path), DrumTrack::trackProp.toString().toStdString(), "1");
+            engine::song::setName (w, *w.root().at (path), "Drums");
+        });
     }
 
-    engine::edits::setProperty (track->edit, track->state, DrumTrack::trackProp, true, true);
-    engine::edits::setName (*track, "Drums");
-    DrumTrack::createSection (*track, 0.0, 8.0 * juce::jmax (1, edit.tempoSequence.getTimeSig (0)->numerator.get()), "Verse");
-    viewState->focusTrack (track);
-    return track;
+    DrumTrack::createSection (song, id, 0.0, 8.0 * juce::jmax (1, song.tempo()->timeSignatureAt (0.0).numerator), "Verse");
+    viewState->focusTrack (id);
+    return id;
 }
 
 uint64_t MainComponent::addTrack (bool withInstrument)

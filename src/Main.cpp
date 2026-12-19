@@ -2660,13 +2660,19 @@ private:
                 // ELSEWHERE_TEST_DRUMS=1: a drum track with a Verse and a Chorus
                 if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_DRUMS", {}).isNotEmpty())
                 {
-                    if (auto dt = mc->addDrumTrack())
-                        if (auto chorus = DrumTrack::createSection (*dt, 32.0, 64.0, "Chorus", drums::Style::rock))
+                    auto& song = mc->getViewState().song();
+
+                    if (const auto dt = mc->addDrumTrack())
+                        if (const auto chorus = DrumTrack::createSection (song, dt, 32.0, 64.0, "Chorus", drums::Style::rock))
                         {
-                            engine::edits::setProperty (chorus->edit, chorus->state, DrumTrack::Props::loudness, 0.9, false);
-                            engine::edits::setProperty (chorus->edit, chorus->state, DrumTrack::Props::complexity, 0.7, false);
-                            DrumTrack::regenerate (*chorus);
-                            mc->getViewState().selectionManager.selectOnly (chorus);
+                            const auto path = song.clip (chorus)->path();
+                            song.change ({}, [&] (engine::song::Writer& w)
+                            {
+                                engine::song::setProperty (w, *w.root().at (path), "tdLoudness", engine::Values::fromDouble (0.9), engine::song::Writer::Undo::no);
+                                engine::song::setProperty (w, *w.root().at (path), "tdComplexity", engine::Values::fromDouble (0.7), engine::song::Writer::Undo::no);
+                            });
+                            DrumTrack::regenerate (song, chorus);
+                            mc->getViewState().selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::clip, chorus });
                             mc->getViewState().detailMode = EditViewState::DetailMode::clip;
                             mc->getViewState().sendChangeMessage();
                         }
@@ -3496,10 +3502,12 @@ private:
                         engine::edits::setVolumeDb (*t->getVolumePlugin(), -3.0f);
 
                 // A drum track with a chorus section (its notes aren't synced: Bob generates his own)
-                if (auto dt = mainComponent->addDrumTrack())
+                if (const auto dt = mainComponent->addDrumTrack())
                 {
-                    engine::edits::setName (*dt, "Drums by A");
-                    DrumTrack::createSection (*dt, 32.0, 48.0, "Chorus", drums::Style::rock);
+                    auto& song = mainComponent->getViewState().song();
+                    const auto path = song.track (dt)->path();
+                    song.change ({}, [&] (engine::song::Writer& w) { engine::song::setName (w, *w.root().at (path), "Drums by A"); });
+                    DrumTrack::createSection (song, dt, 32.0, 48.0, "Chorus", drums::Style::rock);
                 }
 
                 // New audio arriving mid-session (tests audio that syncs after the edit that uses it)
@@ -3523,7 +3531,7 @@ private:
             auto& edit = mainComponent->getProject().getEdit();
             for (auto t : te::getAudioTracks (edit))
                 for (auto c : t->getClips())
-                    if (DrumTrack::isSection (*c) && DrumTrack::getLabel (c->state) == "Chorus")
+                    if (DrumTrack::isSection (c->state) && DrumTrack::getLabel (c->state) == "Chorus")
                     {
                         edit.getUndoManager().beginNewTransaction ("test");
                         if (role == "A") engine::edits::setProperty (c->edit, c->state, DrumTrack::Props::complexity, 0.9, true);
@@ -3566,7 +3574,7 @@ private:
 
             for (auto t : te::getAudioTracks (edit))
                 for (auto c : t->getClips())
-                    if (auto mc = dynamic_cast<te::MidiClip*> (c); mc != nullptr && DrumTrack::isSection (*mc))
+                    if (auto mc = dynamic_cast<te::MidiClip*> (c); mc != nullptr && DrumTrack::isSection (mc->state))
                     {
                         auto s = DrumTrack::readSettings (mc->state);
                         std::cout << "COLLAB-DRUMS " << role << " " << DrumTrack::getLabel (mc->state) << " style=" << drums::styleName (s.style)

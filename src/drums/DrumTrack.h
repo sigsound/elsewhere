@@ -7,6 +7,9 @@
 #include "DrumPatterns.h"
 #include "../engine/Values.h"
 #include "../engine/adapters/EditSongWriter.h"
+#include "../engine/adapters/EditHistory.h"
+#include "../engine/adapters/OpenSong.h"
+#include "../engine/adapters/SongDevice.h"
 
 namespace elsewhere
 {
@@ -48,10 +51,8 @@ namespace DrumTrack
         }
     }
 
-    inline bool isDrumTrack (const te::Track& t)      { return (bool) t.state.getProperty (trackProp, false); }
     inline bool isDrumTrack (const engine::Node& t)   { return engine::Values::getBool (t, "elsewhereDrumTrack", false); }
     inline bool isSection (const juce::ValueTree& clipState) { return (bool) clipState.getProperty (Props::section, false); }
-    inline bool isSection (const te::Clip& c)          { return isSection (c.state); }
     inline bool isSection (const engine::Node& clip)   { return engine::Values::getBool (clip, "tdSection", false); }
 
     //==============================================================================
@@ -141,29 +142,6 @@ namespace DrumTrack
         return s.joinIntoString (",");
     }
 
-    /** The note map for the track: its chosen layout, or automatic from its instrument. */
-    inline std::function<int (drums::Piece)> noteMapFor (te::Track& track)
-    {
-        const auto chosen = track.state.getProperty (noteMapProp).toString();
-
-        if (chosen == "gm")  return drums::gmNote;
-        if (chosen == "c1")  return chromaticNote;
-
-        if (chosen.containsChar (','))
-        {
-            auto notes = parseCustomMap (chosen);
-            if (notes.size() == (int) drums::Piece::count)
-                return [notes] (drums::Piece p) { return notes[(int) p]; };
-        }
-
-        for (auto p : track.pluginList)
-            if (p->isSynth())
-                return p->getPluginType() == "elsewhereDrums" ? std::function<int (drums::Piece)> (elsewhereDrumsNote)
-                                                            : std::function<int (drums::Piece)> (drums::gmNote);
-
-        return drums::gmNote;
-    }
-
     /** The same for one of the song's tracks: its chosen layout, or automatic from its first
         device that's an instrument (`isInstrument` says which of its devices are). */
     inline std::function<int (drums::Piece)> noteMapFor (const engine::Node& track, const std::function<bool (const engine::Node& device)>& isInstrument)
@@ -197,75 +175,6 @@ namespace DrumTrack
         return std::nullopt;
     }
 
-    //==============================================================================
-    /** Rewrites a section's notes from its settings. By default this joins the current undo
-        transaction; pass nullptr for changes that shouldn't be undoable (a collaborator's). */
-    inline void regenerate (te::MidiClip& clip, std::optional<juce::UndoManager*> undo = std::nullopt)
-    {
-        if (! isSection (clip) || clip.getTrack() == nullptr)
-            return;
-
-        auto& edit = clip.edit;
-        auto* um = undo ? *undo : &edit.getUndoManager();
-        const int beatsPerBar = juce::jmax (1, edit.tempoSequence.getTimeSig (0)->numerator.get());
-
-        // Sections don't loop or offset: the pattern follows the section's own position
-        if (um != nullptr)
-        {
-            if (clip.isLooping())
-                engine::edits::disableLooping (clip);
-            if (clip.getPosition().getOffset() != te::TimeDuration())
-                engine::edits::setClipOffset (clip, {});
-        }
-
-        const auto start = clip.getStartBeat().inBeats();
-        const auto length = (clip.getEndBeat() - clip.getStartBeat()).inBeats();
-        const auto hits = drums::generate (readSettings (clip.state), start, length, beatsPerBar);
-        const auto map = noteMapFor (*clip.getTrack());
-
-        std::vector<engine::song::NewNote> notes;
-        notes.reserve (hits.size());
-
-        for (auto& h : hits)
-            notes.push_back ({ map (h.piece), h.beat, h.length, juce::jlimit (1, 127, juce::roundToInt (h.velocity * 127.0f)) });
-
-        engine::edits::replaceNotes (clip, notes, um != nullptr);
-    }
-
-    /** Creates a section on a drum track. */
-    inline te::MidiClip* createSection (te::AudioTrack& track, double startBeat, double endBeat,
-                                        const juce::String& label = "Verse", drums::Style style = drums::Style::rock)
-    {
-        auto& ts = track.edit.tempoSequence;
-        auto clip = engine::edits::insertMIDIClip (track, label, { ts.toTime (te::BeatPosition::fromBeats (startBeat)),
-                                                           ts.toTime (te::BeatPosition::fromBeats (endBeat)) });
-        if (clip == nullptr)
-            return nullptr;
-
-        auto& edit = track.edit;
-        const auto& v = clip->state;
-        engine::edits::setProperty (edit, v, Props::section, true, false);
-        engine::edits::setProperty (edit, v, Props::label, label, false);
-        engine::edits::setProperty (edit, v, Props::style, (int) style, false);
-        engine::edits::setProperty (edit, v, Props::seed, juce::Random::getSystemRandom().nextInt (1000000) + 1, false);
-        regenerate (*clip);
-        return clip.get();
-    }
-
-    /** Turns a section into an ordinary MIDI clip (keeps its notes). */
-    inline void convertToMidi (te::MidiClip& clip)
-    {
-        // The section flag goes first, so removing the rest doesn't regenerate anything
-        engine::edits::removeProperty (clip.edit, clip.state, Props::section, true);
-
-        for (int i = clip.state.getNumProperties(); --i >= 0;)
-        {
-            auto name = clip.state.getPropertyName (i);
-            if (Props::isSettingsProperty (name))
-                engine::edits::removeProperty (clip.edit, clip.state, name, true);
-        }
-    }
-
     inline juce::Colour sectionColour (const juce::String& label)
     {
         auto l = label.toLowerCase();
@@ -279,107 +188,248 @@ namespace DrumTrack
     }
 
     //==============================================================================
-    /**
-        Keeps sections' notes in step with their settings and position, for local edits and
-        collaborators' alike (section notes aren't synced: each machine generates them). Local
-        regeneration joins the edit's undo transaction; undo/redo restores notes with settings.
-    */
-    class Watcher : private juce::ValueTree::Listener
+    // The same, on the song by id (see engine::OpenSong)
+
+    /** Whether one of a track's devices is an instrument. */
+    inline bool isInstrumentDevice (engine::OpenSong& song, const engine::Node& device)
     {
-    public:
-        Watcher (te::Edit& e, std::function<bool()> applyingRemote)
-            : edit (e), isRemote (std::move (applyingRemote))
+        return SongDevice (song, engine::OpenSong::idOf (device)).isInstrument();
+    }
+
+    /** Rewrites a section's notes from its settings, as part of the step being made; not as a
+        step to undo when `undoable` is false (a collaborator's change, each machine making its
+        own notes). A section doesn't loop or start part way in: the pattern follows its place.
+        `tempo` is the song's (read from the song itself when the tempo's just changed). */
+    inline void regenerate (engine::OpenSong& song, uint64_t clip, bool undoable = true, std::shared_ptr<const engine::TempoMap> tempo = {})
+    {
+        auto* c = song.clip (clip);
+        auto* track = c != nullptr ? engine::OpenSong::trackOf (*c) : nullptr;
+
+        if (c == nullptr || track == nullptr || ! c->hasType ("MIDICLIP") || ! isSection (*c))
+            return;
+
+        if (undoable)
         {
-            edit.state.addListener (this);
-        }
+            if (engine::song::Clip { *c }.looping())
+                engine::edits::setLooping (song, clip, false);
 
-        ~Watcher() override     { edit.state.removeListener (this); }
-
-    private:
-        te::Edit& edit;
-        std::function<bool()> isRemote;
-        bool busy = false;
-
-        bool shouldIgnore() const
-        {
-            return busy || edit.isLoading() || edit.getUndoManager().isPerformingUndoRedo();
-        }
-
-        void regenerateState (const juce::ValueTree& clipState)
-        {
-            if (shouldIgnore() || ! isSection (clipState))
-                return;
-
-            if (auto clip = dynamic_cast<te::MidiClip*> (te::findClipForID (edit, te::EditItemID::fromID (clipState))))
+            if (auto* now = song.clip (clip); now != nullptr && engine::song::Clip { *now }.offsetSeconds() != 0.0)
             {
-                const juce::ScopedValueSetter<bool> svs (busy, true);
-                const bool remote = isRemote && isRemote();
-                regenerate (*clip, remote ? std::optional<juce::UndoManager*> (nullptr) : std::nullopt);
+                const auto path = now->path();
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::setClipOffset (w, *w.root().at (path), 0.0); });
             }
         }
 
-        void regenerateTrack (const juce::ValueTree& trackState)
+        c = song.clip (clip);
+        track = c != nullptr ? engine::OpenSong::trackOf (*c) : nullptr;
+
+        if (c == nullptr || track == nullptr)
+            return;
+
+        if (tempo == nullptr)
+            tempo = song.tempo();
+
+        const int beatsPerBar = juce::jmax (1, tempo->timeSignatureAt (0.0).numerator);
+        const auto start = tempo->toBeats (engine::song::Clip { *c }.startSeconds());
+        const auto length = tempo->toBeats (engine::song::Clip { *c }.endSeconds()) - start;
+        const auto hits = drums::generate (readSettings (*c), start, length, beatsPerBar);
+        const auto map = noteMapFor (*track, [&] (const engine::Node& d) { return isInstrumentDevice (song, d); });
+
+        std::vector<engine::song::NewNote> notes;
+        notes.reserve (hits.size());
+
+        for (auto& h : hits)
+            notes.push_back ({ map (h.piece), h.beat, h.length, juce::jlimit (1, 127, juce::roundToInt (h.velocity * 127.0f)) });
+
+        if (auto* seq = engine::song::MidiClip { *c }.sequence())
         {
-            if (shouldIgnore() || ! (bool) trackState.getProperty (trackProp, false))
+            const auto path = seq->path();
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                if (auto* s = w.root().at (path))
+                    engine::song::replaceNotes (w, *s, notes, undoable ? engine::song::Writer::Undo::yes : engine::song::Writer::Undo::no);
+            });
+        }
+    }
+
+    /** A new section on a drum track, between two beats, as part of the step being made (with
+        its own seed for its variations, or `seed`); its id, or 0. */
+    inline uint64_t createSection (engine::OpenSong& song, uint64_t track, double startBeat, double endBeat,
+                                   const juce::String& label = "Verse", drums::Style style = drums::Style::rock, int seed = 0)
+    {
+        const auto tempo = song.tempo();
+        const auto clip = engine::edits::insertMIDIClip (song, track, label, tempo->toSeconds (startBeat), tempo->toSeconds (endBeat));
+
+        if (clip == 0)
+            return 0;
+
+        if (seed <= 0)
+            seed = juce::Random::getSystemRandom().nextInt (1000000) + 1;
+
+        const auto path = song.clip (clip)->path();
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            using U = engine::song::Writer::Undo;
+            engine::song::setProperty (w, *w.root().at (path), "tdSection", "1", U::no);
+            engine::song::setProperty (w, *w.root().at (path), "tdLabel", label.toStdString(), U::no);
+            engine::song::setProperty (w, *w.root().at (path), "tdStyle", std::to_string ((int) style), U::no);
+            engine::song::setProperty (w, *w.root().at (path), "tdSeed", std::to_string (seed), U::no);
+        });
+
+        regenerate (song, clip);
+        return clip;
+    }
+
+    /** Turns a section into an ordinary MIDI clip that keeps its notes, as part of the step
+        being made. */
+    inline void convertToMidi (engine::OpenSong& song, uint64_t clip)
+    {
+        auto* c = song.clip (clip);
+
+        if (c == nullptr)
+            return;
+
+        const auto path = c->path();
+        std::vector<std::string> settings;
+
+        // (last first, so an undo puts them back in the order they were)
+        for (auto it = c->properties().rbegin(); it != c->properties().rend(); ++it)
+            if (it->name != "tdSection" && juce::String (it->name).startsWith ("td"))
+                settings.push_back (it->name);
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            // The section flag goes first, so taking the rest away doesn't make its notes again
+            engine::song::removeProperty (w, *w.root().at (path), "tdSection");
+
+            for (auto& name : settings)
+                engine::song::removeProperty (w, *w.root().at (path), name);
+        });
+    }
+
+    //==============================================================================
+    /**
+        Keeps sections' notes in step with their settings, their place, the tempo and the
+        track's kit, from the song: for local edits (joining the step being made) and
+        collaborators' alike (not steps to undo: section notes aren't shared, each machine makes
+        its own). An undo puts back the notes with the settings, so it's left alone.
+    */
+    class SongWatcher : private engine::OpenSong::Listener
+    {
+    public:
+        SongWatcher (engine::OpenSong& s, std::function<bool()> applyingRemote)
+            : song (s), isRemote (std::move (applyingRemote))
+        {
+            song.addListener (this);
+        }
+
+        ~SongWatcher() override     { song.removeListener (this); }
+
+    private:
+        engine::OpenSong& song;
+        std::function<bool()> isRemote;
+        bool busy = false;
+
+        bool shouldIgnore()
+        {
+            auto& edit = song.tracktionEdit();
+            auto* history = engine::EditHistory::of (edit);
+            return busy || edit.isLoading() || edit.getUndoManager().isPerformingUndoRedo()
+                     || (history != nullptr && history->history().isUndoingOrRedoing());
+        }
+
+        void regenerateClip (const engine::Node& clip, std::shared_ptr<const engine::TempoMap> tempo = {})
+        {
+            if (shouldIgnore() || ! clip.hasType ("MIDICLIP") || ! isSection (clip))
                 return;
 
-            for (auto c : trackState)
-                if (c.hasType (te::IDs::MIDICLIP) && isSection (c))
-                    regenerateState (c);
+            const juce::ScopedValueSetter<bool> svs (busy, true);
+            regenerate (song, engine::OpenSong::idOf (clip), ! (isRemote && isRemote()), std::move (tempo));
+        }
+
+        void regenerateTrack (const engine::Node& track, std::shared_ptr<const engine::TempoMap> tempo = {})
+        {
+            if (shouldIgnore() || ! isDrumTrack (track))
+                return;
+
+            std::vector<uint64_t> sections;
+
+            for (size_t i = 0; i < track.numChildren(); ++i)
+                if (track.child (i).hasType ("MIDICLIP") && isSection (track.child (i)))
+                    sections.push_back (engine::OpenSong::idOf (track.child (i)));
+
+            for (auto id : sections)
+                if (auto* c = song.clip (id))
+                    regenerateClip (*c, tempo);
         }
 
         /** Sections are placed in seconds and filled in beats: a tempo or time signature change
-            changes how many beats each one holds. Every copy of a shared project regenerates its
-            own notes, so they must follow the tempo whenever it changes, or two copies end up
-            with notes made at different tempos. */
+            changes how many beats each one holds, and every copy of a shared song makes its own
+            notes, so they follow the tempo whenever it changes. */
         void regenerateAll()
         {
             if (shouldIgnore())
                 return;
 
-            for (auto t : te::getAudioTracks (edit))
-                regenerateTrack (t->state);
+            std::vector<uint64_t> tracks;
+
+            for (auto& t : engine::song::tracksOf (song.root()))
+                if (t.kind() == engine::song::Track::Kind::audio)
+                    tracks.push_back (t.id());
+
+            // The tempo as the song has it now (what's kept from Tracktion's may not have heard yet)
+            const auto tempo = std::make_shared<const engine::TempoMap> (engine::TempoMap::fromSong (song.root()));
+
+            for (auto id : tracks)
+                if (auto* t = song.track (id))
+                    regenerateTrack (*t, tempo);
         }
 
-        static bool isTempoMap (const juce::ValueTree& v)
+        static bool isTempoMap (const engine::Node& n)    { return n.hasType ("TEMPO") || n.hasType ("TIMESIG"); }
+
+        void songChanged (const engine::Op& op) override
         {
-            return v.hasType (te::IDs::TEMPO) || v.hasType (te::IDs::TIMESIG);
-        }
-
-        void valueTreePropertyChanged (juce::ValueTree& v, const juce::Identifier& prop) override
-        {
-            if (isTempoMap (v))
-                return regenerateAll();
-
-            // A different kit note layout for the whole track
-            if (prop == noteMapProp && v.hasType (te::IDs::TRACK))
-                return regenerateTrack (v);
-
-            if (! v.hasType (te::IDs::MIDICLIP) || ! isSection (v))
+            if (shouldIgnore())
                 return;
 
-            // Settings changed, or the section was moved/resized
-            if (Props::isSettingsProperty (prop) || prop == te::IDs::start || prop == te::IDs::length || prop == te::IDs::offset)
-                regenerateState (v);
-        }
+            auto* at = song.root().at (op.path);
 
-        void valueTreeChildAdded (juce::ValueTree& parent, juce::ValueTree& child) override
-        {
-            if (isTempoMap (child))
-                return regenerateAll();
+            if (at == nullptr)
+                return;
 
-            // A new instrument on a drum track: its note layout may differ
-            if (child.hasType (te::IDs::PLUGIN) && parent.hasType (te::IDs::TRACK))
-                regenerateTrack (parent);
-        }
+            using K = engine::Op::Kind;
 
-        void valueTreeChildRemoved (juce::ValueTree& parent, juce::ValueTree& child, int) override
-        {
-            if (isTempoMap (child))
-                return regenerateAll();
+            if (op.kind == K::set || op.kind == K::remove)
+            {
+                if (isTempoMap (*at))
+                    return regenerateAll();
 
-            if (child.hasType (te::IDs::PLUGIN) && parent.hasType (te::IDs::TRACK))
-                regenerateTrack (parent);
+                // A different kit note layout for the whole track
+                if (op.name == noteMapProp.toString().toStdString() && at->hasType ("TRACK"))
+                    return regenerateTrack (*at);
+
+                // Settings changed, or the section was moved or resized
+                if (at->hasType ("MIDICLIP") && isSection (*at)
+                      && (juce::String (op.name).startsWith ("td") || op.name == "start" || op.name == "length" || op.name == "offset"))
+                    return regenerateClip (*at);
+
+                return;
+            }
+
+            if (op.kind == K::insert || op.kind == K::erase)
+            {
+                const bool tempo = at->hasType ("TEMPOSEQUENCE") || (op.node != nullptr && isTempoMap (*op.node));
+
+                if (tempo)
+                    return regenerateAll();
+
+                // An instrument added to (or taken off) a drum track: its note layout may differ
+                const bool device = op.kind == K::insert ? op.node != nullptr && op.node->hasType ("PLUGIN") : true;
+
+                if (device && at->hasType ("TRACK"))
+                    regenerateTrack (*at);
+            }
         }
     };
 }

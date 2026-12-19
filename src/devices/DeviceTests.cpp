@@ -28,6 +28,7 @@
 #include "../SessionRecorder.h"
 #include "../engine/adapters/OwnEngine.h"
 #include "../drums/DrumTrack.h"
+#include "../drums/DrumTrackTracktionTests.h"
 #include "../drums/DrumSectionEditor.h"
 #include "../Mixing.h"
 #include "../MixingTracktionTests.h"

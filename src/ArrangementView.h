@@ -1208,23 +1208,33 @@ public:
         newSection.reset();
         repaint();
 
-        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)))
-            createDrumSection (*at, range.first, range.second);
+        createDrumSection (range.first, range.second);
     }
 
-    void createDrumSection (te::AudioTrack& at, double startBeat, double endBeat)
+    void createDrumSection (double startBeat, double endBeat)
     {
-        at.edit.getUndoManager().beginNewTransaction ("Create drum section");
+        auto* track = song.track (trackId);
+
+        if (track == nullptr)
+            return;
+
+        song.newStep ("Create drum section");
 
         // Carry on in the style of the previous section, if there is one
         auto style = drums::Style::rock;
-        for (auto c : at.getClips())
-            if (DrumTrack::isSection (*c) && c->getStartBeat().inBeats() < startBeat)
-                style = DrumTrack::readSettings (c->state).style;
+        double latest = -1.0e9;
 
-        if (auto mc = DrumTrack::createSection (at, startBeat, endBeat, "Verse", style))
+        for (auto* c : engine::song::Track { *track }.clips())
+            if (const auto start = song.tempo()->toBeats (engine::song::Clip { *c }.startSeconds());
+                c->hasType ("MIDICLIP") && DrumTrack::isSection (*c) && start < startBeat && start >= latest)
+            {
+                latest = start;
+                style = DrumTrack::readSettings (*c).style;
+            }
+
+        if (const auto id = DrumTrack::createSection (song, trackId, startBeat, endBeat, "Verse", style))
         {
-            viewState.selectionManager.selectOnly (mc);
+            viewState.selectionManager.getSelection().selectOnly ({ engine::Selection::Kind::clip, id });
             viewState.detailMode = EditViewState::DetailMode::clip;
             viewState.sendChangeMessage();
         }
@@ -1233,11 +1243,11 @@ public:
     void mouseDoubleClick (const juce::MouseEvent& e) override
     {
         // Drum tracks: double-click makes a 4-bar section
-        if (auto at = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (trackId)); at != nullptr && isDrumTrack())
+        if (isDrumTrack() && isAudioTrack())
         {
             auto bar = viewState.getBeatsPerBar();
             auto startBeat = std::floor (viewState.xToBeat ((float) e.x) / bar) * bar;
-            createDrumSection (*at, startBeat, startBeat + bar * 4);
+            createDrumSection (startBeat, startBeat + bar * 4);
             return;
         }
 

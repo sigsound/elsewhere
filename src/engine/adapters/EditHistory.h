@@ -47,12 +47,21 @@ public:
 
     /** While one is held, the next change the song hears is the engine's own edit, kept as a
         step to undo (as part of whatever step is under way), with no UndoManager. Changes
-        made in answer to it keep their own way of being kept. */
+        made in answer to it keep their own way of being kept. One made in answer to another
+        before the history has heard that one (by something listening to the song itself, which
+        hears a change before the history does) leaves the other still to be heard. */
     struct EngineEdit
     {
-        explicit EngineEdit (EditHistory* h) noexcept : history (h)    { if (history != nullptr) history->engineEditPending = true; }
-        ~EngineEdit() noexcept                                         { if (history != nullptr) history->engineEditPending = false; }
+        explicit EngineEdit (EditHistory* h) noexcept : history (h), previous (h != nullptr && h->engineEditPending)
+        {
+            if (history != nullptr)
+                history->engineEditPending = true;
+        }
+
+        ~EngineEdit() noexcept      { if (history != nullptr) history->engineEditPending = previous; }
+
         EditHistory* history;
+        bool previous;
     };
 
 private:

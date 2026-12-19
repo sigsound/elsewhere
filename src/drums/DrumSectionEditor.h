@@ -75,17 +75,16 @@ public:
         g.fillRoundedRectangle (r, 4.0f);
 
         auto* node = song != nullptr ? song->clip (clipId) : nullptr;
-        auto* trackNode = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
-        auto* track = trackNode != nullptr ? song->tracktionTrack (engine::OpenSong::idOf (*trackNode)) : nullptr;
+        auto* track = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
 
         if (node == nullptr || track == nullptr)
             return;
 
-        // (which note each drum is depends on the instrument Tracktion plays, until 15h)
-        const auto map = DrumTrack::noteMapFor (*track);
+        // (which note each drum is depends on the track's instrument)
+        const auto map = DrumTrack::noteMapFor (*track, [this] (const engine::Node& d) { return DrumTrack::isInstrumentDevice (*song, d); });
         const auto beats = engine::song::beatsOf (*node, *song->tempo());
         const double length = beats.end - beats.start;
-        const int beatsPerBar = juce::jmax (1, song->tracktionEdit().tempoSequence.getTimeSig (0)->numerator.get());
+        const int beatsPerBar = juce::jmax (1, song->tempo()->timeSignatureAt (0.0).numerator);
 
         std::vector<engine::song::Note> notes;
         if (auto* seq = engine::song::MidiClip { *node }.sequence())
@@ -288,11 +287,10 @@ public:
     /** Makes it an ordinary MIDI clip (the notes it has, its settings gone), one step. */
     void convertToMidi()
     {
-        // (through Tracktion's clip, found by id, until 15h)
-        if (auto* c = dynamic_cast<te::MidiClip*> (song.tracktionClip (clipId)))
+        if (song.clip (clipId) != nullptr)
         {
             song.newStep ("Convert to MIDI");
-            DrumTrack::convertToMidi (*c);
+            DrumTrack::convertToMidi (song, clipId);
             if (onConverted) onConverted();
         }
     }
@@ -419,19 +417,18 @@ private:
 
             if (auto* track = sp->trackOfClip())
             {
-                auto* editor = new KitNotesEditor (DrumTrack::noteMapFor (*track), [sp] (const juce::String& v) { if (sp != nullptr) sp->setKitNotes (v); });
+                auto* editor = new KitNotesEditor (DrumTrack::noteMapFor (*track, [sp] (const engine::Node& d) { return DrumTrack::isInstrumentDevice (sp->song, d); }), [sp] (const juce::String& v) { if (sp != nullptr) sp->setKitNotes (v); });
                 juce::CallOutBox::launchAsynchronously (std::unique_ptr<juce::Component> (editor), sp->kitNotes.getScreenBounds(), nullptr);
             }
         });
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&kitNotes));
     }
 
-    /** The section's track as Tracktion plays it, for the notes its instrument takes (15h). */
-    te::Track* trackOfClip() const
+    /** The section's track, for the notes its instrument takes. */
+    const engine::Node* trackOfClip() const
     {
         auto* node = song.clip (clipId);
-        auto* trackNode = node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
-        return trackNode != nullptr ? song.tracktionTrack (engine::OpenSong::idOf (*trackNode)) : nullptr;
+        return node != nullptr ? engine::OpenSong::trackOf (*node) : nullptr;
     }
 
     /** Type in the note each drum plays on. */

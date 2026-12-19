@@ -288,27 +288,40 @@ namespace Showcase
         if (tr.bass != nullptr)
             vs.focusTrack (tr.bass);
 
-        if ((tr.drums = mc.addDrumTrack()) != nullptr)
+        if ((tr.drums = dynamic_cast<te::AudioTrack*> (vs.song().tracktionTrack (mc.addDrumTrack()))) != nullptr)
         {
+            auto& song = vs.song();
+            const auto drumsId = tr.drums->itemID.getRawID();
             engine::edits::setColour (*tr.drums, EngineHelpers::trackColourFor (1));
             EngineHelpers::clearInputsFromTrack (*tr.drums);
 
             for (auto c : tr.drums->getClips())
                 engine::edits::removeClip (*c);
 
-            if (auto intro = DrumTrack::createSection (*tr.drums, 0.0, 16.0, "Intro", drums::Style::halfTime))
+            // A section's settings, then its notes made again
+            auto set = [&song] (uint64_t clip, std::initializer_list<std::pair<const char*, double>> values)
             {
-                engine::edits::setProperty (intro->edit, intro->state, DrumTrack::Props::loudness, 0.3, false);
-                DrumTrack::regenerate (*intro);
-            }
+                if (auto* c = song.clip (clip))
+                {
+                    const auto path = c->path();
+                    song.change ({}, [&] (engine::song::Writer& w)
+                    {
+                        for (auto& [name, value] : values)
+                            engine::song::setProperty (w, *w.root().at (path), name, engine::Values::fromDouble (value), engine::song::Writer::Undo::no);
+                    });
+                    DrumTrack::regenerate (song, clip);
+                }
+            };
 
-            DrumTrack::createSection (*tr.drums, 16.0, 48.0, "Verse", drums::Style::rock);
+            if (const auto intro = DrumTrack::createSection (song, drumsId, 0.0, 16.0, "Intro", drums::Style::halfTime))
+                set (intro, { { "tdLoudness", 0.3 } });
 
-            if ((tr.chorusDrums = DrumTrack::createSection (*tr.drums, 48.0, 80.0, "Chorus", drums::Style::rock)) != nullptr)
+            DrumTrack::createSection (song, drumsId, 16.0, 48.0, "Verse", drums::Style::rock);
+
+            if (const auto chorus = DrumTrack::createSection (song, drumsId, 48.0, 80.0, "Chorus", drums::Style::rock))
             {
-                engine::edits::setProperty (tr.chorusDrums->edit, tr.chorusDrums->state, DrumTrack::Props::loudness, 0.85, false);
-                engine::edits::setProperty (tr.chorusDrums->edit, tr.chorusDrums->state, DrumTrack::Props::complexity, 0.7, false);
-                DrumTrack::regenerate (*tr.chorusDrums);
+                set (chorus, { { "tdLoudness", 0.85 }, { "tdComplexity", 0.7 } });
+                tr.chorusDrums = dynamic_cast<te::MidiClip*> (song.tracktionClip (chorus));
             }
         }
 

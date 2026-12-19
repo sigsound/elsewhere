@@ -8,6 +8,7 @@
 #include "devices/HazeDevice.h"
 #include "devices/MonoDevice.h"
 #include "devices/PolyDevice.h"
+#include "drums/DrumTrackTracktionTests.h"
 
 namespace elsewhere::ProjectAudioTests
 {

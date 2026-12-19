@@ -167,7 +167,7 @@ public:
     uint64_t addTrack (bool withInstrument);       // the new track's id, or 0
 
     /** A drum track: Elsewhere Drums plus an 8-bar section to start from. */
-    te::AudioTrack* addDrumTrack();
+    uint64_t addDrumTrack();
     uint64_t getLastNonReturnTrack() const;       // the last top-level track or group that isn't a return, or 0
 
     /** For the README screenshots (--showcase): collaborators shown as if they were in the
@@ -229,7 +229,7 @@ private:
     std::unique_ptr<SomewhereLink> somewhereLink;   // Somewhere (iPhone) on the same Wi-Fi
     std::unique_ptr<SessionRecorder> sessionRecorder;
     std::unique_ptr<Takes::Recorder> takeRecorder;      // keeps each recording (and loop pass) as a take
-    std::unique_ptr<DrumTrack::Watcher> drumWatcher;
+    std::unique_ptr<DrumTrack::SongWatcher> drumWatcher;
     Tooltips tooltips { this, 500 };
     A11y::FocusRing focusRing;   // shows which control has focus while navigating by keyboard
     std::unique_ptr<CollabPresence::WindowOverlay> windowPointers;   // others' pointers anywhere in the window

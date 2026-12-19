@@ -5,6 +5,7 @@
 #include "Hosted.h"
 #include "KnownPlugins.h"
 #include "drums/DrumTrack.h"
+#include "drums/DrumTrackTracktionTests.h"
 #include "devices/DeviceBase.h"
 
 namespace elsewhere::PluginTests
