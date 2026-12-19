@@ -126,7 +126,7 @@ namespace PluginMenu
 
             for (int i = 0; i < list.size(); ++i)
             {
-                if (EngineHelpers::isMixerPlugin (*list[i]))
+                if (EngineHelpers::isMixerDeviceType (list[i]->getPluginType()))
                 {
                     insertIndex = i;
                     break;

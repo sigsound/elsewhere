@@ -4,6 +4,7 @@
 #pragma once
 
 #include "SomewhereRemote.h"
+#include "EngineHelpersTracktionTests.h"
 
 namespace elsewhere::SomewhereRemote::tracktionWay
 {

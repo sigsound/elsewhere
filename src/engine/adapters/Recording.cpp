@@ -1742,6 +1742,15 @@ namespace
 }
 
 //==============================================================================
+te::InputDeviceInstance* inputOnTrack (te::AudioTrack& t)
+{
+    for (auto instance : t.edit.getAllInputDevices())
+        if (te::isOnTargetTrack (*instance, t, 0))
+            return instance;
+
+    return nullptr;
+}
+
 bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* whyNot)
 {
     auto& edit = track.edit;
@@ -1759,7 +1768,7 @@ bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* wh
     if (slotTakes().count (&edit) > 0)
         return fail ("a slot's already recording");
 
-    auto* input = EngineHelpers::getInputOnTrack (track);
+    auto* input = inputOnTrack (track);
 
     if (input == nullptr)
         return fail ("the track has no input");

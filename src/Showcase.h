@@ -151,6 +151,14 @@ namespace Showcase
         return { engine::toTime (edit, (first - 1) * 4), engine::toTime (edit, last * 4) };
     }
 
+    /** No inputs on a track (through Tracktion's, as the showcase builds its songs). */
+    inline void clearInputsOf (te::AudioTrack& t)
+    {
+        for (auto instance : t.edit.getAllInputDevices())
+            if (te::isOnTargetTrack (*instance, t, 0))
+                [[maybe_unused]] auto res = engine::edits::removeTarget (*instance, t.itemID, true);
+    }
+
     inline te::AudioTrack* newTrack (te::Edit& edit, te::Track* after, const juce::String& name, int colour)
     {
         auto t = engine::edits::insertNewAudioTrack (edit, nullptr, after);
@@ -159,7 +167,7 @@ namespace Showcase
 
         engine::edits::setName (*t, name);
         engine::edits::setColour (*t, EngineHelpers::trackColourFor (colour));
-        EngineHelpers::clearInputsFromTrack (*t);
+        clearInputsOf (*t);
         return t.get();
     }
 
@@ -208,7 +216,7 @@ namespace Showcase
     inline void clearInputs (te::Edit& edit)
     {
         for (auto t : te::getAudioTracks (edit))
-            EngineHelpers::clearInputsFromTrack (*t);
+            clearInputsOf (*t);
     }
 
     struct Tracks
@@ -293,7 +301,7 @@ namespace Showcase
             auto& song = vs.song();
             const auto drumsId = tr.drums->itemID.getRawID();
             engine::edits::setColour (*tr.drums, EngineHelpers::trackColourFor (1));
-            EngineHelpers::clearInputsFromTrack (*tr.drums);
+            clearInputsOf (*tr.drums);
 
             for (auto c : tr.drums->getClips())
                 engine::edits::removeClip (*c);

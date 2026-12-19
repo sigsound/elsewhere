@@ -4,6 +4,7 @@
 #pragma once
 
 #include "SessionImport.h"
+#include "EngineHelpersTracktionTests.h"
 #include "engine/adapters/FileInfo.h"
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/EditSongWriter.h"

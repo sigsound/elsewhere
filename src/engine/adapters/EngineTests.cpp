@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EngineTests.h"
+#include "../../EngineHelpersTracktionTests.h"
 #include "ValueTreeMirror.h"
 #include "../CoreTests.h"
 #include "../HostedPluginState.h"

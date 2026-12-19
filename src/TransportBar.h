@@ -9,6 +9,8 @@
 #include "Theme.h"
 #include "engine/adapters/EditSongWriter.h"
 #include "engine/adapters/AutomationWriting.h"
+#include "engine/adapters/Launching.h"
+#include "engine/adapters/SongTempo.h"
 #include "engine/adapters/ValueTreeMirror.h"
 #include "engine/Values.h"
 #include "io/adapters/DeviceLayer.h"
@@ -357,8 +359,11 @@ public:
         backToArrangement.setColour (juce::TextButton::textColourOffId, Colours::textInverse);
         backToArrangement.onClick = [this]
         {
-            for (auto t : te::getAudioTracks (edit))
-                EngineHelpers::backToArrangement (*t);
+            auto& song = viewState.song();
+
+            for (auto* n : song.tracks())
+                if (n->hasType ("TRACK"))
+                    engine::Launching::backToArrangement (song, engine::OpenSong::idOf (*n));
         };
         addChildComponent (backToArrangement);
 
@@ -1080,7 +1085,11 @@ private:
             if (std::abs (launchQuantisation() - launchQuantisations[i]) < 1.0e-9 && quantBox.getSelectedId() != i + 1)
                 quantBox.setSelectedId (i + 1, juce::dontSendNotification);
         automationArm.setToggleState (engine::AutomationWriting::isOn (edit), juce::dontSendNotification);
-        const bool sessionClips = EngineHelpers::anyTrackPlayingSessionClips (edit);
+        const auto tracks = viewState.song().tracks();
+        const bool sessionClips = std::any_of (tracks.begin(), tracks.end(), [] (const engine::Node* n)
+        {
+            return n->hasType ("TRACK") && engine::song::Track { *n }.playsSessionClips();
+        });
         if (sessionClips != backToArrangement.isVisible())
         {
             backToArrangement.setVisible (sessionClips);
@@ -1115,7 +1124,7 @@ private:
         else
         {
             auto pos = transport.getPosition();
-            position.setText (EngineHelpers::formatBarsBeats (edit, pos) + "   " + EngineHelpers::formatTime (pos), juce::dontSendNotification);
+            position.setText (engine::barsBeatsText (*viewState.song().tempo(), pos) + "   " + EngineHelpers::formatTime (pos), juce::dontSendNotification);
             position.setColour (juce::Label::textColourId, Colours::text);
         }
 

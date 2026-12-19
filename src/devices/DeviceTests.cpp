@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EqDevice.h"
+#include "../EngineHelpersTracktionTests.h"
 #include "CompressorDevice.h"
 #include "ReverbDevice.h"
 #include "DrumsDevice.h"

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "RecordTests.h"
+#include "EngineHelpersTracktionTests.h"
 #include "Project.h"
 #include "engine/adapters/LivePlayback.h"
 #include "engine/adapters/OwnEngine.h"

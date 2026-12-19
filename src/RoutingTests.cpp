@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "RoutingTests.h"
+#include "EngineHelpersTracktionTests.h"
 #include "Export.h"
 #include "ExportTracktionTests.h"
 #include "Project.h"

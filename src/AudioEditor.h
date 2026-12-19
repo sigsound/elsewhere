@@ -8,6 +8,7 @@
 #include "Normalise.h"
 #include "Theme.h"
 #include "engine/adapters/Waveform.h"
+#include "engine/adapters/SongTempo.h"
 
 namespace elsewhere
 {
@@ -420,9 +421,9 @@ private:
 
     juce::String describe (engine::TimeRange r) const
     {
-        auto& e = viewState.edit;
-        return EngineHelpers::formatBarsBeats (e, r.start) + juce::String::fromUTF8 (" \xe2\x80\x93 ")
-             + EngineHelpers::formatBarsBeats (e, r.end) + " (" + juce::String (r.length(), 2) + " s)";
+        const auto tempo = viewState.song().tempo();
+        return engine::barsBeatsText (*tempo, r.start) + juce::String::fromUTF8 (" \xe2\x80\x93 ")
+             + engine::barsBeatsText (*tempo, r.end) + " (" + juce::String (r.length(), 2) + " s)";
     }
 
     /** Runs an edit on the selection as one undoable step; if it removed the clip the details

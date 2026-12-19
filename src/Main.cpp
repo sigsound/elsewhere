@@ -6,6 +6,7 @@
 #include "TakesTests.h"
 #include "MidiLanesTests.h"
 #include "RoutingTests.h"
+#include "EngineHelpersTracktionTests.h"
 #include "ControlSurfaceTests.h"
 #include "Routing.h"
 #include "devices/CompressorDevice.h"
@@ -418,7 +419,7 @@ public:
                 if (auto wave = dynamic_cast<te::WaveInputDevice*> (&instance->getInputDevice()))
                     if (wave->getChannels().size() == 1 && ++mono == 3)
                     {
-                        EngineHelpers::assignInputToTrack (*instance, *track);
+                        [[maybe_unused]] auto res = engine::edits::setTarget (*instance, track->itemID, true, true, 0);
                         engine::edits::setRecordingEnabled (*instance, track->itemID, true);
                         std::cout << "TRACK input=" << wave->getName() << std::endl;
                     }
@@ -697,9 +698,9 @@ public:
                         for (int c = 0; c < l->tracks.size(); ++c)
                         {
                             auto& t = *l->audioTracks[c];
-                            auto in = EngineHelpers::getInputOnTrack (t);
+                            auto in = engine::Recording::inputOnTrack (t);
                             std::cout << "REPORT track " << t.getName() << " in=" << (in != nullptr ? in->getInputDevice().getName() : juce::String ("none"))
-                                      << " armed=" << (int) EngineHelpers::isTrackArmed (t)
+                                      << " armed=" << (int) (in != nullptr && in->isRecordingEnabled (t.itemID))
                                       << " live=" << (int) (in != nullptr && in->isLivePlayEnabled (t))
                                       << " meter=" << juce::String (l->trackPeak[(size_t) c], 1) << " dB" << std::endl;
                         }
@@ -3670,8 +3671,13 @@ private:
             juce::Timer::callAfterDelay (2500, [this]
             {
                 if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_BACK", {}).isNotEmpty())
-                    for (auto t : te::getAudioTracks (mainComponent->getProject().getEdit()))
-                        EngineHelpers::backToArrangement (*t);
+                {
+                    auto& song = mainComponent->getViewState().song();
+
+                    for (auto* n : song.tracks())
+                        if (n->hasType ("TRACK"))
+                            engine::Launching::backToArrangement (song, engine::OpenSong::idOf (*n));
+                }
 
                 for (auto t : te::getAudioTracks (mainComponent->getProject().getEdit()))
                 {

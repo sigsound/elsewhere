@@ -87,6 +87,9 @@ namespace elsewhere::engine::Recording
         take couldn't start. */
     bool recordIntoSlot (te::AudioTrack&, te::ClipSlot&, juce::String* whyNot = nullptr);
 
+    /** The device-layer input recording onto a track (its first), or null. */
+    te::InputDeviceInstance* inputOnTrack (te::AudioTrack&);
+
     /** The slot the engine's recording into in a song, if it is. */
     std::optional<te::EditItemID> slotRecordingOf (te::Edit&);
 

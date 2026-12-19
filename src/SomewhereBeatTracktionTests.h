@@ -4,6 +4,7 @@
 #pragma once
 
 #include "SomewhereBeat.h"
+#include "EngineHelpersTracktionTests.h"
 
 namespace elsewhere
 {

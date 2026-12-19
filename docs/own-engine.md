@@ -4335,6 +4335,17 @@ nothing that plays sound depends on Tracktion's objects.
     silent tracks and range every time, a soloed track and one playing to nothing among them,
     and the routing suite's buses and submixes too. Failing with the by-id solo ignored.
 
+    15h-6g-6: the app's track helpers on Tracktion's tracks leave `Common.h`. What the app
+    still asked of them goes by id: going back to the Arrangement on every track (the
+    transport's button), whether any track plays its Session clips, and a time as bars and
+    beats (the transport and the audio editor), all from the song. Whether a device is one
+    Elsewhere keeps at a chain's end (the fader, the meter, the live tap) is read from its
+    type. The input recording onto a track, which only the recording fallbacks still use, is
+    the recording adapter's (`Recording::inputOnTrack`). The rest (arming, routing the MIDI
+    inputs, a track's inputs, its devices) were used only by the checks, which build songs
+    through Tracktion's objects until they're reference tests, so they move to
+    `EngineHelpersTracktionTests.h`. App shell 246 to 204. Tests: the full suites.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

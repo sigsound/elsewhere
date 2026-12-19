@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Imports.h"
+#include "EngineHelpersTracktionTests.h"
 
 namespace elsewhere
 {

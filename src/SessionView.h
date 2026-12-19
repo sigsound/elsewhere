@@ -169,7 +169,7 @@ namespace Launcher
             return engine::Recording::recordIntoSlot (track, slot);
 
         auto& edit = track.edit;
-        auto input = EngineHelpers::getInputOnTrack (track);
+        auto input = engine::Recording::inputOnTrack (track);
 
         if (input == nullptr || activeSlotRecording())
             return false;
@@ -220,7 +220,7 @@ namespace Launcher
 
             if (track != nullptr)
             {
-                if (auto input = EngineHelpers::getInputOnTrack (*track))
+                if (auto input = engine::Recording::inputOnTrack (*track))
                 {
                     [[maybe_unused]] auto r = engine::edits::removeTarget (*input, rec->slotID, false);
                     engine::edits::setRecordingEnabled (*input, track->itemID, rec->trackWasArmed);
