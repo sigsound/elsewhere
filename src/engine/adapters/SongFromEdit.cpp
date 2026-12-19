@@ -2075,6 +2075,20 @@ int otherOutputOf (te::Engine& engine, const te::OutputDevice& device)
     return 0;
 }
 
+te::OutputDevice* otherOutputFor (te::Engine& engine, int key)
+{
+    auto& dm = engine.getDeviceManager();
+    te::OutputDevice* device = nullptr;
+
+    if (key >= 1001)
+        device = dm.getMidiOutDevice (key - 1001);
+    else if (key >= 1)
+        device = dm.getWaveOutDevice (key - 1);
+
+    // (the main output's never one of them)
+    return device != nullptr && otherOutputOf (engine, *device) == key ? device : nullptr;
+}
+
 std::shared_ptr<const Automation> automationOf (te::AutomatableParameter& p)
 {
     auto& curve = p.getCurve();

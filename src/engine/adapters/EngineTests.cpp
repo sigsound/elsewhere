@@ -8027,6 +8027,9 @@ namespace
                 for (auto id : clips)
                     heardInSongCount += te::findClipForID (*edit, te::EditItemID::fromRawID (id)) != nullptr ? 1 : 0;
             };
+            // (the plans for playing it are made as it's connected)
+            const auto latenciesBefore = engine::LivePlayback::getPlanLatenciesCompared();
+            const auto outputsBefore = engine::LivePlayback::getPlanOutputsCompared();
             playback.connect();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
 
@@ -8047,7 +8050,6 @@ namespace
             inputChoicesAtStart = engine::Recording::getInputChoices();
             const auto setUpsBefore = engine::LivePlayback::getNumPlayHeadsSetUp();
             const auto statesBefore = engine::LivePlayback::getBlockStatesCompared();
-            const auto latenciesBefore = engine::LivePlayback::getPlanLatenciesCompared();
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
@@ -8166,6 +8168,7 @@ namespace
             statesDiffering = engine::LivePlayback::getBlockStatesCompared().second - statesBefore.second;
             latenciesCompared = engine::LivePlayback::getPlanLatenciesCompared().first - latenciesBefore.first;
             latenciesDiffering = engine::LivePlayback::getPlanLatenciesCompared().second - latenciesBefore.second;
+            outputsDiffering = engine::LivePlayback::getPlanOutputsCompared().second - outputsBefore.second;
             movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
@@ -8260,6 +8263,7 @@ namespace
         int goesAtStart = 0;                                ///< the engine's count of goes given to record as the case began
         std::pair<int, int> punchesAtStart;                 ///< the engine's count of punch-ins worked out (and differing from Tracktion's) as the case began
         std::pair<int64_t, int64_t> playingReadsAtStart;    ///< the engine's count of whether-it's-playing reads (and differences) as the case began   ///< blocks whose beat for launching was read from the engine's clock and Tracktion's, and how many differed, the last time
+        int outputsDiffering = 0;            ///< how many times the other outputs the engine found from the song differed from Tracktion's graph build's, the last time
         int latenciesCompared = 0, latenciesDiffering = 0;  ///< how late the engine worked out what it plays is, and how many differed from Tracktion's graph, the last time
         int64_t statesCompared = 0, statesDiffering = 0;   ///< pieces of blocks the engine worked out where they play, and how many differed from Tracktion's, the last time
         int movesPlanned = 0;               ///< how many times the engine decided where the play head moved, the last time
@@ -10233,6 +10237,8 @@ namespace
             c.check (label + ": the engine plays every block whole, in place of Tracktion's graph",
                      rig.hostedBlocks >= rig.blocksPlayed && rig.blocksPlayed > 0,
                      juce::String (rig.hostedBlocks) + " of " + juce::String (rig.blocksPlayed) + " " + rig.whyNotWhole);
+            c.check (label + ": the MIDI output found by the engine from the song as Tracktion's graph build finds it",
+                     rig.outputsDiffering == 0, juce::String (rig.outputsDiffering) + " differ");
 
             int firstDifference = -1;
             float peak = 0.0f;
@@ -12045,22 +12051,28 @@ namespace
         auto folder = outDir.getChildFile ("live-inputs");
         folder.createDirectory();
         const auto latenciesAtStart = engine::LivePlayback::getPlanLatenciesCompared();
+        const auto outputsAtStart = engine::LivePlayback::getPlanOutputsCompared();
 
         // However many times the engine worked out how late a song plays as a whole, the same as
         // Tracktion's graph has it every time
         struct LatenciesChecked
         {
             Checks& c;
-            std::pair<int, int> atStart;
+            std::pair<int, int> atStart, outputsAtStart;
 
             ~LatenciesChecked()
             {
+                const auto outs = engine::LivePlayback::getPlanOutputsCompared();
+                c.check ("live: the other outputs each song sends to, found by the engine from the song as Tracktion's graph build finds them",
+                         outs.first - outputsAtStart.first > 0 && outs.second - outputsAtStart.second == 0,
+                         juce::String (outs.second - outputsAtStart.second) + " of " + juce::String (outs.first - outputsAtStart.first) + " differ");
+
                 const auto now = engine::LivePlayback::getPlanLatenciesCompared();
                 const auto compared = now.first - atStart.first, differing = now.second - atStart.second;
                 c.check ("live: how late each song plays as a whole, worked out by the engine as Tracktion's graph has it",
                          compared > 0 && differing == 0, juce::String (differing) + " of " + juce::String (compared) + " differ");
             }
-        } latenciesChecked { c, latenciesAtStart };
+        } latenciesChecked { c, latenciesAtStart, outputsAtStart };
 
         LiveRig rig (48000.0, 512, 2);
         auto& dm = rig.engine.getDeviceManager();
@@ -13062,8 +13074,10 @@ namespace
             }
             c.check (label + ": the beat clips launch on, read from the engine's clock as Tracktion's context has it",
                      rig.syncPointsDiffering == 0, juce::String (rig.syncPointsDiffering) + " of " + juce::String (rig.syncPointsCompared) + " differ");
+            c.check (label + ": the other outputs the song sends to, found by the engine from the song as Tracktion's graph build finds them",
+                     rig.outputsDiffering == 0, juce::String (rig.outputsDiffering) + " differ");
             c.check (label + ": how late the song plays as a whole, worked out by the engine as Tracktion's graph has it",
-                     rig.latenciesDiffering == 0,   // (worked out as the graph's prepared, maybe before the case counts: all of them counted below)
+                     (rig.latenciesCompared > 0 || rig.hostedBlocks == 0) && rig.latenciesDiffering == 0,
                      juce::String (rig.latenciesDiffering) + " of " + juce::String (rig.latenciesCompared) + " differ");
             c.check (label + ": where each piece of a block plays, worked out by the engine as Tracktion does",
                      (rig.statesCompared > 0 || rig.hostedBlocks == 0) && rig.statesDiffering == 0,

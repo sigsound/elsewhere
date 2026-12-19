@@ -138,6 +138,10 @@ namespace elsewhere::engine
             as a whole, and how many differed from the graph's own latency, for tests. */
         std::pair<int, int> getPlanLatenciesCompared() noexcept;
 
+        /** The same for the other outputs a song sends to (each by number, device and how late),
+            found from the song and from what Tracktion's graph build made for them, for tests. */
+        std::pair<int, int> getPlanOutputsCompared() noexcept;
+
         /** How many blocks the engine's song guest has played through a device, and how many
             it let go silent to catch up, for tests. */
         int64_t getNumSongGuestBlocks() noexcept;

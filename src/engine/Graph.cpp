@@ -231,6 +231,16 @@ struct Plan::NodeState
 Plan::Plan() = default;
 Plan::~Plan() = default;
 
+std::vector<std::pair<int, int>> Plan::getTapLatencies() const
+{
+    std::vector<std::pair<int, int>> all;
+
+    for (auto& t : taps)
+        all.emplace_back (t.key, t.latency);
+
+    return all;
+}
+
 int Plan::getTapLatencySamples (int key) const noexcept
 {
     for (auto& t : taps)

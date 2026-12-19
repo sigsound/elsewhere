@@ -4451,6 +4451,16 @@ nothing that plays sound depends on Tracktion's objects.
     and tracks sent to another output heard differently. Not covered: an output sent to
     later than the main one, which none of the cases has.
 
+    15h-6e-5b: the other outputs the song sends to (an audio output's channels, a MIDI
+    output) are found from the song: each tap its compiled plan has, by number, with how late
+    it is, and the device that number is (`otherOutputFor`). They were taken from the nodes
+    Tracktion's graph build made for each output it plays; those are still made (they play
+    what the song sends while Tracktion's graph plays a block) and compared with the song's
+    each time a plan's made. The live checks now count the plans from before each song's
+    connected, so each case compares its own. Tests: every live case's other outputs and
+    latency as Tracktion's build has them. Failing with the MIDI outputs left out: the
+    track sent to a MIDI output found differently, and its MIDI not sent.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

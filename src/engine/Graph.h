@@ -144,6 +144,9 @@ public:
 
     /** How late a tap is, in samples, or -1 if the graph has none by that number. */
     int getTapLatencySamples (int key) const noexcept;
+
+    /** Every tap's number and how late it is, in the order the graph has them. */
+    std::vector<std::pair<int, int>> getTapLatencies() const;
     int getNumNodes() const noexcept            { return (int) order.size(); }
     const ProcessSpec& getSpec() const noexcept { return spec; }
 

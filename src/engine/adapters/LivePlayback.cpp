@@ -226,6 +226,7 @@ namespace
     std::atomic<bool> muteLateBlocks { true };
     std::atomic<bool> inputsSkippedWhenUnused { true };
     std::atomic<int> planLatenciesCompared { 0 }, planLatencyDifferences { 0 };
+    std::atomic<int> planOutputsCompared { 0 }, planOutputDifferences { 0 };
     std::atomic<int64_t> inputsHandedBlocks { 0 }, inputsSkippedBlocks { 0 };
     std::atomic<int> stallMicroseconds { 0 };
     std::atomic<bool> declineEveryBlock { false };   // (tests: Tracktion's graph plays every song)   // (tests: makes each block run late)
@@ -705,6 +706,13 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             auto* plan = player.getLatestPlan();
             return plan != nullptr ? plan->getTapLatencySamples (key) : -1;
+        }
+
+        /** Every other output the song sends to, by number, and how late it is. */
+        std::vector<std::pair<int, int>> getTapLatencies() const
+        {
+            auto* plan = player.getLatestPlan();
+            return plan != nullptr ? plan->getTapLatencies() : std::vector<std::pair<int, int>> {};
         }
 
         /** Notes the live inputs of the graph Tracktion is building, before build(), keeping
@@ -1439,8 +1447,35 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             // or another it sends to (compared with Tracktion's graph, which lines them all up)
             plan->latency = plan->songLatency;
 
-            for (auto& tap : taps)
-                plan->latency = std::max (plan->latency, tap->latency);
+            // The other outputs the song sends to, as it has them (compared with those
+            // Tracktion's graph build found for it: each output the song plays into, as late)
+            struct Out { int key; int latency; te::OutputDevice* device; };
+            std::vector<Out> outs;
+
+            for (auto [key, latency] : song->getTapLatencies())
+                if (auto* d = otherOutputFor (song->getEdit().engine, key))
+                    outs.push_back ({ key, latency, d });
+
+            {
+                auto ours = outs;
+                std::vector<Out> theirs;
+
+                for (auto& tap : taps)
+                    theirs.push_back ({ tap->key, tap->latency, tap->device });
+
+                auto byKey = [] (const Out& a, const Out& b) { return a.key < b.key; };
+                std::sort (ours.begin(), ours.end(), byKey);
+                std::sort (theirs.begin(), theirs.end(), byKey);
+                const bool same = std::equal (ours.begin(), ours.end(), theirs.begin(), theirs.end(), [] (const Out& a, const Out& b)
+                                              { return a.key == b.key && a.latency == b.latency && a.device == b.device; });
+                planOutputsCompared.fetch_add (1, std::memory_order_relaxed);
+
+                if (! same)
+                    planOutputDifferences.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            for (auto& o : outs)
+                plan->latency = std::max (plan->latency, o.latency);
 
             const auto theirs = info.nodeGraph.rootNode != nullptr ? info.nodeGraph.rootNode->getNodeProperties().latencyNumSamples : 0;
             planLatenciesCompared.fetch_add (1, std::memory_order_relaxed);
@@ -1506,12 +1541,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             plan->mainDelay = delayFor (plan->latency - plan->songLatency);
 
             // What the song sends to other outputs
-            for (auto& tap : taps)
+            for (auto& o : outs)
             {
                 HostGraph::Tap t;
-                t.buffer = std::make_shared<TapBuffer> (tap->key, 2, tap->capacity);
+                t.buffer = std::make_shared<TapBuffer> (o.key, 2, info.blockSize);
 
-                if (auto* wave = dynamic_cast<te::WaveOutputDevice*> (tap->device))
+                if (auto* wave = dynamic_cast<te::WaveOutputDevice*> (o.device))
                 {
                     const auto& waveChannels = wave->getChannels();
 
@@ -1521,7 +1556,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                     for (size_t c = 0; c < 2; ++c)
                         t.deviceIndex[c] = waveChannels[c].indexInDevice;
                 }
-                else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (tap->device)))
+                else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)))
                 {
                     t.midiOut = out;
                     t.midi.reserve (1024);
@@ -1535,7 +1570,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 // lines them up; a MIDI output's is handed over as it's played, as Tracktion's is
                 // (its sending schedules it), so it isn't held back
                 if (t.midiOut == nullptr)
-                    t.delay = delayFor (plan->latency - tap->latency);
+                    t.delay = delayFor (plan->latency - o.latency);
 
                 Player::Tap arg;
                 arg.key = t.buffer->key;
@@ -2987,6 +3022,7 @@ int64_t LivePlayback::getNumInputsSkippedBlocks() noexcept  { return inputsSkipp
 void LivePlayback::stallBlocksForTests (int microseconds) noexcept  { stallMicroseconds.store (microseconds); }
 void LivePlayback::declineBlocksForTests (bool decline) noexcept    { declineEveryBlock.store (decline); }
 std::pair<int, int> LivePlayback::getPlanLatenciesCompared() noexcept { return { planLatenciesCompared.load(), planLatencyDifferences.load() }; }
+std::pair<int, int> LivePlayback::getPlanOutputsCompared() noexcept   { return { planOutputsCompared.load(), planOutputDifferences.load() }; }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 

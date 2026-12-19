@@ -144,6 +144,10 @@ namespace elsewhere::engine
         MIDI sent there); 0 for the main output, or for a device that's neither. */
     int otherOutputOf (te::Engine&, const te::OutputDevice&);
 
+    /** The device that's one of the song's other outputs, by its number (see otherOutputOf),
+        or null. */
+    te::OutputDevice* otherOutputFor (te::Engine&, int key);
+
     bool songFromEdit (te::Edit&, Song&, TempoMap&, juce::String& whyNot, const SongChoices& = {});
 
     /** A control's automation as it is in the edit (null for none, or one switched off). */
