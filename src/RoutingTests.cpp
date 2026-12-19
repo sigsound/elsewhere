@@ -3,6 +3,7 @@
 
 #include "RoutingTests.h"
 #include "Export.h"
+#include "ExportTracktionTests.h"
 #include "Project.h"
 #include "Routing.h"
 #include "RoutingTracktionTests.h"
@@ -82,7 +83,9 @@ namespace
         s.format = Export::Format::wav;
         s.bitDepth = 32;
         s.sampleRate = 48000.0;
-        auto plan = Export::plan (edit, s, folder, name);
+        engine::EditSelection selection (edit);
+        engine::OpenSong song (edit, selection);
+        auto plan = Export::plan (song, s, folder, name);
         render (edit, plan);
         return readAll (plan.mixFile);
     }
@@ -228,7 +231,11 @@ int run (te::Engine& engine, const juce::File& outDir)
     s.tails = false;
     s.format = Export::Format::wav;
     s.bitDepth = 32;
-    auto plan = Export::plan (edit, s, renders, "Song");
+    {
+        juce::String detail;
+        log.check (Export::tracktionWay::sameAsTracktion (song, s.range, detail), "stems, tracks playing to nothing and range by id, as Tracktion's way (" + detail + ")");
+    }
+    auto plan = Export::plan (song, s, renders, "Song");
     juce::StringArray names;
     for (auto& job : plan.jobs)
         names.add (job.destination().getFileNameWithoutExtension());

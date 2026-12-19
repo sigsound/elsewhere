@@ -1237,7 +1237,7 @@ public:
             return;
 
         auto& project = mainComponent->getProject();
-        Export::showDialog (project.getEdit(), project.getFolder(), project.getName());
+        Export::showDialog (mainComponent->getViewState().song(), project.getFolder(), project.getName());
     }
 
     void exportSeveralProjects() override
@@ -2969,7 +2969,7 @@ private:
             auto settings = Export::lastSettings();
             settings.what = Export::What::mixAndStems;
             settings.loudness = Export::Loudness::streaming;
-            Export::DialogContent content (project.getEdit(), settings, project.getFolder().getChildFile ("Exports"), project.getFolder(), project.getName());
+            Export::DialogContent content (mainComponent->getViewState().song(), settings, project.getFolder().getChildFile ("Exports"), project.getFolder(), project.getName());
             std::unique_ptr<juce::AlertWindow> aw (Theme::newAlertWindow ("Export", project.getName()));
             aw->addCustomComponent (&content);
             aw->addButton ("Export", 1);

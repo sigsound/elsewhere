@@ -13,6 +13,8 @@
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/SongTempo.h"
 #include "engine/adapters/SongState.h"
+#include "engine/adapters/OpenSong.h"
+#include "engine/adapters/SongMixer.h"
 
 namespace elsewhere
 {
@@ -120,50 +122,60 @@ namespace Export
     }
 
     //==============================================================================
-    /** The song a node is in (its root). */
-    inline const engine::Node* rootOf (const engine::Node& n)
+    /** The tracks heard in the mix that have something to play: the stems, by id, in the
+        song's order. */
+    inline std::vector<uint64_t> getStemTracks (engine::OpenSong& song)
     {
-        auto* r = &n;
-        while (r->parent() != nullptr)
-            r = r->parent();
-        return r;
-    }
+        std::vector<uint64_t> tracks;
+        const engine::song::Routing routing (song.root());
 
-    /** The tracks heard in the mix that have something to play: the stems. */
-    inline juce::Array<te::AudioTrack*> getStemTracks (te::Edit& edit)
-    {
-        juce::Array<te::AudioTrack*> tracks;
-        const bool anySolo = engine::routingOf (edit)->anySoloed();
-
-        for (auto t : te::getAudioTracks (edit))
+        for (auto* n : song.tracks())
         {
+            if (! n->hasType ("TRACK"))
+                continue;
+
             // Not muted, and soloed when anything is (as the engine decides what's heard)
-            if (engine::isMuted (*t, true) || (anySolo && ! engine::isSoloed (*t, true) && ! engine::isSoloIsolated (*t, true)))
+            if (routing.isMuted (*n, true) || (routing.anySoloed() && ! routing.isSoloed (*n, true) && ! routing.isSoloIsolated (*n, true)))
                 continue;
 
             // A track playing into a bus is in the bus's stem, and one with no output isn't heard
-            if (t->getOutput().getDestinationTrack() != nullptr || t->getOutput().outputsToNone())
+            if (routing.destination (*n) != nullptr || SongMixer::outputDeviceOf (*n) == "(none)")
                 continue;
 
             // Returns are fed by sends and buses by tracks, so they count without clips of their own
-            auto* node = engine::nodeOf (*t);
-            bool hasClips = node != nullptr && ! engine::song::Track { *node }.clips().empty();
+            const bool hasClips = ! engine::song::Track { *n }.clips().empty();
 
-            if (! hasClips && ! (engine::returnBusOf (*t) >= 0) && (node == nullptr || ! Routing::isFed (*rootOf (*node), *node)))
+            if (! hasClips && ! engine::OpenSong::isReturn (*n) && ! Routing::isFed (song.root(), *n))
                 continue;
 
-            tracks.add (t);
+            tracks.push_back (engine::OpenSong::idOf (*n));
         }
 
         return tracks;
     }
 
-    inline te::TimeRange getRange (te::Edit& edit, Range r)
+    /** The tracks set to play to no output, by id: not heard as the song plays. */
+    inline std::vector<uint64_t> tracksPlayingToNothing (engine::OpenSong& song)
     {
-        Playback transport (edit);
-        const auto loop = transport.getLoopRange();
-        return r == Range::loop ? te::TimeRange (te::TimePosition::fromSeconds (loop.start), te::TimePosition::fromSeconds (loop.end))
-                                : te::TimeRange (te::TimePosition(), edit.getLength());
+        std::vector<uint64_t> tracks;
+
+        for (auto* n : song.tracks())
+            if (n->hasType ("TRACK") && SongMixer::outputDeviceOf (*n) == "(none)")
+                tracks.push_back (engine::OpenSong::idOf (*n));
+
+        return tracks;
+    }
+
+    /** The seconds an export covers: the loop, or the song from its start to its end. */
+    inline std::pair<double, double> getRange (engine::OpenSong& song, Range r)
+    {
+        if (r == Range::loop)
+        {
+            const auto loop = Playback (song).getLoopRange();
+            return { loop.start, loop.end };
+        }
+
+        return { 0.0, song.lengthSeconds() };
     }
 
     /** What an export would write, and the engine's jobs to write it. */
@@ -199,15 +211,17 @@ namespace Export
     }
 
     /** Plans an export into `exportsFolder` (the project's Exports folder), named after the project. */
-    inline Plan plan (te::Edit& edit, const Settings& s, const juce::File& exportsFolder, const juce::String& name)
+    inline Plan plan (engine::OpenSong& song, const Settings& s, const juce::File& exportsFolder, const juce::String& name)
     {
+        // (rendering is still planned on Tracktion's edit)
+        auto& edit = song.tracktionEdit();
         Plan p;
         auto ext = extensionFor (s.format);
         const bool stems = s.what != What::mix, mix = s.what != What::stems;
 
         auto base = renderSpecFor (s);
-        auto range = getRange (edit, s.range);
-        base.time = std::pair { range.getStart().inSeconds(), range.getEnd().inSeconds() };
+        base.time = getRange (song, s.range);
+        const auto playingToNothing = tracksPlayingToNothing (song);
 
         auto addJob = [&] (engine::RenderPlan::Spec spec, const juce::String& what)
         {
@@ -220,9 +234,8 @@ namespace Export
                 // A track with no output isn't heard when playing, but a render sums every track that
                 // doesn't play into another, so mute it there too (a key it sends still reaches its
                 // compressor: the engine takes that before the mute)
-                for (auto t : te::getAudioTracks (edit))
-                    if (t->getOutput().outputsToNone())
-                        job->job.alsoMuted.push_back (engine::RenderPlanning::idOf (t->itemID));
+                for (auto id : playingToNothing)
+                    job->job.alsoMuted.push_back (id);
 
                 p.jobs.push_back (std::move (*job));
             }
@@ -261,11 +274,10 @@ namespace Export
             juce::StringArray used;
             int number = 1;
 
-            for (auto t : getStemTracks (edit))
+            for (auto id : getStemTracks (song))
             {
                 // (the name it shows, as the song holds it)
-                auto* node = engine::nodeOf (*t);
-                auto trackName = node != nullptr ? juce::String::fromUTF8 (engine::song::Track { *node }.displayName().c_str()) : t->getName();
+                auto trackName = juce::String::fromUTF8 (engine::song::Track { *song.track (id) }.displayName().c_str());
                 auto stemName = juce::File::createLegalFileName (trackName);
 
                 for (int suffix = 2; used.contains (stemName); ++suffix)
@@ -274,7 +286,7 @@ namespace Export
                 used.add (stemName);
 
                 auto spec = base;
-                spec.tracks = { engine::RenderPlanning::idOf (t->itemID) };
+                spec.tracks = { id };
                 spec.includeSourceTracks = true;
                 spec.useMasterPlugins = false;
                 spec.destination = p.folder.getChildFile (juce::String (number++).paddedLeft ('0', 2) + " " + stemName + ext).getFullPathName().toStdString();
@@ -324,21 +336,21 @@ namespace Export
     class DialogContent : public juce::Component
     {
     public:
-        DialogContent (te::Edit& e, Settings s, juce::File exports, juce::File project, juce::String n)
-            : edit (e), settings (s), exportsFolder (exports), projectFolder (project), name (n)
+        DialogContent (engine::OpenSong& sg, Settings s, juce::File exports, juce::File project, juce::String n)
+            : song (sg), settings (s), exportsFolder (exports), projectFolder (project), name (n)
         {
             what.addItemList ({ "Mix", "Stems", "Mix and Stems" }, 1);
             what.setSelectedItemIndex ((int) settings.what, juce::dontSendNotification);
             what.onChange = [this] { settings.what = (What) what.getSelectedItemIndex(); update(); };
 
-            auto loop = Playback (edit).getLoopRange();
-            auto bar = [this] (double t) { return juce::String (engine::toBarsAndBeats (edit, te::TimePosition::fromSeconds (t)).bars + 1); };
+            auto loop = Playback (song).getLoopRange();
+            auto bar = [this] (double t) { return juce::String (song.tempo()->toBarsAndBeats (t).bars + 1); };
             range.addItem ("Song", 1);
             range.addItem ("Loop, bars " + bar (loop.start) + juce::String::fromUTF8 ("\xe2\x80\x93") + bar (loop.end), 2);
             range.setSelectedItemIndex ((int) settings.range, juce::dontSendNotification);
             range.onChange = [this] { settings.range = (Range) range.getSelectedItemIndex(); update(); };
 
-            const bool mp3 = canWriteMp3 (edit.engine);
+            const bool mp3 = canWriteMp3 (song.tracktionEdit().engine);
             for (auto f : { Format::wav, Format::aiff, Format::flac, Format::mp3, Format::ogg })
                 format.addItem (formatName (f) + (f == Format::mp3 && ! mp3 ? " (install LAME to use)" : juce::String()),
                                 (int) f + 1);
@@ -409,7 +421,7 @@ namespace Export
         }
 
         const Settings& getSettings() const     { return settings; }
-        Plan makePlan() const                   { return plan (edit, settings, exportsFolder, name); }
+        Plan makePlan() const                   { return plan (song, settings, exportsFolder, name); }
 
         void paint (juce::Graphics& g) override
         {
@@ -439,7 +451,7 @@ namespace Export
 
     private:
         static constexpr int rowH = 34, labelW = 100;
-        te::Edit& edit;
+        engine::OpenSong& song;
         Settings settings;
         juce::File exportsFolder, projectFolder;
         juce::String name;
@@ -557,18 +569,20 @@ namespace Export
     };
 
     /** The Export dialog, then the export. */
-    inline void showDialog (te::Edit& edit, const juce::File& projectFolder, const juce::String& name)
+    inline void showDialog (engine::OpenSong& song, const juce::File& projectFolder, const juce::String& name)
     {
+        // (it renders through Tracktion's edit, for now)
+        auto& edit = song.tracktionEdit();
         auto exports = projectFolder.getChildFile ("Exports");
         auto settings = lastSettings();
 
         // Start from the loop when it's on, as play would
-        settings.range = Playback (edit).isLooping() ? Range::loop : Range::song;
+        settings.range = Playback (song).isLooping() ? Range::loop : Range::song;
 
         if (auto rate = engine::AudioDevices::getSampleRate (edit.engine); ! settings.chosen && (rate == 44100.0 || rate == 48000.0 || rate == 88200.0 || rate == 96000.0))
             settings.sampleRate = rate;
 
-        auto content = std::make_shared<DialogContent> (edit, settings, exports, projectFolder, name);
+        auto content = std::make_shared<DialogContent> (song, settings, exports, projectFolder, name);
         auto* aw = Theme::newAlertWindow ("Export", name);
         aw->addCustomComponent (content.get());
         aw->addButton ("Export", 1, juce::KeyPress (juce::KeyPress::returnKey));

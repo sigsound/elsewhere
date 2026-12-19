@@ -108,7 +108,11 @@ namespace ExportBatch
                 return later();
             }
 
-            planned = Export::plan (*edit, settings, file.getParentDirectory().getChildFile ("Exports"), name);
+            {
+                engine::EditSelection selection (*edit);
+                engine::OpenSong song (*edit, selection);
+                planned = Export::plan (song, settings, file.getParentDirectory().getChildFile ("Exports"), name);
+            }
 
             if (planned.jobs.empty())
             {

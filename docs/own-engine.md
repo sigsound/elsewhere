@@ -4325,6 +4325,16 @@ nothing that plays sound depends on Tracktion's objects.
     change rewrote where they already were. The AAF check runs where its
     fixture is made. Failing with the by-id fade-in doubled.
 
+    15h-6g-5: what an export writes, chosen by id. Which tracks get a stem (heard, not muted,
+    soloed when anything is, not playing into another track or to nothing, and with clips,
+    a return's sends or tracks playing in), which tracks a render keeps silent because they
+    play to nothing, and the stretch it covers (the loop, or the song to its end) are read
+    from the song and its routing. The Export dialog, Export Several Projects and the
+    exports' checks plan through the open song; rendering is still planned on Tracktion's
+    edit. The checks plan each export both ways (`ExportTracktionTests.h`): the same stems,
+    silent tracks and range every time, a soloed track and one playing to nothing among them,
+    and the routing suite's buses and submixes too. Failing with the by-id solo ignored.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

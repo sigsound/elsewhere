@@ -3,6 +3,7 @@
 
 #include "ExportTests.h"
 #include "Export.h"
+#include "ExportTracktionTests.h"
 #include "MixingTracktionTests.h"
 #include "ExportBatch.h"
 #include "engine/adapters/OwnEngine.h"
@@ -69,6 +70,17 @@ namespace
         juce::ignoreUnused (edit);
         engine::RenderQueue::renderAndWait (plan.jobs);
     }
+
+    /** Plans an export of the song, by id, checking first that it picks the same stems, silent
+        tracks and range as Tracktion's way did. */
+    Export::Plan planned (Log& log, te::Edit& edit, const Export::Settings& s, const juce::File& exports, const juce::String& name)
+    {
+        engine::EditSelection selection (edit);
+        engine::OpenSong song (edit, selection);
+        juce::String detail;
+        log.check (Export::tracktionWay::sameAsTracktion (song, s.range, detail), name + ": the stems, the tracks playing to nothing and the range by id, as Tracktion's way (" + detail + ")");
+        return Export::plan (song, s, exports, name);
+    }
 }
 
 int run (te::Engine& engine, const juce::File& outDir)
@@ -115,14 +127,14 @@ int run (te::Engine& engine, const juce::File& outDir)
     s.sampleRate = 48000.0;
 
     {
-        auto plan = Export::plan (edit, s, exports, "Song");
+        auto plan = planned (log, edit, s, exports, "Song");
         log.check (plan.jobs.size() == 1 && plan.mixFile == exports.getChildFile ("Song.wav"), "the mix goes to Exports/Song.wav");
         log.check (Export::describe (plan, s, p.getFolder()).startsWith ("Writes Song.wav to Exports, 32-bit float 48 kHz WAV"),
                    "and says so: " + Export::describe (plan, s, p.getFolder()).upToFirstOccurrenceOf ("\n", false, false));
     }
 
     s.what = Export::What::mixAndStems;
-    auto plan = Export::plan (edit, s, exports, "Song");
+    auto plan = planned (log, edit, s, exports, "Song");
     juce::StringArray names;
     for (auto& job : plan.jobs)
         names.add (job.destination().getFileName());
@@ -188,7 +200,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     // Rendering is repeatable: the same stem twice gives the same audio, and the return alone
     // (its source muted but still feeding it) matches the return in the mix
     {
-        auto again = Export::plan (edit, s, exports, "Again");
+        auto again = planned (log, edit, s, exports, "Again");
         render (edit, again);
         auto a = readAll (plan.jobs.back().destination()), b = readAll (again.jobs.back().destination());
         float diff = 0.0f;
@@ -199,9 +211,22 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         // Mix with only the keys and the return playing, minus the keys' stem, is the return in the mix
         tracks[0]->setMute (true);
-        auto keysMix = Export::plan (edit, [&] { auto k = s; k.what = Export::What::mix; return k; }(), exports, "KeysMix");
+        auto keysMix = planned (log, edit, [&] { auto k = s; k.what = Export::What::mix; return k; }(), exports, "KeysMix");
         render (edit, keysMix);
         tracks[0]->setMute (false);
+
+        // With the bass soloed, its stem alone (and the return isn't fed); then the empty
+        // track to nothing, the loop
+        tracks[0]->setSolo (true);
+        {
+            auto soloed = planned (log, edit, s, exports, "Soloed");
+            log.check (soloed.numStems == 1, "soloed: one stem (" + juce::String (soloed.numStems) + ")");
+        }
+        tracks[0]->setSolo (false);
+        tracks[2]->getOutput().setOutputToDeviceID ("(none)");
+        planned (log, edit, [&] { auto k = s; k.range = Export::Range::loop; return k; }(), exports, "Silent");
+        tracks[2]->getOutput().setOutputToDefaultDevice (false);
+
         auto km = readAll (keysMix.mixFile), keys = readAll (plan.jobs[2].destination());
         float rdiff = 0.0f;
         for (int ch = 0; ch < 2; ++ch)
@@ -222,7 +247,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     s.sampleRate = 44100.0;
     s.dither = true;
     {
-        auto flac = Export::plan (edit, s, exports, "Song");
+        auto flac = planned (log, edit, s, exports, "Song");
         render (edit, flac);
 
         if (auto r = open (flac.mixFile))
@@ -235,7 +260,7 @@ int run (te::Engine& engine, const juce::File& outDir)
     s.bitDepth = 24;
     s.loudness = Export::Loudness::streaming;
     {
-        auto loud = Export::plan (edit, s, exports, "Loud");
+        auto loud = planned (log, edit, s, exports, "Loud");
         render (edit, loud);
 
         auto clip = te::getAudioTracks (edit)[2]->insertWaveClip ("loud", loud.mixFile, secs (10, 13), false);
@@ -253,7 +278,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         s.format = Export::Format::mp3;
         s.quality = 23;
         s.loudness = Export::Loudness::off;
-        auto mp3 = Export::plan (edit, s, exports, "Song");
+        auto mp3 = planned (log, edit, s, exports, "Song");
         render (edit, mp3);
         log.check (mp3.mixFile.hasFileExtension ("mp3") && mp3.mixFile.getSize() > 10000, "MP3 through LAME (" + juce::String (mp3.mixFile.getSize()) + " bytes)");
     }
@@ -302,7 +327,7 @@ int run (te::Engine& engine, const juce::File& outDir)
             if (auto q = Export::qualityChoices (format); ! q.empty())
                 s.quality = q.front().value;
 
-            auto marked = Export::plan (edit, s, exports, "Marked " + Export::formatName (format));
+            auto marked = planned (log, edit, s, exports, "Marked " + Export::formatName (format));
             auto name = Export::formatName (format);
             log.check (marked.notice.has_value() && Export::describe (marked, s, p.getFolder()).contains ("not licensed for AI training"),
                        name + ": the export plans the notice and says so");
@@ -365,7 +390,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         // Turned off, nothing is added
         s.reserveRights = false;
         s.format = Export::Format::wav;
-        auto plain = Export::plan (edit, s, exports, "Plain");
+        auto plain = planned (log, edit, s, exports, "Plain");
         log.check (! plain.notice.has_value() && Export::finishFile (plain, plain.mixFile).isEmpty()
                      && ! Export::describe (plain, s, p.getFolder()).contains ("AI training"),
                    "with No notice, nothing is added");
@@ -406,7 +431,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         auto renderAs = [&] (const juce::String& name)
         {
-            auto plan = Export::plan (me, ms, mp.getFolder().getChildFile ("Exports"), name);
+            auto plan = planned (log, me, ms, mp.getFolder().getChildFile ("Exports"), name);
             render (me, plan);
             return tailDb (readAll (plan.mixFile));
         };
@@ -489,7 +514,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         cs.format = Export::Format::wav;
         cs.bitDepth = 24;
         cs.what = Export::What::mixAndStems;
-        auto cancelPlan = Export::plan (edit, cs, exports, "Cancelled");
+        auto cancelPlan = planned (log, edit, cs, exports, "Cancelled");
         engine::RenderQueue queue;
         queue.addJobs (cancelPlan.jobs);
         bool finished = false;
@@ -508,7 +533,7 @@ int run (te::Engine& engine, const juce::File& outDir)
 
         log.check (allCancelled, "a cancelled export finishes, leaving no files");
 
-        auto again = Export::plan (edit, cs, exports, "Stopped");
+        auto again = planned (log, edit, cs, exports, "Stopped");
         engine::RenderQueue running;
         running.addJobs (again.jobs);
         finished = false;
