@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -112,6 +112,35 @@
+@@ -112,6 +112,43 @@
      double getSampleRate() const;
      void updateNumCPUs();
  
@@ -20,6 +20,14 @@
 +            the context. */
 +        virtual bool processWhole (float* const*, int /*numChannels*/, int /*destNumSamples*/, int /*numToPlay*/,
 +                                   juce::Range<int64_t> /*referenceSampleRange*/, ProcessState&, std::atomic<double>& /*audibleTime*/)
++        {
++            return false;
++        }
++
++        /** The whole of the device's block played by the host, the edit's timing and all (added
++            into the device's channels), the context only passing it on and sending what goes out
++            of the MIDI outputs. False to leave all of it to the context, as if offered nothing. */
++        virtual bool playWhole (float* const*, int /*numChannels*/, int /*numSamples*/, ProcessState&, std::atomic<double>& /*audibleTime*/)
 +        {
 +            return false;
 +        }
@@ -61,7 +69,7 @@
  
              // Then resample them to the dest num samples
              const double ratio = numSamplesToProcess / (double) destNumSamples;
-@@ -418,7 +423,7 @@
+@@ -418,13 +423,30 @@
                                                                     (choc::buffer::ChannelCount) numChannels,
                                                                     numSamplesToProcess);
              tracktion::graph::Node::ProcessContext pc { numSamplesToProcess, referenceSampleRange, { audioView, scratchMidiBuffer } };
@@ -70,11 +78,35 @@
          }
  
          tempoState = { tempoSequence.getInternalSequence().hash(),
-@@ -457,6 +462,20 @@
+                        processState.editBeatRange.getEnd() };
+     }
+ 
++    /** Elsewhere: the device's whole block played by the host, if it plays it. Where the context
++        takes over from it, its record of the tempo's brought up to where the host left the song,
++        so it doesn't move the play head for a change it never saw. */
++    bool hostPlaysWhole (float* const* allChannels, int numChannels, int numSamples)
++    {
++        if (hostPlayer != nullptr && hostPlayer->playWhole (allChannels, numChannels, numSamples, processState, editPlaybackContext.audiblePlaybackTime))
++        {
++            hostPlayedWhole = true;
++            return true;
++        }
++
++        if (std::exchange (hostPlayedWhole, false))
++            tempoState = { tempoSequence.getInternalSequence().hash(), processState.editBeatRange.getEnd() };
++
++        return false;
++    }
++
+     double getSampleRate() const
+     {
+         return player.getSampleRate();
+@@ -457,6 +479,21 @@
      std::vector<std::unique_ptr<juce::LagrangeInterpolator>> interpolators;
      bool isUsingInterpolator = false;
  
 +    // Elsewhere: what plays the blocks in place of the graph, if the host plays them
++    bool hostPlayedWhole = false;
 +    std::shared_ptr<EditPlaybackContext::HostBlockPlayer> hostPlayer { EditPlaybackContext::makeBlockPlayer ? EditPlaybackContext::makeBlockPlayer (editPlaybackContext)
 +                                                                                                         : nullptr };
 +
@@ -91,3 +123,17 @@
      struct TempoState
      {
          size_t hash = 0;
+@@ -967,6 +1004,13 @@
+ 
+ void EditPlaybackContext::fillNextNodeBlock (float* const* allChannels, int numChannels, int numSamples)
+ {
++    // Elsewhere: the whole block played by the host, if it plays it
++    if (nodePlaybackContext->hostPlaysWhole (allChannels, numChannels, numSamples))
++    {
++        midiDispatcher.dispatchPendingMessagesForDevices (nodePlaybackContext->processState.getSyncRange().start.time);
++        return;
++    }
++
+     nodePlaybackContext->updateReferenceSampleRange (numSamples);
+ 
+     // Sync this playback context with a master context

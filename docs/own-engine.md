@@ -4525,6 +4525,22 @@ nothing that plays sound depends on Tracktion's objects.
     block the speed first changes on. Failing with the block not stretched: 379904 samples
     differ; with the song built for the device's block size alone: 990.
 
+    15h-6e-6b-3: the device's whole block is played by the engine, Tracktion's context only
+    passing it on (`HostBlockPlayer::playWhole`, folded into the hosted-blocks patch) and having
+    what's sent to the MIDI outputs sent (already the engine's, `MidiSendingHost`). The engine
+    moves its timing on a block, keeping the beat if the tempo's changed, does what's pending to
+    the play head, and plays the song's block, stretched if the speed's compensated: all it did
+    before through the context, which no longer runs any of it for the songs the engine plays
+    whole. The block's taken only once nothing can turn it down, so the timing never moves on
+    twice for a block (none lost). Where the context takes a song back, its record of the tempo
+    is brought up to where the engine left the song, so it doesn't move the play head for a
+    change it never saw. With the context no longer looking, Tracktion's working-out of where a
+    tempo change moves the play head is only compared for songs it still plays; the tempo case
+    is still the same to the bit. Tests: every live case played whole taken whole by the engine,
+    none lost; the rest the same. Failing with what's pending not done: 36 checks, the play
+    heads apart from Tracktion's from the first block. Not covered: the context taking a song
+    back just after its tempo's changed.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

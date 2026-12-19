@@ -195,6 +195,13 @@ namespace elsewhere::engine
             to, the speed being compensated, for tests. */
         int64_t getNumBlocksStretched() noexcept;
 
+        /** How many of the device's blocks the engine has played whole, Tracktion's context only
+            passing them on (its timing, the block and its stretching the engine's), and how many
+            of those it couldn't play once it had taken them (which go silent); and whether it
+            takes them (true, unless a test has the context do it, to compare). */
+        std::pair<int64_t, int64_t> getWholeBlocks() noexcept;
+        void playWholeBlocks (bool) noexcept;
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 

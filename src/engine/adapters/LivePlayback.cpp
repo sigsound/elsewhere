@@ -2261,7 +2261,8 @@ namespace
 {
     std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 }, blocksClockedOwn { 0 };
     std::atomic<int64_t> tempoMovesByEngine { 0 }, tempoMovesCompared { 0 }, tempoMoveDifferences { 0 };
-    std::atomic<int64_t> blocksStretched { 0 };
+    std::atomic<int64_t> blocksStretched { 0 }, wholeBlocksPlayed { 0 }, wholeBlocksLost { 0 };
+    std::atomic<bool> wholeBlocksByEngine { true };
     std::atomic<int64_t> blocksHosted { 0 };
 
     /** Plays a song's whole block itself, in place of Tracktion's graph, whenever the graph
@@ -2431,12 +2432,221 @@ namespace
         return clocks;
     }
 
+    //==============================================================================
+    /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
+        every call goes to the engine's Transport. */
+    class EnginePlayHead final : public tracktion::graph::PlayHead
+    {
+    public:
+        using Range = juce::Range<int64_t>;
+
+        void setPosition (int64_t p) override                       { transport.setPosition (p); }
+        void play (Range r, bool looped) override                   { transport.play (to (r), looped); }
+        void play() override                                        { transport.play(); }
+        void playSyncedToRange (Range r) override                   { transport.playSyncedToRange (to (r)); }
+        void stop() override                                        { transport.stop(); }
+        int64_t getPosition() const override                        { return transport.getPosition(); }
+        int64_t getUnloopedPosition() const override                { return transport.getUnloopedPosition(); }
+        void overridePosition (int64_t p) override                  { transport.overridePosition (p); }
+        bool isPlaying() const noexcept override                    { return transport.isPlaying(); }
+        bool isStopped() const noexcept override                    { return transport.isStopped(); }
+        bool isLooping() const noexcept override                    { return transport.isLooping(); }
+        bool isRollingIntoLoop() const noexcept override            { return transport.isRollingIntoLoop(); }
+        Range getLoopRange() const noexcept override                { return from (transport.getLoopRange()); }
+        void setLoopRange (bool loop, Range r, bool update) override { transport.setLoopRange (loop, to (r), update); }
+        void setRollInToLoop (int64_t p) override                   { transport.setRollInToLoop (p); }
+        void setUserIsDragging (bool b) override                    { transport.setUserIsDragging (b); }
+        bool isUserDragging() const override                        { return transport.isUserDragging(); }
+        std::chrono::system_clock::time_point getLastUserInteractionTime() const override { return transport.getLastUserInteractionTime(); }
+        void setScrubbingBlockLength (int64_t n) override           { transport.setScrubbingBlockLength (n); }
+        int64_t getScrubbingBlockLength() const override            { return transport.getScrubbingBlockLength(); }
+        int64_t getPlayoutSyncPosition() const override             { return transport.getPlayoutSyncPosition(); }
+        Range getReferenceSampleRange() const override              { return from (transport.getReferenceSampleRange()); }
+
+        int64_t referenceSamplePositionToTimelinePosition (int64_t p) const override
+        {
+            return transport.referenceSamplePositionToTimelinePosition (p);
+        }
+
+        int64_t referenceSamplePositionToTimelinePositionUnlooped (int64_t p) const override
+        {
+            return transport.referenceSamplePositionToTimelinePositionUnlooped (p);
+        }
+
+        Range referenceSampleRangeToSourceRangeUnlooped (Range r) const override
+        {
+            return from (transport.referenceSampleRangeToSourceRangeUnlooped (to (r)));
+        }
+
+        void setReferenceSampleRange (Range r) override
+        {
+            transport.setReferenceSampleRange (to (r));
+            blocksTimed.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        Transport& getTransport() noexcept      { return transport; }
+
+    private:
+        Transport transport;
+
+        static SampleRange to (Range r) noexcept        { return { r.getStart(), r.getEnd() }; }
+        static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
+    };
+
+    Transport* engineTransportOf (tracktion::graph::PlayHead& p)
+    {
+        auto* own = dynamic_cast<EnginePlayHead*> (&p);
+        return own != nullptr ? &own->getTransport() : nullptr;
+    }
+
+    /** A song's timing from block to block, as far as Tracktion's concerned: every call goes to
+        the engine's LiveTiming, on the song's Transport. */
+    class EngineTiming final : public te::EditPlaybackContext::HostTiming
+    {
+    public:
+        EngineTiming (Transport& t, te::EditPlaybackContext& c)
+            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit)),
+              song (liveSongFor (c.edit))
+        {
+            Recording::setFedByEngine (*feed, true);
+            playHead->transport.store (&transport);
+            playHead->timing.store (&timing);
+        }
+
+        ~EngineTiming() override
+        {
+            releaseOnMainThread (song);
+            Recording::setFedByEngine (*feed, false);
+
+            if (playHead->transport.load() == &transport)
+            {
+                playHead->transport.store (nullptr);
+                playHead->timing.store (nullptr);
+            }
+        }
+
+        void postPlay() override                                    { timing.postPlay(); }
+        bool isPlayPending() const override                         { return timing.isPlayPending(); }
+        void postPosition (double s, std::optional<double> when) override { timing.postPosition (s, when); }
+        void postRollInToLoop (double s) override                   { timing.postRollInToLoop (s); }
+        std::optional<double> getPendingPosition() const override   { return timing.getPendingPosition(); }
+        void setSpeedCompensation (double p) override               { timing.setSpeedCompensation (p); }
+        void setTempoAdjustment (double p) override                 { timing.setTempoAdjustment (p); }
+        void blockStarted() override
+        {
+            timing.blockStarted();
+
+            // Where the song is as the block that's come in starts (as if it hadn't looped),
+            // from the device's time for it: once a pending play's begun, before a pending
+            // jump moves it
+            feedFrom.reset();
+
+            if (transport.isPlaying())
+            {
+                const auto streamTime = context.edit.engine.getDeviceManager().getCurrentStreamTime();
+                const auto streamSample = static_cast<int64_t> (streamTime * context.getSampleRate() + 0.5);
+                feedFrom = transport.referenceSamplePositionToTimelinePositionUnlooped (streamSample);
+            }
+        }
+        void resync (juce::Range<int64_t> r, double rate) override  { timing.resync ({ r.getStart(), r.getEnd() }, rate); }
+        void applyPending (double rate) override                    { timing.applyPending (rate); }
+
+        juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) override
+        {
+            // The song's takes are fed the block that's come in, from where the song was as it
+            // started
+            if (feedFrom.has_value())
+                Recording::feedTakes (*feed, (double) *feedFrom / context.getSampleRate(), numSamples);
+
+            feedFrom.reset();
+
+            const auto block = timing.nextBlock (numSamples);
+            numToPlay = block.numSamples;
+            speedRatio = block.speedRatio;
+            blocksStepped.fetch_add (1, std::memory_order_relaxed);
+            keepBeatAcrossTempoChange();
+            return { block.reference.start, block.reference.end };
+        }
+
+        bool keepsBeatsAcrossTempoChanges() const override          { return keepingBeats; }
+
+        void tracktionWouldMoveTo (std::optional<int64_t> theirs) override
+        {
+            if (! theirs.has_value() && ! movedTo.has_value())
+                return;
+
+            tempoMovesCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (theirs != movedTo)
+                tempoMoveDifferences.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        juce::Range<int64_t> getReferenceSampleRange() const override
+        {
+            const auto r = timing.currentReference();
+            return { r.start, r.end };
+        }
+
+    private:
+        /** The tempo changed as the song plays: the play head kept on the beat it had got to,
+            moved to where that beat falls now, as the song's tempo map has it. Then where this
+            block ends, in beats, for the next to keep to. Audio thread. */
+        void keepBeatAcrossTempoChange()
+        {
+            const auto* tempo = song != nullptr && song->isLive() && isOwn() ? song->getTempo() : nullptr;
+            const auto hash = song != nullptr ? song->getTempoHash() : 0;
+            const auto rate = context.getSampleRate();
+            movedTo.reset();
+            keepingBeats = tempo != nullptr && rate > 0.0;
+
+            if (! keepingBeats)
+            {
+                lastHash = 0;
+                lastBeat.reset();
+                return;
+            }
+
+            if (lastBeat.has_value() && lastHash != 0 && hash != lastHash)
+            {
+                const auto seconds = tempo->toSeconds (*lastBeat);
+                const auto to = static_cast<int64_t> (seconds * rate + (seconds >= 0.0 ? 0.5 : -0.5));
+                transport.overridePosition (to);
+                movedTo = to;
+                tempoMovesByEngine.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            lastHash = hash;
+            const auto split = transport.referenceSampleRangeToSplitTimelineRange (timing.currentReference());
+            lastBeat = tempo->toBeats ((double) (split.isSplit ? split.second : split.first).end / rate);
+        }
+
+        Transport& transport;
+        te::EditPlaybackContext& context;
+        LiveTiming timing;
+        std::shared_ptr<Recording::TakeFeed> feed;
+        std::shared_ptr<SongPlayHead> playHead;
+        std::optional<int64_t> feedFrom;
+        std::shared_ptr<LiveSong> song;
+        bool keepingBeats = false;
+        uint64_t lastHash = 0;
+        std::optional<double> lastBeat;     // where the last block ended, in beats
+        std::optional<int64_t> movedTo;     // where this block's tempo change moved the play head
+    };
+
+    /** Each playback context's timing, the engine's, for the context's block player (made
+        just after it). Main thread. */
+    std::map<te::EditPlaybackContext*, std::weak_ptr<EngineTiming>>& timingsByContext()
+    {
+        static std::map<te::EditPlaybackContext*, std::weak_ptr<EngineTiming>> timings;
+        return timings;
+    }
+
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
     public:
-        EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s)
+        EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s, std::shared_ptr<EngineTiming> t)
             : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit)),
-              playHead (songPlayHeadFor (context.edit))
+              playHead (songPlayHeadFor (context.edit)), timing (std::move (t))
         {
             for (auto& c : scratch)
                 c.resize (maxSamples);
@@ -2454,6 +2664,34 @@ namespace
         ~EngineBlockPlayer() override
         {
             releaseOnMainThread (song);
+        }
+
+        /** The device's whole block, played by the engine, Tracktion's context only passing it on:
+            the timing moved on a block (keeping the beat if the tempo's changed), what's pending
+            done to the play head, and the song's block played, stretched to the device's if the
+            speed's compensated, as the context does it. Only taken once nothing can turn it
+            down, so the timing never moves on twice for a block. */
+        bool playWhole (float* const* allChannels, int numChannels, int numSamples, te::ProcessState& ps,
+                        std::atomic<double>& audibleTime) override
+        {
+            if (! canPlayWhole (ps, numChannels, numSamples))
+                return false;
+
+            int numToPlay = numSamples;
+            double speedRatio = 1.0;
+            timing->nextBlock (numSamples, numToPlay, speedRatio);
+            ps.setPlaybackSpeedRatio (speedRatio);
+            const auto reference = timing->getReferenceSampleRange();
+            timing->applyPending (playbackContext.getSampleRate());
+
+            const bool played = processWhole (allChannels, numChannels, numSamples, numToPlay, reference, ps, audibleTime)
+                                 || (numToPlay == numSamples
+                                      && process (choc::buffer::createChannelArrayView (allChannels, (choc::buffer::ChannelCount) numChannels,
+                                                                                        (choc::buffer::FrameCount) numToPlay),
+                                                  reference, ps, audibleTime));
+
+            (played ? wholeBlocksPlayed : wholeBlocksLost).fetch_add (1, std::memory_order_relaxed);
+            return true;
         }
 
         bool process (const choc::buffer::ChannelArrayView<float>& audio, juce::Range<int64_t> referenceSampleRange,
@@ -2563,6 +2801,37 @@ namespace
 
     private:
         static constexpr choc::buffer::FrameCount maxSamples = 16384;
+        std::shared_ptr<EngineTiming> timing;
+
+        /** Whether the engine can play the whole of a device's block: what process() asks of a
+            block, asked before the timing's moved on. */
+        bool canPlayWhole (te::ProcessState& ps, int numChannels, int numSamples)
+        {
+            if (timing == nullptr || ! wholeBlocksByEngine.load (std::memory_order_relaxed) || song == nullptr || ! song->isLive()
+                 || declineEveryBlock.load (std::memory_order_relaxed))
+                return false;
+
+            // (as long as it can be with the speed compensated, and stretched)
+            const auto most = LiveSong::mostSamplesPerBlock (numSamples);
+
+            if (numSamples <= 0 || most > (int) maxSamples || most + stretchPadding > maxStretchSamples || numChannels > maxStretchChannels)
+                return false;
+
+            if (ownTransport == nullptr)
+                ownTransport = engineTransportOf (ps.playHeadState.playHead);
+
+            const auto* next = song->getHostGraph();
+
+            if (ownTransport == nullptr || next == nullptr || next->sampleRate <= 0.0 || ! next->eligible
+                 || next->songLatency < 0 || next->songLatency > delayCapacity - (int) maxSamples)
+                return false;
+
+            for (int c = 0; c < next->numDeviceChannels; ++c)
+                if (next->deviceIndex[(size_t) c] >= numChannels)
+                    return false;
+
+            return true;
+        }
 
         // What the speed compensation's stretching keeps: the song's block before it's stretched,
         // and each channel's resampler
@@ -2946,206 +3215,6 @@ namespace
         }
     };
 
-    //==============================================================================
-    /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
-        every call goes to the engine's Transport. */
-    class EnginePlayHead final : public tracktion::graph::PlayHead
-    {
-    public:
-        using Range = juce::Range<int64_t>;
-
-        void setPosition (int64_t p) override                       { transport.setPosition (p); }
-        void play (Range r, bool looped) override                   { transport.play (to (r), looped); }
-        void play() override                                        { transport.play(); }
-        void playSyncedToRange (Range r) override                   { transport.playSyncedToRange (to (r)); }
-        void stop() override                                        { transport.stop(); }
-        int64_t getPosition() const override                        { return transport.getPosition(); }
-        int64_t getUnloopedPosition() const override                { return transport.getUnloopedPosition(); }
-        void overridePosition (int64_t p) override                  { transport.overridePosition (p); }
-        bool isPlaying() const noexcept override                    { return transport.isPlaying(); }
-        bool isStopped() const noexcept override                    { return transport.isStopped(); }
-        bool isLooping() const noexcept override                    { return transport.isLooping(); }
-        bool isRollingIntoLoop() const noexcept override            { return transport.isRollingIntoLoop(); }
-        Range getLoopRange() const noexcept override                { return from (transport.getLoopRange()); }
-        void setLoopRange (bool loop, Range r, bool update) override { transport.setLoopRange (loop, to (r), update); }
-        void setRollInToLoop (int64_t p) override                   { transport.setRollInToLoop (p); }
-        void setUserIsDragging (bool b) override                    { transport.setUserIsDragging (b); }
-        bool isUserDragging() const override                        { return transport.isUserDragging(); }
-        std::chrono::system_clock::time_point getLastUserInteractionTime() const override { return transport.getLastUserInteractionTime(); }
-        void setScrubbingBlockLength (int64_t n) override           { transport.setScrubbingBlockLength (n); }
-        int64_t getScrubbingBlockLength() const override            { return transport.getScrubbingBlockLength(); }
-        int64_t getPlayoutSyncPosition() const override             { return transport.getPlayoutSyncPosition(); }
-        Range getReferenceSampleRange() const override              { return from (transport.getReferenceSampleRange()); }
-
-        int64_t referenceSamplePositionToTimelinePosition (int64_t p) const override
-        {
-            return transport.referenceSamplePositionToTimelinePosition (p);
-        }
-
-        int64_t referenceSamplePositionToTimelinePositionUnlooped (int64_t p) const override
-        {
-            return transport.referenceSamplePositionToTimelinePositionUnlooped (p);
-        }
-
-        Range referenceSampleRangeToSourceRangeUnlooped (Range r) const override
-        {
-            return from (transport.referenceSampleRangeToSourceRangeUnlooped (to (r)));
-        }
-
-        void setReferenceSampleRange (Range r) override
-        {
-            transport.setReferenceSampleRange (to (r));
-            blocksTimed.fetch_add (1, std::memory_order_relaxed);
-        }
-
-        Transport& getTransport() noexcept      { return transport; }
-
-    private:
-        Transport transport;
-
-        static SampleRange to (Range r) noexcept        { return { r.getStart(), r.getEnd() }; }
-        static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
-    };
-
-    Transport* engineTransportOf (tracktion::graph::PlayHead& p)
-    {
-        auto* own = dynamic_cast<EnginePlayHead*> (&p);
-        return own != nullptr ? &own->getTransport() : nullptr;
-    }
-
-    /** A song's timing from block to block, as far as Tracktion's concerned: every call goes to
-        the engine's LiveTiming, on the song's Transport. */
-    class EngineTiming final : public te::EditPlaybackContext::HostTiming
-    {
-    public:
-        EngineTiming (Transport& t, te::EditPlaybackContext& c)
-            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit)),
-              song (liveSongFor (c.edit))
-        {
-            Recording::setFedByEngine (*feed, true);
-            playHead->transport.store (&transport);
-            playHead->timing.store (&timing);
-        }
-
-        ~EngineTiming() override
-        {
-            releaseOnMainThread (song);
-            Recording::setFedByEngine (*feed, false);
-
-            if (playHead->transport.load() == &transport)
-            {
-                playHead->transport.store (nullptr);
-                playHead->timing.store (nullptr);
-            }
-        }
-
-        void postPlay() override                                    { timing.postPlay(); }
-        bool isPlayPending() const override                         { return timing.isPlayPending(); }
-        void postPosition (double s, std::optional<double> when) override { timing.postPosition (s, when); }
-        void postRollInToLoop (double s) override                   { timing.postRollInToLoop (s); }
-        std::optional<double> getPendingPosition() const override   { return timing.getPendingPosition(); }
-        void setSpeedCompensation (double p) override               { timing.setSpeedCompensation (p); }
-        void setTempoAdjustment (double p) override                 { timing.setTempoAdjustment (p); }
-        void blockStarted() override
-        {
-            timing.blockStarted();
-
-            // Where the song is as the block that's come in starts (as if it hadn't looped),
-            // from the device's time for it: once a pending play's begun, before a pending
-            // jump moves it
-            feedFrom.reset();
-
-            if (transport.isPlaying())
-            {
-                const auto streamTime = context.edit.engine.getDeviceManager().getCurrentStreamTime();
-                const auto streamSample = static_cast<int64_t> (streamTime * context.getSampleRate() + 0.5);
-                feedFrom = transport.referenceSamplePositionToTimelinePositionUnlooped (streamSample);
-            }
-        }
-        void resync (juce::Range<int64_t> r, double rate) override  { timing.resync ({ r.getStart(), r.getEnd() }, rate); }
-        void applyPending (double rate) override                    { timing.applyPending (rate); }
-
-        juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) override
-        {
-            // The song's takes are fed the block that's come in, from where the song was as it
-            // started
-            if (feedFrom.has_value())
-                Recording::feedTakes (*feed, (double) *feedFrom / context.getSampleRate(), numSamples);
-
-            feedFrom.reset();
-
-            const auto block = timing.nextBlock (numSamples);
-            numToPlay = block.numSamples;
-            speedRatio = block.speedRatio;
-            blocksStepped.fetch_add (1, std::memory_order_relaxed);
-            keepBeatAcrossTempoChange();
-            return { block.reference.start, block.reference.end };
-        }
-
-        bool keepsBeatsAcrossTempoChanges() const override          { return keepingBeats; }
-
-        void tracktionWouldMoveTo (std::optional<int64_t> theirs) override
-        {
-            if (! theirs.has_value() && ! movedTo.has_value())
-                return;
-
-            tempoMovesCompared.fetch_add (1, std::memory_order_relaxed);
-
-            if (theirs != movedTo)
-                tempoMoveDifferences.fetch_add (1, std::memory_order_relaxed);
-        }
-
-        juce::Range<int64_t> getReferenceSampleRange() const override
-        {
-            const auto r = timing.currentReference();
-            return { r.start, r.end };
-        }
-
-    private:
-        /** The tempo changed as the song plays: the play head kept on the beat it had got to,
-            moved to where that beat falls now, as the song's tempo map has it. Then where this
-            block ends, in beats, for the next to keep to. Audio thread. */
-        void keepBeatAcrossTempoChange()
-        {
-            const auto* tempo = song != nullptr && song->isLive() && isOwn() ? song->getTempo() : nullptr;
-            const auto hash = song != nullptr ? song->getTempoHash() : 0;
-            const auto rate = context.getSampleRate();
-            movedTo.reset();
-            keepingBeats = tempo != nullptr && rate > 0.0;
-
-            if (! keepingBeats)
-            {
-                lastHash = 0;
-                lastBeat.reset();
-                return;
-            }
-
-            if (lastBeat.has_value() && lastHash != 0 && hash != lastHash)
-            {
-                const auto seconds = tempo->toSeconds (*lastBeat);
-                const auto to = static_cast<int64_t> (seconds * rate + (seconds >= 0.0 ? 0.5 : -0.5));
-                transport.overridePosition (to);
-                movedTo = to;
-                tempoMovesByEngine.fetch_add (1, std::memory_order_relaxed);
-            }
-
-            lastHash = hash;
-            const auto split = transport.referenceSampleRangeToSplitTimelineRange (timing.currentReference());
-            lastBeat = tempo->toBeats ((double) (split.isSplit ? split.second : split.first).end / rate);
-        }
-
-        Transport& transport;
-        te::EditPlaybackContext& context;
-        LiveTiming timing;
-        std::shared_ptr<Recording::TakeFeed> feed;
-        std::shared_ptr<SongPlayHead> playHead;
-        std::optional<int64_t> feedFrom;
-        std::shared_ptr<LiveSong> song;
-        bool keepingBeats = false;
-        uint64_t lastHash = 0;
-        std::optional<double> lastBeat;     // where the last block ended, in beats
-        std::optional<int64_t> movedTo;     // where this block's tempo change moved the play head
-    };
 }
 
 std::pair<int, int> LivePlayback::getWorkers (te::Edit& edit)
@@ -3287,6 +3356,8 @@ std::pair<int, int> LivePlayback::getPlanOutputsCompared() noexcept   { return {
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumBlocksClockedByPlayer() noexcept { return blocksClockedOwn.load(); }
 int64_t LivePlayback::getNumBlocksStretched() noexcept     { return blocksStretched.load(); }
+std::pair<int64_t, int64_t> LivePlayback::getWholeBlocks() noexcept { return { wholeBlocksPlayed.load(), wholeBlocksLost.load() }; }
+void LivePlayback::playWholeBlocks (bool b) noexcept       { wholeBlocksByEngine.store (b); }
 LivePlayback::TempoMoves LivePlayback::getTempoMoves() noexcept { return { tempoMovesByEngine.load(), tempoMovesCompared.load(), tempoMoveDifferences.load() }; }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 
@@ -3397,7 +3468,10 @@ void LivePlayback::install (te::Engine& engine)
         if (! isOwn())
             return {};
 
-        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit));
+        auto& timings = timingsByContext();
+        auto found = timings.find (&context);
+        auto timing = found != timings.end() ? found->second.lock() : nullptr;
+        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), std::move (timing));
     };
 
     te::EditPlaybackContext::makePlayHead = [] (te::Edit&) -> std::unique_ptr<tracktion::graph::PlayHead>
@@ -3562,7 +3636,16 @@ void LivePlayback::install (te::Engine& engine)
             return {};
 
         if (auto* own = dynamic_cast<EnginePlayHead*> (&playHead))
-            return std::make_shared<EngineTiming> (own->getTransport(), context);
+        {
+            auto timing = std::make_shared<EngineTiming> (own->getTransport(), context);
+            auto& timings = timingsByContext();
+
+            for (auto i = timings.begin(); i != timings.end();)
+                i = i->second.expired() ? timings.erase (i) : std::next (i);
+
+            timings[&context] = timing;
+            return timing;
+        }
 
         return {};
     };
