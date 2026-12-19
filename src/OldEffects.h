@@ -47,10 +47,6 @@ namespace OldEffects
         (engine::upgrades::upgradeOldEffects). */
     Report upgrade (juce::ValueTree);
 
-    /** Whether the engine's upgrade does just what the app's did on Tracktion's tree, which
-        it replaces, for tests (until the comparisons become reference tests, 15h-7). */
-    bool sameAsBefore (const juce::ValueTree&, juce::String& detail);
-
     /** The device type an old effect's type becomes, or empty if it isn't one. */
     juce::String deviceTypeFor (const juce::String& oldType);
 

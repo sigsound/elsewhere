@@ -49,19 +49,10 @@ namespace ImportedFeatures
         created from it, through the engine. Notes are added to the report. */
     void upgrade (juce::ValueTree edit, Report&);
 
-    /** Whether the engine's upgrade (engine::upgrades::upgradeImportedFeatures), which the
-        one above goes through, does just what the app's did on Tracktion's tree, for tests
-        (until the comparisons become reference tests, 15h-7). */
-    bool sameAsBefore (const juce::ValueTree& edit, juce::String& detail);
-
     /** An audio clip following the song's key becomes its fixed transpose, which sounds the
         same, in place, through the engine (engine::upgrades::fixKeyFollowingClips). Run on
         every song as it's read, before the edit's made from it. */
     void fixKeyFollowingClips (juce::ValueTree edit);
-
-    /** Whether the engine's fix of key-following clips does just what the app's did on the
-        created edit, for tests (until the comparisons become reference tests, 15h-7). */
-    bool keysSameAsBefore (te::Engine&, const juce::ValueTree& edit, juce::String& detail);
 
     /** The message to show when a project opened with things changed, or empty. */
     juce::String describe (const Report&);

@@ -38,6 +38,7 @@
 #include "../ArrangementView.h"
 #include "../AudioEditor.h"
 #include "../Project.h"
+#include "../OldEffectsTracktionTests.h"
 #include "../PluginMenu.h"
 #include <tracktion_engine/testing/tracktion_EnginePlayer.h>
 #include "DeviceTests.h"

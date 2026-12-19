@@ -4298,6 +4298,15 @@ nothing that plays sound depends on Tracktion's objects.
     device turned off, a knob turned, the Chaos pad moved and (every other track) the FX pad
     played; failing with the by-id solo switch made to mute.
 
+    15h-6g-3: the old upgrades' Tracktion halves move to the checks. Opening a song saved
+    before Elsewhere had its own effects, or one another app made, has gone through the
+    engine's own upgrades (`engine::upgrades`) for some time; the app's sources still held
+    the upgrades as they were done on Tracktion's tree and edit, which only the checks use
+    to compare against. They move to `OldEffectsTracktionTests.cpp` and
+    `ImportedFeaturesTracktionTests.cpp`, with `sameAsBefore` and `keysSameAsBefore`
+    declared in headers of their own; `OldEffects.cpp` and `ImportedFeatures.cpp` keep what
+    the app runs. The checks are unchanged.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
