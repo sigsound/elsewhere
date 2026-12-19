@@ -4414,6 +4414,18 @@ nothing that plays sound depends on Tracktion's objects.
     on the counts alone: even Tracktion's graph hears a live input through the engine's
     nodes now, so only a song Tracktion builds by itself still needs them handed.
 
+    15h-6e-3: each block the engine plays is split round the end of the loop where the
+    engine's transport says it goes (`Transport::referenceSampleRangeToSplitTimelineRange`),
+    no longer by Tracktion's reading of the play head. Where Tracktion would have split it
+    is still worked out each block and compared, counted with the block states the live
+    checks already require to match. The pieces were already split at tempo changes and
+    worked out (where they play, whether the play head jumped, the loop's ends) by the
+    engine's `BlockState`; Tracktion's process state is still kept up for what reads it
+    (the clock's beats, the click, MIDI outputs' clock) until the guest plays songs with
+    no context. Tests: every live case's blocks split the same as Tracktion splits them;
+    the loop cases heard the same to the bit. Failing with blocks never split: four loop
+    cases heard differently.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

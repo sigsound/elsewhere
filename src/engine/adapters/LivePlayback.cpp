@@ -2221,13 +2221,17 @@ namespace
                 updateReferencePositionOnJump = false;   // carrying on from the graph's
             }
 
+            // Split round the end of the loop where the engine's transport says the block goes
+            // (compared with where Tracktion's reading of the same play head would split it)
             auto& playHead = ps.playHeadState.playHead;
             playHead.setReferenceSampleRange (pc.referenceSampleRange);
-            const auto split = tracktion::graph::referenceSampleRangeToSplitTimelineRange (playHead, pc.referenceSampleRange);
+            const SampleRange reference { pc.referenceSampleRange.getStart(), pc.referenceSampleRange.getEnd() };
+            const auto split = ownTransport->referenceSampleRangeToSplitTimelineRange (reference);
+            compareLoopSplit (playHead, split);
 
             if (split.isSplit)
             {
-                const auto firstLength = split.timelineRange1.getLength();
+                const auto firstLength = split.first.length();
                 playRange (pc, ps, pc.referenceSampleRange.withLength (firstLength), audibleTime);
                 playRange (pc, ps, pc.referenceSampleRange.withStart (pc.referenceSampleRange.getStart() + firstLength), audibleTime);
             }
@@ -2361,6 +2365,21 @@ namespace
 
             if (! same)
                 blockStateDifferences.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        /** Where Tracktion's graph would have split a block round the loop, compared with the
+            engine's. */
+        void compareLoopSplit (tracktion::graph::PlayHead& playHead, const Transport::Split& ours)
+        {
+            const auto theirs = tracktion::graph::referenceSampleRangeToSplitTimelineRange (playHead, playHead.getReferenceSampleRange());
+            const auto same = ours.isSplit == theirs.isSplit
+                               && ours.first == SampleRange { theirs.timelineRange1.getStart(), theirs.timelineRange1.getEnd() }
+                               && (! ours.isSplit || ours.second == SampleRange { theirs.timelineRange2.getStart(), theirs.timelineRange2.getEnd() });
+
+            splitsCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (! same)
+                splitDifferences.fetch_add (1, std::memory_order_relaxed);
         }
 
         /** Where Tracktion's graph would have split a range at a tempo change, compared with

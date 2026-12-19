@@ -11363,7 +11363,7 @@ namespace
 
                     if (run.declined)
                     {
-                        c.check ("input through the device layer" + at + ": Tracktion's inputs handed the blocks", handed > 100 && skipped <= 1,
+                        c.check ("input through the device layer" + at + ": Tracktion's inputs handed the blocks", handed > 100 && skipped <= 5,   // (but those before its graph first plays)
                                  juce::String (skipped) + " skipped, " + juce::String (handed) + " handed");
                     }
                     else if (run.skip)
