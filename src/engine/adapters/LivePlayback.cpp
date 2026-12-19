@@ -1298,13 +1298,15 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             std::shared_ptr<LiveInputSlot> slot;
         };
 
-        LiveSongNode (te::ProcessState& ps, std::shared_ptr<LiveSong> s, std::vector<Input> in, size_t id)
-            : TracktionEngineNode (ps), song (std::move (s)), inputs (std::move (in)), nodeID (id)
+        LiveSongNode (te::ProcessState& ps, std::shared_ptr<LiveSong> s, std::vector<Input> in,
+                      std::vector<std::unique_ptr<LiveMidiInputReceiver>> r, size_t id)
+            : TracktionEngineNode (ps), song (std::move (s)), inputs (std::move (in)), receivers (std::move (r)), nodeID (id)
         {
         }
 
         ~LiveSongNode() override
         {
+            receivers.clear();
             inputs.clear();
             releaseOnMainThread (song);
         }
@@ -1340,6 +1342,11 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         void prepareToPlay (const tracktion::graph::PlaybackInitialisationInfo& info) override
         {
+            // The MIDI inputs' receivers hear their inputs from now (the last graph's, still
+            // playing, go with it; each input plays only through its newest player)
+            for (auto& r : receivers)
+                r->prepare (info.sampleRate, info.blockSize);
+
             song->setHostGraph (hostGraphFor (info));
         }
 
@@ -1349,9 +1356,6 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
             for (auto& i : inputs)
             {
-                if (i.slot == nullptr)
-                    continue;   // a MIDI input's receiver: the engine plays it
-
                 auto out = i.node->getProcessedOutput();
                 auto& slot = *i.slot;
                 slot.numChannels = std::min ((int) out.audio.getNumChannels(), (int) slot.audio.size());
@@ -1409,6 +1413,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     private:
         std::shared_ptr<LiveSong> song;
         std::vector<Input> inputs;
+        std::vector<std::unique_ptr<LiveMidiInputReceiver>> receivers;
         size_t nodeID;
         std::vector<std::shared_ptr<TapBuffer>> taps;
         std::vector<Player::Tap> tapArgs;
@@ -1728,7 +1733,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         // Each track's live inputs, as Tracktion would play them
         std::vector<std::tuple<te::EditItemID, size_t, std::unique_ptr<tracktion::graph::Node>>> made;
-        std::vector<std::unique_ptr<tracktion::graph::Node>> receivers;     // MIDI inputs' receivers
+        std::vector<std::unique_ptr<LiveMidiInputReceiver>> receivers;     // MIDI inputs' receivers
         LiveSong::Inputs channels;
         bool allAligned = true;
         songGraphsFromTracktion.fetch_add (1, std::memory_order_relaxed);
@@ -1794,7 +1799,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
                     // A MIDI input (not one of Tracktion's hosted ones, nor a track's): heard as
                     // the song and its settings say, and played by the engine; Tracktion's input
-                    // goes on taking its messages, for recording, handing them to the receiver
+                    // goes on taking its messages, for recording, handing them to the receiver, which
+                    // the song's node keeps (not a node in Tracktion's graph)
                     if (aligned && ! device.isTrackDevice())
                         if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&device))
                             if (! te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midiIn))
@@ -1856,10 +1862,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         for (auto& [id, index, n] : made)
             inputs.push_back ({ std::move (n), song->slotFor (id, index, channels[id][index].channels, params.blockSize) });
 
-        for (auto& r : receivers)
-            inputs.push_back ({ std::move (r), nullptr });
-
-        auto node = std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs),
+        auto node = std::make_unique<LiveSongNode> (params.processState, std::move (song), std::move (inputs), std::move (receivers),
                                                     (size_t) std::hash<const void*>() (&edit) ^ 0x5f3759df);
         songNodes()[&edit] = node.get();
         return node;
@@ -1867,7 +1870,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
     /** An input's monitoring changed: the song's graph built anew by the engine with the inputs
         now heard, without Tracktion building one, where every input's the engine's and the
-        MIDI inputs it plays are the same ones (each needs its receiver in Tracktion's graph).
+        MIDI inputs it plays are the same ones (each keeps its receiver in the song's node).
         False if Tracktion's to build it. Main thread. */
     bool rebuildInputsAlone (te::Edit& edit)
     {
@@ -1941,7 +1944,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                         if (inputNode != nullptr
                              && inputs::heardOn (*inputNode, t->itemID.toString().toStdString(), settingsOf (*midiIn), t->acceptsInput()))
                         {
-                            // The same one, still fed by its receiver in Tracktion's graph
+                            // The same one, still fed by its receiver (kept by the song's node)
                             const auto id = midiIn->getDeviceID().toStdString();
                             const LiveSong::Input* same = nullptr;
 

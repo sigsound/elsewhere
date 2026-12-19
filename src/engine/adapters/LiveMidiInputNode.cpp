@@ -182,16 +182,15 @@ struct LiveMidiInputShare
 
 namespace
 {
-    /** The half in Tracktion's graph: hears Tracktion's input, and keeps up with its settings. */
-    class MidiInputReceiver final : public tracktion::graph::Node,
+    /** The half that hears Tracktion's input (kept by the song's node). */
+    class MidiInputReceiver final : public LiveMidiInputReceiver,
                                     public te::InputDeviceInstance::Consumer
     {
     public:
         MidiInputReceiver (te::InputDeviceInstance& idi, te::MidiInputDevice& owner, tracktion::graph::PlayHeadState& phs,
                            te::EditItemID target, std::shared_ptr<LiveMidiInputShare> s)
             : instance (idi), device (owner), sourceID (owner.getMPESourceID()), playHeadState (phs), targetID (target),
-              share (std::move (s)), input (share->input),
-              nodeID (tracktion::hash (tracktion::hash ((size_t) 0x4c4d4952, (size_t) sourceID), targetID))
+              share (std::move (s)), input (share->input)
         {
         }
 
@@ -200,28 +199,17 @@ namespace
             instance.removeConsumer (this);
         }
 
-        tracktion::graph::NodeProperties getNodeProperties() override
+        void prepare (double rate, int blockSize) override
         {
-            tracktion::graph::NodeProperties props;
-            props.nodeID = nodeID;
-            return props;
-        }
-
-        void prepareToPlay (const tracktion::graph::PlaybackInitialisationInfo& info) override
-        {
-            sampleRate = info.sampleRate;
+            sampleRate = rate;
             updateSettings();
-            input->prepare (info.sampleRate, info.blockSize);
+            input->prepare (rate, blockSize);
 
             // (Tracktion's own sends a program here too, but before its node can take
             // messages, so it never arrives: neither does this)
             instance.addConsumer (this);
             loopOverdubsChecker.startTimerHz (1);
         }
-
-        bool isReadyToProcess() override    { return true; }
-
-        void process (ProcessContext&) override {}    // (the engine's half keeps up with the settings)
 
         void handleIncomingMidiMessage (const juce::MidiMessage& message, te::MPESourceID source) override
         {
@@ -272,7 +260,6 @@ namespace
         const te::EditItemID targetID;
         std::shared_ptr<LiveMidiInputShare> share;
         std::shared_ptr<LiveMidiInput> input;
-        const size_t nodeID;
         double sampleRate = 44100.0;
 
         elsewhere::LambdaTimer loopOverdubsChecker { [this] { updateLoopOverdubs(); } };

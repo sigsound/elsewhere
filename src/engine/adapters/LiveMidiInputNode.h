@@ -29,16 +29,25 @@ namespace elsewhere::engine
         next) and what the receiver last read of the input's settings. */
     struct LiveMidiInputShare;
 
+    /** The half of a live MIDI input that takes the messages Tracktion's input hands its
+        listeners (as long as Tracktion's input instances take them, for recording): kept by
+        the song's node, not a node of Tracktion's graph. prepare() starts it hearing them,
+        once the graph it's for is about to play; it stops as it goes. Main thread. */
+    struct LiveMidiInputReceiver
+    {
+        virtual ~LiveMidiInputReceiver() = default;
+        virtual void prepare (double sampleRate, int blockSize) = 0;
+    };
+
     /**
-        A MIDI input playing live into a track, in two halves: a receiver in Tracktion's graph,
-        which takes the messages Tracktion's input hands its listeners (as long as Tracktion's
-        input instances take them, for recording) and keeps up with the input's settings; and
-        a player in the engine's graph, which plays them into the track at the engine's own
-        time for each block. Main thread.
+        A MIDI input playing live into a track, in two halves: the receiver, which takes the
+        input's messages; and a player in the engine's graph, which keeps up with the input's
+        settings and plays them into the track at the engine's own time for each block.
+        Main thread.
     */
     struct LiveMidiInputParts
     {
-        std::unique_ptr<tracktion::graph::Node> receiver;
+        std::unique_ptr<LiveMidiInputReceiver> receiver;
         std::shared_ptr<LiveMidiInputShare> share;
     };
 

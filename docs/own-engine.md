@@ -4426,6 +4426,17 @@ nothing that plays sound depends on Tracktion's objects.
     the loop cases heard the same to the bit. Failing with blocks never split: four loop
     cases heard differently.
 
+    15h-6e-4: a MIDI input playing live into a track has nothing in Tracktion's graph. Its
+    receiver, which takes the messages Tracktion's input hands its listeners (while
+    Tracktion's input instances still take them, for recording: 6e-9), was a node of
+    Tracktion's graph that did nothing as it played, there only to live as long as the
+    graph. It's now a plain `LiveMidiInputReceiver` kept by the song's node, which starts it
+    hearing its input as the graph it's for is prepared, as before; its player in the
+    engine's graph plays what comes in. So the song's node no longer stands on any node of
+    Tracktion's for a MIDI input. Tests: the engine suite's MIDI inputs, played and
+    recorded, heard the same to the bit as Tracktion plays them. Failing with the receivers
+    never started: three of the virtual MIDI input's cases heard nothing come in.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
