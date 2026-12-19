@@ -27,7 +27,7 @@ class MasteringView : public juce::Component,
                       private juce::ChangeListener
 {
 public:
-    explicit MasteringView (EditViewState& evs) : viewState (evs), edit (evs.edit), album (evs.song()),
+    explicit MasteringView (EditViewState& evs) : viewState (evs), album (evs.song()),
                                                   timeline (*this), strip (*this), list (*this), overview (*this)
     {
         setTitle ("Album");
@@ -109,7 +109,7 @@ public:
 
         for (auto& f : files)
         {
-            if (! f.hasFileExtension (Project::fileExtension) || Mastering::isMasteringFile (f) || f == edit.editFileRetriever())
+            if (! f.hasFileExtension (Project::fileExtension) || Mastering::isMasteringFile (f) || f == Mastering::fileOf (song()))
             {
                 skipped.add (f.getFileName());
                 continue;
@@ -200,7 +200,6 @@ private:
     static constexpr int toolbarH = 40;
 
     EditViewState& viewState;
-    te::Edit& edit;
     Mastering::Album album;
     std::unique_ptr<juce::FileChooser> chooser;
     int dropIndex = -1;
@@ -292,7 +291,7 @@ private:
     void hearTransition (uint64_t id)
     {
         auto start = Mastering::rangeOf (song(), id).first;
-        Playback transport (edit);
+        Playback transport (song());
         transport.stop();
         transport.setPosition (std::max (0.0, start - 6.0));
         transport.play();
@@ -448,7 +447,7 @@ private:
             }
 
             // Playhead
-            auto x = timeToX (Playback (owner.edit).getPosition());
+            auto x = timeToX (Playback (owner.song()).getPosition());
             g.setColour (Colours::playhead);
             g.fillRect (x - 0.5f, 0.0f, 1.5f, (float) getHeight());
         }
@@ -464,7 +463,7 @@ private:
             if (song == 0)
             {
                 // Click the ruler or an empty spot to move the playhead
-                Playback (owner.edit).setPosition (std::max (0.0, xToTime (e.position.x)));
+                Playback (owner.song()).setPosition (std::max (0.0, xToTime (e.position.x)));
                 return;
             }
 
@@ -719,21 +718,20 @@ private:
             return DragMode::none;
         }
 
-        /** The waveform of the render a song's clip plays (read through the clip Tracktion
-            plays, until 15h). */
+        /** The waveform of the render a song's clip plays. */
         engine::Waveform* thumbnailFor (uint64_t clipId)
         {
-            auto* clip = dynamic_cast<te::WaveAudioClip*> (owner.song().tracktionClip (clipId));
+            auto* clip = owner.song().clip (clipId);
 
-            if (clip == nullptr)
+            if (clip == nullptr || ! clip->hasType ("AUDIOCLIP"))
                 return nullptr;
 
-            auto file = clip->getSourceFileReference().getFile();
+            auto file = engine::originalFileOf (owner.song(), clipId);
             auto key = file.getFullPathName();
             auto& t = thumbnails[key];
 
             if (t == nullptr && file.existsAsFile())
-                t = std::make_unique<engine::Waveform> (clip->edit.engine, te::AudioFile (clip->edit.engine, file), *this, &clip->edit);
+                t = engine::waveformOfFile (owner.song(), file, *this);
 
             return t.get();
         }
@@ -758,7 +756,7 @@ private:
                 {
                     g.setColour (colour);
                     auto r = b.reduced (2.0f, 16.0f).toNearestInt();
-                    thumb->drawChannels (g, r, { te::TimePosition(), te::TimePosition::fromSeconds (c.lengthSeconds()) }, juce::Decibels::decibelsToGain ((float) c.gainDb()));
+                    thumb->drawChannels (g, r, 0.0, c.lengthSeconds(), juce::Decibels::decibelsToGain ((float) c.gainDb()));
                 }
 
                 // Fades: a line from the corner, with a handle to drag
@@ -981,8 +979,8 @@ private:
 
                 if (e.mods.isPopupMenu())
                     owner.showMenu (t);
-                else if (! Playback (owner.edit).isPlaying())
-                    Playback (owner.edit).setPosition (Mastering::rangeOf (owner.song(), t).first);
+                else if (! Playback (owner.song()).isPlaying())
+                    Playback (owner.song()).setPosition (Mastering::rangeOf (owner.song(), t).first);
             }
         }
 

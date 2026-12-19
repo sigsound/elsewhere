@@ -8015,11 +8015,15 @@ namespace
 
             Playback playback (*edit);
             Playback::Watch heard (*edit, nullptr);
-            int heardRecordings = 0, heardClipCount = 0;
-            heard.onRecordingFinished = [&] (te::EditItemID, const juce::ReferenceCountedArray<te::Clip>& clips)
+            int heardRecordings = 0, heardClipCount = 0, heardInSongCount = 0;
+            heard.onRecordingFinished = [&] (uint64_t, const std::vector<uint64_t>& clips)
             {
                 ++heardRecordings;
-                heardClipCount += clips.size();
+                heardClipCount += (int) clips.size();
+
+                // (by id: those already in the song found there)
+                for (auto id : clips)
+                    heardInSongCount += te::findClipForID (*edit, te::EditItemID::fromRawID (id)) != nullptr ? 1 : 0;
             };
             playback.connect();
             juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
@@ -8181,6 +8185,7 @@ namespace
             enginePutIn = engine::Recording::getNumTakesPutIn() - putInBefore;
             heardFinished = heardRecordings;
             heardClips = heardClipCount;
+            heardInSong = heardInSongCount;
             launchBlocks = engine::Launching::getNumBlocksAdvanced() - launchBlocksBefore;
             slotBlocks = engine::Session::getNumSlotBlocks() - slotBlocksBefore;
             recordedClips.clear();
@@ -8266,7 +8271,7 @@ namespace
         int64_t engineMidiKept = 0; ///< how many messages the engine kept to be captured, the last time
         int engineLaidOut = 0;      ///< how many takes, audio and MIDI, the engine placed, the last time
         int enginePutIn = 0;        ///< how many audio takes the engine put in the song itself, the last time
-        int heardFinished = 0, heardClips = 0;  ///< recordings the app heard had finished, and the clips they made
+        int heardFinished = 0, heardClips = 0, heardInSong = 0;  ///< recordings the app heard had finished, and the clips they made
         int64_t launchBlocks = 0;   ///< how many blocks the engine's launch handles were moved on through Tracktion, the last time
         int64_t slotBlocks = 0;     ///< how many blocks the engine played Session clips for, the last time
         std::vector<Note> recordedNotes, capturedNotes;   ///< the notes recorded, and captured, the last time
@@ -12909,7 +12914,7 @@ namespace
             c.check (label + ": Tracktion places its own takes when the engine's off", rig.engineLaidOut == 0, juce::String (rig.engineLaidOut));
             c.check (label + ": and puts them in itself", rig.enginePutIn == 0, juce::String (rig.enginePutIn));
             const auto expectedHeard = rig.heardFinished;
-            const auto expectedHeardClips = rig.heardClips;
+            const auto expectedHeardClips = rig.heardClips, expectedInSong = rig.heardInSong;
             const auto expectedClips = rig.recordedClips;
             const auto expectedRecordings = rig.recordings;
             const auto expectedBytes = rig.recordingBytes;
@@ -12952,8 +12957,10 @@ namespace
 
             c.check (label + ": the app heard of the same recordings finishing, with the same clips, as from Tracktion ("
                        + juce::String (expectedHeard) + ", " + juce::String (expectedHeardClips) + " clips)",
-                     rig.heardFinished == expectedHeard && rig.heardClips == expectedHeardClips,
-                     juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips");
+                     rig.heardFinished == expectedHeard && rig.heardClips == expectedHeardClips && rig.heardInSong == expectedInSong
+                       && (expectedHeardClips == 0 || expectedInSong > 0),
+                     juce::String (rig.heardFinished) + ", " + juce::String (rig.heardClips) + " clips, " + juce::String (rig.heardInSong)
+                       + " found in the song by id (Tracktion's " + juce::String (expectedInSong) + ")");
 
             c.check (label + ": the engine keeps time", timedBlocks >= rig.blocksPlayed, juce::String (timedBlocks));
             c.check (label + ": the engine decides where it starts playing or recording", rig.startsPlanned > 0, juce::String (rig.startsPlanned));

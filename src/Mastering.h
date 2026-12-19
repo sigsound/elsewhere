@@ -57,6 +57,13 @@ namespace Mastering
         return head.contains (juce::String (masteringId.toString()) + "=\"1\"");
     }
 
+    /** The album's own file (none for one never saved). */
+    inline juce::File fileOf (engine::OpenSong& song)
+    {
+        auto& edit = song.tracktionEdit();
+        return edit.editFileRetriever ? edit.editFileRetriever() : juce::File();
+    }
+
     inline juce::File folderOf (engine::OpenSong& song)
     {
         auto& edit = song.tracktionEdit();

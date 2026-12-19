@@ -4251,6 +4251,20 @@ nothing that plays sound depends on Tracktion's objects.
     places from their text; 452 parts of clips read from the same samples; failing with a
     clip's offset nudged by a millisecond on either side).
 
+    15h-6d-14: recordings heard and the album's waveforms by id. `Playback::Watch` tells the
+    app of a recording finishing with its track or slot and the clips it made by id, so the
+    take recorder (`Takes::Recorder`) makes takes from them without Tracktion's clips. The
+    album view draws each song's render from the clip's own file by id
+    (`engine::originalFileOf`, `engine::waveformOfFile`), moves the play head through
+    `Playback (song)`, and knows its own file from the new `Mastering::fileOf`; it no longer
+    holds Tracktion's edit. Mixing 20 to 11; app shell 248 to 246; the app 3,044 to 3,033.
+    What's left in the mixing area is Tracktion's engine handed to MainComponent, the
+    reference device placed after the master meter, the phone's beats built on Tracktion's
+    tracks (SomewhereBeat, with the importers) and the album's renders of songs loaded as
+    Tracktion edits (with rendering). Tests: the live recording checks now also ask that the
+    clips heard by id are found in the song as from Tracktion (34 cases; failing when the
+    watch hands on the track's id in place of its clips').
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

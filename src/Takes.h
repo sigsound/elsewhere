@@ -283,9 +283,9 @@ namespace Takes
     public:
         Recorder (EditViewState& evs) : viewState (evs)
         {
-            watch.onRecordingFinished = [this] (te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
+            watch.onRecordingFinished = [this] (uint64_t target, const std::vector<uint64_t>& clips)
             {
-                recordingFinished (targetID, clips);
+                recordingFinished (target, clips);
             };
         }
 
@@ -293,17 +293,12 @@ namespace Takes
         EditViewState& viewState;
         Playback::Watch watch { viewState.edit, nullptr };
 
-        void recordingFinished (te::EditItemID targetID, const juce::ReferenceCountedArray<te::Clip>& clips)
+        void recordingFinished (uint64_t trackId, std::vector<uint64_t> ids)
         {
-            const auto trackId = targetID.getRawID();
             auto* track = viewState.song().track (trackId);
 
             if (track == nullptr || ! track->hasType ("TRACK"))
                 return;     // recorded into a Session slot: those stay as they are
-
-            std::vector<uint64_t> ids;
-            for (auto c : clips)
-                ids.push_back (c->itemID.getRawID());
 
             // After the engine has finished with its new clips
             juce::MessageManager::callAsync ([this, alive = std::weak_ptr<bool> (alive), trackId, ids]

@@ -200,7 +200,14 @@ public:
             finishedKey = engine::Recording::watchFinished (edit, [this] (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)
             {
                 if (onRecordingFinished)
-                    onRecordingFinished (target, clips);
+                {
+                    std::vector<uint64_t> ids;
+
+                    for (auto c : clips)
+                        ids.push_back (c->itemID.getRawID());
+
+                    onRecordingFinished (target.getRawID(), ids);
+                }
             });
         }
 
@@ -215,8 +222,8 @@ public:
         }
 
         /** Called on the message thread when an input has finished recording into a track or
-            slot, with the clips it made. */
-        std::function<void (te::EditItemID target, const juce::ReferenceCountedArray<te::Clip>& clips)> onRecordingFinished;
+            slot (by id), with the clips it made (by id). */
+        std::function<void (uint64_t target, const std::vector<uint64_t>& clips)> onRecordingFinished;
 
     private:
         te::Edit& edit;
