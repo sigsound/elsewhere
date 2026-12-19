@@ -225,6 +225,7 @@ namespace
     std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 };
     std::atomic<bool> muteLateBlocks { true };
     std::atomic<bool> inputsSkippedWhenUnused { true };
+    std::atomic<int> planLatenciesCompared { 0 }, planLatencyDifferences { 0 };
     std::atomic<int64_t> inputsHandedBlocks { 0 }, inputsSkippedBlocks { 0 };
     std::atomic<int> stallMicroseconds { 0 };
     std::atomic<bool> declineEveryBlock { false };   // (tests: Tracktion's graph plays every song)   // (tests: makes each block run late)
@@ -1432,8 +1433,20 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             auto plan = std::make_shared<HostGraph>();
             plan->sampleRate = info.sampleRate;
-            plan->latency = info.nodeGraph.rootNode != nullptr ? info.nodeGraph.rootNode->getNodeProperties().latencyNumSamples : 0;
             plan->songLatency = getNodeProperties().latencyNumSamples;
+
+            // The whole of it as late as the latest of what the song plays into: its main output,
+            // or another it sends to (compared with Tracktion's graph, which lines them all up)
+            plan->latency = plan->songLatency;
+
+            for (auto& tap : taps)
+                plan->latency = std::max (plan->latency, tap->latency);
+
+            const auto theirs = info.nodeGraph.rootNode != nullptr ? info.nodeGraph.rootNode->getNodeProperties().latencyNumSamples : 0;
+            planLatenciesCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (theirs != plan->latency)
+                planLatencyDifferences.fetch_add (1, std::memory_order_relaxed);
 
             auto refuse = [&plan] (const char* why) { plan->whyNot = why; return plan; };
 
@@ -2973,6 +2986,7 @@ int64_t LivePlayback::getNumInputsHandedBlocks() noexcept   { return inputsHande
 int64_t LivePlayback::getNumInputsSkippedBlocks() noexcept  { return inputsSkippedBlocks.load(); }
 void LivePlayback::stallBlocksForTests (int microseconds) noexcept  { stallMicroseconds.store (microseconds); }
 void LivePlayback::declineBlocksForTests (bool decline) noexcept    { declineEveryBlock.store (decline); }
+std::pair<int, int> LivePlayback::getPlanLatenciesCompared() noexcept { return { planLatenciesCompared.load(), planLatencyDifferences.load() }; }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 

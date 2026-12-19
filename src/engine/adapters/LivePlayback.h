@@ -134,6 +134,10 @@ namespace elsewhere::engine
             songs, for tests. */
         void declineBlocksForTests (bool) noexcept;
 
+        /** How many times the engine worked out how late what it plays in place of a graph is
+            as a whole, and how many differed from the graph's own latency, for tests. */
+        std::pair<int, int> getPlanLatenciesCompared() noexcept;
+
         /** How many blocks the engine's song guest has played through a device, and how many
             it let go silent to catch up, for tests. */
         int64_t getNumSongGuestBlocks() noexcept;

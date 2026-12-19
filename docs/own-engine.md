@@ -4437,6 +4437,20 @@ nothing that plays sound depends on Tracktion's objects.
     recorded, heard the same to the bit as Tracktion plays them. Failing with the receivers
     never started: three of the virtual MIDI input's cases heard nothing come in.
 
+    15h-6e-5 builds the song from the song and its inputs, not inside Tracktion's graph
+    build, in three: how late it plays as a whole (5a), what it sends to other outputs
+    found from the song (5b), and the song built as it changes, the plan for playing it
+    with it (5c).
+
+    15h-6e-5a: how late the song plays as a whole, which the engine lines its outputs up
+    to and keeps the audible time behind by, is worked out from the song: the latest of its
+    main output's and each other output's it sends to. It was read from the root of
+    Tracktion's graph, which lines up all the outputs it plays; that's still read and
+    compared each time a plan's made. Tests: every plan made in the live cases (171) as
+    late as Tracktion's graph has it. Failing with it taken as none: 145 of them differ,
+    and tracks sent to another output heard differently. Not covered: an output sent to
+    later than the main one, which none of the cases has.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
