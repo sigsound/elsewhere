@@ -8052,6 +8052,7 @@ namespace
             const auto statesBefore = engine::LivePlayback::getBlockStatesCompared();
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
+            const auto clockedByPlayerBefore = engine::LivePlayback::getNumBlocksClockedByPlayer();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
             const auto failedBuildsBefore = engine::LivePlayback::getFailedBuilds().size();
@@ -8171,6 +8172,7 @@ namespace
             outputsDiffering = engine::LivePlayback::getPlanOutputsCompared().second - outputsBefore.second;
             movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
+            clockedByPlayer = engine::LivePlayback::getNumBlocksClockedByPlayer() - clockedByPlayerBefore;
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
             clockDifferences = engine::LivePlayback::getNumClockDifferences() - clockDifferencesBefore;
@@ -8273,6 +8275,7 @@ namespace
         int64_t hostedBlocks = 0;   ///< blocks the engine played whole, in place of Tracktion's graph
         juce::String whyNotWhole;   ///< and why it didn't, if it didn't
         int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
+        int64_t clockedByPlayer = 0;    ///< pieces of blocks whose clock the engine's block player moved on itself
         std::optional<engine::SyncPoint> engineSyncPoint;  ///< where the engine's clock had the song at the end
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
@@ -11276,8 +11279,13 @@ namespace
                 struct Run { float gainDb; bool skip, declined = false; };
                 float handedGain = 0.0f;
 
+                // (every block played, however long it takes: a late one gone silent to catch up, as
+                // can happen with the machine busy, would be one lost)
+                engine::LivePlayback::muteWhenLate (false);
+
                 for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true } })
                 {
+                    const auto muted0 = engine::LivePlayback::getNumSongGuestMutedBlocks();
                     const auto gainDb = run.gainDb;
                     const juce::String at = juce::String (gainDb == 0.0f ? "" : " at -6 dB")
                                              + (run.declined ? ", played by Tracktion's graph" : run.skip ? "" : ", Tracktion's inputs handed every block");
@@ -11366,7 +11374,8 @@ namespace
                     if (! run.declined)
                         c.check ("input through the device layer" + at + ": played by the engine", onEngine);
                     c.check ("input through the device layer" + at + ": heard every block, in order, none lost or repeated",
-                             flat && inStep, juce::String ((int) levels.size()) + " blocks heard");
+                             flat && inStep, juce::String ((int) levels.size()) + " blocks heard, "
+                                               + juce::String (engine::LivePlayback::getNumSongGuestMutedBlocks() - muted0) + " gone silent late");
 
                     const auto handed = engine::LivePlayback::getNumInputsHandedBlocks() - handed0;
                     const auto skipped = engine::LivePlayback::getNumInputsSkippedBlocks() - skipped0;
@@ -11389,6 +11398,8 @@ namespace
                         handedGain = gain;
                     }
                 }
+
+                engine::LivePlayback::muteWhenLate (true);
 
                 c.check ("input through the device layer: heard the same with Tracktion's inputs not handed the blocks as handed them",
                          ! gains.empty() && gains[0] > 0.0f && gains[0] == handedGain,
@@ -13097,6 +13108,9 @@ namespace
                          rig.whyNotWhole == "an input Tracktion plays" && rig.hostedBlocks == 0, rig.whyNotWhole);
             c.check (label + ": counted as Tracktion counts them", rig.clockDifferences == 0,
                      juce::String (rig.clockDifferences) + " of " + juce::String (rig.clockedBlocks) + " blocks apart");
+            c.check (label + ": the song's clock moved on by the engine's block player, for every block it plays whole",
+                     rig.clockedByPlayer + 2 >= rig.hostedBlocks,
+                     juce::String (rig.clockedByPlayer) + " pieces for " + juce::String (rig.hostedBlocks) + " blocks");
             c.check (label + ": with workers helping, all run as real-time audio work",
                      workers.first > 0 && workers.second == workers.first,
                      juce::String (workers.second) + " of " + juce::String (workers.first));

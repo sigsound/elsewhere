@@ -4476,6 +4476,23 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion building them. Failing with the song left as it was: the instrument still heard
     once it's gone.
 
+    15h-6e-6 has the guest play each song itself, with no playback context in between, in
+    three: the song's clock moved on by the engine's block player (6a); the guest handing
+    each song it plays whole its blocks itself, the timing, the block and the MIDI outputs'
+    sending, with Tracktion's context left only for the songs it still plays (6b); and
+    Tracktion's process state no longer kept in step as the engine plays, once nothing reads
+    it (6c, with the transport, 6e-7).
+
+    15h-6e-6a: the song's clock (`BeatClock`, the beats since it started playing, which
+    launching and the Session go by) is moved on by the engine's block player for each piece
+    it plays, from its own reading of where the piece plays, and the beat count each piece
+    plays from is read from it. It was moved on from inside Tracktion's update of its process
+    state; that update still runs, for what still reads it, takes the engine's clock and
+    compares its own. Tests: in every live case played whole, every piece's clock moved on by
+    the block player, and counted as Tracktion counts it. Failing with the clock moved on from
+    the device's samples in place of the song's: 31 checks, each case's beats apart from
+    Tracktion's.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

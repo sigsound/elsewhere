@@ -181,6 +181,10 @@ namespace elsewhere::engine
         int64_t getNumClockedBlocks() noexcept;
         int64_t getNumClockDifferences() noexcept;
 
+        /** How many pieces of blocks the engine's block player has moved a song's clock on for
+            itself (Tracktion's process state only following), for tests. */
+        int64_t getNumBlocksClockedByPlayer() noexcept;
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 

@@ -2214,7 +2214,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 //==============================================================================
 namespace
 {
-    std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 };
+    std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 }, blocksClockedOwn { 0 };
     std::atomic<int64_t> blocksHosted { 0 };
 
     /** Plays a song's whole block itself, in place of Tracktion's graph, whenever the graph
@@ -2273,6 +2273,115 @@ namespace
         auto& m = songPlayHeads();
         const auto i = m.find (&edit);
         return i != m.end() ? i->second.lock() : nullptr;
+    }
+
+    te::SyncPoint toTracktion (const SyncPoint& p)
+    {
+        return { p.referenceSample, { te::BeatPosition::fromBeats (p.monotonicBeat) }, te::TimePosition::fromSeconds (p.unloopedTime),
+                 te::TimePosition::fromSeconds (p.time), te::BeatPosition::fromBeats (p.beat) };
+    }
+
+    SyncPoint fromTracktion (const te::SyncPoint& p)
+    {
+        return { p.referenceSamplePosition, p.monotonicBeat.v.inBeats(), p.unloopedTime.inSeconds(), p.time.inSeconds(), p.beat.inBeats() };
+    }
+
+    /** A song's clock as it plays live, as far as Tracktion's concerned: the engine's, kept
+        from its own play head and tempo map whenever the engine plays the song, carrying on
+        from Tracktion's count when it takes over. Tracktion still works its own out each
+        block, which is compared. */
+    class EngineClock final : public te::HostSongClock
+    {
+    public:
+        explicit EngineClock (std::shared_ptr<LiveSong> s) : song (std::move (s)) {}
+
+        ~EngineClock() override
+        {
+            releaseOnMainThread (song);
+        }
+
+        std::optional<te::SyncRange> advance (juce::Range<int64_t> reference, juce::Range<int64_t> timeline,
+                                              int64_t unloopedEnd, double sampleRate, const te::SyncRange& worked) override
+        {
+            const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
+
+            if (tempo == nullptr)
+            {
+                following = false;
+                advancedOwn = false;
+                clock.continueFrom (fromTracktion (worked.end));
+                return std::nullopt;
+            }
+
+            if (! following)
+            {
+                clock.continueFrom (fromTracktion (worked.start));
+                following = true;
+            }
+
+            // Moved on already by the engine's block player, or here
+            const auto r = std::exchange (advancedOwn, false)
+                             ? clock.getSyncRange()
+                             : clock.advance ({ reference.getStart(), reference.getEnd() }, { timeline.getStart(), timeline.getEnd() },
+                                              unloopedEnd, sampleRate, *tempo);
+            blocksClocked.fetch_add (1, std::memory_order_relaxed);
+
+            auto apart = [] (const SyncPoint& a, const te::SyncPoint& b)
+            {
+                return std::abs (a.monotonicBeat - b.monotonicBeat.v.inBeats()) > 1.0e-6 || std::abs (a.beat - b.beat.inBeats()) > 1.0e-6
+                    || std::abs (a.time - b.time.inSeconds()) > 1.0e-9 || a.referenceSample != b.referenceSamplePosition;
+            };
+
+            if (apart (r.start, worked.start) || apart (r.end, worked.end))
+                clockDifferences.fetch_add (1, std::memory_order_relaxed);
+
+            return te::SyncRange { toTracktion (r.start), toTracktion (r.end) };
+        }
+
+        /** A piece the engine's block player plays: the clock moved on by the engine itself,
+            from where its transport has the piece; Tracktion's update of its process state,
+            which follows, takes it and compares its own. Audio thread. */
+        void advanceOwn (SampleRange reference, SampleRange timeline, int64_t unloopedEnd, double sampleRate) noexcept
+        {
+            const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
+
+            if (tempo == nullptr || ! following)
+                return;     // (Tracktion's update moves it on, as before the engine played it)
+
+            clock.advance (reference, timeline, unloopedEnd, sampleRate, *tempo);
+            advancedOwn = true;
+            blocksClockedOwn.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        /** Where the last piece started and ended, if the engine's keeping its clock. */
+        std::optional<SyncRange> getSyncRange() const noexcept
+        {
+            if (! following)
+                return std::nullopt;
+
+            return clock.getSyncRange();
+        }
+
+        /** Where the song is now, if the engine's keeping its clock. Any thread. */
+        std::optional<SyncPoint> getSyncPoint() const noexcept
+        {
+            if (! following)
+                return std::nullopt;
+
+            return clock.getSyncPoint();
+        }
+
+    private:
+        std::shared_ptr<LiveSong> song;
+        BeatClock clock;
+        std::atomic<bool> following { false };
+        bool advancedOwn = false;   // (audio thread)
+    };
+
+    std::map<te::Edit*, std::weak_ptr<EngineClock>>& engineClocks()
+    {
+        static std::map<te::Edit*, std::weak_ptr<EngineClock>> clocks;
+        return clocks;
     }
 
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
@@ -2410,9 +2519,10 @@ namespace
             if (numFrames == 0)
                 return;
 
+            ownState (range, false);
             ps.playHeadState.playHead.setReferenceSampleRange (range);
             ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
-            compareState (ps, range, false);
+            compareState (ps, false);
 
             auto piece = [&] (double from, double to)
             {
@@ -2459,15 +2569,13 @@ namespace
 
         /** The engine's own reading of where a range plays (engine/BlockState.h), worked out
             alongside Tracktion's and compared with it. */
-        void compareState (te::ProcessState& ps, juce::Range<int64_t> range, bool continuity)
+        void ownState (juce::Range<int64_t> range, bool continuity)
         {
-            if (ownTransport == nullptr)
-                ownTransport = engineTransportOf (ps.playHeadState.playHead);
-
-            if (ownTransport == nullptr)
-                return;
-
             state.update (*ownTransport, plan->sampleRate, { range.getStart(), range.getEnd() }, continuity);
+        }
+
+        void compareState (te::ProcessState& ps, bool continuity)
+        {
             blockStatesCompared.fetch_add (1, std::memory_order_relaxed);
 
             const auto& phs = ps.playHeadState;
@@ -2525,6 +2633,7 @@ namespace
 
         BlockState state;
         Transport* ownTransport = nullptr;
+        EngineClock* clock = nullptr;       // the song's clock, which the engine moves on
 
         /** Where the piece plays in the song, in seconds, as Tracktion's calls want it. */
         te::TimeRange songTime() const
@@ -2536,8 +2645,21 @@ namespace
         void playPiece (const Block& pc, te::ProcessState& ps, juce::Range<int64_t> ref,
                         choc::buffer::FrameCount from, choc::buffer::FrameCount to, std::atomic<double>& audibleTime)
         {
+            // Where the piece plays, and the song's clock moved on, by the engine; then Tracktion's
+            // process state, still kept for what reads it, compared
+            ownState (ref, true);
+
+            if (clock == nullptr)
+                clock = dynamic_cast<EngineClock*> (ps.hostClock.get());
+
+            if (clock != nullptr)
+                clock->advanceOwn (state.reference, state.timeline,
+                                   ownTransport->referenceSamplePositionToTimelinePositionUnlooped (state.reference.end), plan->sampleRate);
+
             ps.update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
-            compareState (ps, ref, true);
+            compareState (ps, true);
+            const auto clocked = clock != nullptr ? clock->getSyncRange() : std::nullopt;
+            const auto monotonicBeat = clocked ? clocked->start.monotonicBeat : ps.getSyncRange().start.monotonicBeat.v.inBeats();
             const auto n = (int) (to - from);
             float* channels[2] = { scratch[0].data(), scratch[1].data() };
 
@@ -2555,7 +2677,7 @@ namespace
 
             song->process (channels, 2, n, state.timeline.start, songTime(),
                            ownTransport->isPlaying(), state.jumped, state.firstOfLoop, state.lastOfLoop,
-                           ps.getSyncRange().start.monotonicBeat.v.inBeats(), plan->tapArgs.data(), (int) plan->tapArgs.size());
+                           monotonicBeat, plan->tapArgs.data(), (int) plan->tapArgs.size());
             song->endInputPiece (n);
 
             master->addBlock (channels, 2, n);
@@ -2723,86 +2845,6 @@ namespace
             updateReferencePositionOnJump = false;
         }
     };
-
-    te::SyncPoint toTracktion (const SyncPoint& p)
-    {
-        return { p.referenceSample, { te::BeatPosition::fromBeats (p.monotonicBeat) }, te::TimePosition::fromSeconds (p.unloopedTime),
-                 te::TimePosition::fromSeconds (p.time), te::BeatPosition::fromBeats (p.beat) };
-    }
-
-    SyncPoint fromTracktion (const te::SyncPoint& p)
-    {
-        return { p.referenceSamplePosition, p.monotonicBeat.v.inBeats(), p.unloopedTime.inSeconds(), p.time.inSeconds(), p.beat.inBeats() };
-    }
-
-    /** A song's clock as it plays live, as far as Tracktion's concerned: the engine's, kept
-        from its own play head and tempo map whenever the engine plays the song, carrying on
-        from Tracktion's count when it takes over. Tracktion still works its own out each
-        block, which is compared. */
-    class EngineClock final : public te::HostSongClock
-    {
-    public:
-        explicit EngineClock (std::shared_ptr<LiveSong> s) : song (std::move (s)) {}
-
-        ~EngineClock() override
-        {
-            releaseOnMainThread (song);
-        }
-
-        std::optional<te::SyncRange> advance (juce::Range<int64_t> reference, juce::Range<int64_t> timeline,
-                                              int64_t unloopedEnd, double sampleRate, const te::SyncRange& worked) override
-        {
-            const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
-
-            if (tempo == nullptr)
-            {
-                following = false;
-                clock.continueFrom (fromTracktion (worked.end));
-                return std::nullopt;
-            }
-
-            if (! following)
-            {
-                clock.continueFrom (fromTracktion (worked.start));
-                following = true;
-            }
-
-            const auto r = clock.advance ({ reference.getStart(), reference.getEnd() }, { timeline.getStart(), timeline.getEnd() },
-                                          unloopedEnd, sampleRate, *tempo);
-            blocksClocked.fetch_add (1, std::memory_order_relaxed);
-
-            auto apart = [] (const SyncPoint& a, const te::SyncPoint& b)
-            {
-                return std::abs (a.monotonicBeat - b.monotonicBeat.v.inBeats()) > 1.0e-6 || std::abs (a.beat - b.beat.inBeats()) > 1.0e-6
-                    || std::abs (a.time - b.time.inSeconds()) > 1.0e-9 || a.referenceSample != b.referenceSamplePosition;
-            };
-
-            if (apart (r.start, worked.start) || apart (r.end, worked.end))
-                clockDifferences.fetch_add (1, std::memory_order_relaxed);
-
-            return te::SyncRange { toTracktion (r.start), toTracktion (r.end) };
-        }
-
-        /** Where the song is now, if the engine's keeping its clock. Any thread. */
-        std::optional<SyncPoint> getSyncPoint() const noexcept
-        {
-            if (! following)
-                return std::nullopt;
-
-            return clock.getSyncPoint();
-        }
-
-    private:
-        std::shared_ptr<LiveSong> song;
-        BeatClock clock;
-        std::atomic<bool> following { false };
-    };
-
-    std::map<te::Edit*, std::weak_ptr<EngineClock>>& engineClocks()
-    {
-        static std::map<te::Edit*, std::weak_ptr<EngineClock>> clocks;
-        return clocks;
-    }
 
     //==============================================================================
     /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
@@ -3090,6 +3132,7 @@ void LivePlayback::declineBlocksForTests (bool decline) noexcept    { declineEve
 std::pair<int, int> LivePlayback::getPlanLatenciesCompared() noexcept { return { planLatenciesCompared.load(), planLatencyDifferences.load() }; }
 std::pair<int, int> LivePlayback::getPlanOutputsCompared() noexcept   { return { planOutputsCompared.load(), planOutputDifferences.load() }; }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
+int64_t LivePlayback::getNumBlocksClockedByPlayer() noexcept { return blocksClockedOwn.load(); }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 
 int64_t LivePlayback::getNumTimedBlocks() noexcept
