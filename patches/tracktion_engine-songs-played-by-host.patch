@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_DeviceManager.h
 +++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.h
-@@ -270,6 +270,16 @@
+@@ -270,6 +270,18 @@
  
      /** Returns a previously set globalOutputAudioProcessor. */
      juce::AudioProcessor* getGlobalOutputAudioProcessor() const     { return globalOutputAudioProcessor.get(); }
@@ -10,8 +10,10 @@
 +        play: the file cache and the MIDI inputs told a block's starting and when, each song
 +        told it's starting, and the audio inputs handed it (false while starting up, when
 +        nothing's to play). Each song playing, into the outputs (cleared first by the host).
-+        After: the stream time moved on. Device thread. */
-+    bool hostBlockStarting (const float* const* inputs, int numInputs, int numSamples);
++        After: the stream time moved on. Device thread.
++        The audio inputs are only handed the block if `handInputs`: a host that reads them
++        itself, with no graph left to play the songs, has nothing of Tracktion's needing them. */
++    bool hostBlockStarting (const float* const* inputs, int numInputs, int numSamples, bool handInputs = true);
 +    void hostPlaysSongs (float* const* outputs, int numOutputs, int numSamples);
 +    void hostBlockEnded (int numSamples);
  
@@ -19,12 +21,12 @@
          messages seem to be unused. May want to use it to warn the user.
 --- a/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.cpp
-@@ -1494,7 +1494,40 @@
+@@ -1494,7 +1494,41 @@
  
      performanceStats.store (performanceMeasurement.getStatistics());
  }
 +
-+bool DeviceManager::hostBlockStarting (const float* const* inputs, int numInputs, int numSamples)
++bool DeviceManager::hostBlockStarting (const float* const* inputs, int numInputs, int numSamples, bool handInputs)
 +{
 +    if (isSuspended)
 +        return false;
@@ -37,8 +39,9 @@
 +    for (auto c : activeContexts)
 +        c->nextBlockStarted();
 +
-+    for (auto wi : waveInputs)
-+        wi->consumeNextAudioBlock (inputs, numInputs, numSamples, streamTime);
++    if (handInputs)
++        for (auto wi : waveInputs)
++            wi->consumeNextAudioBlock (inputs, numInputs, numSamples, streamTime);
 +
 +    return true;
 +}

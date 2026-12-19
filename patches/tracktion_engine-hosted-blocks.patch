@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -108,6 +108,21 @@
+@@ -108,6 +108,25 @@
      double getSampleRate() const;
      void updateNumCPUs();
  
@@ -18,6 +18,10 @@
 +    /** Elsewhere: makes what plays an edit's blocks in place of its graph, for a host that plays
 +        the whole edit itself; null (or no function) to leave it all to the graph. */
 +    static inline std::function<std::shared_ptr<HostBlockPlayer> (EditPlaybackContext&)> makeBlockPlayer;
++
++    /** Elsewhere: how many blocks (or pieces of one) the graphs have played, of every edit,
++        the host's player having none or declining them. Audio thread. */
++    static inline std::atomic<int64_t> graphBlocksPlayed { 0 };
 +
      /** This will increase/decrease playback speed by resampling, pitching the output up or down. */
      void setSpeedCompensation (double plusOrMinus);
@@ -42,7 +46,7 @@
          }
  
          tempoState = { tempoSequence.getInternalSequence().hash(),
-@@ -457,6 +457,17 @@
+@@ -457,6 +457,20 @@
      std::vector<std::unique_ptr<juce::LagrangeInterpolator>> interpolators;
      bool isUsingInterpolator = false;
  
@@ -54,7 +58,10 @@
 +    void playBlock (const tracktion::graph::Node::ProcessContext& pc)
 +    {
 +        if (hostPlayer == nullptr || ! hostPlayer->process (pc.buffers.audio, pc.referenceSampleRange, processState, editPlaybackContext.audiblePlaybackTime))
++        {
++            EditPlaybackContext::graphBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
 +            player.process (pc);
++        }
 +    }
 +
      struct TempoState

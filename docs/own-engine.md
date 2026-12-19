@@ -4395,6 +4395,25 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion would queue it and heard the same. Failing with a clip's own quantisation
     ignored.
 
+    15h-6e-2: Tracktion's audio inputs are left alone while nothing of Tracktion's plays. The
+    engine's guest already reads, meters and records the inputs itself; each piece of a block
+    it handed them to Tracktion's inputs as well, which copied them, metered them again and
+    passed them to the graph's input nodes. Now it hands them only when one of Tracktion's
+    graphs played the piece before (a song the engine declined, or one it doesn't play), as
+    counted by the playback contexts (`graphBlocksPlayed`, in the hosted-blocks patch;
+    `hostBlockStarting`'s `handInputs`, in the songs-played-by-host patch). A graph's input
+    node clears what it was last handed each time, and drops it after 150 ms without, so a
+    skipped piece never comes back late; at worst one piece is quiet as a song falls back to
+    Tracktion's graph. The input meters already took the engine's reading when it was the
+    louder of the two; now it's the only one. The file cache's tick and the MIDI inputs'
+    stream time stay with Tracktion's device manager while Tracktion has them. Each
+    context's own per-block call already went straight to the engine's timing. Tests:
+    input through the device layer heard every block, in order, with Tracktion's inputs
+    skipped, handed every block, and with Tracktion's graph playing the song, the same in
+    each; the counts of pieces handed and skipped. Failing with the inputs never handed,
+    on the counts alone: even Tracktion's graph hears a live input through the engine's
+    nodes now, so only a song Tracktion builds by itself still needs them handed.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -224,7 +224,10 @@ namespace
     std::atomic<int64_t> songGuestBlocks { 0 }, songGuestMutedBlocks { 0 }, hostDrivenBlocks { 0 };
     std::atomic<int64_t> songGraphsFromTracktion { 0 }, inputRebuilds { 0 };
     std::atomic<bool> muteLateBlocks { true };
-    std::atomic<int> stallMicroseconds { 0 };   // (tests: makes each block run late)
+    std::atomic<bool> inputsSkippedWhenUnused { true };
+    std::atomic<int64_t> inputsHandedBlocks { 0 }, inputsSkippedBlocks { 0 };
+    std::atomic<int> stallMicroseconds { 0 };
+    std::atomic<bool> declineEveryBlock { false };   // (tests: Tracktion's graph plays every song)   // (tests: makes each block run late)
 
     /** The song played through a device on the device layer, with the engine on: the engine
         hands each block to Tracktion's device manager itself, in pieces no longer than the
@@ -292,11 +295,19 @@ namespace
                 liveInputs->setBlock (inPieces.data(), numIns, num);
                 Meters::feedInputs (*liveInputs);
 
-                if (dm.hostBlockStarting (inPieces.data(), numIns, num))
+                // The inputs handed to Tracktion's only while one of its graphs played the
+                // last piece (a song the engine declined, or one it doesn't play): the engine
+                // reads, meters and records them itself
+                const bool handInputs = graphPlayedLast || ! inputsSkippedWhenUnused.load (std::memory_order_relaxed);
+
+                if (dm.hostBlockStarting (inPieces.data(), numIns, num, handInputs))
                 {
+                    const auto graphBefore = te::EditPlaybackContext::graphBlocksPlayed.load (std::memory_order_relaxed);
                     dm.hostPlaysSongs (outPieces.data(), numOuts, num);
                     dm.hostBlockEnded (num);
+                    graphPlayedLast = te::EditPlaybackContext::graphBlocksPlayed.load (std::memory_order_relaxed) != graphBefore;
                     hostDrivenBlocks.fetch_add (1, std::memory_order_relaxed);
+                    (handInputs ? inputsHandedBlocks : inputsSkippedBlocks).fetch_add (1, std::memory_order_relaxed);
                 }
 
                 liveInputs->setBlock (nullptr, 0, 0);
@@ -331,6 +342,7 @@ namespace
         LiveInputs* liveInputs = nullptr;
         LiveCallback::Setup setup;
         bool late = false;
+        bool graphPlayedLast = true;   // (till the first piece says otherwise)
         std::array<const float*, 256> inPieces {};
         std::array<float*, 256> outPieces {};
 
@@ -2178,6 +2190,9 @@ namespace
             if (song == nullptr || ! song->isLive())
                 return decline (declinedNotLive);
 
+            if (declineEveryBlock.load (std::memory_order_relaxed))
+                return decline (declinedOther);
+
             if (pc.numSamples > maxSamples || pc.numSamples == 0)
                 return decline (declinedOther);
 
@@ -2931,7 +2946,11 @@ int64_t LivePlayback::getNumSongGraphsFromTracktion() noexcept { return songGrap
 int64_t LivePlayback::getNumInputRebuilds() noexcept        { return inputRebuilds.load(); }
 int64_t LivePlayback::getNumSongGuestMutedBlocks() noexcept { return songGuestMutedBlocks.load(); }
 void LivePlayback::muteWhenLate (bool shouldMute) noexcept  { muteLateBlocks.store (shouldMute); }
+void LivePlayback::skipUnusedInputs (bool skip) noexcept    { inputsSkippedWhenUnused.store (skip); }
+int64_t LivePlayback::getNumInputsHandedBlocks() noexcept   { return inputsHandedBlocks.load(); }
+int64_t LivePlayback::getNumInputsSkippedBlocks() noexcept  { return inputsSkippedBlocks.load(); }
 void LivePlayback::stallBlocksForTests (int microseconds) noexcept  { stallMicroseconds.store (microseconds); }
+void LivePlayback::declineBlocksForTests (bool decline) noexcept    { declineEveryBlock.store (decline); }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 

@@ -130,6 +130,10 @@ namespace elsewhere::engine
             what happens when blocks run late (0 for none). */
         void stallBlocksForTests (int microseconds) noexcept;
 
+        /** Has the engine decline every block it's offered, so Tracktion's graphs play the
+            songs, for tests. */
+        void declineBlocksForTests (bool) noexcept;
+
         /** How many blocks the engine's song guest has played through a device, and how many
             it let go silent to catch up, for tests. */
         int64_t getNumSongGuestBlocks() noexcept;
@@ -138,6 +142,13 @@ namespace elsewhere::engine
         /** How many pieces of blocks the engine's song guest has played itself, Tracktion's
             device manager only doing what's still its around the songs' blocks, for tests. */
         int64_t getNumHostDrivenBlocks() noexcept;
+
+        /** Whether the song guest leaves Tracktion's audio inputs unhanded each piece no graph
+            of Tracktion's played the last (on unless a test asks; the engine reads, meters and
+            records them itself), and how many pieces it handed them and didn't, for tests. */
+        void skipUnusedInputs (bool) noexcept;
+        int64_t getNumInputsHandedBlocks() noexcept;
+        int64_t getNumInputsSkippedBlocks() noexcept;
 
         /** How many blocks the engine has played whole itself, in place of Tracktion's graph,
             for tests. */

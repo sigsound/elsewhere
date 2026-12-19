@@ -11260,11 +11260,23 @@ namespace
                 auto folder = outDir.getChildFile ("device-input");
                 folder.createDirectory();
 
-                for (const float gainDb : { 0.0f, -6.0f })
+                // (the last with Tracktion's inputs handed every block, as they were: heard the same)
+                // (and one played by Tracktion's graph, the engine declining it: the inputs handed
+                // Tracktion's while it plays, and heard)
+                struct Run { float gainDb; bool skip, declined = false; };
+                float handedGain = 0.0f;
+
+                for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true } })
                 {
-                    const juce::String at = gainDb == 0.0f ? juce::String() : " at -6 dB";
+                    const auto gainDb = run.gainDb;
+                    const juce::String at = juce::String (gainDb == 0.0f ? "" : " at -6 dB")
+                                             + (run.declined ? ", played by Tracktion's graph" : run.skip ? "" : ", Tracktion's inputs handed every block");
+                    engine::LivePlayback::declineBlocksForTests (run.declined);
                     std::vector<std::vector<float>> out;
                     bool onEngine = false;
+                    engine::LivePlayback::skipUnusedInputs (run.skip);
+                    const auto handed0 = engine::LivePlayback::getNumInputsHandedBlocks();
+                    const auto skipped0 = engine::LivePlayback::getNumInputsSkippedBlocks();
 
                     {
                         auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("input.tracktionedit"));
@@ -11297,6 +11309,8 @@ namespace
                         out = io::PretendAudio::kept();
                         onEngine = engine::LivePlayback::playsOnEngine (*edit);
                         playback.stopAndDisconnect();
+                        engine::LivePlayback::skipUnusedInputs (true);
+                        engine::LivePlayback::declineBlocksForTests (false);
 
                         for (auto* in : edit->getAllInputDevices())
                             if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
@@ -11339,11 +11353,36 @@ namespace
                         }
                     }
 
-                    c.check ("input through the device layer" + at + ": played by the engine", onEngine);
+                    if (! run.declined)
+                        c.check ("input through the device layer" + at + ": played by the engine", onEngine);
                     c.check ("input through the device layer" + at + ": heard every block, in order, none lost or repeated",
                              flat && inStep, juce::String ((int) levels.size()) + " blocks heard");
-                    gains.push_back (gain);
+
+                    const auto handed = engine::LivePlayback::getNumInputsHandedBlocks() - handed0;
+                    const auto skipped = engine::LivePlayback::getNumInputsSkippedBlocks() - skipped0;
+
+                    if (run.declined)
+                    {
+                        c.check ("input through the device layer" + at + ": Tracktion's inputs handed the blocks", handed > 100 && skipped <= 1,
+                                 juce::String (skipped) + " skipped, " + juce::String (handed) + " handed");
+                    }
+                    else if (run.skip)
+                    {
+                        c.check ("input through the device layer" + at + ": Tracktion's inputs not handed the blocks, with no graph of its playing",
+                                 skipped > 100 && handed < 10, juce::String (skipped) + " skipped, " + juce::String (handed) + " handed");
+                        gains.push_back (gain);
+                    }
+                    else
+                    {
+                        c.check ("input through the device layer" + at + ": handed them", handed > 100 && skipped <= 1,   // (but one in flight as it's switched)
+                                 juce::String (skipped) + " skipped, " + juce::String (handed) + " handed");
+                        handedGain = gain;
+                    }
                 }
+
+                c.check ("input through the device layer: heard the same with Tracktion's inputs not handed the blocks as handed them",
+                         ! gains.empty() && gains[0] > 0.0f && gains[0] == handedGain,
+                         juce::String (gains.empty() ? 0.0f : gains[0], 9) + " and " + juce::String (handedGain, 9));
 
                 // Heard, or not, as the song (where it goes, armed or not) and how it's monitored say
                 struct Mode { const char* name; te::InputDevice::MonitorMode mode; bool armed, heard; };
