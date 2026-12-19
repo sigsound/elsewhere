@@ -4381,6 +4381,20 @@ nothing that plays sound depends on Tracktion's objects.
     punch markers among them, heard the same to the bit as Tracktion plays them. Failing
     with the replacing between punch markers left out.
 
+    15h-6e-10a: the app launches Session clips by the song's ids. Launching a clip, stopping
+    it, a track's or every track's, a scene, a track back to its Arrangement and what a clip's
+    played go through the song: its slots and their clips, its quantisation (a clip's own, or
+    the song's), its tempo and the transport, then the engine's launch handle for the clip.
+    Only the handle is still found through Tracktion's clip, where it's still made until the
+    engine plays songs itself (15h-6e-10 proper). A track back to its Arrangement is a song
+    change that doesn't undo, as it never has. With the engine switched off, Tracktion's
+    handles as before. A clip's own quantisation is read within a billionth of the kinds
+    there are: the song keeps it as text to 16 places, and read back exactly (as Tracktion
+    reads it) a quarter-note triplet became a bar once the song was saved and opened again.
+    Tests: the engine suite's Session cases launch through the ids, each clip queued where
+    Tracktion would queue it and heard the same. Failing with a clip's own quantisation
+    ignored.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

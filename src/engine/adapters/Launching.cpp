@@ -344,35 +344,239 @@ te::LaunchHandle::SplitStatus fromEngine (const Launcher::LaunchHandle::Split& s
 }
 
 //==============================================================================
+namespace
+{
+    /** A launch quantisation as a fraction of a bar, as the song keeps it, snapped to the
+        kind it is (a bar, if it's none of them). Within a billionth, as the song's text keeps
+        it to 16 places: Tracktion's exact comparison reads a quarter-note triplet back from a
+        saved song as a bar. */
+    double snappedBarFraction (double f)
+    {
+        constexpr double dot = 1.5, triplet = 2.0 / 3.0;
+        static const double kinds[] = { 0.0, 8.0, 4.0, 2.0, 1.0,
+                                        0.5 * triplet, 0.5, 0.5 * dot, 0.25 * triplet, 0.25, 0.25 * dot,
+                                        0.125 * triplet, 0.125, 0.125 * dot, 0.0625 * triplet, 0.0625, 0.0625 * dot,
+                                        0.03125 * triplet, 0.03125, 0.03125 * dot,
+                                        0.015625 * triplet, 0.015625, 0.015625 * dot };
+
+        for (auto k : kinds)
+            if (std::abs (f - k) < 1.0e-9)
+                return k;
+
+        return 1.0;
+    }
+
+    /** Where a clip launches: on its own quantisation, if it has one, or the song's. */
+    double quantisationOf (OpenSong& song, const Node& clip)
+    {
+        if (Values::getBool (clip, "useClipLaunchQuantisation", false))
+            return snappedBarFraction (Values::getDouble (clip, "launchQuantisation", 1.0));
+
+        return snappedBarFraction (Values::getDouble (song.root(), "launchQuantisation", 1.0));
+    }
+
+    /** The track a Session clip's slot is on (a clip in a slot, in the track's slots), or null. */
+    const Node* trackOfSlotClip (const Node& clip)
+    {
+        auto* slot = clip.parent();
+        auto* slots = slot != nullptr ? slot->parent() : nullptr;
+        return slots != nullptr && slot->hasType ("CLIPSLOT") ? slots->parent() : nullptr;
+    }
+
+    /** The clips in a track's slots, by id, in order. */
+    std::vector<uint64_t> slotClipsOf (const Node& track)
+    {
+        std::vector<uint64_t> ids;
+
+        for (auto* slot : song::slotsOf (track))
+            if (auto* c = song::clipInSlot (*slot))
+                ids.push_back (song::Clip { *c }.id());
+
+        return ids;
+    }
+
+    /** The engine's handle for a clip, by id (still made inside Tracktion's, until the engine
+        plays songs itself), or null when Tracktion's is the one. */
+    std::shared_ptr<Launcher::LaunchHandle> handleOf (OpenSong& song, uint64_t clip)
+    {
+        auto* c = song.tracktionClip (clip);
+        return c != nullptr ? engineHandleOf (c->getLaunchHandle()) : nullptr;
+    }
+
+    /** Starts the song from the top of the bar it's in, if it's stopped. */
+    void ensurePlaying (OpenSong& song)
+    {
+        Playback p (song);
+
+        if (! p.isPlaying())
+        {
+            const auto tempo = song.tempo();
+            const auto bb = tempo->toBarsAndBeats (p.getPosition());
+            BarsAndBeats top;
+            top.bars = bb.bars;
+            top.numerator = bb.numerator;
+            p.setPosition (tempo->toSeconds (top));
+            p.waitForSyncPointChange();
+        }
+    }
+
+    /** Where a clip launched now would start, by id (see launchBeatOf). */
+    std::optional<double> launchBeatOf (OpenSong& song, const Node& clip)
+    {
+        Playback p (song);
+        const auto sync = p.getSyncPoint();
+
+        if (! sync)
+            return std::nullopt;
+
+        const auto tempo = song.tempo();
+        const auto q = quantisationOf (song, clip);
+        std::optional<Launcher::Beats> loop;
+
+        if (p.isLooping())
+        {
+            const auto r = p.getLoopRange();
+            loop = Launcher::Beats { tempo->toBeats (r.start), tempo->toBeats (r.end) };
+        }
+
+        const auto wait = Launcher::launchOffset ([&] (double b) { return Launcher::nextLaunchBeat (q, *tempo, b); },
+                                                  sync->beat, loop);
+        return sync->monotonicBeat + wait;
+    }
+}
+
 void launch (OpenSong& song, uint64_t clip)
 {
-    if (auto* c = song.tracktionClip (clip))
-        launch (*c);
+    auto* node = song.clip (clip);
+    auto handle = handleOf (song, clip);
+
+    // Tracktion's handles, with the engine switched off
+    if (node == nullptr || handle == nullptr)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            launch (*c);
+
+        return;
+    }
+
+    const bool wasPlaying = Playback (song).isPlaying();
+    ensurePlaying (song);
+
+    if (auto* track = trackOfSlotClip (*node))
+        for (auto other : slotClipsOf (*track))
+            if (other != clip)
+                stop (song, other);
+
+    const auto at = launchBeatOf (song, *song.clip (clip));
+    ++engineLaunches;
+    handle->play (at);
+
+    if (! wasPlaying)
+        Playback (song).play();
 }
 
 void stop (OpenSong& song, uint64_t clip)
 {
-    if (auto* c = song.tracktionClip (clip))
-        stop (*c);
+    auto* node = song.clip (clip);
+    auto handle = handleOf (song, clip);
+
+    if (node == nullptr || handle == nullptr)
+    {
+        if (auto* c = song.tracktionClip (clip))
+            stop (*c);
+
+        return;
+    }
+
+    const auto at = Playback (song).isPlaying() ? launchBeatOf (song, *node) : std::nullopt;
+    ++engineLaunches;
+    handle->stop (at);
 }
 
 void stopTrack (OpenSong& song, uint64_t track)
 {
-    if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
-        stopTrack (*t);
+    if (auto* t = song.track (track))
+        for (auto clip : slotClipsOf (*t))
+            stop (song, clip);
 }
 
-void stopAll (OpenSong& song)                       { stopAll (song.tracktionEdit()); }
-void launchScene (OpenSong& song, int sceneIndex)   { launchScene (song.tracktionEdit(), sceneIndex); }
+void stopAll (OpenSong& song)
+{
+    for (auto* t : song.tracks())
+        if (t->hasType ("TRACK"))
+            stopTrack (song, OpenSong::idOf (*t));
+}
+
+void launchScene (OpenSong& song, int sceneIndex)
+{
+    for (auto* t : song.tracks())
+    {
+        if (! t->hasType ("TRACK"))
+            continue;
+
+        const auto trackId = OpenSong::idOf (*t);
+        const auto slots = song::slotsOf (*t);
+
+        if (sceneIndex >= 0 && (size_t) sceneIndex < slots.size())
+        {
+            if (auto* c = song::clipInSlot (*slots[(size_t) sceneIndex]))
+                launch (song, song::Clip { *c }.id());
+            else
+                stopTrack (song, trackId);
+        }
+    }
+}
 
 void backToArrangement (OpenSong& song, uint64_t track)
 {
-    if (auto* t = dynamic_cast<te::AudioTrack*> (song.tracktionTrack (track)))
-        backToArrangement (*t);
+    auto* t = song.track (track);
+
+    if (t == nullptr)
+        return;
+
+    for (auto clip : slotClipsOf (*t))
+    {
+        if (auto h = handleOf (song, clip))
+        {
+            ++engineLaunches;
+            h->stop (std::nullopt);
+        }
+        else if (auto* c = song.tracktionClip (clip))
+        {
+            if (auto lh = c->getLaunchHandle())
+                lh->stop ({});
+        }
+    }
+
+    // (not a step to undo, as it never has been)
+    song.change ({}, [&] (song::Writer& w)
+    {
+        if (auto* n = song.track (track))
+            song::setProperty (w, *n, "playSlotClips", "0", song::Writer::Undo::no);
+    });
+}
+
+std::optional<double> launchBeatOf (OpenSong& song, uint64_t clip)
+{
+    auto* node = song.clip (clip);
+    return node != nullptr ? launchBeatOf (song, *node) : std::nullopt;
 }
 
 Status statusOf (OpenSong& song, uint64_t clip)
 {
+    if (auto h = handleOf (song, clip))
+    {
+        Status s;
+
+        if (auto q = h->getQueuedStatus())
+            s.queued = *q == Launcher::LaunchHandle::QueueState::playQueued;
+
+        s.running = h->getPlayingStatus() == Launcher::LaunchHandle::PlayState::playing;
+        s.playing = ! s.queued && s.running;
+        s.played = h->getPlayedRange();
+        return s;
+    }
+
     if (auto* c = song.tracktionClip (clip))
         return statusOf (*c);
 

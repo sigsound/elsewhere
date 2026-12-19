@@ -12383,12 +12383,17 @@ namespace
                     const auto own = engine::isOwn();
                     const auto launchesBefore = engine::Launching::getNumEngineLaunches();
 
+                    // (by the clip's id, through the song, as the views launch)
+                    engine::EditSelection selection (e);
+                    engine::OpenSong song (e, selection);
+                    const auto clipId = clip != nullptr ? clip->itemID.getRawID() : uint64_t {};
+
                     if (clip != nullptr)
                     {
                         auto& lq = clip->usesGlobalLaunchQuatisation() || clip->getLaunchQuantisation() == nullptr
                                      ? e.getLaunchQuantisation() : *clip->getLaunchQuantisation();
                         const auto sync = e.getCurrentPlaybackContext() != nullptr ? e.getCurrentPlaybackContext()->getSyncPoint() : std::nullopt;
-                        const auto got = engine::Launching::launchBeatOf (*clip);
+                        const auto got = engine::Launching::launchBeatOf (song, clipId);
 
                         if (sync)
                         {
@@ -12400,11 +12405,11 @@ namespace
                     }
 
                     if (l.scene >= 0)
-                        engine::Launching::launchScene (e, l.scene);
+                        engine::Launching::launchScene (song, l.scene);
                     else if (clip != nullptr && l.play)
-                        engine::Launching::launch (*clip);
+                        engine::Launching::launch (song, clipId);
                     else if (clip != nullptr)
-                        engine::Launching::stop (*clip);
+                        engine::Launching::stop (song, clipId);
 
                     c.check ("live " + session->name + ": launched through " + juce::String (own ? "the engine's handles" : "Tracktion's") + " (block " + juce::String (block) + ")",
                              (engine::Launching::getNumEngineLaunches() > launchesBefore) == own);

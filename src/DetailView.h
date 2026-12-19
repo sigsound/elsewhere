@@ -1286,7 +1286,7 @@ private:
         {
             // A Session clip's place in its loop, as Tracktion's launcher has it (until 15f-9c-5)
             if (auto* c = song.tracktionClip (clipId))
-                if (const auto status = engine::Launching::statusOf (*c); status.running && status.played)
+                if (const auto status = engine::Launching::statusOf (song, clipId); status.running && status.played)
                 {
                     auto [s, e] = getRegion();
                     auto len = e - s;

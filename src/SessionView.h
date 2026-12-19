@@ -384,7 +384,7 @@ public:
         // Progress for playing clips: a thin line in the track's colour
         if (playing)
             if (auto* c = song.tracktionClip (clip))
-                if (auto played = engine::Launching::statusOf (*c).played)
+                if (auto played = engine::Launching::statusOf (song, clip).played)
                 {
                     auto len = c->isLooping() ? c->getLoopLengthBeats().inBeats() : c->getLengthInBeats().inBeats();
 
