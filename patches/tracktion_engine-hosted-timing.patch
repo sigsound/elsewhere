@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -178,6 +178,31 @@
+@@ -178,6 +178,37 @@
      /** @see tracktion::graph::ThreadPoolStrategy */
      static int getThreadPoolStrategy();
  
@@ -23,6 +23,12 @@
 +        virtual void resync (juce::Range<int64_t> reference, double sampleRate) = 0;
 +        virtual void applyPending (double sampleRate) = 0;
 +        virtual juce::Range<int64_t> getReferenceSampleRange() const = 0;
++
++        /** Whether the host keeps the play head on the same beat itself when the tempo's
++            changed as it plays; if so, it's told each block where this would have moved it
++            (nothing if it wouldn't have), to compare. */
++        virtual bool keepsBeatsAcrossTempoChanges() const    { return false; }
++        virtual void tracktionWouldMoveTo (std::optional<int64_t>) {}
 +    };
 +
 +    /** Elsewhere: makes what keeps an edit's timing, given the play head it plays from; null
@@ -113,7 +119,7 @@
          // Dispatch pending play
          if (playPending.exchange (false, std::memory_order_acquire))
              playHead.play();
-@@ -305,6 +334,17 @@
+@@ -305,6 +334,33 @@
  
      void updateReferenceSampleRange (int numSamples)
      {
@@ -124,14 +130,30 @@
 +            hostTiming->nextBlock (numSamples, numToPlay, speedRatio);
 +            numSamplesToProcess = static_cast<choc::buffer::FrameCount> (numToPlay);
 +            processState.setPlaybackSpeedRatio (speedRatio);
-+            checkForTempoSequenceChanges();
++
++            if (hostTiming->keepsBeatsAcrossTempoChanges())
++            {
++                const auto& internalSequence = tempoSequence.getInternalSequence();
++                std::optional<int64_t> would;
++
++                // (not on the first block, before it's kept the tempo: there it'd move to the start)
++                if (tempoState.hash != 0 && internalSequence.hash() != tempoState.hash)
++                    would = toSamples (internalSequence.toTime (tempoState.lastBeatPosition), getSampleRate());
++
++                hostTiming->tracktionWouldMoveTo (would);
++            }
++            else
++            {
++                checkForTempoSequenceChanges();
++            }
++
 +            return;
 +        }
 +
          if (speedCompensation != 0.0)
              numSamples = juce::roundToInt (numSamples * (1.0 + (speedCompensation * 0.01)));
  
-@@ -324,6 +364,9 @@
+@@ -324,6 +380,9 @@
  
      void resyncToReferenceSampleRange (juce::Range<int64_t> newReferenceSampleRange)
      {
@@ -141,7 +163,7 @@
          const double sampleRate = getSampleRate();
          const auto currentPos = tracktion::graph::sampleToTime (playHead.getPosition(), sampleRate);
          referenceStreamRange = juce::Range<double> (static_cast<double> (newReferenceSampleRange.getStart()),
-@@ -336,7 +379,9 @@
+@@ -336,7 +395,9 @@
      {
          const auto referenceSampleRange = getReferenceSampleRange();         // Distpatch pending positions
  
@@ -152,7 +174,7 @@
          {
              const double sampleRate = getSampleRate();
              bool shouldPerformPositionChange = true;
-@@ -450,6 +495,10 @@
+@@ -450,6 +511,10 @@
  
      int latencySamples = 0;
      choc::buffer::FrameCount numSamplesToProcess = 0;
@@ -163,7 +185,7 @@
      juce::Range<double> referenceStreamRange;
      std::atomic<double> pendingPosition { 0.0 }, pendingPositionJumpTime { 0.0 };
      std::atomic<bool> positionUpdatePending { false }, pendingRollInToLoop { false }, pendingPositionJumpTimeValid { false }, playPending { false };
-@@ -478,6 +527,9 @@
+@@ -478,6 +543,9 @@
  
      juce::Range<int64_t> getReferenceSampleRange() const
      {

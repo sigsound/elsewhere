@@ -185,6 +185,12 @@ namespace elsewhere::engine
             itself (Tracktion's process state only following), for tests. */
         int64_t getNumBlocksClockedByPlayer() noexcept;
 
+        /** The tempo changed as songs played: how many times the engine moved the play head to
+            keep it on the beat it had got to, how many blocks it was compared with where
+            Tracktion would have moved it, and how many of those differed, for tests. */
+        struct TempoMoves { int64_t byEngine = 0, compared = 0, differences = 0; };
+        TempoMoves getTempoMoves() noexcept;
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 

@@ -828,6 +828,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         /** Why the engine doesn't play the whole block itself; empty if it does. Main thread. */
         const char* whyNotHosted() const noexcept   { return currentHostGraph == nullptr ? "Tracktion plays the song" : currentHostGraph->whyNot; }
 
+        /** What the tempo map the song plays to now says, as a number (0 for none); any thread. */
+        uint64_t getTempoHash() const noexcept      { return tempoHash.load (std::memory_order_acquire); }
+
         /** The tempo map the song plays to now; safe to read on the audio thread. */
         const TempoMap* getTempo() const noexcept   { return tempo.load (std::memory_order_acquire); }
 
@@ -1020,13 +1023,40 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::atomic<const TempoMap*> tempo { nullptr };
         std::vector<std::pair<std::shared_ptr<const TempoMap>, juce::uint32>> retiredTempos;
 
+        std::atomic<uint64_t> tempoHash { 0 };
+
         void setTempo (std::shared_ptr<const TempoMap> t)
         {
             if (currentTempo != nullptr)
                 retiredTempos.emplace_back (currentTempo, juce::Time::getMillisecondCounter());
 
             currentTempo = std::move (t);
+            tempoHash.store (currentTempo != nullptr ? hashOf (*currentTempo) : 0, std::memory_order_release);
             tempo.store (currentTempo.get(), std::memory_order_release);
+        }
+
+        /** What a tempo map says, as a number: the same for the same tempos and time signatures. */
+        static uint64_t hashOf (const TempoMap& map)
+        {
+            uint64_t h = 1469598103934665603ull;
+            auto add = [&h] (auto v) { h = (h ^ std::hash<decltype (v)>() (v)) * 1099511628211ull; };
+
+            for (auto& t : map.tempos())
+            {
+                add (t.beat);
+                add (t.bpm);
+                add (t.curve);
+            }
+
+            for (auto& t : map.timeSigs())
+            {
+                add (t.beat);
+                add (t.numerator);
+                add (t.denominator);
+                add (t.triplets);
+            }
+
+            return h == 0 ? 1 : h;
         }
 
         void addLiveInput (te::AudioTrack& t, Song::Track& track, int blockSize, const std::function<int (te::Track&)>& songIdOf)
@@ -2215,6 +2245,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 namespace
 {
     std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 }, blocksClockedOwn { 0 };
+    std::atomic<int64_t> tempoMovesByEngine { 0 }, tempoMovesCompared { 0 }, tempoMoveDifferences { 0 };
     std::atomic<int64_t> blocksHosted { 0 };
 
     /** Plays a song's whole block itself, in place of Tracktion's graph, whenever the graph
@@ -2919,7 +2950,8 @@ namespace
     {
     public:
         EngineTiming (Transport& t, te::EditPlaybackContext& c)
-            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit))
+            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit)),
+              song (liveSongFor (c.edit))
         {
             Recording::setFedByEngine (*feed, true);
             playHead->transport.store (&transport);
@@ -2928,6 +2960,7 @@ namespace
 
         ~EngineTiming() override
         {
+            releaseOnMainThread (song);
             Recording::setFedByEngine (*feed, false);
 
             if (playHead->transport.load() == &transport)
@@ -2976,7 +3009,21 @@ namespace
             numToPlay = block.numSamples;
             speedRatio = block.speedRatio;
             blocksStepped.fetch_add (1, std::memory_order_relaxed);
+            keepBeatAcrossTempoChange();
             return { block.reference.start, block.reference.end };
+        }
+
+        bool keepsBeatsAcrossTempoChanges() const override          { return keepingBeats; }
+
+        void tracktionWouldMoveTo (std::optional<int64_t> theirs) override
+        {
+            if (! theirs.has_value() && ! movedTo.has_value())
+                return;
+
+            tempoMovesCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (theirs != movedTo)
+                tempoMoveDifferences.fetch_add (1, std::memory_order_relaxed);
         }
 
         juce::Range<int64_t> getReferenceSampleRange() const override
@@ -2986,12 +3033,49 @@ namespace
         }
 
     private:
+        /** The tempo changed as the song plays: the play head kept on the beat it had got to,
+            moved to where that beat falls now, as the song's tempo map has it. Then where this
+            block ends, in beats, for the next to keep to. Audio thread. */
+        void keepBeatAcrossTempoChange()
+        {
+            const auto* tempo = song != nullptr && song->isLive() && isOwn() ? song->getTempo() : nullptr;
+            const auto hash = song != nullptr ? song->getTempoHash() : 0;
+            const auto rate = context.getSampleRate();
+            movedTo.reset();
+            keepingBeats = tempo != nullptr && rate > 0.0;
+
+            if (! keepingBeats)
+            {
+                lastHash = 0;
+                lastBeat.reset();
+                return;
+            }
+
+            if (lastBeat.has_value() && lastHash != 0 && hash != lastHash)
+            {
+                const auto seconds = tempo->toSeconds (*lastBeat);
+                const auto to = static_cast<int64_t> (seconds * rate + (seconds >= 0.0 ? 0.5 : -0.5));
+                transport.overridePosition (to);
+                movedTo = to;
+                tempoMovesByEngine.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            lastHash = hash;
+            const auto split = transport.referenceSampleRangeToSplitTimelineRange (timing.currentReference());
+            lastBeat = tempo->toBeats ((double) (split.isSplit ? split.second : split.first).end / rate);
+        }
+
         Transport& transport;
         te::EditPlaybackContext& context;
         LiveTiming timing;
         std::shared_ptr<Recording::TakeFeed> feed;
         std::shared_ptr<SongPlayHead> playHead;
         std::optional<int64_t> feedFrom;
+        std::shared_ptr<LiveSong> song;
+        bool keepingBeats = false;
+        uint64_t lastHash = 0;
+        std::optional<double> lastBeat;     // where the last block ended, in beats
+        std::optional<int64_t> movedTo;     // where this block's tempo change moved the play head
     };
 }
 
@@ -3133,6 +3217,7 @@ std::pair<int, int> LivePlayback::getPlanLatenciesCompared() noexcept { return {
 std::pair<int, int> LivePlayback::getPlanOutputsCompared() noexcept   { return { planOutputsCompared.load(), planOutputDifferences.load() }; }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumBlocksClockedByPlayer() noexcept { return blocksClockedOwn.load(); }
+LivePlayback::TempoMoves LivePlayback::getTempoMoves() noexcept { return { tempoMovesByEngine.load(), tempoMovesCompared.load(), tempoMoveDifferences.load() }; }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 
 int64_t LivePlayback::getNumTimedBlocks() noexcept

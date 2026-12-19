@@ -8053,6 +8053,7 @@ namespace
             const auto movesBefore = engine::LivePlayback::getNumMovesPlanned();
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto clockedByPlayerBefore = engine::LivePlayback::getNumBlocksClockedByPlayer();
+            const auto tempoMovesBefore = engine::LivePlayback::getTempoMoves();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
             const auto failedBuildsBefore = engine::LivePlayback::getFailedBuilds().size();
@@ -8173,6 +8174,11 @@ namespace
             movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             clockedByPlayer = engine::LivePlayback::getNumBlocksClockedByPlayer() - clockedByPlayerBefore;
+            {
+                const auto m = engine::LivePlayback::getTempoMoves();
+                tempoMoves = { m.byEngine - tempoMovesBefore.byEngine, m.compared - tempoMovesBefore.compared,
+                               m.differences - tempoMovesBefore.differences };
+            }
             hostedBlocks = engine::LivePlayback::getNumHostedBlocks() - hostedBefore;
             whyNotWhole = engine::LivePlayback::whyNotWhole (*edit);
             clockDifferences = engine::LivePlayback::getNumClockDifferences() - clockDifferencesBefore;
@@ -8276,6 +8282,7 @@ namespace
         juce::String whyNotWhole;   ///< and why it didn't, if it didn't
         int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
         int64_t clockedByPlayer = 0;    ///< pieces of blocks whose clock the engine's block player moved on itself
+        engine::LivePlayback::TempoMoves tempoMoves;    ///< the play head kept on the beat as the tempo changed
         std::optional<engine::SyncPoint> engineSyncPoint;  ///< where the engine's clock had the song at the end
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
@@ -9104,6 +9111,31 @@ namespace
 
                 (*moved)->getCurve().setPointValue (1, 1200.0f, nullptr);
                 (*moved)->getCurve().addPoint (te::TimePosition::fromSeconds (3.0), 9000.0f, -0.2f, nullptr);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+            };
+        }
+
+        // The tempo changed as the song plays: the play head kept on the beat it had got to, and
+        // the notes from there on played at the new tempo
+        {
+            auto edited = std::make_shared<te::Edit*>();
+
+            cases.push_back ({ "the tempo changed as it plays: kept on the beat it had got to", [&, edited] (te::Edit& e)
+            {
+                *edited = &e;
+                auto t = tracks (e, 1)[0];
+
+                notes (*t, 0.0, 4.0, 48, 90);
+
+                addAtStart (*t, "elsewherePoly");
+            }, 4.0, 0.5 });
+
+            cases.back().asItPlays = [edited] (int block)
+            {
+                if (block != 120 || *edited == nullptr)
+                    return;
+
+                (*edited)->tempoSequence.getTempo (0)->setBpm (96.0);
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
             };
         }
@@ -9970,6 +10002,12 @@ namespace
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
+
+            c.check (label + ": kept on the beat by the engine as the tempo changed, where Tracktion would have moved it",
+                     rig.tempoMoves.differences == 0
+                       && (k.asItPlays == nullptr || ! k.name.contains ("the tempo changed") || (rig.tempoMoves.byEngine >= 1 && rig.tempoMoves.compared >= 1)),
+                     juce::String (rig.tempoMoves.byEngine) + " moved, " + juce::String (rig.tempoMoves.differences) + " of "
+                       + juce::String (rig.tempoMoves.compared) + " differ");
 
             // Elsewhere's own type played by Tracktion's playback too, as a song the engine
             // doesn't take yet is played: as Tracktion's own type plays there
@@ -13108,6 +13146,11 @@ namespace
                          rig.whyNotWhole == "an input Tracktion plays" && rig.hostedBlocks == 0, rig.whyNotWhole);
             c.check (label + ": counted as Tracktion counts them", rig.clockDifferences == 0,
                      juce::String (rig.clockDifferences) + " of " + juce::String (rig.clockedBlocks) + " blocks apart");
+            c.check (label + ": kept on the beat by the engine as the tempo changed, where Tracktion would have moved it",
+                     rig.tempoMoves.differences == 0
+                       && (! label.contains ("the tempo changed as it plays") || (rig.tempoMoves.byEngine >= 1 && rig.tempoMoves.compared >= 1)),
+                     juce::String (rig.tempoMoves.byEngine) + " moved, " + juce::String (rig.tempoMoves.differences) + " of "
+                       + juce::String (rig.tempoMoves.compared) + " differ");
             c.check (label + ": the song's clock moved on by the engine's block player, for every block it plays whole",
                      rig.clockedByPlayer + 2 >= rig.hostedBlocks,
                      juce::String (rig.clockedByPlayer) + " pieces for " + juce::String (rig.hostedBlocks) + " blocks");

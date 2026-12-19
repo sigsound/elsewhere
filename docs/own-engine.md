@@ -4493,6 +4493,23 @@ nothing that plays sound depends on Tracktion's objects.
     the device's samples in place of the song's: 31 checks, each case's beats apart from
     Tracktion's.
 
+    6e-6b goes in three: the play head kept on the beat as the tempo changes (6b-1), the
+    block stretched or squeezed by the engine when the speed's compensated (6b-2), and the
+    guest handing each song it plays whole its blocks itself (6b-3).
+
+    15h-6e-6b-1: when the tempo's changed as the song plays, the engine's timing keeps the play
+    head on the beat it had got to: where the last block ended, in beats, is moved to where that
+    beat falls in the song's new tempo map, as soon as the map the song plays to says something
+    different (each map's tempos and time signatures, as a number kept with it). Tracktion's
+    playback context did it, from its own tempo sequence, to the engine's transport; it now
+    only works out where it would have moved it, which is compared (`keepsBeatsAcrossTempoChanges`,
+    folded into the hosted-timing patch). Unlike Tracktion's, the engine's doesn't move the play
+    head to the song's start on a context's first block, before it's kept the tempo. Tests: a
+    new live case, the tempo changed from 120 to 96 BPM partway, the same to the bit as
+    Tracktion plays it, the play head moved once by the engine, where Tracktion would have moved
+    it. Failing with the play head left where it was: the move apart from Tracktion's, and what
+    plays apart from sample 63385.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
