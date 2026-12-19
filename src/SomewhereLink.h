@@ -17,6 +17,7 @@
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/SongMixer.h"
+#include "SomewhereRemote.h"
 
 #if JUCE_MAC
  #include <dns_sd.h>
@@ -426,56 +427,6 @@ public:
         return juce::var (o);
     }
 
-    /** Which two controls the Chaos pad moves on a track (empty when it has no Elsewhere synth). */
-    struct ChaosTargets
-    {
-        juce::String synth;
-        te::AutomatableParameter::Ptr x, y;
-    };
-
-    static ChaosTargets findChaosTargets (te::Track& track)
-    {
-        for (auto p : track.pluginList)
-        {
-            auto type = p->getPluginType();
-            auto model = [&p]
-            {
-                auto m = p->getAutomatableParameterByID ("model");
-                return m != nullptr ? juce::roundToInt (m->getCurrentValue()) : 0;
-            };
-            auto make = [&p] (const char* name, const char* x, const char* y)
-            {
-                return ChaosTargets { name, p->getAutomatableParameterByID (x), p->getAutomatableParameterByID (y) };
-            };
-
-            // X is the brightness of the sound, Y its bite
-            if (type == "elsewhereMono")
-            {
-                switch (model())
-                {
-                    case 1:  return make ("Mono", "accutoff", "acres");     // Acid
-                    case 2:  return make ("Mono", "sycutoff", "sybpitch");  // Sync Lead
-                    default: return make ("Mono", "cutoff", "emph");        // Seventy
-                }
-            }
-
-            if (type == "elsewherePoly")
-            {
-                switch (model())
-                {
-                    case 1:  return make ("Poly", "qlp", "qlpres");         // Quad
-                    case 2:  return make ("Poly", "vcutoff", "vres");       // Velvet
-                    default: return make ("Poly", "pcutoff", "pres");       // Prism
-                }
-            }
-
-            if (type == "elsewhereModular")
-                return make ("Modular", "macro1", "macro2");
-        }
-
-        return {};
-    }
-
 private:
     //==============================================================================
     struct Connection;
@@ -623,17 +574,17 @@ private:
         bool lastTransportLooping = false, lastTransportRecording = false;
 
         // Chaos pad touch in progress: where the controls were before, to spring back to
-        ChaosTargets chaos;
+        SomewhereRemote::ChaosTargets chaos;
         float chaosStartX = 0, chaosStartY = 0;
 
         // The track list as last sent, and the Somewhere Control the FX pad is playing
         juce::String lastTracks;
-        juce::ReferenceCountedArray<te::Plugin> fx;     // one track's, or every track's with "all"
+        std::vector<uint64_t> fx;       // one track's Somewhere Control, or every track's with "all"
         juce::String fxTarget;
         bool fxPlaying = false;
 
         // A knob the phone is turning (one gesture, so AUTO records it)
-        te::AutomatableParameter::Ptr knob;
+        SongControl knob;
     };
 
     //==============================================================================
@@ -829,56 +780,15 @@ private:
     }
 
     //==============================================================================
-    te::Track* target()
+    /** The track the phone works on: the focused one, never the master (0 for none). */
+    uint64_t target()
     {
-        auto* t = viewState.focusedTracktionTrack();
-        return t != nullptr && ! t->isMasterTrack() ? t : nullptr;
+        const auto id = viewState.focusedTrackId();
+        auto* t = SomewhereRemote::anyTrack (viewState.song(), id);
+        return t != nullptr && ! t->hasType ("MASTERTRACK") ? id : 0;
     }
 
-    juce::var trackState()
-    {
-        auto* t = target();
-        if (t == nullptr)
-        {
-            auto m = message ("track");
-            m.getDynamicObject()->setProperty ("name", "No track selected");
-            return m;
-        }
-
-        auto m = message ("track");
-        auto* o = m.getDynamicObject();
-        o->setProperty ("name", t->getName());
-
-        auto colour = Theme::ofTrack (*t);
-        o->setProperty ("colour", "#" + colour.toDisplayString (false));
-
-        // (a track's or group's fader; not the master's)
-        if (auto vol = SongMixer::volumeOf (viewState.song(), t->itemID.getRawID()); vol && ! t->isMasterTrack())
-        {
-            o->setProperty ("position", vol.current());
-            o->setProperty ("pan", SongMixer::panOf (viewState.song(), t->itemID.getRawID()).current());
-        }
-
-        o->setProperty ("id", t->itemID.toString());
-        o->setProperty ("mute", engine::isMuted (*t, false));
-        o->setProperty ("solo", engine::isSoloed (*t, false));
-        if (auto* at = dynamic_cast<te::AudioTrack*> (t))
-        {
-            o->setProperty ("armed", EngineHelpers::isTrackArmed (*at));
-            o->setProperty ("instrument", EngineHelpers::isInstrumentTrack (*at));   // takes the phone's keys and pads
-        }
-        o->setProperty ("devices", deviceList (*t));
-
-        auto chaos = findChaosTargets (*t);
-        if (chaos.x != nullptr && chaos.y != nullptr)
-        {
-            o->setProperty ("synth", chaos.synth);
-            o->setProperty ("chaosX", chaos.x->getParameterName());
-            o->setProperty ("chaosY", chaos.y->getParameterName());
-        }
-
-        return m;
-    }
+    juce::var trackState()      { return SomewhereRemote::trackStateOf (viewState.song(), target()); }
 
     void sendTrackState (Connection& c)
     {
@@ -960,17 +870,23 @@ private:
         static const juce::Identifier sentAs ("somewhereSong");
         const auto prefix = tag + "/";
 
-        for (auto* t : te::getAudioTracks (project.getEdit()))
+        auto& open = viewState.song();
+        std::vector<std::pair<juce::String, uint64_t>> devices;     // (gathered first: fn may change the song)
+
+        for (auto& t : engine::song::tracksOf (open.root()))
         {
-            const auto song = t->state[sentAs].toString();
-            if (tag.isEmpty() || ! song.startsWith (prefix))
+            const auto song = juce::String::fromUTF8 (std::string (t.node.get (sentAs.toString().toRawUTF8())).c_str());
+            if (! SomewhereRemote::isAudioTrack (&t.node) || tag.isEmpty() || ! song.startsWith (prefix))
                 continue;
 
-            for (auto* p : t->pluginList)
-                if (auto* haze = deviceOf<HazeDevice> (p))
-                    if (const int pad = haze->state[HazeDevice::somewherePadProp]; pad > 0)
-                        fn (*haze, song.substring (prefix.length()), pad);
+            for (auto* d : engine::song::devicesOf (t.node))
+                devices.emplace_back (song.substring (prefix.length()), engine::OpenSong::idOf (*d));
         }
+
+        for (auto& [song, id] : devices)
+            if (auto haze = std::dynamic_pointer_cast<HazeDevice> (SongDevice (open, id).elsewhereDevice()))
+                if (const int pad = haze->state[HazeDevice::somewherePadProp]; pad > 0)
+                    fn (*haze, song, pad);
     }
 
     /** Once a second: the wear of each of this phone's Haze instruments that has changed since it was last sent. */
@@ -1103,30 +1019,18 @@ private:
             Playback (edit).setLooping (on);
     }
 
-    te::Plugin* findDevice (const juce::var& id)
-    {
-        if (auto* t = target())
-            for (auto* p : t->pluginList)
-                if (p->itemID == te::EditItemID::fromVar (id))
-                    return p;
-        return nullptr;
-    }
-
     /** patch { device, step }: the next (1) or previous (-1) patch or kit, as the device's own arrows do. */
     void stepPatch (const juce::var& msg)
     {
-        if (auto* own = deviceOf<ElsewhereDevice> (findDevice (msg["device"])))
-            own->stepPatch ((int) msg["step"] < 0 ? -1 : 1);
+        if (const auto id = SomewhereRemote::deviceOn (viewState.song(), target(), msg["device"]))
+            if (auto own = SongDevice (viewState.song(), id).elsewhereDevice())
+                own->stepPatch ((int) msg["step"] < 0 ? -1 : 1);
     }
 
     /** device { device, on }: turns a device on or off. */
     void setDeviceOn (const juce::var& msg)
     {
-        if (auto* p = findDevice (msg["device"]))
-        {
-            p->edit.getUndoManager().beginNewTransaction (juce::String ((bool) msg["on"] ? "Turn on " : "Turn off ") + p->getName());
-            engine::edits::setDeviceEnabled (*p, (bool) msg["on"]);
-        }
+        SomewhereRemote::setDeviceOn (viewState.song(), target(), msg["device"], (bool) msg["on"]);
     }
 
     void take (Connection& c, const juce::var& msg, const juce::MemoryBlock& wav)
@@ -1167,145 +1071,50 @@ private:
     //==============================================================================
     // The remote: pick a channel, then its switches and its devices' knobs
 
-    static constexpr int maxKnobsPerDevice = 160;   // Poly has 128
-
-    /** The track's devices and their knobs: { id, type, name, on, patch?, pads?, knobs: [{ id, name, value 0..1, text,
-        states?, choices? }] }. type is the plugin type, so the phone can draw Elsewhere's own devices their own way;
-        patch is the patch or kit the device's display shows (and the phone can step it); pads names a drum
-        device's pads in note order. The mixer's own volume and meter aren't devices here; the fader and pan cover them. */
-    static juce::var deviceList (te::Track& t)
-    {
-        juce::Array<juce::var> devices;
-
-        for (auto* p : t.pluginList)
-        {
-            if (dynamic_cast<te::VolumeAndPanPlugin*> (p) != nullptr || dynamic_cast<te::LevelMeterPlugin*> (p) != nullptr)
-                continue;
-
-            juce::Array<juce::var> knobs;
-            for (auto* ap : p->getAutomatableParameters())
-            {
-                if (knobs.size() >= maxKnobsPerDevice)
-                    break;
-
-                auto* k = new juce::DynamicObject();
-                k->setProperty ("id", ap->paramID);
-                k->setProperty ("name", ap->getParameterName());
-                k->setProperty ("value", ap->getCurrentNormalisedValue());
-                k->setProperty ("text", ap->getCurrentValueAsStringWithLabel());
-                // Elsewhere's own devices step their choices by 1 rather than calling themselves discrete
-                int states = ap->isDiscrete() ? ap->getNumberOfStates() : 0;
-                if (states == 0 && ap->valueRange.interval >= 1.0f)
-                    if (auto n = juce::roundToInt ((ap->valueRange.end - ap->valueRange.start) / ap->valueRange.interval) + 1; n >= 2 && n <= 32)
-                        states = n;
-
-                if (states >= 2)
-                {
-                    k->setProperty ("states", states);
-
-                    if (states >= 2 && states <= 32)
-                    {
-                        auto labels = ap->getAllLabels();
-                        if (labels.size() != states)
-                        {
-                            labels.clear();
-                            for (int i = 0; i < states; ++i)
-                                labels.add (ap->valueToString (ap->valueRange.convertFrom0to1 ((float) i / (float) (states - 1))));
-                        }
-
-                        juce::Array<juce::var> choices;
-                        for (auto& l : labels)
-                            choices.add (l);
-                        k->setProperty ("choices", choices);
-                    }
-                }
-                knobs.add (juce::var (k));
-            }
-
-            auto* d = new juce::DynamicObject();
-            d->setProperty ("id", p->itemID.toString());
-            d->setProperty ("type", p->getPluginType());
-            d->setProperty ("name", p->getName());
-            d->setProperty ("on", p->isEnabled());
-
-            if (auto* own = deviceOf<ElsewhereDevice> (p))
-            {
-                if (auto patch = own->getPatchName(); patch.isNotEmpty())
-                    d->setProperty ("patch", patch);
-
-                if (auto names = own->getPadNames(); ! names.isEmpty())
-                {
-                    juce::Array<juce::var> pads;
-                    for (auto& n : names)
-                        pads.add (n);
-                    d->setProperty ("pads", pads);
-                }
-            }
-
-            d->setProperty ("knobs", knobs);
-            devices.add (juce::var (d));
-        }
-
-        return devices;
-    }
-
     /** select { track }: the phone switches channel; Elsewhere selects that track too. */
     void selectTrack (const juce::var& id)
     {
-        const auto itemID = te::EditItemID::fromVar (id);
-        for (auto* t : te::getAllTracks (project.getEdit()))
-            if (t->itemID == itemID && ! t->isMasterTrack())
-                return viewState.focusTrack (t);
+        for (auto& t : engine::song::tracksOf (viewState.song().root()))
+            if (juce::String (t.id()) == id.toString() && ! t.node.hasType ("MASTERTRACK"))
+                return viewState.focusTrack (t.id());
     }
 
     /** mute / solo / arm { on }, on the selected track. */
     void setSwitch (Connection& c, const juce::String& which, bool on)
     {
-        auto* t = target();
-        if (t == nullptr)
+        if (target() == 0)
             return;
 
         c.lastFaderMove = juce::Time::getCurrentTime();
-        t->edit.getUndoManager().beginNewTransaction ("Somewhere " + which);
-
-        if (which == "mute")        engine::edits::setMuted (*t, on);
-        else if (which == "solo")   engine::edits::setSoloed (*t, on);
-        else if (auto* at = dynamic_cast<te::AudioTrack*> (t))
-            EngineHelpers::armTrack (*at, on);
+        SomewhereRemote::setSwitch (viewState.song(), target(), which, on);
     }
 
     /** knob { device, id, value 0..1, touching }: a device's control on the selected track. A touch is
         one undo step and one gesture; a value with touching false is a single change (a tap on a switch). */
     void turnKnob (Connection& c, const juce::var& msg)
     {
-        auto* t = target();
         const bool touching = (bool) msg["touching"];
         auto v = msg["value"];
         const bool hasValue = v.isDouble() || v.isInt() || v.isInt64();
+        const auto control = SomewhereRemote::controlOn (viewState.song(), target(), msg["device"], msg["id"].toString());
 
-        te::AutomatableParameter::Ptr param;
-        if (t != nullptr)
-            for (auto* p : t->pluginList)
-                if (p->itemID == te::EditItemID::fromVar (msg["device"]))
-                    param = p->getAutomatableParameterByID (msg["id"].toString());
-
-        if (param != c.knob)
+        if (! (control == c.knob))
             endKnob (c);
 
-        if (param == nullptr)
+        if (! control)
             return;
 
         c.lastFaderMove = juce::Time::getCurrentTime();
 
-        if (c.knob == nullptr)
+        if (! c.knob)
         {
-            t->edit.getUndoManager().beginNewTransaction ("Somewhere " + param->getParameterName());
-            SongControl (*param).begin();
-            c.knob = param;
+            viewState.song().newStep ("Somewhere " + control.tracktionName());
+            control.begin();
+            c.knob = control;
         }
 
         if (hasValue && std::isfinite ((double) v))
-            SongControl (*param).setNormalised (juce::jlimit (0.0f, 1.0f, (float) (double) v));
+            control.setNormalised (juce::jlimit (0.0f, 1.0f, (float) (double) v));
 
         if (! touching)
             endKnob (c);
@@ -1376,29 +1185,17 @@ private:
     /** Puts the phone's input on the selected track, armed, so its notes are heard and recorded there. */
     void routePhoneInput (te::VirtualMidiInputDevice& device)
     {
-        auto* at = dynamic_cast<te::AudioTrack*> (target());
-        if (at == nullptr || ! EngineHelpers::isInstrumentTrack (*at))
+        auto& song = viewState.song();
+        const auto track = target();
+
+        if (! SomewhereRemote::isInstrumentTrack (song, track))
             return;
 
-        auto& edit = project.getEdit();
-        Playback (edit).connect();
+        Playback (song).connect();
 
-        for (auto* instance : edit.getAllInputDevices())
-        {
-            if (&instance->getInputDevice() != &device)
-                continue;
-
-            if (! instance->getTargets().contains (at->itemID))
-            {
-                for (auto id : instance->getTargets())
-                    [[maybe_unused]] auto r = engine::edits::removeTarget (*instance, id, false);
-
-                [[maybe_unused]] auto res = engine::edits::setTarget (*instance, at->itemID, false, false, std::nullopt);
-            }
-
-            if (! instance->isRecordingEnabled (at->itemID))
-                engine::edits::setRecordingEnabled (*instance, at->itemID, true);
-        }
+        for (auto& in : SongInputs::all (song))
+            if (in.instance != nullptr && &in.instance->getInputDevice() == &device)
+                SongInputs::giveOnlyTo (song, track, in);
     }
 
     static constexpr const char* phoneInputName = "Somewhere";
@@ -1406,16 +1203,16 @@ private:
 
     void endKnob (Connection& c)
     {
-        if (c.knob != nullptr)
-            SongControl (*c.knob).end();
-        c.knob = nullptr;
+        if (c.knob)
+            c.knob.end();
+        c.knob = {};
     }
 
     //==============================================================================
     void setFader (Connection& c, float position)
     {
-        if (auto* t = target())
-            if (auto vol = SongMixer::volumeOf (viewState.song(), t->itemID.getRawID()); vol && ! t->isMasterTrack())
+        if (const auto t = target())
+            if (auto vol = SongMixer::volumeOf (viewState.song(), t))
             {
                 // One undo step per gesture rather than per message
                 if (juce::Time::getCurrentTime() - c.lastFaderMove > juce::RelativeTime::milliseconds (600))
@@ -1428,8 +1225,8 @@ private:
 
     void setPan (float pan)
     {
-        if (auto* t = target())
-            if (auto pan2 = SongMixer::panOf (viewState.song(), t->itemID.getRawID()); pan2 && ! t->isMasterTrack())
+        if (const auto t = target())
+            if (auto pan2 = SongMixer::panOf (viewState.song(), t))
                 pan2.set (engine::Fader::panSnappedToCentre (juce::jlimit (-1.0f, 1.0f, pan)));
     }
 
@@ -1438,63 +1235,43 @@ private:
         if (! touching)
             return endChaos (c);
 
-        if (c.chaos.x == nullptr)
+        if (! c.chaos.exists())
         {
-            auto* t = target();
-            if (t == nullptr)
-                return;
+            c.chaos = SomewhereRemote::chaosTargetsOf (viewState.song(), target());
 
-            c.chaos = findChaosTargets (*t);
-            if (c.chaos.x == nullptr || c.chaos.y == nullptr)
+            if (! c.chaos.exists())
             {
                 c.chaos = {};
                 return;
             }
 
-            t->edit.getUndoManager().beginNewTransaction ("Somewhere chaos");
-            c.chaosStartX = c.chaos.x->getCurrentNormalisedValue();
-            c.chaosStartY = c.chaos.y->getCurrentNormalisedValue();
-            SongControl (*c.chaos.x).begin();
-            SongControl (*c.chaos.y).begin();
+            viewState.song().newStep ("Somewhere chaos");
+            c.chaosStartX = c.chaos.x.normalisedValue();
+            c.chaosStartY = c.chaos.y.normalisedValue();
+            c.chaos.x.begin();
+            c.chaos.y.begin();
         }
 
-        SongControl (*c.chaos.x).setNormalised (juce::jlimit (0.0f, 1.0f, x));
-        SongControl (*c.chaos.y).setNormalised (juce::jlimit (0.0f, 1.0f, y));
+        c.chaos.x.setNormalised (juce::jlimit (0.0f, 1.0f, x));
+        c.chaos.y.setNormalised (juce::jlimit (0.0f, 1.0f, y));
     }
 
     /** Finger lifted (or phone gone): spring back to where the controls were. */
     void endChaos (Connection& c)
     {
-        if (c.chaos.x == nullptr)
+        if (! c.chaos.exists())
             return;
 
-        SongControl (*c.chaos.x).setNormalised (c.chaosStartX);
-        SongControl (*c.chaos.y).setNormalised (c.chaosStartY);
-        SongControl (*c.chaos.x).end();
-        SongControl (*c.chaos.y).end();
+        c.chaos.x.setNormalised (c.chaosStartX);
+        c.chaos.y.setNormalised (c.chaosStartY);
+        c.chaos.x.end();
+        c.chaos.y.end();
         c.chaos = {};
     }
 
     //==============================================================================
     /** The tracks the FX pad can play, in the project's order: every audio track. */
-    juce::var trackList()
-    {
-        juce::Array<juce::var> list;
-
-        for (auto* t : te::getAudioTracks (project.getEdit()))
-        {
-            auto* o = new juce::DynamicObject();
-            o->setProperty ("id", t->itemID.toString());
-            o->setProperty ("name", t->getName());
-            o->setProperty ("colour", "#" + Theme::ofTrack (*t).toDisplayString (false));
-            o->setProperty ("fx", SomewhereControlDevice::findOn (*t) != nullptr);
-            list.add (juce::var (o));
-        }
-
-        auto m = message ("tracks");
-        m.getDynamicObject()->setProperty ("tracks", list);
-        return m;
-    }
+    juce::var trackList()       { return SomewhereRemote::trackListOf (viewState.song()); }
 
     void sendTracks (Connection& c)
     {
@@ -1514,12 +1291,7 @@ private:
     {
         // "all": every track that has Somewhere Control; otherwise one track, which gets one on first touch
         const auto target = msg["track"].toString();
-        const bool all = target == "all";
-        juce::Array<te::AudioTrack*> tracks;
-
-        for (auto* t : te::getAudioTracks (project.getEdit()))
-            if (all ? SomewhereControlDevice::findOn (*t) != nullptr : t->itemID == te::EditItemID::fromVar (msg["track"]))
-                tracks.add (t);
+        auto& song = viewState.song();
 
         auto number = [&msg] (const char* key, double lo, double hi, double fallback)
         {
@@ -1536,10 +1308,15 @@ private:
         if (c.fxPlaying && c.fxTarget != target)
             endFx (c);
 
-        if (tracks.isEmpty())
+        // The tracks it plays: every one with a Somewhere Control for "all", otherwise the one named
+        const bool anyTrack = target == "all" ? ! SomewhereRemote::fxDevicesFor (song, target, false).empty()
+                                              : SomewhereRemote::isAudioTrack (song.track ((uint64_t) target.getLargeIntValue()))
+                                                  && juce::String ((uint64_t) target.getLargeIntValue()) == target;
+
+        if (! anyTrack)
             return;
 
-        juce::ReferenceCountedArray<te::Plugin> devices;
+        std::vector<uint64_t> devices;
 
         if (c.fxPlaying)
         {
@@ -1548,18 +1325,11 @@ private:
         else
         {
             if (on)
-                tracks.getFirst()->edit.getUndoManager().beginNewTransaction ("Somewhere FX");
+                song.newStep ("Somewhere FX");
 
-            for (auto* t : tracks)
-            {
-                auto* d = SomewhereControlDevice::findOn (*t);
-                if (d == nullptr && on && ! all)
-                    d = SomewhereControlDevice::findOrAddTo (*t);
-                if (d != nullptr)
-                    devices.add (&d->plugin());
-            }
+            devices = SomewhereRemote::fxDevicesFor (song, target, on);
 
-            if (devices.isEmpty())
+            if (devices.empty())
                 return;     // nothing to stop, and no reason to add one
 
             if (on)
@@ -1568,8 +1338,8 @@ private:
                 c.fxTarget = target;
                 c.fxPlaying = true;
 
-                for (auto* p : devices)
-                    if (auto* d = deviceOf<SomewhereControlDevice> (p))
+                for (auto id : devices)
+                    if (auto d = fxDevice (id))
                         for (auto* ap : { &d->effect.param(), &d->x.param(), &d->y.param(), &d->on.param() })
                             SongControl (*ap).begin();
             }
@@ -1581,9 +1351,9 @@ private:
                 SongControl (p.param()).set (v);
         };
 
-        for (auto* p : devices)
+        for (auto id : devices)
         {
-            auto* d = deviceOf<SomewhereControlDevice> (p);
+            auto d = fxDevice (id);
             if (d == nullptr)
                 continue;
 
@@ -1599,12 +1369,17 @@ private:
             endFx (c);
     }
 
+    std::shared_ptr<SomewhereControlDevice> fxDevice (uint64_t id)
+    {
+        return std::dynamic_pointer_cast<SomewhereControlDevice> (SongDevice (viewState.song(), id).elsewhereDevice());
+    }
+
     /** The pad let go (or the phone went, or picked another track): stop the effect. */
     void endFx (Connection& c)
     {
-        for (auto* p : c.fx)
+        for (auto id : c.fx)
         {
-            if (auto* d = deviceOf<SomewhereControlDevice> (p))
+            if (auto d = fxDevice (id))
             {
                 if (d->on.get() > 0.5f)
                     SongControl (d->on.param()).set (0.0f);
@@ -1684,8 +1459,8 @@ private:
         if (! folder.createDirectory() || ! file.replaceWithData (wav.getData(), wav.getSize()))
             return reply ("error", "message", "Elsewhere couldn't save the sample.");
 
-        auto* t = target();
-        auto trackName = t != nullptr ? t->getName() : juce::String ("a new track");
+        auto* t = viewState.song().track (target());
+        auto trackName = t != nullptr ? SomewhereRemote::nameOf (*t) : juce::String ("a new track");
 
         if (onSampleDropped)
             onSampleDropped (file);

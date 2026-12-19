@@ -144,6 +144,16 @@ public:
         return out;
     }
 
+    /** One of its controls, by its id (none if it hasn't one). */
+    SongControl control (const std::string& controlId) const
+    {
+        if (auto* p = tracktion())
+            if (auto c = p->getAutomatableParameterByID (juce::String (controlId)))
+                return SongControl (*c);
+
+        return {};
+    }
+
     /** The device with an id, anywhere in the song. */
     static const engine::Node* find (const engine::Node& root, uint64_t deviceId)
     {

@@ -272,6 +272,44 @@ namespace SongInputs
         });
     }
 
+    /** Gives an input to one track only, armed, so what it plays is heard and recorded there
+        (the phone's notes, say). Not a step: it follows what's selected. */
+    inline void giveOnlyTo (engine::OpenSong& song, uint64_t track, const Input& input)
+    {
+        if (input.node == nullptr || song.track (track) == nullptr)
+            return;
+
+        const auto me = idText (track);
+        const auto path = input.node->path();
+
+        std::vector<std::string> others;
+        for (size_t i = 0; i < input.node->numChildren(); ++i)
+            if (auto& d = input.node->child (i); d.hasType ("INPUTDEVICEDESTINATION") && d.get ("targetID") != me)
+                others.emplace_back (d.get ("targetID"));
+
+        const bool goesThere = engine::inputs::goesTo (*input.node, me);
+        const bool armed = engine::inputs::isArmed (*input.node, me);
+
+        if (goesThere && armed)
+            return;
+
+        song.change ({}, [&] (engine::song::Writer& w)
+        {
+            if (! goesThere)
+            {
+                for (auto& t : others)
+                    if (auto* n = w.root().at (path))
+                        engine::song::removeInputTarget (w, *n, t, engine::song::Writer::Undo::no);
+
+                if (auto* n = w.root().at (path))
+                    engine::song::setInputTarget (w, *n, me, false, std::nullopt, engine::song::Writer::Undo::no);
+            }
+
+            if (auto* n = w.root().at (path); n != nullptr && ! armed)
+                engine::song::setInputArmed (w, *n, me, true);
+        });
+    }
+
     //==============================================================================
     /** Whether a track is frozen on its own. */
     inline bool isFrozen (engine::OpenSong& song, uint64_t track)

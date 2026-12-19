@@ -233,6 +233,49 @@ public:
     void removePoint (int index) const              { engine::edits::removePoint (param->getCurve(), index); }
 
     /** Tracktion's parameter, for what's still Tracktion's (see above). */
+    /** As the phone's remote shows it: its name as the running device gives it, its value as
+        a proportion of its travel (0 to 1) and as text with its unit, and the steps it moves
+        in, named (none for a control that glides): a discrete control's states, or a whole
+        number's 2 to 32 values. */
+    juce::String tracktionName() const              { return param->getParameterName(); }
+    float normalisedValue() const                   { return param->getCurrentNormalisedValue(); }
+    juce::String currentTextWithLabel() const       { return param->getCurrentValueAsStringWithLabel(); }
+
+    juce::StringArray steps() const
+    {
+        // Elsewhere's own devices step their choices by 1 rather than calling themselves discrete
+        int states = param->isDiscrete() ? param->getNumberOfStates() : 0;
+        const auto& r = param->valueRange;
+
+        if (states == 0 && r.interval >= 1.0f)
+            if (auto n = juce::roundToInt ((r.end - r.start) / r.interval) + 1; n >= 2 && n <= 32)
+                states = n;
+
+        juce::StringArray names;
+
+        if (states < 2)
+            return names;
+
+        if (states > 32)
+        {
+            for (int i = 0; i < states; ++i)
+                names.add ({});
+
+            return names;
+        }
+
+        names = param->getAllLabels();
+
+        if (names.size() != states)
+        {
+            names.clear();
+            for (int i = 0; i < states; ++i)
+                names.add (param->valueToString (r.convertFrom0to1 ((float) i / (float) (states - 1))));
+        }
+
+        return names;
+    }
+
     te::AutomatableParameter& tracktion() const     { return *param; }
 
 private:

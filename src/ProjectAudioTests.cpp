@@ -6,6 +6,7 @@
 #include "devices/DeviceBase.h"
 #include "SomewhereBeat.h"
 #include "SomewhereBeatTracktionTests.h"
+#include "SomewhereRemoteTracktionTests.h"
 #include "EditViewState.h"
 #include "devices/HazeDevice.h"
 #include "devices/MonoDevice.h"
@@ -22,6 +23,129 @@ namespace
         juce::String text;
         void check (bool ok, const juce::String& what)  { text << (ok ? "  PASS  " : "  FAIL  ") << what << "\n"; if (! ok) ++failures; }
     };
+
+    /** The phone's remote on two copies of one song, Tracktion's way (SomewhereRemoteTracktionTests.h)
+        on one and by id on the other: what it shows of each track and the track list must read the
+        same, and its switches, devices, knobs, Chaos pad and FX pad must change the songs alike. */
+    void remoteByIdAsTracktion (Log& log, Project& a, EditViewState& viewB, const juce::String& name,
+                                const std::function<juce::String (Project&)>& xmlOf, Project& b)
+    {
+        elsewhere::engine::EditSelection selectionA (a.getEdit());
+        EditViewState viewA (a.getEdit(), selectionA);
+        auto& songB = viewB.song();
+        juce::StringArray differences;
+
+        auto json = [] (const juce::var& v) { return juce::JSON::toString (v, true); };
+        auto compareShown = [&] (const juce::String& when)
+        {
+            int shown = 0;
+            for (auto* t : te::getAllTracks (a.getEdit()))
+            {
+                auto ja = json (SomewhereRemote::tracktionWay::trackState (viewA.song(), t));
+
+                // (the tempo track is "Global" by id, as Elsewhere's own track headers name it)
+                if (dynamic_cast<te::TempoTrack*> (t) != nullptr)
+                    ja = ja.replace ("\"name\": \"Tempo\"", "\"name\": \"Global\"");
+
+                const auto jb = json (SomewhereRemote::trackStateOf (songB, t->itemID.getRawID()));
+                ++shown;
+                if (ja != jb && differences.size() < 3)
+                {
+                    differences.add (when + ": track " + t->getName() + " shows differently");
+                    a.getFolder().getChildFile ("remote tracktion's way.json").replaceWithText (ja);
+                    b.getFolder().getChildFile ("remote by id.json").replaceWithText (jb);
+                }
+            }
+
+            if (const auto la = json (SomewhereRemote::tracktionWay::trackList (a.getEdit())), lb = json (SomewhereRemote::trackListOf (songB)); la != lb)
+            {
+                differences.add (when + ": the track lists differ");
+                a.getFolder().getChildFile ("remote tracks tracktion's way.json").replaceWithText (la);
+                b.getFolder().getChildFile ("remote tracks by id.json").replaceWithText (lb);
+            }
+
+            return shown;
+        };
+
+        const int shown = compareShown ("before");
+        int changes = 0;
+        int index = 0;
+
+        for (auto* t : te::getAudioTracks (a.getEdit()))
+        {
+            const auto id = t->itemID.getRawID();
+            const auto shownB = SomewhereRemote::deviceListOf (songB, id);
+
+            SomewhereRemote::tracktionWay::setSwitch (*t, "mute", index % 2 == 0);
+            SomewhereRemote::setSwitch (songB, id, "mute", index % 2 == 0);
+            SomewhereRemote::tracktionWay::setSwitch (*t, "solo", index == 1);
+            SomewhereRemote::setSwitch (songB, id, "solo", index == 1);
+            SomewhereRemote::tracktionWay::setSwitch (*t, "arm", index == 0);
+            SomewhereRemote::setSwitch (songB, id, "arm", index == 0);
+            changes += 3;
+
+            if (auto* devices = shownB.getArray(); devices != nullptr && ! devices->isEmpty())
+            {
+                const auto device = devices->getFirst()["id"];
+                SomewhereRemote::tracktionWay::setDeviceOn (*t, device, false);
+                SomewhereRemote::setDeviceOn (songB, id, device, false);
+                ++changes;
+
+                if (auto* knobs = devices->getFirst()["knobs"].getArray(); knobs != nullptr && knobs->size() > 2)
+                {
+                    const auto knob = (*knobs)[2]["id"].toString();
+                    SomewhereRemote::tracktionWay::turnKnob (*t, device, knob, 0.3f);
+
+                    if (auto control = SomewhereRemote::controlOn (songB, id, device, knob))
+                    {
+                        songB.newStep ("Somewhere " + control.tracktionName());
+                        control.begin();
+                        control.setNormalised (0.3f);
+                        control.end();
+                    }
+                    ++changes;
+                }
+            }
+
+            SomewhereRemote::tracktionWay::moveChaos (*t, 0.2f, 0.8f);
+            if (auto chaos = SomewhereRemote::chaosTargetsOf (songB, id); chaos.exists())
+            {
+                songB.newStep ("Somewhere chaos");
+                chaos.x.begin();  chaos.y.begin();
+                chaos.x.setNormalised (0.2f);  chaos.y.setNormalised (0.8f);
+                chaos.x.end();  chaos.y.end();
+                ++changes;
+            }
+
+            // The FX pad on this track (adding its Somewhere Control on the first touch) on every other one
+            if (index % 2 == 1)
+            {
+                const auto fa = SomewhereRemote::tracktionWay::fxDevicesFor (a.getEdit(), juce::String (id), true);
+                const auto fb = SomewhereRemote::fxDevicesFor (songB, juce::String (id), true);
+                if (fa != fb)
+                    differences.add ("the FX pad found different devices on " + t->getName());
+                ++changes;
+            }
+
+            ++index;
+        }
+
+        if (SomewhereRemote::tracktionWay::fxDevicesFor (a.getEdit(), "all", false) != SomewhereRemote::fxDevicesFor (songB, "all", false))
+            differences.add ("the FX pad found different devices for all");
+
+        compareShown ("after");
+
+        if (const auto xa = xmlOf (a), xb = xmlOf (b); xa != xb)
+        {
+            differences.add ("the songs differ after the remote's changes");
+            a.getFolder().getChildFile ("remote tracktion's way.xml").replaceWithText (xa);
+            b.getFolder().getChildFile ("remote by id.xml").replaceWithText (xb);
+        }
+
+        log.check (differences.isEmpty() && shown > 0 && changes > 0,
+                   "the phone's remote on \"" + name + "\" by id as Tracktion's way: " + juce::String (shown) + " tracks shown, "
+                       + juce::String (changes) + " changes made, compared both ways" + (differences.isEmpty() ? juce::String() : "; " + differences.joinIntoString ("; ")));
+    }
 
     /** Builds a beat into two copies of one project, twice over (into an empty song, then
         after what's there), Tracktion's way (SomewhereBeatTracktionTests.h) in one and by id
@@ -100,6 +224,8 @@ namespace
                 b.getFolder().getChildFile ("by id.xml").replaceWithText (xb);
             }
         }
+
+        remoteByIdAsTracktion (log, a, view, name, xmlOf, b);
 
         log.check (same == rounds && rounds == 2, "\"" + name + "\" built by id just as Tracktion's way built it, into an empty song and after it ("
                                                      + juce::String (same) + " of " + juce::String (rounds) + " the same" + (firstDifference.isEmpty() ? juce::String() : "; " + firstDifference) + ")");

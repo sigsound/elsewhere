@@ -4281,6 +4281,23 @@ nothing that plays sound depends on Tracktion's objects.
     come out the same (a new Haze's tape serial aside, which is its own every time by
     design); failing with a synth's patch nudged.
 
+    15h-6g-2: the phone's remote by id. What the remote reads and changes is
+    `SomewhereRemote.h`, by id. It reads the selected track's name, colour, fader, pan,
+    switches and devices with their knobs, the two controls its Chaos pad moves, and the
+    tracks its FX pad can play. It changes the mute, solo and arm switches, turns devices on
+    and off, turns knobs, moves the Chaos pad, and gives a track its Somewhere Control (first
+    of the track's devices, before the fader, as before). The phone's notes go to the
+    selected instrument track through `SongInputs::giveOnlyTo`, and the Haze wear the phone
+    and Elsewhere share is found by id. A track with no name of its own is shown "Track 2",
+    and the tempo track "Global", as Elsewhere's track headers show them. Left in
+    `SomewhereLink.h` are the phone's MIDI input and its monitor's audio callback, which go
+    with the device adapters. Tracktion's way moves to the checks'
+    `SomewhereRemoteTracktionTests.h`. Checked on two copies of each of the eight beats the
+    project audio tests build: every track reads the same both ways, the track lists match,
+    and the songs come out the same after each audio track has had its switches flipped, a
+    device turned off, a knob turned, the Chaos pad moved and (every other track) the FX pad
+    played; failing with the by-id solo switch made to mute.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

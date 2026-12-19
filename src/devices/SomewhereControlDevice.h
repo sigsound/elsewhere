@@ -110,15 +110,30 @@ public:
         return deviceOf<SomewhereControlDevice> (engine::edits::addDevice (list, xmlTypeName, index));
     }
 
-    /** The same for one of the song's tracks, by id: its Somewhere Control's id (0 if none could be added). */
+    /** The same for one of the song's tracks, by id: its Somewhere Control's id (0 if none could be added),
+        put where the other finds it a place. */
     static uint64_t findOrAddTo (engine::OpenSong& song, uint64_t track)
     {
-        if (auto* n = song.track (track))
-            for (size_t i = 0; i < n->numChildren(); ++i)
-                if (auto& c = n->child (i); c.hasType ("PLUGIN") && c.get ("type") == std::string_view (xmlTypeName))
-                    return engine::OpenSong::idOf (c);
+        auto* n = song.track (track);
 
-        return engine::edits::addDevice (song, track, xmlTypeName);
+        if (n == nullptr)
+            return 0;
+
+        const auto devices = engine::song::devicesOf (*n);
+        int index = (int) devices.size();
+
+        for (size_t i = 0; i < devices.size(); ++i)
+        {
+            const auto type = devices[i]->get ("type");
+
+            if (type == std::string_view (xmlTypeName))
+                return engine::OpenSong::idOf (*devices[i]);
+
+            if (index == (int) devices.size() && (type == "volume" || type == "level" || type == "elsewhereLiveTap"))
+                index = (int) i;
+        }
+
+        return engine::edits::addDevice (song, track, xmlTypeName, index);
     }
 
     const engine::DeviceKind& kind() const override
