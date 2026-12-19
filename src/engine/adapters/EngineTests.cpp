@@ -30,6 +30,7 @@
 #include "../../AutomationLane.h"
 #include "../../Takes.h"
 #include "../../TakesTracktionTests.h"
+#include "../../ImportsTracktionTests.h"
 #include "../../Comments.h"
 #include "../../ClipList.h"
 #include "../../TransportBar.h"
@@ -5120,6 +5121,191 @@ namespace
         c.check ("phone fader by id: the fader and pan the phone shows and moves, from the song, as Tracktion's track's (tracks, a submix, "
                    "a plain group, a return and the master; " + juce::String (asked) + " asked, " + juce::String (faders) + " with a fader)",
                  same == asked && faders > 20, juce::String (same) + " the same; " + firstDifference);
+    }
+
+    juce::String withNumbersRounded (const juce::String& xml);
+
+    // 15h-6d-10: files imported by id (onto a track, as new tracks, into a slot, and a take
+    // from the phone), against Tracktion's way (ImportsTracktionTests.h), in two copies of a project
+    void importsById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto root = outDir.getChildFile ("imports-by-id");
+        root.deleteRecursively();
+        auto sources = root.getChildFile ("Sources");
+        sources.createDirectory();
+
+        juce::Array<juce::File> audio, midi;
+        for (int i = 0; i < 3; ++i)
+        {
+            audio.add (sources.getChildFile ("Stem " + juce::String (i + 1) + ".wav"));
+            writeSine (audio.getLast(), 2.0 + i);
+        }
+
+        for (int i = 0; i < 2; ++i)
+        {
+            juce::MidiMessageSequence seq;
+            for (int n = 0; n < 6; ++n)
+            {
+                seq.addEvent (juce::MidiMessage::noteOn (1, 48 + n * (i + 2), (juce::uint8) 100), n * 480.0);
+                seq.addEvent (juce::MidiMessage::noteOff (1, 48 + n * (i + 2)), n * 480.0 + 400.0);
+            }
+            seq.updateMatchedPairs();
+            juce::MidiFile mf;
+            mf.setTicksPerQuarterNote (960);
+            mf.addTrack (seq);
+            midi.add (sources.getChildFile ("Part " + juce::String (i + 1) + ".mid"));
+            juce::FileOutputStream out (midi.getLast());
+            out.setPosition (0);
+            out.truncate();
+            mf.writeTo (out);
+        }
+
+        auto broken = sources.getChildFile ("Broken.wav");
+        broken.replaceWithText ("not audio");
+
+        // One project, copied: the same song, ids and all, on both sides
+        auto editFile = Project::createProjectFolder (root.getChildFile ("A"), "Imports");
+        {
+            Project p (engine, editFile);
+            p.getEdit().ensureNumberOfAudioTracks (2);
+            p.getEdit().getSceneList().ensureNumberOfScenes (3);
+            for (auto* t : te::getAudioTracks (p.getEdit()))
+                t->getClipSlotList().ensureNumberOfSlots (3);
+            p.save (false);
+        }
+        editFile.getParentDirectory().copyDirectoryTo (root.getChildFile ("B").getChildFile (editFile.getParentDirectory().getFileName()));
+        auto editFileB = root.getChildFile ("B").getChildFile (editFile.getParentDirectory().getFileName()).getChildFile (editFile.getFileName());
+
+        struct Side
+        {
+            std::unique_ptr<Project> project;
+            std::unique_ptr<engine::EditSelection> selection;
+            std::unique_ptr<EditViewState> view;
+            te::Edit& edit() { return project->getEdit(); }
+            engine::OpenSong& song() { return view->song(); }
+        };
+
+        auto open = [&] (const juce::File& f)
+        {
+            Side s;
+            s.project = std::make_unique<Project> (engine, f);
+            s.selection = std::make_unique<engine::EditSelection> (s.edit());
+            s.view = std::make_unique<EditViewState> (s.edit(), *s.selection);
+            return s;
+        };
+
+        auto a = open (editFile), b = open (editFileB);
+        const auto folderA = a.project->getFolder().getFullPathName(), folderB = b.project->getFolder().getFullPathName();
+
+        auto songXml = [&] (Side& s, const juce::String& folder)
+        {
+            auto copy = s.edit().state.createCopy();
+            copy.removeProperty ("lastSignificantChange", nullptr);
+            return withNumbersRounded (copy.toXmlString().replace (folder, "<project>"));
+        };
+
+        juce::Random random (61010);
+        int steps = 0, same = 0, counts[6] = {}, madeSame = 0, madeAsked = 0;
+        const char* kinds[] = { "audio onto a track", "MIDI onto a track", "new tracks", "into a slot", "phone takes", "undone" };
+        juce::String first;
+
+        for (int step = 0; step < 60; ++step)
+        {
+            int kind = random.nextInt (6);
+            std::vector<uint64_t> tracks;
+            for (auto& t : engine::song::tracksOf (b.song().root()))
+                if (t.kind() == engine::song::Track::Kind::audio)
+                    tracks.push_back (t.id());
+
+            if (tracks.empty())
+                kind = 2;
+
+            const auto track = tracks.empty() ? 0 : tracks[(size_t) random.nextInt ((int) tracks.size())];
+            const auto time = random.nextInt (32) * 0.25;
+
+            switch (kind)
+            {
+                case 0:
+                case 1:
+                {
+                    const auto f = kind == 0 ? audio[random.nextInt (audio.size())] : midi[random.nextInt (midi.size())];
+                    auto* clipA = Imports::importFile (a.edit(), *a.project, f, *a.song().tracktionTrack (track), time);
+                    const auto clipB = Imports::importFile (b.song(), *b.project, f, track, time);
+                    ++madeAsked;
+                    madeSame += (clipA != nullptr ? clipA->itemID.getRawID() : 0) == clipB ? 1 : 0;
+                    break;
+                }
+                case 2:
+                {
+                    juce::Array<juce::File> files;
+                    for (int n = 1 + random.nextInt (4); --n >= 0;)
+                    {
+                        const int which = random.nextInt (7);
+                        files.add (which < 4 ? audio[which % 3] : which < 6 ? midi[which - 4] : broken);
+                    }
+
+                    const auto preceding = NewTrack::lastTopLevel (b.song());
+                    const auto madeA = Imports::makeTracks (a.edit(), files, files, time, a.song().tracktionTrack (preceding));
+                    const auto madeB = Imports::makeTracks (b.song(), files, files, time, preceding);
+                    ++madeAsked;
+                    madeSame += madeA.failed == madeB.failed && madeA.firstRate == madeB.firstRate && madeA.mixedRates == madeB.mixedRates
+                                  && madeA.lastTrack == madeB.lastTrack ? 1 : 0;
+                    break;
+                }
+                case 3:
+                {
+                    std::vector<uint64_t> slots;
+                    for (auto* t : te::getAudioTracks (a.edit()))
+                        for (auto* s : t->getClipSlotList().getClipSlots())
+                            slots.push_back (s->itemID.getRawID());
+
+                    if (slots.empty())
+                        break;
+
+                    const auto slot = slots[(size_t) random.nextInt ((int) slots.size())];
+                    const auto f = random.nextBool() ? audio[random.nextInt (audio.size())] : midi[random.nextInt (midi.size())];
+                    Imports::importFileToSlot (a.edit(), *a.project, f, *te::findClipSlotForID (a.edit(), te::EditItemID::fromRawID (slot)));
+                    Imports::importFileToSlot (b.song(), *b.project, f, slot);
+                    break;
+                }
+                case 4:
+                {
+                    const auto phone = random.nextBool() ? juce::String ("Pixel") : juce::String ("iPhone");
+                    const auto f = audio[random.nextInt (audio.size())];
+                    const auto beat = random.nextInt (64) * 0.5;
+                    ++madeAsked;
+                    madeSame += Imports::addPhoneTake (*a.view, a.edit(), f, beat, phone) == Imports::addPhoneTake (*b.view, f, beat, phone) ? 1 : 0;
+                    break;
+                }
+                default:
+                    a.edit().getUndoManager().undo();
+                    b.edit().getUndoManager().undo();
+                    break;
+            }
+
+            ++counts[kind];
+            ++steps;
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+            if (const auto xa = songXml (a, folderA), xb = songXml (b, folderB); xa == xb)
+                ++same;
+            else if (first.isEmpty())
+            {
+                first = "step " + juce::String (step) + " (" + kinds[kind] + "; both written to " + root.getFullPathName() + ")";
+                root.getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                root.getChildFile ("the engine's.xml").replaceWithText (xb);
+            }
+        }
+
+        juce::String done;
+        for (int k = 0; k < 6; ++k)
+            done << (k > 0 ? ", " : "") << counts[k] << " " << kinds[k];
+
+        c.check ("imports by id: files onto tracks, as new tracks, into slots and taken from the phone change the song as Tracktion's way does ("
+                   + juce::String (steps) + " steps: " + done + ")",
+                 same == steps && counts[2] > 5 && counts[3] > 5 && counts[4] > 5, juce::String (same) + " the same; " + first);
+        c.check ("imports by id: the clips, tracks, files that couldn't be read and track names they give back are Tracktion's way's ("
+                   + juce::String (madeAsked) + " asked)", madeSame == madeAsked, juce::String (madeSame) + " the same");
     }
 
     // 15h-6d-7: takes by id (added, comped, used whole, taken off, and a recording made into
@@ -27061,6 +27247,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("imports by id").contains (only))
+            importsById (c, engine, outDir);
+
         if (juce::String ("takes by id").contains (only))
             takesById (c, engine, outDir);
 
@@ -27158,6 +27347,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     busesById (c, engine, outDir);
     phoneFaderById (c, engine, outDir);
     takesById (c, engine, outDir);
+    importsById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);

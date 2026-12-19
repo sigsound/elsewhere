@@ -4185,6 +4185,21 @@ nothing that plays sound depends on Tracktion's objects.
     mastering tests (the album rendered, measured, matched, rendered again and relinked
     through the song, and its export planned from the song as Tracktion's way planned it).
 
+    15h-6d-10: imports by id. A new `Imports.h` brings files into the song by id: onto a
+    track at a time (audio copied into the project; MIDI made into a clip through the
+    bridge's new `edits::insertMidiFile`), as new tracks (stems: named, coloured, with their
+    slots and sends, the files that couldn't be read taken out again), into a Session slot
+    (in place of what was there; audio loops follow the tempo), and a take recorded on a
+    paired phone (onto that phone's own track, at the beat it started). The bridge's
+    `insertWaveClip` on the open song takes a slot as well as a track. The main window's
+    drops, Import, the phone's samples and takes, a new project's first tracks and the first
+    focus work on the song by id; Tracktion's versions move to the checks'
+    `ImportsTracktionTests.h`. Mixing (which counts the main window) 119 to 88; the bridge up
+    1; the app 3,140 to 3,110. Tests: "imports by id" (new: 60 random steps of files onto
+    tracks, new tracks, slots, phone takes and undos in two copies of a project, the whole
+    song the same as Tracktion's way, and the clips, tracks, unread files and names they give
+    back the same; failing with an import nudged by a millisecond).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

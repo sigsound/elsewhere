@@ -2034,9 +2034,18 @@ namespace edits
     uint64_t insertWaveClip (OpenSong& song, uint64_t track, const juce::String& name, const juce::File& file,
                              double start, double end, double offset, bool clearUnder)
     {
-        if (auto* t = dynamic_cast<te::ClipTrack*> (song.tracktionTrack (track)))
-            if (auto clip = insertWaveClip (*t, name, file, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
+        if (auto* o = clipOwnerFor (song, track))
+            if (auto clip = insertWaveClip (*o, name, file, { { te::TimePosition::fromSeconds (start), te::TimePosition::fromSeconds (end) },
                                                               te::TimeDuration::fromSeconds (offset) }, clearUnder))
+                return clip->itemID.getRawID();
+
+        return 0;
+    }
+
+    uint64_t insertMidiFile (OpenSong& song, uint64_t owner, const juce::File& file)
+    {
+        if (auto* o = clipOwnerFor (song, owner))
+            if (auto clip = te::createClipFromFile (file, *o, te::MidiList::looksLikeMPEData (file)))
                 return clip->itemID.getRawID();
 
         return 0;

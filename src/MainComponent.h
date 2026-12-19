@@ -137,8 +137,7 @@ public:
     bool perform (const InvocationInfo&) override;
 
     /** Adds a file to a track at a time, copying it into the project first. */
-    void importFile (const juce::File&, te::Track&, double seconds);
-    void importFileToSlot (const juce::File&, te::ClipSlot&);
+    void importFile (const juce::File&, uint64_t track, double seconds);
 
     /** Imports several files (e.g. stems) as one new track each, all starting at the same time.
         Audio is copied into the project on a background thread. */

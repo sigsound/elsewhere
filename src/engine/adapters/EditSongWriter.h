@@ -440,13 +440,16 @@ namespace edits
     /** Clears a stretch of a track (see deleteRegion above), in seconds. */
     void deleteRegion (OpenSong&, uint64_t track, double start, double end, EditSelection* = nullptr);
 
-    /** A new audio clip on a track playing a file from `offset` seconds in (see insertWaveClip
+    /** A new audio clip on a track (or in a Session slot) playing a file from `offset` seconds in (see insertWaveClip
         above); its id, or 0. */
     uint64_t insertWaveClip (OpenSong&, uint64_t track, const juce::String& name, const juce::File&,
                              double start, double end, double offset, bool clearUnder = false);
 
     /** Names a send bus (what its sends and return are called); Tracktion's, until 15h. */
-    void setAuxBusName (OpenSong&, int bus, const juce::String& name);
+    /** A MIDI file made into a clip on a track or in a Session slot (by id); its id, or 0. */
+    uint64_t insertMidiFile (OpenSong&, uint64_t owner, const juce::File&);
+
+        void setAuxBusName (OpenSong&, int bus, const juce::String& name);
 
     /** Whether a clip can loop, and whether it does. */
     bool canLoop (OpenSong&, uint64_t clip);
