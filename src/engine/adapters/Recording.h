@@ -87,6 +87,21 @@ namespace elsewhere::engine::Recording
         take couldn't start. */
     bool recordIntoSlot (te::AudioTrack&, te::ClipSlot&, juce::String* whyNot = nullptr);
 
+    /** Whether a track's clips are silenced as it plays because something's recording over
+        them: each take recording onto the track counts here while it silences them (an audio
+        take once it's started, if the song asks for that, or between its punch markers while
+        replacing; a MIDI take that doesn't merge, while it records). Read on the audio thread;
+        held by what plays the track, so a take going doesn't leave it reading what's gone. */
+    struct ClipsMuting
+    {
+        std::atomic<int> takes { 0 };
+        bool muted() const noexcept     { return takes.load (std::memory_order_acquire) > 0; }
+    };
+
+    /** A track's, shared by everything that asks for the same track of the same edit while
+        any of them holds it. Not on the audio thread (it locks). */
+    std::shared_ptr<ClipsMuting> clipsMutingOf (te::Edit&, uint64_t track);
+
     /** The device-layer input recording onto a track (its first), or null. */
     te::InputDeviceInstance* inputOnTrack (te::AudioTrack&);
 

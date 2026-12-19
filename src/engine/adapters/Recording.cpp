@@ -27,6 +27,32 @@ namespace elsewhere::engine::Recording
 {
 namespace
 {
+    /** Each track's ClipsMuting, while anything holds it. */
+    std::map<std::pair<const te::Edit*, uint64_t>, std::weak_ptr<ClipsMuting>>& clipsMutings()
+    {
+        static std::map<std::pair<const te::Edit*, uint64_t>, std::weak_ptr<ClipsMuting>> m;
+        return m;
+    }
+
+    /** A take's count on its track's ClipsMuting: counted while it silences the track's clips,
+        and let go when the take goes. */
+    struct MutingCount
+    {
+        std::shared_ptr<ClipsMuting> muting;
+        bool counted = false;
+
+        void set (bool mutes) noexcept
+        {
+            if (muting == nullptr || mutes == counted)
+                return;
+
+            muting->takes.fetch_add (mutes ? 1 : -1, std::memory_order_acq_rel);
+            counted = mutes;
+        }
+
+        ~MutingCount()      { set (false); }
+    };
+
     // Whether recording counts in: the app's setting, in the settings file the engine keeps
     bool countsIn (te::Edit& edit)
     {
@@ -1014,8 +1040,18 @@ namespace
         {
             const std::shared_lock sl (lock);
 
+            const bool muteWhileRecording = edit.engine.getEngineBehaviour().muteTrackContentsWhilstRecording();
+            const bool replacing = inputSettingsOf (device).mergeMode == 1;
+
             for (auto& t : takes)
-                t->muteNow.store (t->take->addBlock (blockStart, numSamples), std::memory_order_relaxed);
+            {
+                const bool muteNow = t->take->addBlock (blockStart, numSamples);
+                t->muteNow.store (muteNow, std::memory_order_relaxed);
+
+                // Silent while it records, if that's asked for, once it has started; or, replacing
+                // what's there, between the punch markers
+                t->muting.set ((muteWhileRecording && t->take->hasHitThreshold()) || (t->punched && muteNow && replacing));
+            }
         }
 
         //==============================================================================
@@ -1128,6 +1164,7 @@ namespace
             te::TimeDuration adjustAtStart;
             bool punched = false, finishing = false;
             std::atomic<bool> muteNow { false };
+            MutingCount muting;     // its track's clips silenced while it records over them
             te::InputDeviceInstance::StopRecordingParameters stopParams;
             std::unique_ptr<tracktion::engine::detail::ScopedActiveRecordingDevice> active;    // counted while it records (the click asks)
         };
@@ -1283,6 +1320,7 @@ namespace
             auto t = std::make_unique<Take>();
             t->active = std::make_unique<tracktion::engine::detail::ScopedActiveRecordingDevice> (context);
             t->target = target;
+            t->muting.muting = clipsMutingOf (edit, target.getRawID());
             t->file = file;
             t->adjustAtStart = te::TimeDuration::fromSeconds (plan.adjustSecondsAtStart);
             t->punched = plan.punched;
@@ -1468,6 +1506,7 @@ namespace
                 t->punch = params.punchRange;
                 t->active = std::make_unique<tracktion::engine::detail::ScopedActiveRecordingDevice> (context);
                 t->liveNotes = std::make_shared<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>>();
+                t->muting.muting = clipsMutingOf (edit, target.getRawID());
                 t->liveNotes->reset (100);
                 ++midiTakesStarted;
                 results.emplace_back (std::make_unique<Prepared> (std::move (t)));
@@ -1496,6 +1535,7 @@ namespace
 
                 {
                     const std::unique_lock sl (lock);
+                    prepared->take->muting.set (! device.mergeRecordings);
                     takes.push_back (std::move (prepared->take));
                 }
 
@@ -1581,6 +1621,7 @@ namespace
             MidiTake take;
             std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> liveNotes;    // what's played, drawn as it records
             std::unique_ptr<tracktion::engine::detail::ScopedActiveRecordingDevice> active;
+            MutingCount muting;     // its track's clips silenced while it records, unless it merges
         };
 
         struct Prepared final : public te::InputDeviceInstance::RecordingContext
@@ -1742,6 +1783,23 @@ namespace
 }
 
 //==============================================================================
+std::shared_ptr<ClipsMuting> clipsMutingOf (te::Edit& edit, uint64_t track)
+{
+    static std::mutex mutex;
+    const std::scoped_lock sl (mutex);
+    auto& m = clipsMutings();
+
+    for (auto it = m.begin(); it != m.end();)
+        it = it->second.expired() ? m.erase (it) : std::next (it);
+
+    if (auto existing = m[{ &edit, track }].lock())
+        return existing;
+
+    auto made = std::make_shared<ClipsMuting>();
+    m[{ &edit, track }] = made;
+    return made;
+}
+
 te::InputDeviceInstance* inputOnTrack (te::AudioTrack& t)
 {
     for (auto instance : t.edit.getAllInputDevices())

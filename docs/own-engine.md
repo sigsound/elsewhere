@@ -4346,6 +4346,41 @@ nothing that plays sound depends on Tracktion's objects.
     through Tracktion's objects until they're reference tests, so they move to
     `EngineHelpersTracktionTests.h`. App shell 246 to 204. Tests: the full suites.
 
+    15h-6e, playing and recording with no playback context, planned (18 December 2026). The
+    engine already plays each song's blocks, keeps its clock, play head and timing, makes the
+    transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback
+    context still hosts all of that. It alone still builds the song's graph (the engine's
+    song is made inside Tracktion's graph build), owns the input instances every take starts
+    through, does a few chores each block (the file cache, the MIDI clock, each input's
+    block), plays the blocks the engine declines, and owns the transport's state. The steps,
+    each with Tracktion's way kept for the checks:
+    - 15h-6e-1, a track's clips go quiet while something records over them by a flag the
+      takes keep (`Recording::ClipsMuting`), not by asking the inputs as it plays.
+    - 15h-6e-2, the chores each block done by the engine's guest, not the contexts.
+    - 15h-6e-3, blocks split at loops and jumps by the engine's transport alone.
+    - 15h-6e-4, MIDI inputs played and recorded with no receiver in Tracktion's graph.
+    - 15h-6e-5, the song built from the song and its inputs, not inside Tracktion's build.
+    - 15h-6e-6, the guest plays each song itself, with no context in between.
+    - 15h-6e-7, the transport the engine's, Tracktion's kept in step for what still reads it.
+    - 15h-6e-8 and -9, audio and MIDI takes started and kept with no input instances.
+    - 15h-6e-10, Session launching with no launch handles.
+    - 15h-6e-11, no playback context made, but for a song the engine can't yet play (until
+      it can) and the fallbacks (`--tracktion-engine`, and `--juce-devices`, which has no
+      guest to play through).
+
+    15h-6e-1: a track's clips go quiet while something records over them by the takes'
+    say-so alone. Each take recording onto a track counts itself on the track's
+    `Recording::ClipsMuting` while it silences the clips: an audio take once it has started,
+    if the song asks for that, or between its punch markers while replacing what's there; a
+    MIDI take that doesn't merge, while it records. What plays the track holds that flag and
+    reads it each block, where it used to ask each input instance, which looked the take up
+    and let go of the lock before reading it. A take finishing on the main thread could go
+    while an audio worker was still reading it, and a context reallocating could leave the
+    gate holding inputs that were gone: the likely cause of the intermittent crash in
+    `ClipsGate::process`. Tests: the engine suite's recordings, replacing clips between
+    punch markers among them, heard the same to the bit as Tracktion plays them. Failing
+    with the replacing between punch markers left out.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

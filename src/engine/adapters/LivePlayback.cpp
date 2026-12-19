@@ -137,23 +137,18 @@ namespace
 
     //==============================================================================
     /** What a track's clips play through on their own, as Tracktion plays them: silenced
-        (fading out over a block) while one of its inputs records over them, and straight back
-        afterwards. */
+        (fading out over a block) while something records over them, and straight back
+        afterwards. It reads only the track's ClipsMuting, which the takes recording onto the
+        track count themselves in and out of, and which it holds, so a take finishing (or the
+        inputs being made again) never leaves it reading what's gone. */
     class ClipsGate final : public Processor
     {
     public:
-        ClipsGate (te::AudioTrack& t, juce::Array<te::InputDeviceInstance*> recording)
-            : track (t), recordingInputs (std::move (recording))
-        {
-        }
+        explicit ClipsGate (std::shared_ptr<const Recording::ClipsMuting> m) : muting (std::move (m)) {}
 
         void process (ProcessContext& ctx) override
         {
-            bool playingNow = true;
-
-            for (auto* in : recordingInputs)
-                if (in->shouldTrackContentsBeMuted (track))
-                    playingNow = false;
+            const bool playingNow = ! muting->muted();
 
             const bool justMuted = wasPlaying && ! playingNow;
             wasPlaying = playingNow;
@@ -174,8 +169,7 @@ namespace
         }
 
     private:
-        te::AudioTrack& track;
-        juce::Array<te::InputDeviceInstance*> recordingInputs;
+        std::shared_ptr<const Recording::ClipsMuting> muting;
         bool wasPlaying = true;
     };
 
@@ -1009,15 +1003,15 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         void addLiveInput (te::AudioTrack& t, Song::Track& track, int blockSize, const std::function<int (te::Track&)>& songIdOf)
         {
-            // Its inputs that record over its clips, as they were when Tracktion built its graph
-            juce::Array<te::InputDeviceInstance*> recording;
+            // Something recording onto it (as it was when the graph was built): its clips go
+            // quiet while a take says so
+            bool recording = false;
 
             for (auto* in : edit.getAllInputDevices())
-                if (in->isRecordingActive (t.itemID) && in->getTargets().contains (t.itemID))
-                    recording.add (in);
+                recording = recording || (in->isRecordingActive (t.itemID) && in->getTargets().contains (t.itemID));
 
-            if (! recording.isEmpty())
-                track.clipsGate = std::make_shared<ClipsGate> (t, std::move (recording));
+            if (recording)
+                track.clipsGate = std::make_shared<ClipsGate> (Recording::clipsMutingOf (edit, t.itemID.getRawID()));
 
             if (auto i = inputs.find (t.itemID); i != inputs.end())
                 for (size_t n = 0; n < i->second.size(); ++n)
