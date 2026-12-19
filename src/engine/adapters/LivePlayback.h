@@ -191,6 +191,10 @@ namespace elsewhere::engine
         struct TempoMoves { int64_t byEngine = 0, compared = 0, differences = 0; };
         TempoMoves getTempoMoves() noexcept;
 
+        /** How many of the device's blocks the engine has stretched or squeezed a song's block
+            to, the speed being compensated, for tests. */
+        int64_t getNumBlocksStretched() noexcept;
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 

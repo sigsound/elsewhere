@@ -6,6 +6,7 @@
 #include "AutomationWriting.h"
 #include "../../LambdaTimer.h"
 #include "../BeatClock.h"
+#include "../Lagrange.h"
 #include "EditSongWriter.h"
 #include "OwnEngine.h"
 #include "Recording.h"
@@ -650,7 +651,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 workgroupChanges.fetch_add (1, std::memory_order_release);
             }
 
-            const ProcessSpec newSpec { sampleRate, std::max (1, blockSize), Playback (edit).getPosition() };
+            // (as long as a block can be with the speed compensated, up to a tenth faster, so
+            // it's played whole, as the device's are)
+            const ProcessSpec newSpec { sampleRate, mostSamplesPerBlock (blockSize), Playback (edit).getPosition() };
             std::string error;
             auto newGraph = SongGraph::build (newSong, newSpec, player.getPrepared(), error);
 
@@ -678,6 +681,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             graph = std::move (newGraph);
             setTempo (std::move (newTempo));
             spec = newSpec;
+            deviceBlockSize = std::max (1, blockSize);
             latency = player.getLatestPlan()->getLatencySamples();
             player.collectGarbage();
             live = true;
@@ -745,7 +749,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             juce::String whyNot;
             setInputs (std::move (i));
-            return build (spec.sampleRate, spec.maxBlockSize, whyNot);
+            return build (spec.sampleRate, deviceBlockSize, whyNot);
         }
 
         /** The MIDI input a track last played from an input, to carry on with. */
@@ -822,8 +826,18 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         /** Whether the engine plays the song's whole block itself now. Main thread. */
         bool playsWhole() const noexcept            { return currentHostGraph != nullptr && currentHostGraph->eligible; }
 
-        /** The rate and block size the song was last built for. */
+        /** The rate and longest block the song was last built for, and the device's block size
+            it was built for. */
         ProcessSpec getSpec() const noexcept        { return spec; }
+        int getDeviceBlockSize() const noexcept     { return deviceBlockSize; }
+
+        /** The most samples a block can be for a device's blocks of this size: a tenth more,
+            as the speed can be compensated by up to a tenth. */
+        static int mostSamplesPerBlock (int blockSize) noexcept
+        {
+            blockSize = std::max (1, blockSize);
+            return blockSize + (blockSize + 9) / 10 + 1;
+        }
 
         /** Why the engine doesn't play the whole block itself; empty if it does. Main thread. */
         const char* whyNotHosted() const noexcept   { return currentHostGraph == nullptr ? "Tracktion plays the song" : currentHostGraph->whyNot; }
@@ -1010,6 +1024,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         PlaySlotsUpdater playSlotsUpdater { *this };
         te::ScopedListener playSlotsListener { edit.engine.getBackToArrangerUpdateTimer(), playSlotsUpdater };
         ProcessSpec spec;
+        int deviceBlockSize = 1;
         int latency = 0;
         std::atomic<bool> live { false };   // (read on the audio thread by the song's clock)
         bool inputsAllOwn = false;
@@ -1259,7 +1274,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             juce::String whyNot;
 
             // If it can't play any more, Tracktion's next graph is its own
-            if (! build (spec.sampleRate, spec.maxBlockSize, whyNot))
+            if (! build (spec.sampleRate, deviceBlockSize, whyNot))
                 edit.restartPlayback();
         }
 
@@ -1614,7 +1629,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             late, and the whole of it as late as Tracktion's graph lines it up). */
         std::shared_ptr<HostGraph> hostGraphFor (const tracktion::graph::PlaybackInitialisationInfo& info)
         {
-            auto plan = planFor (*song, info.sampleRate, info.blockSize, hasTracktionInputs());
+            auto plan = planFor (*song, info.sampleRate, std::max (info.blockSize, song->getSpec().maxBlockSize), hasTracktionInputs());
 
             std::vector<std::pair<int, int>> ours, theirs;
 
@@ -2112,7 +2127,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         auto& dm = edit.engine.getDeviceManager();
         const auto spec = song->getSpec();
 
-        if (! juce::exactlyEqual (dm.getSampleRate(), spec.sampleRate) || dm.getBlockSize() != spec.maxBlockSize)
+        if (! juce::exactlyEqual (dm.getSampleRate(), spec.sampleRate) || dm.getBlockSize() != song->getDeviceBlockSize())
             return false;
 
         if (! rebuildInputsAlone (edit, false))
@@ -2246,6 +2261,7 @@ namespace
 {
     std::atomic<int64_t> blocksClocked { 0 }, clockDifferences { 0 }, blocksClockedOwn { 0 };
     std::atomic<int64_t> tempoMovesByEngine { 0 }, tempoMovesCompared { 0 }, tempoMoveDifferences { 0 };
+    std::atomic<int64_t> blocksStretched { 0 };
     std::atomic<int64_t> blocksHosted { 0 };
 
     /** Plays a song's whole block itself, in place of Tracktion's graph, whenever the graph
@@ -2430,6 +2446,9 @@ namespace
 
             for (auto& c : clickDelay)
                 c.resize (delayCapacity);
+
+            for (auto& c : stretchScratch)
+                c.resize ((size_t) maxStretchSamples);
         }
 
         ~EngineBlockPlayer() override
@@ -2499,8 +2518,58 @@ namespace
             return true;
         }
 
+        /** The device's whole block: where the speed's compensated, the song's block (longer or
+            shorter) played into the engine's own channels and stretched to the device's, added
+            into its channels, as Tracktion's context stretches it; and once one has been, every
+            block after it, so the stretching carries on smoothly. Otherwise left to the context,
+            which hands the block over as it is. */
+        bool processWhole (float* const* allChannels, int numChannels, int destNumSamples, int numToPlay,
+                           juce::Range<int64_t> referenceSampleRange, te::ProcessState& ps, std::atomic<double>& audibleTime) override
+        {
+            if (! stretching && numToPlay == destNumSamples)
+                return false;
+
+            if (numChannels > maxStretchChannels || numToPlay <= 0 || numToPlay + stretchPadding > maxStretchSamples || destNumSamples <= 0)
+                return false;
+
+            float* channels[maxStretchChannels] = {};
+
+            for (int c = 0; c < numChannels; ++c)
+            {
+                channels[c] = stretchScratch[(size_t) c].data();
+                std::fill (channels[c], channels[c] + numToPlay, 0.0f);
+            }
+
+            const auto view = choc::buffer::createChannelArrayView (channels, (choc::buffer::ChannelCount) numChannels,
+                                                                    (choc::buffer::FrameCount) numToPlay);
+
+            if (! process (view, referenceSampleRange, ps, audibleTime))
+                return false;
+
+            stretching = true;
+            const double ratio = numToPlay / (double) destNumSamples;
+
+            // (the resampler can read a sample or two past the block's end: its last held there,
+            // where Tracktion's reads on into the next channel's, or what an earlier block left)
+            for (int c = 0; c < numChannels; ++c)
+                std::fill (channels[c] + numToPlay, channels[c] + numToPlay + stretchPadding, channels[c][numToPlay - 1]);
+
+            for (int c = 0; c < numChannels; ++c)
+                stretchers[(size_t) c].processAdding (ratio, channels[c], allChannels[c], destNumSamples, 1.0f);
+
+            blocksStretched.fetch_add (1, std::memory_order_relaxed);
+            return true;
+        }
+
     private:
         static constexpr choc::buffer::FrameCount maxSamples = 16384;
+
+        // What the speed compensation's stretching keeps: the song's block before it's stretched,
+        // and each channel's resampler
+        static constexpr int maxStretchChannels = 32, maxStretchSamples = 8192, stretchPadding = 4;
+        std::array<std::vector<float>, maxStretchChannels> stretchScratch;
+        std::array<Lagrange, maxStretchChannels> stretchers;
+        bool stretching = false;
 
         struct Block
         {
@@ -3217,6 +3286,7 @@ std::pair<int, int> LivePlayback::getPlanLatenciesCompared() noexcept { return {
 std::pair<int, int> LivePlayback::getPlanOutputsCompared() noexcept   { return { planOutputsCompared.load(), planOutputDifferences.load() }; }
 int64_t LivePlayback::getNumClockedBlocks() noexcept        { return blocksClocked.load(); }
 int64_t LivePlayback::getNumBlocksClockedByPlayer() noexcept { return blocksClockedOwn.load(); }
+int64_t LivePlayback::getNumBlocksStretched() noexcept     { return blocksStretched.load(); }
 LivePlayback::TempoMoves LivePlayback::getTempoMoves() noexcept { return { tempoMovesByEngine.load(), tempoMovesCompared.load(), tempoMoveDifferences.load() }; }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 

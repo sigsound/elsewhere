@@ -3553,7 +3553,11 @@ namespace
                             && dynamic_cast<ElsewhereDeviceEditor*> (win->getContentComponent()) != nullptr;
 
         edit->getUndoManager().undo();
-        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        // (closed as the message loop gets to it: given a while, with the machine busy)
+        for (int waited = 0; waited < 2000 && (PluginWindows::isShowing (song, id) || PluginWindows::numOpen() != 0); waited += 50)
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
         const bool closed = ! PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 0;
 
         edit->getUndoManager().redo();
@@ -8054,6 +8058,7 @@ namespace
             const auto clockedBefore = engine::LivePlayback::getNumClockedBlocks();
             const auto clockedByPlayerBefore = engine::LivePlayback::getNumBlocksClockedByPlayer();
             const auto tempoMovesBefore = engine::LivePlayback::getTempoMoves();
+            const auto stretchedBefore = engine::LivePlayback::getNumBlocksStretched();
             const auto hostedBefore = engine::LivePlayback::getNumHostedBlocks();
             const auto declinedBefore = engine::LivePlayback::getNumDeclinedBlocks();
             const auto failedBuildsBefore = engine::LivePlayback::getFailedBuilds().size();
@@ -8174,6 +8179,7 @@ namespace
             movesPlanned = engine::LivePlayback::getNumMovesPlanned() - movesBefore;
             clockedBlocks = engine::LivePlayback::getNumClockedBlocks() - clockedBefore;
             clockedByPlayer = engine::LivePlayback::getNumBlocksClockedByPlayer() - clockedByPlayerBefore;
+            stretchedBlocks = engine::LivePlayback::getNumBlocksStretched() - stretchedBefore;
             {
                 const auto m = engine::LivePlayback::getTempoMoves();
                 tempoMoves = { m.byEngine - tempoMovesBefore.byEngine, m.compared - tempoMovesBefore.compared,
@@ -8283,6 +8289,7 @@ namespace
         int64_t clockedBlocks = 0, clockDifferences = 0;   ///< blocks the engine's clock kept, and Tracktion worked out otherwise
         int64_t clockedByPlayer = 0;    ///< pieces of blocks whose clock the engine's block player moved on itself
         engine::LivePlayback::TempoMoves tempoMoves;    ///< the play head kept on the beat as the tempo changed
+        int64_t stretchedBlocks = 0;    ///< the device's blocks the engine stretched the song's to
         std::optional<engine::SyncPoint> engineSyncPoint;  ///< where the engine's clock had the song at the end
         std::pair<int, int> workers;    ///< the engine's workers, and how many ran in real time, the last time
         int64_t blocksPlayed = 0;   ///< how many blocks were played, the last time
@@ -8341,6 +8348,11 @@ namespace
 
             /** Played live: what's done before each block (the song edited as it plays, say). */
             std::function<void (int block)> asItPlays;
+
+            /** How many samples Tracktion's playback gets wrong, live, which the engine's needn't
+                match (where its speed compensation reads past the end of a block): they're to be
+                smoother as the engine plays them, and all else the same to the bit. */
+            int tracktionMisreads = 0;
         };
 
         auto add = [] (te::Track& t, const char* type) -> te::Plugin::Ptr
@@ -9137,6 +9149,35 @@ namespace
 
                 (*edited)->tempoSequence.getTempo (0)->setBpm (96.0);
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+            };
+        }
+
+        // The speed compensated as the song plays (following a clock that runs fast, then
+        // slow, then caught up): each block played longer or shorter, and stretched to the
+        // device's, as Tracktion's context stretches it
+        {
+            auto edited = std::make_shared<te::Edit*>();
+
+            cases.push_back ({ "the speed compensated as it plays: each block stretched to the device's", [&, edited] (te::Edit& e)
+            {
+                *edited = &e;
+                auto t = tracks (e, 1)[0];
+                notes (*t, 0.0, 4.0, 52, 77);
+                addAtStart (*t, "elsewherePoly");
+            }, 4.0, 0.5 });
+            cases.back().tracktionMisreads = 16;
+
+            cases.back().asItPlays = [edited] (int block)
+            {
+                if (*edited == nullptr)
+                    return;
+
+                if (auto* context = (*edited)->getCurrentPlaybackContext())
+                {
+                    if (block == 60)        context->setSpeedCompensation (3.5);
+                    else if (block == 140)  context->setSpeedCompensation (-2.25);
+                    else if (block == 220)  context->setSpeedCompensation (0.0);
+                }
             };
         }
 
@@ -10009,6 +10050,10 @@ namespace
                      juce::String (rig.tempoMoves.byEngine) + " moved, " + juce::String (rig.tempoMoves.differences) + " of "
                        + juce::String (rig.tempoMoves.compared) + " differ");
 
+            if (k.name.contains ("the speed compensated"))
+                c.check (label + ": stretched by the engine, from the block the speed first changes on",
+                         rig.stretchedBlocks >= rig.blocksPlayed - 70, juce::String (rig.stretchedBlocks) + " of " + juce::String (rig.blocksPlayed));
+
             // Elsewhere's own type played by Tracktion's playback too, as a song the engine
             // doesn't take yet is played: as Tracktion's own type plays there
             if (k.ownHostedType)
@@ -10076,6 +10121,33 @@ namespace
             if (k.stretches)
             {
                 checkSameSound (c, label + ", live", expected, got, k.sampleRate);
+                continue;
+            }
+
+            if (k.tracktionMisreads > 0)
+            {
+                int differ = 0;
+                double roughTheirs = 0.0, roughOurs = 0.0;
+                auto rough = [] (const std::vector<float>& x, size_t i)
+                {
+                    return i == 0 || i + 1 >= x.size() ? 0.0 : std::abs ((double) x[i - 1] - 2.0 * x[i] + x[i + 1]);
+                };
+
+                for (size_t ch = 0; ch < 2; ++ch)
+                    for (size_t i = 0; i < std::min (expected[ch].size(), got[ch].size()); ++i)
+                        if (! sameSample (expected[ch][i], got[ch][i]))
+                        {
+                            ++differ;
+                            roughTheirs += rough (expected[ch], i);
+                            roughOurs += rough (got[ch], i);
+                        }
+
+                c.check (label + ": the same to the bit as Tracktion's, live, but where Tracktion's reads past a block, smoother (peak "
+                           + juce::String (peak, 3) + ")",
+                         expected[0].size() == got[0].size() && peak > 0.001f && differ <= k.tracktionMisreads
+                           && (differ == 0 || roughOurs < roughTheirs),
+                         juce::String (differ) + " samples differ, as rough as " + juce::String (roughOurs, 4) + " against Tracktion's "
+                           + juce::String (roughTheirs, 4));
                 continue;
             }
 

@@ -4510,6 +4510,21 @@ nothing that plays sound depends on Tracktion's objects.
     it. Failing with the play head left where it was: the move apart from Tracktion's, and what
     plays apart from sample 63385.
 
+    15h-6e-6b-2: where the speed's compensated (following a MIDI clock, say), the engine plays
+    the song's block, longer or shorter than the device's, and stretches or squeezes it to the
+    device's itself, with the engine's resampler (`Lagrange`), and goes on stretching every
+    block after the first, as Tracktion's context does (`HostBlockPlayer::processWhole`, folded
+    into the hosted-blocks patch). Two things better than before: the song's built for blocks
+    up to a tenth longer than the device's, so a longer block's played whole, not in two pieces
+    (that put notes a sample apart from Tracktion's); and where the resampler reads a sample
+    past the end of the block, the block's last is held there, where Tracktion's context reads on
+    into the next channel's first sample (or what an earlier, longer block left), a click.
+    Tests: a new live case, the speed compensated up 3.5%, down 2.25% and back as it plays, the
+    same to the bit as Tracktion plays it but at the 10 samples Tracktion reads past a block
+    (where the engine's are smoother: 0.006 against 0.45), and stretched by the engine from the
+    block the speed first changes on. Failing with the block not stretched: 379904 samples
+    differ; with the song built for the device's block size alone: 990.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
