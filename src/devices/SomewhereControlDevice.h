@@ -5,6 +5,7 @@
 
 #include "DeviceBase.h"
 #include "PerformanceFx.h"
+#include "../engine/adapters/OpenSong.h"
 
 namespace elsewhere
 {
@@ -107,6 +108,17 @@ public:
             }
 
         return deviceOf<SomewhereControlDevice> (engine::edits::addDevice (list, xmlTypeName, index));
+    }
+
+    /** The same for one of the song's tracks, by id: its Somewhere Control's id (0 if none could be added). */
+    static uint64_t findOrAddTo (engine::OpenSong& song, uint64_t track)
+    {
+        if (auto* n = song.track (track))
+            for (size_t i = 0; i < n->numChildren(); ++i)
+                if (auto& c = n->child (i); c.hasType ("PLUGIN") && c.get ("type") == std::string_view (xmlTypeName))
+                    return engine::OpenSong::idOf (c);
+
+        return engine::edits::addDevice (song, track, xmlTypeName);
     }
 
     const engine::DeviceKind& kind() const override

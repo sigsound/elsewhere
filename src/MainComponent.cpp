@@ -574,48 +574,70 @@ void MainComponent::importSomewhereBeat (const juce::File& folder, double start,
         if (safeThis == nullptr)
             return;
 
-        auto& edit = safeThis->project->getEdit();
-        edit.getUndoManager().beginNewTransaction ("Import " + b.name);
+        auto& song = safeThis->viewState->song();
+        song.newStep ("Import " + b.name);
         auto* proj = safeThis->project.get();
 
         // Sent again from the phone: its new tracks take the old ones' place (one undo step brings them back)
-        static const juce::Identifier sentAs ("somewhereSong");
-        te::Track* after = safeThis->viewState->song().tracktionTrack (safeThis->getLastNonReturnTrack());
+        static const std::string sentAs ("somewhereSong");
+        uint64_t after = safeThis->getLastNonReturnTrack();
+
         if (replacing.isNotEmpty())
         {
-            juce::Array<te::Track*> old;
-            for (auto* t : te::getAudioTracks (edit))
-                if (t->state[sentAs].toString() == replacing)
-                    old.add (t);
+            std::vector<uint64_t> old;
 
-            if (! old.isEmpty())
+            for (auto& t : engine::song::tracksOf (song.root()))
+                if (t.kind() == engine::song::Track::Kind::audio && t.node.get (sentAs) == replacing.toStdString())
+                    old.push_back (t.id());
+
+            // After the track just before the first of them, beside it
+            if (! old.empty())
             {
-                after = old.getFirst()->getSiblingTrack (-1, false);
-                for (auto* t : old)
-                    engine::edits::deleteTrack (t);
+                after = 0;
+
+                if (auto* first = song.track (old.front()); first != nullptr && first->parent() != nullptr)
+                    for (size_t i = 0; i < first->parent()->numChildren(); ++i)
+                    {
+                        auto& c = first->parent()->child (i);
+
+                        if (&c == first)
+                            break;
+
+                        if (song.track (engine::OpenSong::idOf (c)) == &c)
+                            after = engine::OpenSong::idOf (c);
+                    }
             }
+
+            for (auto id : old)
+                engine::edits::deleteTrack (song, id);
         }
 
-        auto r = SomewhereBeat::build (edit, b, local, start, after,
+        auto r = SomewhereBeat::build (song, b, local, start, after,
                                        [proj, sounds = b.name + " Sounds"] (const juce::File& f) { return proj->importAudioFile (f, sounds); });
 
-        juce::Array<te::AudioTrack*> made (r.stems);
-        made.addArray (r.keysBySound);
-        made.add (r.drums, r.keys);
+        std::vector<uint64_t> made (r.stems);
+        made.insert (made.end(), r.keysBySound.begin(), r.keysBySound.end());
+        made.push_back (r.drums);
+        made.push_back (r.keys);
 
-        for (auto* t : made)
+        for (auto id : made)
         {
+            auto* t = song.track (id);
+
             if (t == nullptr)
                 continue;
 
             if (replacing.isNotEmpty())
-                engine::edits::setProperty (t->edit, t->state, sentAs, replacing, true);
+            {
+                const auto path = t->path();
+                song.change ({}, [&] (engine::song::Writer& w) { engine::song::setProperty (w, *w.root().at (path), sentAs, replacing.toStdString()); });
+            }
 
             // Ready for the phone's FX pad: each of the beat's tracks gets its Somewhere Control
-            SomewhereControlDevice::findOrAddTo (*t);
+            SomewhereControlDevice::findOrAddTo (song, id);
         }
 
-        if (auto* focus = r.drums != nullptr ? r.drums : r.keys != nullptr ? r.keys : r.stems.getFirst())
+        if (const auto focus = r.drums != 0 ? r.drums : r.keys != 0 ? r.keys : (r.stems.empty() ? 0 : r.stems.front()))
             safeThis->viewState->focusTrack (focus);
 
         if (! safeThis->isViewShowing (ViewLayout::MainView::arrangement))

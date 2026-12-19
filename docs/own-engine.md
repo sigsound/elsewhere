@@ -4265,6 +4265,22 @@ nothing that plays sound depends on Tracktion's objects.
     clips heard by id are found in the song as from Tracktion (34 cases; failing when the
     watch hands on the track's id in place of its clips').
 
+    15h-6g-1: the phone's beats built by id. `SomewhereBeat::build` makes a beat's tracks in
+    the song after a track's id: each new track named, coloured, with its slots and sends;
+    the drum track marked and given its Drums device with the beat's pad sounds; the keys
+    played by the phone's synth on its patch, with the controls Somewhere moved and its pad
+    (and Haze's wear); the MIDI files lasting the whole beat; the stems as exported (no
+    warping, no fades); and whichever version doesn't play muted. It hands back the tracks
+    by id. A beat sent again from the phone takes its old tracks' place by id, and each of
+    its tracks gets its Somewhere Control by id (`SomewhereControlDevice::findOrAddTo (song,
+    track)`). Tracktion's way moves to the checks' `SomewhereBeatTracktionTests.h`. Importers
+    278 to 255; mixing 11 to 7; the app 3,033 to 3,006. Tests: the project audio tests build
+    each of their eight beats (drums, mixed and split keys, Haze alone and beside a sampled
+    sound, Poly and Mono, a beat with its own sounds, a rendered beat) into two copies of a
+    project, into an empty song and then after it, Tracktion's way and by id, and the songs
+    come out the same (a new Haze's tape serial aside, which is its own every time by
+    design); failing with a synth's patch nudged.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

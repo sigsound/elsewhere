@@ -5,6 +5,8 @@
 #include "ProjectAudio.h"
 #include "devices/DeviceBase.h"
 #include "SomewhereBeat.h"
+#include "SomewhereBeatTracktionTests.h"
+#include "EditViewState.h"
 #include "devices/HazeDevice.h"
 #include "devices/MonoDevice.h"
 #include "devices/PolyDevice.h"
@@ -20,6 +22,88 @@ namespace
         juce::String text;
         void check (bool ok, const juce::String& what)  { text << (ok ? "  PASS  " : "  FAIL  ") << what << "\n"; if (! ok) ++failures; }
     };
+
+    /** Builds a beat into two copies of one project, twice over (into an empty song, then
+        after what's there), Tracktion's way (SomewhereBeatTracktionTests.h) in one and by id
+        in the other, and checks the songs come out the same. */
+    void beatByIdAsTracktion (Log& log, te::Engine& engine, const juce::File& outDir, const SomewhereBeat::Beat& beat, const juce::String& name)
+    {
+        auto root = outDir.getChildFile ("Beats by id").getChildFile (name);
+        root.deleteRecursively();
+        auto fileA = Project::createProjectFolder (root.getChildFile ("A"), name);
+        { Project p (engine, fileA); p.save (false); }
+        fileA.getParentDirectory().copyDirectoryTo (root.getChildFile ("B").getChildFile (fileA.getParentDirectory().getFileName()));
+        auto fileB = root.getChildFile ("B").getChildFile (fileA.getParentDirectory().getFileName()).getChildFile (fileA.getFileName());
+
+        Project a (engine, fileA), b (engine, fileB);
+        elsewhere::engine::EditSelection selection (b.getEdit());
+        EditViewState view (b.getEdit(), selection);
+        juce::String firstDifference;
+        int rounds = 0, same = 0;
+
+        auto xmlOf = [] (Project& p)
+        {
+            auto copy = p.getEdit().state.createCopy();
+            copy.removeProperty ("lastSignificantChange", nullptr);
+            auto xml = copy.toXmlString().replace (p.getFolder().getFullPathName(), "<project>");
+
+            // A new Haze's tape has a serial number (and its wear's seed) of its own every time, by design
+            for (int at = xml.indexOf ("haze-wear 2 "); at >= 0; at = xml.indexOf (at + 1, "haze-wear 2 "))
+            {
+                const auto from = at + 12;
+                auto to = from;
+
+                for (int spaces = 0; to < xml.length() && spaces < 2; ++to)
+                    spaces += xml[to] == ' ' ? 1 : 0;
+
+                xml = xml.substring (0, from) + "<serial> <seed> " + xml.substring (to);
+            }
+
+            return xml;
+        };
+
+        for (int round = 0; round < 2; ++round)
+        {
+            juce::Array<juce::File> stemsA, stemsB;
+            for (auto& s : beat.stems) stemsA.add (a.importAudioFile (s.file));
+            for (auto& s : beat.stems) stemsB.add (b.importAudioFile (s.file));
+
+            te::Track* afterA = nullptr;
+            for (auto* t : te::getAudioTracks (a.getEdit()))
+                afterA = t;
+
+            const auto afterB = afterA != nullptr ? afterA->itemID.getRawID() : (uint64_t) 0;
+            const double start = round * 4.0;
+
+            a.getEdit().getUndoManager().beginNewTransaction ("Import");
+            const auto ra = SomewhereBeat::tracktionWay::build (a.getEdit(), beat, stemsA, start, afterA, [&a] (const juce::File& f) { return a.importAudioFile (f); });
+            view.song().newStep ("Import");
+            const auto rb = SomewhereBeat::build (view.song(), beat, stemsB, start, afterB, [&b] (const juce::File& f) { return b.importAudioFile (f); });
+
+            auto idOf = [] (te::AudioTrack* t) { return t != nullptr ? t->itemID.getRawID() : (uint64_t) 0; };
+            std::vector<uint64_t> stemsOfA, keysOfA;
+            for (auto* t : ra.stems) stemsOfA.push_back (idOf (t));
+            for (auto* t : ra.keysBySound) keysOfA.push_back (idOf (t));
+
+            const auto xa = xmlOf (a), xb = xmlOf (b);
+            const bool resultSame = idOf (ra.drums) == rb.drums && idOf (ra.keys) == rb.keys && stemsOfA == rb.stems && keysOfA == rb.keysBySound
+                                     && ra.missing == rb.missing && ra.mixedKeys == rb.mixedKeys && juce::approximatelyEqual (ra.songBpm, rb.songBpm)
+                                     && ra.drumsPlay == rb.drumsPlay && ra.keysPlay == rb.keysPlay;
+            ++rounds;
+
+            if (xa == xb && resultSame)
+                ++same;
+            else if (firstDifference.isEmpty())
+            {
+                firstDifference = "round " + juce::String (round) + (resultSame ? ": the songs differ" : ": what it made differs");
+                a.getFolder().getChildFile ("tracktion's way.xml").replaceWithText (xa);
+                b.getFolder().getChildFile ("by id.xml").replaceWithText (xb);
+            }
+        }
+
+        log.check (same == rounds && rounds == 2, "\"" + name + "\" built by id just as Tracktion's way built it, into an empty song and after it ("
+                                                     + juce::String (same) + " of " + juce::String (rounds) + " the same" + (firstDifference.isEmpty() ? juce::String() : "; " + firstDifference) + ")");
+    }
 
     void writeSine (const juce::File& f)
     {
@@ -359,8 +443,11 @@ int run (te::Engine& engine, const juce::File& outDir)
         {
             juce::Array<juce::File> stems;
             for (auto& s : beat->stems) stems.add (p.importAudioFile (s.file));
-            return SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p.importAudioFile (f); });
+            return SomewhereBeat::tracktionWay::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p.importAudioFile (f); });
         };
+
+        if (beat)
+            beatByIdAsTracktion (log, engine, outDir, *beat, "Beat P1");
 
         if (beat)
         {
@@ -414,11 +501,12 @@ int run (te::Engine& engine, const juce::File& outDir)
             auto importMixed = [&] (const juce::String& song)
             {
                 auto b = SomewhereBeat::read (mixed);
+                beatByIdAsTracktion (log, engine, outDir, *b, song + " by id");
                 auto file = Project::createProjectFolder (outDir.getChildFile ("Beats"), song);
                 auto p = std::make_unique<Project> (engine, file);
                 juce::Array<juce::File> stems;
                 for (auto& s : b->stems) stems.add (p->importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
+                auto r = SomewhereBeat::tracktionWay::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
                 return std::make_pair (std::move (p), r);
             };
 
@@ -449,11 +537,12 @@ int run (te::Engine& engine, const juce::File& outDir)
             auto importBeat = [&] (const juce::File& folder, const juce::String& song)
             {
                 auto b = SomewhereBeat::read (folder);
+                beatByIdAsTracktion (log, engine, outDir, *b, song + " by id");
                 auto file = Project::createProjectFolder (outDir.getChildFile ("Beats"), song);
                 auto p = std::make_unique<Project> (engine, file);
                 juce::Array<juce::File> stems;
                 for (auto& s : b->stems) stems.add (p->importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
+                auto r = SomewhereBeat::tracktionWay::build (p->getEdit(), *b, stems, 0.0, nullptr, [&p] (const juce::File& f) { return p->importAudioFile (f); });
                 return std::make_pair (std::move (p), r);
             };
             auto hazeOn = [] (te::AudioTrack* t) { return t != nullptr ? findDevice<HazeDevice> (t->pluginList) : nullptr; };
@@ -553,12 +642,15 @@ int run (te::Engine& engine, const juce::File& outDir)
             log.check (b2.has_value() && b2->sounds.size() == 2 && b2->sounds[2].getFileName() == "03 Choir_.wav", "\"sounds\" read, files kept inside the beat folder");
 
             if (b2)
+                beatByIdAsTracktion (log, engine, outDir, *b2, "Beat with its own sounds");
+
+            if (b2)
             {
                 auto f = Project::createProjectFolder (outDir.getChildFile ("Beats"), "Beat Song 3");
                 Project p (engine, f);
                 juce::Array<juce::File> stems;
                 for (auto& s : b2->stems) stems.add (p.importAudioFile (s.file));
-                auto r = SomewhereBeat::build (p.getEdit(), *b2, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); });
+                auto r = SomewhereBeat::tracktionWay::build (p.getEdit(), *b2, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); });
                 log.check (r.missing.isEmpty() && r.drumsPlay && ! r.keysPlay, "a beat's own Sounds folder is enough for its drums, with nothing else sent (its sampled keys play from their stem)");
             }
         }
@@ -608,12 +700,16 @@ int run (te::Engine& engine, const juce::File& outDir)
             "sounds":[{"pad":1,"name":"Kick","file":"Sounds/01 Kick.wav"},{"pad":4,"name":"Hat","file":"Sounds/04 Hat.wav"}]})j");
 
         auto beat = SomewhereBeat::read (folder);
+
+        if (beat)
+            beatByIdAsTracktion (log, engine, outDir, *beat, "Rendered beat");
+
         auto f = Project::createProjectFolder (outDir.getChildFile ("Beats"), "Rendered Beat");
         Project p (engine, f);
         juce::Array<juce::File> stems;
         if (beat) for (auto& st : beat->stems) stems.add (p.importAudioFile (st.file));
-        auto r = beat ? SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); })
-                      : SomewhereBeat::Result();
+        auto r = beat ? SomewhereBeat::tracktionWay::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p] (const juce::File& x) { return p.importAudioFile (x); })
+                      : SomewhereBeat::tracktionWay::Result();
         log.check (r.drums != nullptr && r.drumsPlay && r.stems.size() == 2, "the rendered beat imports as MIDI");
 
         if (r.drums != nullptr && r.stems.size() == 2)

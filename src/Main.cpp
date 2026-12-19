@@ -2200,10 +2200,10 @@ private:
         {
             juce::Array<juce::File> stems;
             for (auto& st : beat->stems) stems.add (p.importAudioFile (st.file));
-            auto r = SomewhereBeat::build (p.getEdit(), *beat, stems, 0.0, nullptr, [&p, sounds = beat->name + " Sounds"] (const juce::File& f) { return p.importAudioFile (f, sounds); });
             auto& vs = mc->getViewState();
+            auto r = SomewhereBeat::build (vs.song(), *beat, stems, 0.0, 0, [&p, sounds = beat->name + " Sounds"] (const juce::File& f) { return p.importAudioFile (f, sounds); });
             vs.selectionManager.deselectAll();
-            if (r.drums != nullptr) vs.focusTrack (r.drums);
+            if (r.drums != 0) vs.focusTrack (r.drums);
             vs.detailMode = EditViewState::DetailMode::devices;
             mc->showView (ViewLayout::MainView::arrangement, true);
             mc->showWholeArrangement();
