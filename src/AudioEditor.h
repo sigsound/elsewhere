@@ -176,11 +176,10 @@ public:
         auto range = *selection;
         std::vector<Normalise::Part> parts;
 
-        // (each part's audio read through the clip Tracktion plays, until 15h)
         for (auto id : AudioEdits::audioClipsOver (song, trackId, range, true))
-            if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
+            if (engine::clipAudioOf (song, id))
                 if (auto p = AudioEdits::placeOf (song, id))
-                    parts.push_back ({ ac, range.intersection ({ p->first, p->second }) });
+                    parts.push_back ({ &song, id, range.intersection ({ p->first, p->second }) });
 
         if (parts.empty())
             return;

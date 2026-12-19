@@ -16,29 +16,41 @@ namespace elsewhere
 */
 namespace Transients
 {
-    /** A clip's transients in the song's seconds, or nothing yet if they're still being found.
-        Clips that follow the tempo (auto-tempo) aren't supported: their audio doesn't map simply. */
-    inline std::optional<std::vector<double>> getTimes (te::AudioClipBase& clip)
+    /** Whether a clip plays audio (a file, another song, or clips it holds). */
+    inline bool playsAudio (const engine::Node& clip)
     {
-        if (clip.getAutoTempo())
+        using Kind = engine::song::Clip::Kind;
+        Kind kind;
+        return engine::song::Clip::kindOf (clip, kind) && (kind == Kind::audio || kind == Kind::edit || kind == Kind::container);
+    }
+
+    /** One of the song's audio clips' transients in the song's seconds, by id, or nothing yet
+        if they're still being found. Clips that follow the tempo (auto-tempo) aren't
+        supported: their audio doesn't map simply. */
+    inline std::optional<std::vector<double>> getTimes (engine::OpenSong& song, uint64_t id)
+    {
+        auto* node = song.clip (id);
+
+        if (node == nullptr || ! playsAudio (*node))
             return std::vector<double>();
 
-        const auto found = engine::transientsOf (clip);
-        auto* node = engine::nodeOf (clip);
-        const bool warps = node != nullptr && engine::song::warps (*node);
+        const engine::song::AudioClip clip { *node };
+
+        if (clip.autoTempo())
+            return std::vector<double>();
+
+        const auto found = engine::transientsOf (song, id);
+        const bool warps = engine::song::warps (*node);
         const auto markers = warps ? engine::song::warpMarkersOf (*node) : std::vector<engine::song::WarpMarker>();
 
         if (! found)
             return {};
 
-        const auto& sourceTimes = *found;
-
-        const auto pos = clip.getPosition();
-        const auto start = pos.getStart().inSeconds(), end = pos.getEnd().inSeconds(), offset = pos.getOffset().inSeconds();
-        const auto speed = clip.getSpeedRatio() > 0.0 ? clip.getSpeedRatio() : 1.0;
+        const auto start = clip.startSeconds(), end = clip.endSeconds(), offset = clip.offsetSeconds();
+        const auto speed = clip.speed() > 0.0 ? clip.speed() : 1.0;
         std::vector<double> times;
 
-        for (auto t : sourceTimes)
+        for (auto t : *found)
         {
             const auto local = warps ? engine::song::warpedOf (markers, t) : t;
             const auto songTime = start + local / speed - offset;
@@ -50,37 +62,41 @@ namespace Transients
         return times;
     }
 
-    /** Finds the next transient on the track after `from` (or before it, going back). Returns
-        nothing while detection is still running on a clip it needs. */
-    inline std::optional<std::optional<double>> find (te::ClipTrack& track, double from, bool forwards)
+    /** Finds the next transient on one of the song's tracks after `from` (or before it, going
+        back). Returns nothing while detection is still running on a clip it needs. */
+    inline std::optional<std::optional<double>> find (engine::OpenSong& song, uint64_t track, double from, bool forwards)
     {
         const auto tolerance = 0.002;
         std::optional<double> best;
+        auto* t = song.track (track);
 
-        for (auto c : track.getClips())
+        if (t == nullptr)
+            return best;
+
+        for (size_t i = 0; i < t->numChildren(); ++i)
         {
-            auto ac = dynamic_cast<te::AudioClipBase*> (c);
+            auto& c = t->child (i);
 
-            if (ac == nullptr)
+            if (! engine::song::Clip::isClip (c) || ! playsAudio (c))
                 continue;
 
-            const auto pos = ac->getPosition();
+            const engine::song::Clip clip { c };
 
             // Only clips that could hold the answer
-            if (forwards ? pos.getEnd().inSeconds() <= from : pos.getStart().inSeconds() >= from)
+            if (forwards ? clip.endSeconds() <= from : clip.startSeconds() >= from)
                 continue;
 
-            auto times = getTimes (*ac);
+            auto times = getTimes (song, clip.id());
 
             if (! times)
                 return std::optional<std::optional<double>>();   // still detecting
 
-            for (auto t : *times)
+            for (auto x : *times)
             {
-                if (forwards && t > from + tolerance && (! best || t < *best))
-                    best = t;
-                else if (! forwards && t < from - tolerance && (! best || t > *best))
-                    best = t;
+                if (forwards && x > from + tolerance && (! best || x < *best))
+                    best = x;
+                else if (! forwards && x < from - tolerance && (! best || x > *best))
+                    best = x;
             }
         }
 
@@ -90,13 +106,13 @@ namespace Transients
     /** Moves the playhead. Returns false if detection is still running (try again shortly). */
     inline bool moveToNext (EditViewState& evs, bool forwards)
     {
-        auto track = dynamic_cast<te::ClipTrack*> (evs.focusedTracktionTrack());
+        const auto track = evs.focusedTrackId();
 
-        if (track == nullptr)
+        if (track == 0)
             return true;
 
-        Playback transport (evs.edit);
-        auto result = find (*track, transport.getPosition(), forwards);
+        Playback transport (evs.song());
+        auto result = find (evs.song(), track, transport.getPosition(), forwards);
 
         if (! result)
             return false;

@@ -4235,6 +4235,22 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: "modulators" (its LFOs added by id on the song's side, the song the same as
     Tracktion's way through 300 steps; failing with a new LFO's depth nudged).
 
+    15h-6d-13: tab to transient and Normalize's parts by id. `Transients.h` finds the next
+    or previous hit on one of the song's tracks by id, from its clips' places, offsets and
+    speeds in the song (clips that follow the tempo still have none), with the transients
+    of each clip's file from `engine::transientsOf (OpenSong&, clip)`. A `Normalise::Part` is
+    a clip by id and a range of the song: its gain and track are read from the song, and
+    where it's read from the new `engine::clipAudioOf` (the file the clip plays and how fast:
+    a warped or looped clip plays a file made for it, which Tracktion makes until 15h) and
+    `engine::audioReaderFor`. The audio editor's Normalize and the clip and track menus' work
+    on parts by id. Tracktion's versions move to the checks' `TransientsTracktionTests.h` and
+    `NormaliseTracktionTests.h`. Mixing 28 to 20; views 210 to 209; device and control
+    adapters 514 to 516; the app 3,051 to 3,044. Tests: "transients by id" (12 arrangements
+    of clips placed, trimmed, sped up, slowed down and following the tempo: 960 tabs to the
+    next or previous hit the same as Tracktion's way, to a nanosecond, as the song reads its
+    places from their text; 452 parts of clips read from the same samples; failing with a
+    clip's offset nudged by a millisecond on either side).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

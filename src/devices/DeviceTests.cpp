@@ -6333,15 +6333,15 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto loud = t[0]->insertWaveClip ("Loud", loudFile, { { 2_tp, second } }, false);
         auto dB = [] (te::AudioClipBase::Ptr c) { return juce::String (c->getGainDB(), 2); };
 
-        auto whole = [] (std::initializer_list<te::AudioClipBase*> clips)
+        engine::EditSelection normSelection (*normEdit);
+        EditViewState normView (*normEdit, normSelection);
+        auto whole = [&normView] (std::initializer_list<te::AudioClipBase*> clips)
         {
             std::vector<Normalise::Part> parts;
             for (auto c : clips)
-                parts.push_back (Normalise::wholeClip (*c));
+                parts.push_back (Normalise::wholeClip (normView.song(), c->itemID.getRawID()));
             return parts;
         };
-        engine::EditSelection normSelection (*normEdit);
-        EditViewState normView (*normEdit, normSelection);
         auto run = [&normView] (const std::vector<Normalise::Part>& parts, const Normalise::Settings& s)
         {
             std::vector<Normalise::Measurement> ms;
@@ -6374,7 +6374,7 @@ int run (te::Engine& engine, const juce::File& outDir)
                "a trimmed clip measures only what it plays: " + dB (firstHalf) + " and " + dB (secondHalf) + " dB (expect 20, 6.02)");
 
         auto tone = t[2]->insertWaveClip ("Tone", toneFile, { { 0_tp, te::TimeDuration::fromSeconds (3.0) } }, false);
-        auto lufs = Normalise::loudnessOf (Normalise::measure (Normalise::wholeClip (*tone)).blocks);
+        auto lufs = Normalise::loudnessOf (Normalise::measure (Normalise::wholeClip (normView.song(), tone->itemID.getRawID())).blocks);
         check (r, std::abs (lufs + 12.04) < 0.1, "a -12 dBFS 997 Hz tone on both channels measures " + juce::String (lufs, 2) + " LUFS (expect -12.04)");
 
         Normalise::Settings loudness;
@@ -6430,8 +6430,7 @@ int run (te::Engine& engine, const juce::File& outDir)
         auto pieces = AudioEdits::isolate (song, trackId, middle);
         check (r, pieces.size() == 1 && layout() == "0.0-1.0 1.0-2.0 2.0-4.0", "splitting off a selection (" + layout() + ")");
 
-        auto* piece = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (pieces.empty() ? 0 : pieces[0]));
-        std::vector<Normalise::Part> parts { Normalise::wholeClip (*piece) };
+        std::vector<Normalise::Part> parts { Normalise::wholeClip (song, pieces.empty() ? 0 : pieces[0]) };
         Normalise::Settings peak;
         Normalise::applyToClips (song, parts, Normalise::plan (parts, { Normalise::measure (parts[0]) }, peak));
         check (r, layout() == "0.0-1.0 1.0-2.0g 2.0-4.0", "normalizing the selection changes only that piece (" + layout() + ")");

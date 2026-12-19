@@ -239,7 +239,9 @@ int run (te::Engine& engine, const juce::File& outDir)
         render (edit, loud);
 
         auto clip = te::getAudioTracks (edit)[2]->insertWaveClip ("loud", loud.mixFile, secs (10, 13), false);
-        auto m = Normalise::measure (Normalise::wholeClip (*clip));
+        engine::EditSelection selection (edit);
+        engine::OpenSong song (edit, selection);
+        auto m = Normalise::measure (Normalise::wholeClip (song, clip->itemID.getRawID()));
         auto lufs = Normalise::loudnessOf (m.blocks);
         auto peak = juce::Decibels::gainToDecibels (m.peak);
         log.check (lufs < -13.5 && peak <= -0.9f, "streaming target: " + juce::String (lufs, 1) + " LUFS, peak " + juce::String (peak, 1) + " dB");

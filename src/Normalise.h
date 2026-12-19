@@ -5,7 +5,7 @@
 
 #include "Common.h"
 #include "Theme.h"
-#include "engine/adapters/OpenSong.h"
+#include "engine/adapters/ClipAudio.h"
 
 namespace elsewhere
 {
@@ -41,17 +41,40 @@ namespace Normalise
     /** Some of a clip, in edit time. */
     struct Part
     {
-        te::AudioClipBase::Ptr clip;    // (its audio read through the clip Tracktion plays, until 15h)
+        engine::OpenSong* song = nullptr;
+        uint64_t clip = 0;              // its id in the song
         engine::TimeRange range;        // in the song's seconds
 
         /** The clip's id in the song. */
-        uint64_t id() const     { return clip != nullptr ? clip->itemID.getRawID() : 0; }
+        uint64_t id() const     { return clip; }
+
+        /** The clip in the song, or null once it's gone. */
+        const engine::Node* node() const        { return song != nullptr ? song->clip (clip) : nullptr; }
+
+        /** The clip's own gain, in dB. */
+        double gainDb() const                   { auto* n = node(); return n != nullptr ? engine::song::AudioClip { *n }.gainDb() : 0.0; }
+
+        /** The track it's on, by id (0 if it's gone). */
+        uint64_t track() const
+        {
+            auto* n = node();
+            auto* t = n != nullptr ? engine::OpenSong::trackOf (*n) : nullptr;
+            return t != nullptr ? engine::OpenSong::idOf (*t) : 0;
+        }
     };
 
-    inline Part wholeClip (te::AudioClipBase& c)
+    /** The whole of one of the song's clips, by id. */
+    inline Part wholeClip (engine::OpenSong& song, uint64_t clip)
     {
-        const auto r = c.getEditTimeRange();
-        return { &c, { r.getStart().inSeconds(), r.getEnd().inSeconds() } };
+        Part p { &song, clip, {} };
+
+        if (auto* n = p.node())
+        {
+            const engine::song::Clip c { *n };
+            p.range = { c.startSeconds(), c.endSeconds() };
+        }
+
+        return p;
     }
 
     /** A part's audio before the clip's gain: its peak level (1.0 = 0 dBFS) and the K-weighted
@@ -68,23 +91,29 @@ namespace Normalise
         plain clips play their source through the speed ratio. */
     inline std::unique_ptr<juce::AudioFormatReader> openPart (const Part& part, juce::int64& start, juce::int64& end)
     {
-        auto& clip = *part.clip;
-        auto file = clip.getPlaybackFile().getFile();
-        auto offset = clip.getPosition().getOffset().inSeconds();
-        auto from = part.range.start - clip.getPosition().getStart().inSeconds();
-        auto to = part.range.end - clip.getPosition().getStart().inSeconds();
-        auto speed = (clip.usesTimeStretchedProxy() || clip.isLooping()) ? 1.0 : clip.getSpeedRatio();
+        auto* node = part.node();
+        const auto audio = node != nullptr ? engine::clipAudioOf (*part.song, part.clip) : std::nullopt;
+
+        if (! audio)
+            return {};
+
+        const engine::song::Clip clip { *node };
+        auto file = audio->playing;
+        auto offset = clip.offsetSeconds();
+        auto from = part.range.start - clip.startSeconds();
+        auto to = part.range.end - clip.startSeconds();
+        auto speed = audio->speed;
         double s0 = (offset + from) * speed, s1 = (offset + to) * speed;
 
         // A rendered file that isn't ready yet: the whole source is the closest we can get
         if (! file.existsAsFile())
         {
-            file = clip.getOriginalFile();
+            file = audio->original;
             s0 = 0.0;
             s1 = std::numeric_limits<double>::max();
         }
 
-        std::unique_ptr<juce::AudioFormatReader> reader (te::AudioFileUtils::createReaderFor (clip.edit.engine, file));
+        auto reader = engine::audioReaderFor (*part.song, file);
 
         if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
             return {};
@@ -224,9 +253,9 @@ namespace Normalise
             return -std::numeric_limits<double>::infinity();
 
         if (method == Method::peak)
-            return m.peak > 0.0f ? juce::Decibels::gainToDecibels (m.peak, -1000.0f) + part.clip->getGainDB() : -std::numeric_limits<double>::infinity();
+            return m.peak > 0.0f ? juce::Decibels::gainToDecibels (m.peak, -1000.0f) + part.gainDb() : -std::numeric_limits<double>::infinity();
 
-        return loudnessOf (m.blocks) + part.clip->getGainDB();
+        return loudnessOf (m.blocks) + part.gainDb();
     }
 
     /** How many dB each part should move to reach the target. Parts that move together share one
@@ -240,7 +269,7 @@ namespace Normalise
         for (size_t i = 0; i < parts.size(); ++i)
         {
             auto key = s.process == Process::individually ? juce::String ((int) i)
-                     : s.process == Process::perTrack     ? (parts[i].clip->getTrack() != nullptr ? parts[i].clip->getTrack()->itemID.toString() : juce::String())
+                     : s.process == Process::perTrack     ? (parts[i].track() != 0 ? juce::String (parts[i].track()) : juce::String())
                                                           : juce::String ("all");
             groups[key].push_back (i);
         }
@@ -261,7 +290,7 @@ namespace Normalise
                 for (auto i : members)
                     if (ms[i].ok)
                         for (auto b : ms[i].blocks)
-                            pooled.push_back (b * std::pow (10.0, parts[i].clip->getGainDB() / 10.0));
+                            pooled.push_back (b * std::pow (10.0, parts[i].gainDb() / 10.0));
 
                 level = loudnessOf (pooled);
             }
@@ -400,9 +429,9 @@ namespace Normalise
                 any = true;
                 lo = juce::jmin (lo, changes[i]);
                 hi = juce::jmax (hi, changes[i]);
-                capped = capped || parts[i].clip->getGainDB() + changes[i] > 24.0f;
+                capped = capped || parts[i].gainDb() + changes[i] > 24.0f;
                 peakAfter = juce::jmax (peakAfter, levelOf (parts[i], measurements[i], Method::peak)
-                                                     + juce::jmin ((double) changes[i], 24.0 - parts[i].clip->getGainDB()));
+                                                     + juce::jmin ((double) changes[i], 24.0 - parts[i].gainDb()));
             }
 
             if (! any)
@@ -464,8 +493,8 @@ namespace Normalise
     {
         std::vector<Part> parts;
         for (auto id : clips)
-            if (auto* ac = dynamic_cast<te::AudioClipBase*> (song.tracktionClip (id)))
-                parts.push_back (wholeClip (*ac));
+            if (engine::clipAudioOf (song, id))
+                parts.push_back (wholeClip (song, id));
 
         if (parts.empty())
             return;

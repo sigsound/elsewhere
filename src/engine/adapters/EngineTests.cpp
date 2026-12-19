@@ -33,6 +33,8 @@
 #include "../../ImportsTracktionTests.h"
 #include "../../drums/DrumTrackTracktionTests.h"
 #include "../../ModulatorsTracktionTests.h"
+#include "../../TransientsTracktionTests.h"
+#include "../../NormaliseTracktionTests.h"
 #include "../../Comments.h"
 #include "../../ClipList.h"
 #include "../../TransportBar.h"
@@ -5123,6 +5125,148 @@ namespace
         c.check ("phone fader by id: the fader and pan the phone shows and moves, from the song, as Tracktion's track's (tracks, a submix, "
                    "a plain group, a return and the master; " + juce::String (asked) + " asked, " + juce::String (faders) + " with a fader)",
                  same == asked && faders > 20, juce::String (same) + " the same; " + firstDifference);
+    }
+
+    juce::File writeHits (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed,
+                          std::vector<double>* hitTimes = nullptr);
+
+    // 15h-6d-13: tab to transient and where Normalize reads a clip, by id, against Tracktion's
+    // way (TransientsTracktionTests.h, NormaliseTracktionTests.h), on clips placed, trimmed,
+    // sped up and slowed down, following the tempo and not, and taken away
+    void transientsById (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("transients by id");
+        folder.createDirectory();
+
+        const juce::Array<juce::File> files {
+            writeHits (folder.getChildFile ("hits-stereo48.wav"), 48000.0, 2, 24, 6.0, 71),
+            writeHits (folder.getChildFile ("hits-mono44.wav"), 44100.0, 1, 16, 5.0, 72),
+            writeHits (folder.getChildFile ("hits-float96.wav"), 96000.0, 2, 32, 4.0, 73)
+        };
+
+        const auto editFile = folder.getChildFile ("transients.tracktionedit");
+        auto edit = te::createEmptyEdit (engine, editFile);
+        edit->editFileRetriever = [editFile] { return editFile; };
+        edit->filePathResolver = [editFile] (const juce::String& path) { return editFile.getChildFile (path); };
+        edit->ensureNumberOfAudioTracks (2);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        juce::Random random (6131);
+
+        int asked = 0, same = 0, moved = 0, rounds = 0, parts = 0, partsSame = 0, autoTempo = 0, sped = 0;
+        juce::String firstDifference;
+
+        for (int round = 0; round < 12; ++round)
+        {
+            // A new arrangement of clips on the first track
+            auto track = te::getAudioTracks (*edit)[0];
+
+            for (auto cl : track->getClips())
+                cl->removeFromParent();
+
+            double at = random.nextDouble() * 2.0;
+
+            for (int i = 0; i < 6; ++i)
+            {
+                const auto& file = files[random.nextInt (files.size())];
+                const te::AudioFile af (engine, file);
+                const auto length = 0.5 + random.nextDouble() * (af.getLength() - 0.5);
+                auto clip = track->insertWaveClip ("hits", file, { { te::TimePosition::fromSeconds (at), te::TimeDuration::fromSeconds (length) },
+                                                                   te::TimeDuration::fromSeconds (random.nextDouble() * 0.5) }, false);
+
+                if (clip == nullptr)
+                    continue;
+
+                if (random.nextInt (4) == 0)
+                {
+                    clip->setSpeedRatio (random.nextBool() ? 0.75 : 1.5);
+                    ++sped;
+                }
+
+                if (random.nextInt (8) == 0)
+                {
+                    clip->setAutoTempo (true);
+                    ++autoTempo;
+                }
+
+                at += length + random.nextDouble() * 1.5 - 0.3;
+            }
+
+            // Both ways ask until the transients are found
+            std::optional<std::optional<double>> a, b;
+
+            for (int i = 0; i < 400; ++i)
+            {
+                a = Transients::find (*track, 0.0, true);
+                b = Transients::find (song, track->itemID.getRawID(), 0.0, true);
+
+                if (a && b)
+                    break;
+
+                engine::transientFinder().waitUntilDone();
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+            }
+
+            ++rounds;
+
+            for (int i = 0; i < 80; ++i)
+            {
+                const auto from = random.nextDouble() * (at + 1.0);
+                const bool forwards = random.nextBool();
+                a = Transients::find (*track, from, forwards);
+                b = Transients::find (song, track->itemID.getRawID(), from, forwards);
+                ++asked;
+
+                // (to a nanosecond: the song reads its places from their text, Tracktion from its own numbers)
+                const auto close = [] (const std::optional<double>& x, const std::optional<double>& y) { return x.has_value() == y.has_value() && (! x || std::abs (*x - *y) < 1.0e-9); };
+
+                if (a && b && close (*a, *b))
+                {
+                    ++same;
+                    moved += a->has_value() ? 1 : 0;
+                }
+                else if (firstDifference.isEmpty())
+                {
+                    auto text = [] (const std::optional<std::optional<double>>& x) { return ! x ? juce::String ("still finding") : ! *x ? juce::String ("none") : juce::String (**x, 6); };
+                    firstDifference = "round " + juce::String (round) + ", from " + juce::String (from, 3) + (forwards ? " on" : " back")
+                                        + ": Tracktion's " + text (a) + ", by id " + text (b);
+                }
+            }
+
+            // Where Normalize reads parts of each clip
+            for (auto cl : track->getClips())
+                if (auto* ac = dynamic_cast<te::AudioClipBase*> (cl))
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        const auto r = ac->getEditTimeRange();
+                        auto s = r.getStart().inSeconds() + random.nextDouble() * r.getLength().inSeconds();
+                        auto e = s + random.nextDouble() * (r.getEnd().inSeconds() - s);
+                        const engine::TimeRange range = i == 0 ? engine::TimeRange { r.getStart().inSeconds(), r.getEnd().inSeconds() } : engine::TimeRange { s, e };
+                        juce::int64 sa = -1, ea = -1, sb = -1, eb = -1;
+                        auto ra = Normalise::openPart (*ac, range, sa, ea);
+                        auto rb = Normalise::openPart (Normalise::Part { &song, ac->itemID.getRawID(), range }, sb, eb);
+                        ++parts;
+
+                        if ((ra == nullptr) == (rb == nullptr) && sa == sb && ea == eb
+                             && (ra == nullptr || (ra->lengthInSamples == rb->lengthInSamples && ra->sampleRate == rb->sampleRate)))
+                            ++partsSame;
+                        else if (firstDifference.isEmpty())
+                            firstDifference = "round " + juce::String (round) + ": a part of " + ac->getName() + " read from " + juce::String (sa) + "-" + juce::String (ea)
+                                                + " Tracktion's way, " + juce::String (sb) + "-" + juce::String (eb) + " by id";
+                    }
+        }
+
+        // A track that's gone, and one with no clips: nowhere to go either way
+        const auto gone = Transients::find (song, 999999, 1.0, true);
+        const auto empty = Transients::find (song, te::getAudioTracks (*edit)[1]->itemID.getRawID(), 1.0, true);
+
+        c.check ("transients by id: tab to transient finds the same hit as Tracktion's way, and Normalize reads the same part of each clip ("
+                   + juce::String (rounds) + " arrangements, " + juce::String (asked) + " asked, " + juce::String (moved) + " moving, "
+                   + juce::String (sped) + " clips sped up or slowed, " + juce::String (autoTempo) + " following the tempo; "
+                   + juce::String (parts) + " parts read)",
+                 same == asked && partsSame == parts && moved > asked / 2 && sped > 3 && autoTempo > 1
+                   && gone && ! *gone && empty && ! *empty,
+                 juce::String (same) + " the same, " + juce::String (partsSame) + " parts the same; " + firstDifference);
     }
 
     juce::String withNumbersRounded (const juce::String& xml);
@@ -13318,7 +13462,7 @@ namespace
         close together to keep, one just across where a chunk of 32768 samples ends, and
         quiet between. */
     juce::File writeHits (const juce::File& f, double rate, int channels, int bits, double seconds, unsigned seed,
-                          std::vector<double>* hitTimes = nullptr)
+                          std::vector<double>* hitTimes)
     {
         f.getParentDirectory().createDirectory();
         f.deleteFile();
@@ -20238,8 +20382,8 @@ namespace
                             if (auto* ac = dynamic_cast<te::AudioClipBase*> (cl); ac != nullptr && ! cl->disabled && cl->getEditTimeRange().overlaps (range))
                             {
                                 const auto inside = range.getIntersectionWith (cl->getEditTimeRange());
-                                partsA.push_back ({ ac, { inside.getStart().inSeconds(), inside.getEnd().inSeconds() } });
-                                partsB.push_back ({ dynamic_cast<te::AudioClipBase*> (song.tracktionClip (cl->itemID.getRawID())), partsA.back().range });
+                                partsA.push_back ({ nullptr, ac->itemID.getRawID(), { inside.getStart().inSeconds(), inside.getEnd().inSeconds() } });
+                                partsB.push_back ({ &song, cl->itemID.getRawID(), partsA.back().range });
                                 changes.push_back ((float) std::round (-12.0 + random.nextDouble() * 24.0));
                             }
 
@@ -27295,6 +27439,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("shell edits by id").contains (only))
             shellEditsById (c, engine, outDir);
 
+        if (juce::String ("transients by id").contains (only))
+            transientsById (c, engine, outDir);
+
         if (juce::String ("imports by id").contains (only))
             importsById (c, engine, outDir);
 
@@ -27396,6 +27543,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     phoneFaderById (c, engine, outDir);
     takesById (c, engine, outDir);
     importsById (c, engine, outDir);
+    transientsById (c, engine, outDir);
     focusById (c, engine, outDir);
     launchingById (c, engine, outDir);
     volumeAndPanAgainstTracktion (c, engine, outDir);
