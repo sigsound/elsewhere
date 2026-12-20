@@ -4727,6 +4727,22 @@ nothing that plays sound depends on Tracktion's objects.
     6e-11 can make the recordings with no instance at all. Tests: the full suites. Failing
     with the instance never found: the record suite records nothing (20 failures).
 
+    15h-6e-9, MIDI takes with no input instances, in two: the engine's recording of a MIDI
+    input the song's, started and stopped by the engine (9a), and what it records heard by
+    the engine's own receiver of the input, not handed over by Tracktion's instance (9b).
+
+    15h-6e-9a: as the audio inputs' (8b to 8d), the engine's recording of a MIDI input is the
+    song's, one for each input (`midiRecordingFor`), and what Tracktion's instance holds is a
+    forwarder (`ForwardedMidiRecording`), which also tells the recording how to have what's
+    playing the input let go of what it was recording, while the instance is there. As
+    recording starts, the engine gets its MIDI inputs' takes ready after its audio inputs'
+    (as Tracktion's context went through them) and starts them once playing has; as it
+    stops, it stops them after the audio ones. Tracktion's context leaves every input that
+    records through the engine to it (the two patches' hooks, now for MIDI inputs too). The
+    recording looks Tracktion's instance up only to tell its listeners, and to compare.
+    Tests: the full suites. Failing with the MIDI takes never started: 26 failures in the
+    live recording cases (no takes placed, no notes recorded).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -963,6 +963,7 @@ namespace
     }
 
     class EngineInputRecording;
+    class EngineMidiRecording;
 }
 
 /** A song's audio takes, as the engine's timing feeds them. */
@@ -972,6 +973,8 @@ public:
     std::shared_mutex lock;     // the recordings: changed on the message thread, read on the audio thread
     std::vector<EngineInputRecording*> recordings;
     std::map<const te::WaveInputDevice*, std::weak_ptr<EngineInputRecording>> byDevice;   // (message thread)
+    std::vector<EngineMidiRecording*> midiRecordings;                                          // (message thread)
+    std::map<const te::MidiInputDevice*, std::weak_ptr<EngineMidiRecording>> byMidiDevice;
     std::atomic<int> engineTimers { 0 };
 
     bool isFedByEngine() const noexcept     { return engineTimers.load (std::memory_order_acquire) > 0; }
@@ -1572,6 +1575,8 @@ namespace
         input still hands over each message as it comes, timed in the song. */
     /** The engine's recording of an audio input in a song: one for each input, made the first
         time it's asked for and kept while anything holds it. Message thread. */
+    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::EditPlaybackContext&, te::MidiInputDevice&);
+
     std::shared_ptr<EngineInputRecording> recordingFor (te::EditPlaybackContext& context, te::WaveInputDevice& device)
     {
         const auto feed = takeFeedFor (context);
@@ -1611,16 +1616,64 @@ namespace
     class EngineMidiRecording final : public te::MidiInputDevice::HostMidiRecording
     {
     public:
-        EngineMidiRecording (te::EditPlaybackContext& c, te::MidiInputDevice& d, te::InputDeviceInstance& i,
-                             std::function<void (te::EditItemID)> discard)
-            : context (c), edit (c.edit), device (d), instance (i), discardRecordings (std::move (discard))
+        EngineMidiRecording (te::EditPlaybackContext& c, te::MidiInputDevice& d)
+            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
         {
+            feed->midiRecordings.push_back (this);
         }
+
+        ~EngineMidiRecording() override
+        {
+            auto& r = feed->midiRecordings;
+            r.erase (std::remove (r.begin(), r.end(), this), r.end());
+        }
+
+        /** How what's playing the input is told to let go of what it was recording (given by
+            Tracktion's instance of the input while it has one). */
+        void setDiscard (std::function<void (te::EditItemID)> f)    { discardRecordings = std::move (f); }
+
+        //==============================================================================
+        /** Recording starting, by the engine: as the audio inputs' (EngineInputRecording). */
+        juce::String prepareTakes (te::TimePosition start, te::TimePosition punchIn, bool& any)
+        {
+            pending.clear();
+            auto* instance = instanceNow();
+
+            if (instance == nullptr || ! recordsAsSongHasIt (*instance, std::nullopt).value_or (instance->isRecordingActive()))
+                return {};
+
+            for (auto& r : prepareToRecord (te::getDefaultRecordingParameters (context, start, punchIn)))
+            {
+                if (! r)
+                {
+                    pending.clear();
+                    return r.error();
+                }
+
+                pending.push_back (std::move (*r));
+            }
+
+            any = any || ! pending.empty();
+            return {};
+        }
+
+        void startTakes()
+        {
+            if (pending.empty())
+                return;
+
+            auto ready = std::move (pending);
+            pending.clear();
+            [[maybe_unused]] auto left = startRecording (std::move (ready));
+            jassert (left.empty());
+        }
+
+        void dropTakes()        { pending.clear(); }
 
         te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
         {
             if (params.targets.empty())
-                params.targets = targetsRecordedOnto (edit, instance.owner, &instance);
+                params.targets = targetsRecordedOnto (edit, device, instanceNow());
 
             te::InputDeviceInstance::PreparedContext results;
 
@@ -1665,7 +1718,8 @@ namespace
                 }
 
                 started = true;
-                context.transport.callRecordingAboutToStartListeners (instance, target);
+                if (auto* in = instanceNow())
+                    context.transport.callRecordingAboutToStartListeners (*in, target);
             }
 
             if (started && ! isPlayingNow (edit))
@@ -1704,7 +1758,8 @@ namespace
 
             for (auto& t : stopping)
             {
-                context.transport.callRecordingAboutToStopListeners (instance, t->target);
+                if (auto* in = instanceNow())
+                    context.transport.callRecordingAboutToStopListeners (*in, t->target);
                 clips.addArray (apply (std::move (t), params));
             }
 
@@ -1758,7 +1813,10 @@ namespace
         te::EditPlaybackContext& context;
         te::Edit& edit;
         te::MidiInputDevice& device;
-        te::InputDeviceInstance& instance;
+        std::shared_ptr<TakeFeed> feed;
+        std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> pending;   // got ready, to start once playing has
+
+        te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
         std::function<void (te::EditItemID)> discardRecordings;
 
         mutable std::shared_mutex lock;     // the takes: changed on the message thread, read as messages come
@@ -1840,7 +1898,9 @@ namespace
 
             if (params.discardRecordings)
             {
-                discardRecordings (target);
+                if (discardRecordings)
+                    discardRecordings (target);
+
                 return nothing();
             }
 
@@ -1900,10 +1960,56 @@ namespace
                 }
             }
 
-            discardRecordings (target);
+            if (discardRecordings)
+                discardRecordings (target);
+
             tellFinished (edit, target, clips);
             return clips;
         }
+    };
+
+    /** The engine's recording of a MIDI input in a song: one for each input, as the audio
+        inputs' (recordingFor). Message thread. */
+    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::EditPlaybackContext& context, te::MidiInputDevice& device)
+    {
+        const auto feed = takeFeedFor (context);
+
+        if (auto existing = feed->byMidiDevice[&device].lock())
+            return existing;
+
+        auto made = std::make_shared<EngineMidiRecording> (context, device);
+        feed->byMidiDevice[&device] = made;
+        return made;
+    }
+
+    /** What Tracktion's instance of a MIDI input holds to record through the engine: what it
+        asks (and the messages it's played) handed to the engine's recording of the input,
+        which it tells how to let go of what's playing the input while it's there. */
+    class ForwardedMidiRecording final : public te::MidiInputDevice::HostMidiRecording
+    {
+    public:
+        ForwardedMidiRecording (std::shared_ptr<EngineMidiRecording> r, std::function<void (te::EditItemID)> discard)
+            : recording (std::move (r))
+        {
+            recording->setDiscard (std::move (discard));
+        }
+
+        ~ForwardedMidiRecording() override      { recording->setDiscard ({}); }
+
+        te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters p) override    { return recording->prepareToRecord (std::move (p)); }
+        std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>>
+            startRecording (std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> c) override           { return recording->startRecording (std::move (c)); }
+        tl::expected<te::Clip::Array, juce::String> stopRecording (te::InputDeviceInstance::StopRecordingParameters p) override { return recording->stopRecording (std::move (p)); }
+        bool isRecording (te::EditItemID t) override                    { return recording->isRecording (t); }
+        bool isRecording() override                                     { return recording->isRecording(); }
+        bool isRecordingQueuedToStop (te::EditItemID t) override        { return recording->isRecordingQueuedToStop (t); }
+        bool shouldTrackContentsBeMuted (const te::Track& t) override   { return recording->shouldTrackContentsBeMuted (t); }
+        std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> getRecordingNotes (te::EditItemID t) const override { return recording->getRecordingNotes (t); }
+        te::TimePosition getPunchInTime (te::EditItemID t) override     { return recording->getPunchInTime (t); }
+        void add (const juce::MidiMessage& looped, const juce::MidiMessage& unlooped) override  { recording->add (looped, unlooped); }
+
+    private:
+        std::shared_ptr<EngineMidiRecording> recording;
     };
 }
 
@@ -2086,18 +2192,33 @@ void install (te::Engine&)
             recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
         }
 
+        std::vector<EngineMidiRecording*> midi (feed->midiRecordings.rbegin(), feed->midiRecordings.rend());
+
+        auto dropAll = [&]
+        {
+            for (auto* r : recordings)  r->dropTakes();
+            for (auto* r : midi)        r->dropTakes();
+        };
+
         for (auto* r : recordings)
         {
             result.error = r->prepareTakes (start, punchIn, result.any);
 
             if (result.error.isNotEmpty())
-            {
-                for (auto* other : recordings)
-                    other->dropTakes();
-
                 break;
-            }
         }
+
+        // (then its MIDI inputs, after the audio, as Tracktion's context goes through them)
+        for (auto* r : midi)
+        {
+            if (result.error.isNotEmpty())
+                break;
+
+            result.error = r->prepareTakes (start, punchIn, result.any);
+        }
+
+        if (result.error.isNotEmpty())
+            dropAll();
 
         startsPrepared.fetch_add (1, std::memory_order_relaxed);
         return result;
@@ -2147,6 +2268,12 @@ void install (te::Engine&)
                 .map ([&] (auto c) { clips.addArray (std::move (c)); })
                 .map_error ([&] (auto e) { error = e; });
 
+        // (then its MIDI inputs, after the audio, as Tracktion's context has them)
+        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings))
+            r->stopRecording (params)
+                .map ([&] (auto c) { clips.addArray (std::move (c)); })
+                .map_error ([&] (auto e) { error = e; });
+
         stopsByEngine.fetch_add (1, std::memory_order_relaxed);
 
         if (error.isNotEmpty())
@@ -2166,6 +2293,9 @@ void install (te::Engine&)
         }
 
         for (auto* r : recordings)
+            r->startTakes();
+
+        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings.rbegin(), feed->midiRecordings.rend()))
             r->startTakes();
     };
 
@@ -2274,7 +2404,7 @@ void install (te::Engine&)
         if (! isOwn() || device == nullptr)
             return {};
 
-        return std::make_unique<EngineMidiRecording> (context, *device, instance, std::move (discard));
+        return std::make_unique<ForwardedMidiRecording> (midiRecordingFor (context, *device), std::move (discard));
     };
 
     te::MidiInputDevice::hostKeepsMidiHistory = [] (te::MidiInputDevice&) -> std::unique_ptr<te::MidiInputDevice::HostMidiHistory>

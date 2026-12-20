@@ -30,8 +30,8 @@
 +    tl::expected<Clip::Array, juce::String> stopRecording (TimePosition unloopedEnd, bool discardRecordings,
 +                                                           bool letHostTakesFinish = false);
 +
-+    /** For a host that stops the takes of the audio inputs it records itself (those that
-+        record through it): asked as recording stops to get them ready to stop (before any
++    /** For a host that stops the takes of the inputs it records itself (audio and MIDI, those
++        that record through it): asked as recording stops to get them ready to stop (before any
 +        input's stopped), then to stop them, handing back the clips they've made or why it
 +        couldn't. False from the first: it doesn't, and each input's asked as before. */
 +    static inline std::function<bool (EditPlaybackContext&, const InputDeviceInstance::StopRecordingParameters&)> hostPreparesToStopTakes;
@@ -62,9 +62,9 @@
 -    // Prepare all to stop first to avoid extra audio blocks
 -    for (auto in : allInputs)
 -        in->prepareToStopRecording (params.targetsToStop);
-+    // The audio inputs a host stops itself
++    // The inputs a host stops itself
 +    const bool hostStops = hostPreparesToStopTakes && hostStopsTakes && hostPreparesToStopTakes (*this, params);
-+    auto stoppedByHost = [&] (InputDeviceInstance* in) { return hostStops && in->recordsThroughHost() && waveInputs.contains (in); };
++    auto stoppedByHost = [&] (InputDeviceInstance* in) { return hostStops && in->recordsThroughHost(); };
  
 +    // Prepare all to stop first to avoid extra audio blocks (but not inputs a host records,
 +    // whose takes may finish themselves)

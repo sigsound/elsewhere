@@ -9,8 +9,8 @@
 +        the input's own say (no function, or none given, to leave it to the input). */
 +    static inline std::function<std::optional<bool> (InputDeviceInstance&)> hostRecordsFrom;
 +
-+    /** For a host that starts the takes of the inputs it records itself (those that record
-+        through it): asked, as recording starts, to get them ready (before any other input),
++    /** For a host that starts the takes of the inputs it records itself (audio and MIDI, those
++        that record through it): asked, as recording starts, to get them ready (before any other input),
 +        saying whether it has any to start or why it can't record (empty: it doesn't, and
 +        each input's asked as before); and to start them once playing has. */
 +    struct HostTakes { bool any = false; juce::String error; };
@@ -51,7 +51,7 @@
      for (int i = midiInputs.size(); --i >= 0 && ! anyContextHasErrors();)
          if (auto mi = midiInputs.getUnchecked (i))
 -            if (mi->isRecordingActive())
-+            if (records (*mi))
++            if (! (host && mi->recordsThroughHost()) && records (*mi))
                  inputAndContexts.push_back ({ mi, mi->prepareToRecord (getDefaultRecordingParameters (*this, start, punchIn)) });
  
      // Check if any devices started
