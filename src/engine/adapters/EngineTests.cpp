@@ -11491,9 +11491,28 @@ namespace
 
                     if (! run.declined)
                         c.check ("input through the device layer" + at + ": played by the engine", onEngine);
+                    // (for a failure: the levels heard, round where they're out of step)
+                    juce::String whereOut;
+
+                    if (! (flat && inStep))
+                    {
+                        whereOut << (flat ? "" : ", not one level a block");
+
+                        whereOut << ", levels";
+
+                        for (size_t k = 0; k < std::min<size_t> (levels.size(), 40); ++k)
+                            whereOut << " " << juce::String (levels[k] / levels[0], 2);
+
+                        whereOut << ", zeros at";
+
+                        for (size_t b = 0; ! out.empty() && (b + 1) * (size_t) block <= out[0].size(); ++b)
+                            if (out[0][b * (size_t) block] == 0.0f)
+                                whereOut << " " << (int) b;
+                    }
+
                     c.check ("input through the device layer" + at + ": heard every block, in order, none lost or repeated",
                              flat && inStep, juce::String ((int) levels.size()) + " blocks heard, "
-                                               + juce::String (engine::LivePlayback::getNumSongGuestMutedBlocks() - muted0) + " gone silent late");
+                                               + juce::String (engine::LivePlayback::getNumSongGuestMutedBlocks() - muted0) + " gone silent late" + whereOut);
 
                     const auto handed = engine::LivePlayback::getNumInputsHandedBlocks() - handed0;
                     const auto skipped = engine::LivePlayback::getNumInputsSkippedBlocks() - skipped0;
@@ -28065,6 +28084,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         // (whether it's playing and recording are compared as each live case plays; all through
         // the tests, they're apart only as a song starts or stops, the engine's playing from
         // when it's due to on the next block: for the record)
+        c.check ("recording started with the engine getting its audio takes ready and starting them itself, all through the tests",
+                 engine::Recording::getNumStartsByEngine() > 0, juce::String (engine::Recording::getNumStartsByEngine()) + " starts");
         const auto targets = engine::Recording::getTargetReads();
         c.check ("what each input records onto as recording starts: read from the song, all through the tests, as Tracktion's input has it",
                  targets.first > 0 && targets.second == 0,

@@ -4694,6 +4694,17 @@ nothing that plays sound depends on Tracktion's objects.
     or one of Tracktion's hosted MIDI inputs). Tests: the full suites. Failing with no
     targets read: the record suite's takes put nothing on the tracks (20 failures).
 
+    15h-6e-8b: as recording starts, the engine gets its audio takes ready and starts them
+    itself: for each audio input it records (latest first, as Tracktion's context went
+    through them), whether it records is the song's say, its takes are got ready from the
+    song's targets, and once playing has started they start. Tracktion's context asks the
+    engine (`hostPreparesTakes`, `hostStartsTakes`, in the recording-inputs patch) in place of
+    asking those inputs, before it asks any other (a track's own input, MIDI inputs: 6e-9);
+    an error getting them ready fails the start as before, and what was got ready is let go.
+    Tests: the full suites, every start of a recording all through them the engine's.
+    Failing with the takes got ready but never started: the record suite's takes put nothing
+    on the tracks (16 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

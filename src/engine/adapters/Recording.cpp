@@ -129,6 +129,8 @@ namespace
     }
 
     std::atomic<int64_t> targetReads { 0 }, targetsDiffering { 0 };
+    std::atomic<int> startsPrepared { 0 };
+    std::atomic<bool> enginesStartTakes { true };
 
     /** The targets an input records onto as recording starts, each once: the engine's say,
         from the song (where it's armed, if it makes recordings), but those its take goes to a
@@ -1061,6 +1063,45 @@ namespace
             return others;
         }
 
+        //==============================================================================
+        /** Recording starting, by the engine: whether this input records (the song's say), and
+            if it does its takes got ready, to start once playing has. Returns why it can't, if
+            it can't; `any` set if it has takes to start. */
+        juce::String prepareTakes (te::TimePosition start, te::TimePosition punchIn, bool& any)
+        {
+            pending.clear();
+
+            if (! recordsAsSongHasIt (instance, std::nullopt).value_or (instance.isRecordingActive()))
+                return {};
+
+            for (auto& r : prepareToRecord (te::getDefaultRecordingParameters (context, start, punchIn)))
+            {
+                if (! r)
+                {
+                    pending.clear();
+                    return r.error();
+                }
+
+                pending.push_back (std::move (*r));
+            }
+
+            any = any || ! pending.empty();
+            return {};
+        }
+
+        void startTakes()
+        {
+            if (pending.empty())
+                return;
+
+            auto ready = std::move (pending);
+            pending.clear();
+            [[maybe_unused]] auto left = startRecording (std::move (ready));
+            jassert (left.empty());
+        }
+
+        void dropTakes()        { pending.clear(); }
+
         void addBlock (te::TimePosition blockStart, int numSamples) override
         {
             // The engine's timing feeds the takes itself
@@ -1217,6 +1258,7 @@ namespace
         std::shared_ptr<TakeFeed> feed;
         mutable std::shared_mutex lock;     // the takes: changed on the message thread, read on the audio thread
         std::vector<std::unique_ptr<Take>> takes;
+        std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> pending;   // got ready, to start once playing has
 
         static bool contains (const std::vector<te::EditItemID>& ids, te::EditItemID id)
         {
@@ -1977,6 +2019,54 @@ void install (te::Engine&)
     // and the inputs' settings
     te::EditPlaybackContext::hostRecordsFrom = [] (te::InputDeviceInstance& in) { return recordsAsSongHasIt (in, std::nullopt); };
 
+    // The engine's audio takes got ready and started by the engine, as recording starts (each
+    // of the inputs it records, latest first, as Tracktion's context goes through them)
+    te::EditPlaybackContext::hostPreparesTakes = [] (te::EditPlaybackContext& context, te::TimePosition start, te::TimePosition punchIn)
+        -> std::optional<te::EditPlaybackContext::HostTakes>
+    {
+        if (! isOwn() || ! enginesStartTakes.load())
+            return std::nullopt;
+
+        const auto feed = takeFeedFor (context);
+        te::EditPlaybackContext::HostTakes result;
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
+        }
+
+        for (auto* r : recordings)
+        {
+            result.error = r->prepareTakes (start, punchIn, result.any);
+
+            if (result.error.isNotEmpty())
+            {
+                for (auto* other : recordings)
+                    other->dropTakes();
+
+                break;
+            }
+        }
+
+        startsPrepared.fetch_add (1, std::memory_order_relaxed);
+        return result;
+    };
+
+    te::EditPlaybackContext::hostStartsTakes = [] (te::EditPlaybackContext& context)
+    {
+        const auto feed = takeFeedFor (context);
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
+        }
+
+        for (auto* r : recordings)
+            r->startTakes();
+    };
+
     // What a recording's file is called: the engine's. Tracktion's choice is handed over to
     // compare (any difference noted, apart from what the engine does better), and kept on
     // its fallback.
@@ -2092,6 +2182,8 @@ void install (te::Engine&)
 }
 
 int getNumTakesStarted()    { return takesStarted.load(); }
+int getNumStartsByEngine()  { return startsPrepared.load(); }
+void startTakesByEngine (bool on)   { enginesStartTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }
 
