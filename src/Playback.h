@@ -5,10 +5,17 @@
 
 #include "Common.h"
 #include "engine/adapters/EditTransport.h"
+#include "engine/SongEdits.h"
 #include "engine/TimeRange.h"
 #include "engine/Tree.h"
 #include "engine/Values.h"
 #include "engine/BeatClock.h"
+
+
+namespace elsewhere::engine
+{
+    song::LoopBrace loopBraceOf (te::Edit&);    // (SongState.h, which can't be included here)
+}
 
 namespace elsewhere::engine
 {
@@ -89,19 +96,19 @@ public:
     //==============================================================================
     /*  Punch and loop share the brace on the ruler: with punch on it marks where recording
         happens, and the engine can't do both at once, so turning one on turns the other off. */
-    bool isLooping() const                      { return engine::Values::getBool (transportNode(), "looping", false); }
+    bool isLooping() const                      { return engine::loopBraceOf (edit).looping; }
 
     void setLooping (bool loop)                 { engine::edits::setLooping (edit, loop); }
 
-    bool isPunching() const                     { return engine::Values::getBool (transportNode(), "recordPunchInOut", false); }
+    bool isPunching() const                     { return engine::loopBraceOf (edit).punching; }
 
     void setPunching (bool punch)               { engine::edits::setPunching (edit, punch); }
 
     /** The brace on the ruler: the loop, or where recording punches in and out. */
     engine::TimeRange getLoopRange() const
     {
-        auto& t = transportNode();
-        return { engine::Values::getDouble (t, "loopPoint1", 0.0), engine::Values::getDouble (t, "loopPoint2", 0.0) };
+        const auto brace = engine::loopBraceOf (edit);
+        return { brace.start, brace.end };
     }
     void setLoopRange (engine::TimeRange r)
     {
@@ -244,12 +251,6 @@ private:
 
     te::TransportControl& transport() const    { return edit.getTransport(); }
 
-    const engine::Node& transportNode() const
-    {
-        static const engine::Node none ("TRANSPORT");
-        auto* t = engine::songOf (edit).firstChild ("TRANSPORT");
-        return t != nullptr ? *t : none;
-    }
     engine::SongTransport& song() const         { return engine::transportOf (edit); }
 
     static inline const juce::Identifier preRollProp { "elsewherePreRollBars" };

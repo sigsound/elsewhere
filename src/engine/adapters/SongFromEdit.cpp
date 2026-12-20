@@ -2190,14 +2190,13 @@ TempoMap songTempoOf (te::Edit& edit)
 
 TransportState transportStateOf (te::Edit& edit)
 {
-    auto& transport = edit.getTransport();
-    const auto loop = transport.getLoopRange();
+    const auto brace = loopBraceOf (edit);
 
     TransportState t;
-    t.recording = transport.isRecording();
-    t.looping = transport.looping.get();
-    t.loopStartSeconds = loop.getStart().inSeconds();
-    t.loopEndSeconds = loop.getEnd().inSeconds();
+    t.recording = edit.getTransport().isRecording();
+    t.looping = brace.looping;
+    t.loopStartSeconds = brace.start;
+    t.loopEndSeconds = brace.end;
     return t;
 }
 

@@ -4556,6 +4556,33 @@ nothing that plays sound depends on Tracktion's objects.
     recording suite never finishes (the context's wait for the next block waits for ever, on a
     state that no longer moves), caught by the suites' time limits.
 
+    15h-6e-7, the transport the engine's, split (19 December 2026). The app reads and changes
+    the transport through `Playback` and the engine's `SongTransport` alone; Tracktion's
+    `TransportControl` is left to the adapters and Tracktion's own insides. The steps:
+    - 15h-6e-7a, the brace on the ruler (the loop, or the punch in and out) read from the song.
+    - 15h-6e-7b, the engine's transport the one that says where the song is and whether it
+      plays, Tracktion's following it.
+    - 15h-6e-7c, whether it records, and when it started, the engine's.
+    - 15h-6e-7d, what's still Tracktion's (plug-ins' play head, automation recording, the
+      control surface's winding) read from the engine.
+    - 15h-6e-7e, the last calls on Tracktion's transport (stopping every song's, letting a
+      context go) through `Playback`.
+
+    15h-6e-7a: the brace on the ruler is read from the song (`song::loopBraceOf`, on its
+    TRANSPORT): whether it loops or punches, and where, the earlier point first, as Tracktion
+    has it. The transport's plan, the takes' plans and the end of a recording, the song's
+    state, the transport's driver, the control surface and `Playback` all read it there; each
+    read's compared with Tracktion's transport, which still keeps it in step (its own looping
+    and punching, a song's own MIDI inputs going round a loop, are 7d's). `Playback` read the
+    points as written, either way round; now the earlier's always first. Tests: the brace the
+    same as Tracktion's however it's set (by the engine's edits or Tracktion's own, the points
+    either way round), and every read all through the tests the same, to within a nanosecond:
+    the song keeps a point as it's written to the file, to 15 or 16 figures, where Tracktion
+    keeps the number it was given (482 of 83336 reads apart by less than that the first time
+    round, where a test set the points to fractions of a second, such as 10.02809).
+    Failing with the points
+    as written: the check fails, Tracktion's first point after its second.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

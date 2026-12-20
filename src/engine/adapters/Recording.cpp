@@ -157,8 +157,9 @@ namespace
         takePlan::Song song;
         song.playStart = playStart;
         song.recordStart = recordStart;
-        song.punching = context.edit.recordingPunchInOut;
-        song.loop = rangeOfTime (context.transport.getLoopRange());
+        const auto brace = loopBraceOf (context.edit);
+        song.punching = brace.punching;
+        song.loop = { brace.start, brace.end };
         song.looping = context.isLooping();
         song.playLoopStart = context.getLoopTimes().getStart().inSeconds();
         song.countIn = countsIn (context.edit);
@@ -1407,9 +1408,9 @@ namespace
             f.sampleRate = recorded->sampleRate;
             f.hitThreshold = hitThreshold;
             f.looping = ! slot && params.isLooping;
-            f.punching = ! slot && edit.recordingPunchInOut;
+            f.punching = ! slot && loopBraceOf (edit).punching;
             f.replacing = inputSettingsOf (device).mergeMode == 1;
-            f.loop = { edit.getTransport().getLoopRange().getStart(), params.markedRange.getEnd() };
+            f.loop = { te::TimePosition::fromSeconds (loopBraceOf (edit).start), params.markedRange.getEnd() };
 
             const auto layout = layOutTake (edit.engine, f);
             return putInTake (device, edit, *owner, target, file, layout);
@@ -1753,7 +1754,7 @@ namespace
             f.recorded = { punch.getStart(), params.unloopedTimeToEndRecording };
             f.loop = params.markedRange;
             f.looping = slot == nullptr && params.isLooping;
-            f.punching = slot == nullptr && edit.recordingPunchInOut;
+            f.punching = slot == nullptr && loopBraceOf (edit).punching;
             f.countIn = countsIn (edit);
             f.keep = createTakes ? MidiTakeFacts::Keep::takes
                                  : (device.replaceExistingClips ? MidiTakeFacts::Keep::replace
@@ -1906,7 +1907,7 @@ void stopSlotRecording (te::Edit& edit)
             te::InputDeviceInstance::StopRecordingParameters params;
             params.targetsToStop = { rec.slot };
             params.unloopedTimeToEndRecording = epc->getUnloopedPosition();
-            params.markedRange = edit.getTransport().getLoopRange();
+            params.markedRange = { te::TimePosition::fromSeconds (loopBraceOf (edit).start), te::TimePosition::fromSeconds (loopBraceOf (edit).end) };
             [[maybe_unused]] auto clips = in->stopRecording (params);
         }
     }

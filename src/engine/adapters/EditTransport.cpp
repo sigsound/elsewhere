@@ -4,6 +4,7 @@
 #include "../../Common.h"
 #include "EditTransport.h"
 #include "LivePlayback.h"
+#include "SongState.h"
 
 #include <map>
 
@@ -106,10 +107,10 @@ namespace
         }
 
         // Song
-        double loopStart() const override               { return tc().getLoopRange().getStart().inSeconds(); }
-        double loopEnd() const override                 { return tc().getLoopRange().getEnd().inSeconds(); }
-        bool isLooping() const override                 { return tc().looping.get(); }
-        bool isPunching() const override                { return edit.recordingPunchInOut.get(); }
+        double loopStart() const override               { return loopBraceOf (edit).start; }
+        double loopEnd() const override                 { return loopBraceOf (edit).end; }
+        bool isLooping() const override                 { return loopBraceOf (edit).looping; }
+        bool isPunching() const override                { return loopBraceOf (edit).punching; }
         int preRollBars() const override                { return (int) edit.state.getProperty (preRollProp, 0); }
 
         double barsBefore (double seconds, int bars) const override

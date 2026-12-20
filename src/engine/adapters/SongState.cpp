@@ -66,6 +66,42 @@ const ValueTreeMirror& mirrorOf (te::Edit& edit)
 }
 
 const Node& songOf (te::Edit& edit)                 { return mirrorOf (edit).tree().root(); }
+namespace
+{
+    std::atomic<int64_t> braceReads { 0 }, braceDifferences { 0 };
+}
+
+juce::String& lastBraceDifference();
+
+song::LoopBrace loopBraceOf (te::Edit& edit)
+{
+    const auto ours = song::loopBraceOf (songOf (edit));
+    auto& tc = edit.getTransport();
+    const auto loop = tc.getLoopRange();
+    const song::LoopBrace theirs { tc.looping.get(), edit.recordingPunchInOut.get(), loop.getStart().inSeconds(), loop.getEnd().inSeconds() };
+    braceReads.fetch_add (1, std::memory_order_relaxed);
+
+    // (to within a nanosecond: the song keeps each point as written, to 15 or 16 figures, as
+    // the file does; Tracktion keeps the number it was given)
+    auto near = [] (double a, double b) { return std::abs (a - b) <= 1.0e-9; };
+
+    if (ours.looping != theirs.looping || ours.punching != theirs.punching || ! near (ours.start, theirs.start) || ! near (ours.end, theirs.end))
+    {
+        braceDifferences.fetch_add (1, std::memory_order_relaxed);
+        auto say = [] (const song::LoopBrace& b)
+        {
+            return juce::String (b.looping ? "looping " : "") + (b.punching ? "punching " : "") + juce::String (b.start, 17) + " to " + juce::String (b.end, 17);
+        };
+
+        lastBraceDifference() = say (ours) + " against Tracktion's " + say (theirs) + " in " + edit.getName();
+    }
+
+    return ours;
+}
+
+std::pair<int64_t, int64_t> getLoopBraceReads() noexcept    { return { braceReads.load(), braceDifferences.load() }; }
+juce::String& lastBraceDifference()                         { static juce::String s; return s; }
+
 Tree& songTreeOf (te::Edit& edit)                   { return const_cast<Tree&> (mirrorOf (edit).tree()); }  // (the mirror's tree is changed only by its source)
 const Node* nodeOf (const te::Track& t)             { return mirrorOf (t.edit).nodeFor (t.state); }
 const Node* nodeOf (const te::Clip& c)              { return mirrorOf (c.edit).nodeFor (c.state); }

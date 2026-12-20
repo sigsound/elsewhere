@@ -718,9 +718,9 @@ private:
         s.readingAutomation = automation.isReadingAutomation();
         s.writingAutomation = AutomationWriting::isOn (*edit);
         s.snap = tc.snapToTimecode;
-        s.loop = tc.looping;
+        s.loop = loopBraceOf (*edit).looping;
         s.click = edit->clickTrackEnabled;
-        s.punch = edit->recordingPunchInOut;
+        s.punch = loopBraceOf (*edit).punching;
         s.sync = edit->isTimecodeSyncEnabled();
         s.playInStop = playsInStop();
         s.scrolling = isScrolling();

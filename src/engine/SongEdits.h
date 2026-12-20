@@ -833,6 +833,18 @@ namespace song
 
     /** Punching in and out on or off; turning it on turns looping off. */
     void setPunching (Writer&, const Node& transport, bool on);
+
+    /** The brace on the ruler as the song has it (its TRANSPORT): whether it loops or punches
+        in and out, and where, in seconds, the earlier of its two points first. */
+    struct LoopBrace
+    {
+        bool looping = false, punching = false;
+        double start = 0.0, end = 0.0;
+
+        bool operator== (const LoopBrace&) const = default;
+    };
+
+    LoopBrace loopBraceOf (const Node& song);
 }
 
 } // namespace elsewhere::engine

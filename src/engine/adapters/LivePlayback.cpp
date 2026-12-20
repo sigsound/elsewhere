@@ -3,6 +3,7 @@
 
 #include "../RealtimeThread.h"
 #include "LivePlayback.h"
+#include "SongState.h"
 #include "AutomationWriting.h"
 #include "../../LambdaTimer.h"
 #include "../BeatClock.h"
@@ -57,11 +58,12 @@ namespace
         auto& edit = tc.edit;
         auto& tempo = edit.tempoSequence;
         TransportPlan::Song song;
+        const auto brace = loopBraceOf (edit);
         song.position = tc.getPosition().inSeconds();
-        song.looping = tc.looping.get();
-        song.punching = edit.recordingPunchInOut.get();
-        song.loopStart = tc.getLoopRange().getStart().inSeconds();
-        song.loopEnd = tc.getLoopRange().getEnd().inSeconds();
+        song.looping = brace.looping;
+        song.punching = brace.punching;
+        song.loopStart = brace.start;
+        song.loopEnd = brace.end;
         song.countInBeats = edit.getNumCountInBeats();
         song.toBeats = [&tempo] (double t) { return tempo.toBeats (te::TimePosition::fromSeconds (t)).inBeats(); };
         song.toTime = [&tempo] (double b) { return tempo.toTime (te::BeatPosition::fromBeats (b)).inSeconds(); };

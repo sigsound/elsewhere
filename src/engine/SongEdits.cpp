@@ -2573,6 +2573,22 @@ void setLooping (Writer& w, const Node& transport, bool on)
         setProperty (w, *t, "looping", on ? "1" : "0", Writer::Undo::no);
 }
 
+LoopBrace loopBraceOf (const Node& song)
+{
+    LoopBrace b;
+
+    if (auto* t = song.firstChild ("TRANSPORT"))
+    {
+        const auto a = Values::getDouble (*t, "loopPoint1", 0.0), z = Values::getDouble (*t, "loopPoint2", 0.0);
+        b.looping = Values::getBool (*t, "looping", false);
+        b.punching = Values::getBool (*t, "recordPunchInOut", false);
+        b.start = std::min (a, z);
+        b.end = std::max (a, z);
+    }
+
+    return b;
+}
+
 void setPunching (Writer& w, const Node& transport, bool on)
 {
     const auto path = transport.path();

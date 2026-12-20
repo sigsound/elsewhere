@@ -21391,6 +21391,49 @@ namespace
         own: looping, punching in and out, the loop, the pre-roll, the click and the launch
         quantisation from the transport bar; markers added, renamed, deleted and gone to; and
         the clip list's markers and clips, with the tempo changed elsewhere and undo and redo. */
+    // 15h-6e-7a: the brace on the ruler (the loop, or where recording punches in and out) read
+    // from the song, as Tracktion's transport has it, however it's set: by the engine's edits,
+    // or by Tracktion's own (its points either way round)
+    void loopBraceFromSong (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto edit = te::createEmptyEdit (engine, outDir.getChildFile ("brace.tracktionedit"));
+        auto& tc = edit->getTransport();
+        const auto readsAtStart = engine::getLoopBraceReads();
+        juce::StringArray wrong;
+
+        auto same = [&] (const juce::String& what)
+        {
+            const auto ours = engine::loopBraceOf (*edit);
+            const auto loop = tc.getLoopRange();
+
+            if (ours.looping != tc.looping.get() || ours.punching != edit->recordingPunchInOut.get()
+                 || ours.start != loop.getStart().inSeconds() || ours.end != loop.getEnd().inSeconds())
+                wrong.add (what + " (" + juce::String (ours.start) + " to " + juce::String (ours.end) + ")");
+        };
+
+        same ("a new song");
+        engine::edits::setLoopRange (*edit, { te::TimePosition::fromSeconds (2.0), te::TimePosition::fromSeconds (6.5) });
+        same ("the loop set");
+        engine::edits::setLooping (*edit, true);
+        same ("looping");
+        engine::edits::setPunching (*edit, true);
+        same ("punching, which stops it looping");
+        engine::edits::setPunching (*edit, false);
+        same ("neither");
+        tc.setLoopPoint1 (te::TimePosition::fromSeconds (9.0));
+        same ("Tracktion's first point after its second");
+        tc.looping = true;
+        same ("Tracktion's own looping");
+        edit->recordingPunchInOut = true;
+        same ("Tracktion's own punching");
+
+        const auto reads = engine::getLoopBraceReads();
+        const bool ordered = engine::loopBraceOf (*edit).start == 6.5 && engine::loopBraceOf (*edit).end == 9.0;
+        c.check ("the brace on the ruler read from the song, as Tracktion's transport has it, however it's set (its points either way round)",
+                 wrong.isEmpty() && ordered && reads.second == readsAtStart.second && reads.first > readsAtStart.first,
+                 wrong.joinIntoString ("; ") + (ordered ? "" : " not ordered"));
+    }
+
     void transportAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("transport");
@@ -27666,6 +27709,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("device windows by id").contains (only))
             deviceWindowsById (c, engine, outDir);
 
+        if (juce::String ("the brace on the ruler").contains (only))
+            loopBraceFromSong (c, engine, outDir);
+
         if (juce::String ("presets by the engine").contains (only))
             presetsByTheEngine (c, engine, outDir);
 
@@ -27929,6 +27975,15 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     trackMenusAgainstTracktion (c, engine, outDir);
     albumAgainstTracktion (c, engine, outDir);
     shuffleAgainstTracktion (c, engine, outDir);
+    loopBraceFromSong (c, engine, outDir);
+
+    {
+        const auto reads = engine::getLoopBraceReads();
+        c.check ("the brace on the ruler: every read of it from the song, all through the tests, as Tracktion's transport has it",
+                 reads.first > 0 && reads.second == 0,
+                 juce::String (reads.second) + " of " + juce::String (reads.first) + " differ"
+                   + (reads.second > 0 ? "; the last: " + engine::lastBraceDifference() : juce::String()));
+    }
 
     {
         const int compared = engine::SongFile::getNumReadsCompared() - readsComparedAtStart;
