@@ -4648,6 +4648,27 @@ nothing that plays sound depends on Tracktion's objects.
     from Tracktion's, and the click only while recording would have stayed quiet recording
     with nothing armed as the song played.
 
+    15h-6e-7d-2: winding the play head is the engine's (`Winder`, in `SongTransport`): rewind or
+    fast forward held moves it as fast as time passes, a tenth faster every step (a twentieth
+    of a second apart) up to six times; rewind does nothing while fast forward's held too; a
+    jog wheel's step moves it a tenth of a second; never before the start. With snapping on
+    (the song's TRANSPORT "snapToTimecode", the surface's Snap button), a press first jumps
+    to the next line that way and winds only once it's been held half a second, every step
+    landing on a line. Snapping's on unless the song says otherwise, and the grid's a
+    millisecond, as Tracktion's has been (nothing in the app sets another): the song's beats
+    are for when the app has a grid of its own to choose. While it's held the play head's dragged (Tracktion's transport too, for the play
+    head it plays from), and the song's transport's adapter steps it on a timer. The control
+    surface winds through `Playback` (`wind`, `jog`), and reads whether it snaps from the
+    song. The rest of 7d was the engine's already: plug-ins the engine hosts are given the
+    engine's transport each block (recording, the loop, where it is; Tracktion's play head
+    is only checked against it, and plays the plug-ins it still hosts), and automation's
+    written by the engine's `AutomationWriter`, which reads the transport through
+    `Playback`. Still Tracktion's: whether it's safe recording, which the app never turns on.
+    Tests: the winding on its own (speeding up, rewind, both held, snapping, the jog wheel)
+    and on the surface (fast forward held winds on and drags, rewind winds back, the jog
+    wheel, snapping to the millisecond and not). Failing with fast forward and rewind
+    swapped: both of the surface's winding checks fail.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

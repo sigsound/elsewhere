@@ -126,6 +126,12 @@ public:
     /** Stops, or when already stopped goes back to the start. */
     void stopOrReturnToZero()                   { song().stopOrReturnToZero(); }
 
+    /** Rewind or fast forward pressed or let go: the play head winds while it's held. */
+    void wind (bool forwards, bool down)        { song().wind (forwards, down, juce::Time::getMillisecondCounterHiRes() / 1000.0); }
+    bool isWinding() const                      { return song().isWinding(); }
+    /** A jog wheel turned (forwards positive), each step a tenth of a second. */
+    void jog (double turns)                     { song().jog (turns); }
+
     /** The record button: starts recording (running up to a punch-in, or from the top of a
         loop) or stops it. */
     void toggleRecord()

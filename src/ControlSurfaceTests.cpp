@@ -149,6 +149,56 @@ int run (te::Engine& engine, const juce::File& outDir)
             log.text << "  SKIP  Stop (needs a MIDI input on this machine to switch the surface on)\n";
         }
 
+        // Winding, by the engine: fast forward and rewind held, the jog wheel (and onto the
+        // song's beats with snapping on)
+        if (own)
+        {
+            Playback p (editA);
+            p.stop();
+            p.setPosition (4.0);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+            // (snapping, on unless the song says otherwise, a press waits half a second to wind)
+            sendToSurface (engine, { 0x90, 0x5c, 0x7f });
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (1100);
+            const bool held = p.isWinding() && p.isUserDragging();
+            sendToSurface (engine, { 0x90, 0x5c, 0x00 });
+            const double wound = p.getPosition();
+            log.check (held && ! p.isWinding() && ! p.isUserDragging() && wound > 4.3 && wound < 4.0 + 1.2 * 6.0,
+                       "holding fast forward winds the play head on, dragging it, and letting go stops (4 to " + juce::String (wound, 3) + ")");
+
+            sendToSurface (engine, { 0x90, 0x5b, 0x7f });
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (900);
+            sendToSurface (engine, { 0x90, 0x5b, 0x00 });
+            const double back = p.getPosition();
+            log.check (back < wound - 0.1, "and rewind winds it back (" + juce::String (wound, 3) + " to " + juce::String (back, 3) + ")");
+
+            p.setPosition (2.0);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
+            for (int i = 0; i < 4; ++i)
+                sendToSurface (engine, { 0xb0, 0x3c, 0x01 });
+
+            const double jogged = p.getPosition();
+            log.check (std::abs (jogged - 2.2) < 1.0e-6, "the jog wheel moves it a twentieth of a second a click (2 to " + juce::String (jogged, 4) + ")");
+
+            // Snapping (on unless the song says otherwise), to the millisecond
+            p.setPosition (2.1004);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            sendToSurface (engine, { 0xb0, 0x3c, 0x01 });
+            const double snapped = p.getPosition();
+            log.check (std::abs (snapped - 2.151) < 1.0e-9, "and snapping, onto the next millisecond (2.1004 to " + juce::String (snapped, 6) + ")");
+
+            editA.getTransport().snapToTimecode = false;
+            p.setPosition (2.1004);
+            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+            sendToSurface (engine, { 0xb0, 0x3c, 0x01 });
+            const double free = p.getPosition();
+            log.check (std::abs (free - 2.1504) < 1.0e-9, "and with snapping off, not (2.1004 to " + juce::String (free, 6) + ")");
+            editA.getTransport().snapToTimecode = true;
+            p.setPosition (0.0);
+        }
+
         ControlSurfaces::detach (vs);
         log.check (! ControlSurfaces::isAttached (editA), "and lets go when the project closes");
         ElsewhereUIBehaviour::currentEdit() = nullptr;

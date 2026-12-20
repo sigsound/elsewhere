@@ -16,10 +16,13 @@ namespace
 {
     const juce::Identifier preRollProp { "elsewherePreRollBars" };
 
+    double secondsNow()     { return juce::Time::getMillisecondCounterHiRes() / 1000.0; }
+
     /** One song's transport, with what it tells (Tracktion's transport) and what it reads of the
         song; gone when the song is. */
     class EditTransport final : private SongTransport::Driver,
                                 private SongTransport::Song,
+                                private juce::Timer,
                                 private juce::ChangeListener,
                                 private te::SelectableListener
     {
@@ -132,6 +135,22 @@ namespace
             return put;
         }
         bool isUserDragging() const override            { return tc().isUserDragging(); }
+        /** Winding held: the play head's dragged (Tracktion's transport's dragging it too,
+            for the play head it plays from), and wound on every twentieth of a second. */
+        void windingHeld (bool held) override
+        {
+            tc().setUserDragging (held);
+
+            if (held)
+                startTimer (20);
+            else
+                stopTimer();
+        }
+        void timerCallback() override
+        {
+            if (! isGone())
+                transport.keepWinding (secondsNow());
+        }
         /** Whether it's playing: the engine's transport, while the song's connected. */
         bool isPlaying() const override                 { return isPlayingNow (edit); }
         bool isRecording() const override               { return isRecordingNow (edit); }
@@ -148,6 +167,14 @@ namespace
             auto& ts = edit.tempoSequence;
             const auto at = te::TimePosition::fromSeconds (seconds);
             return ts.toTime (ts.toBeats (at) - te::BeatDuration::fromBeats (bars * ts.getTimeSig (0)->numerator.get())).inSeconds();
+        }
+
+        /** Winding snaps to the grid: a millisecond, there being no other the song asks for. */
+        bool snaps() const override                     { return song::snapsOf (songOf (edit)); }
+        double snapped (double seconds, bool forwards) const override
+        {
+            const double ms = seconds * 1000.0;
+            return (forwards ? std::ceil (ms - 1.0e-6) : std::floor (ms + 1.0e-6)) / 1000.0;
         }
 
         void changeListenerCallback (juce::ChangeBroadcaster*) override     { transport.followed(); }

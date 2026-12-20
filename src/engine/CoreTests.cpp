@@ -21,6 +21,7 @@
 #include "InputRouting.h"
 #include "SongUpgrades.h"
 #include "SongTransport.h"
+#include "Winding.h"
 #include "Transport.h"
 #include "LiveTiming.h"
 #include "TransportPlan.h"
@@ -6941,6 +6942,92 @@ namespace
                  reading == LevelMeter::maxReaders - 2 && after.isReading(), std::to_string (reading));
     }
 
+    void windingChecks (Checks& c)
+    {
+        auto near = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
+
+        // Fast forward held a second, a step every twentieth: as fast as time, a tenth faster
+        // each step, up to six times
+        {
+            // (the press is a step of its own, moving nowhere, so the first tick's a tenth faster)
+            Winder w;
+            double at = 2.0, expected = 2.0, accel = 1.1;
+            bool moved = w.press (true, true, 10.0, at, {}).has_value();
+            at = moved ? 2.0 : at;
+
+            for (int i = 1; i <= 50; ++i)
+            {
+                if (auto to = w.tick (10.0 + i * 0.02, at, {}))
+                    at = *to;
+
+                expected += 0.02 * accel;
+                accel = std::min (accel + 0.1, 6.0);
+            }
+
+            c.check ("winding: fast forward held a second goes as fast as time, a tenth faster each step, up to six times",
+                     moved && near (at, expected) && w.isHeld(), std::to_string (at) + " against " + std::to_string (expected));
+
+            w.press (true, false, 11.0, at, {});
+            c.check ("winding: and let go, it stops", ! w.isHeld() && ! w.tick (11.02, at, {}).has_value());
+        }
+
+        // Rewind: back, never before the start; nothing while fast forward's held too
+        {
+            Winder w;
+            double at = 0.05;
+            w.press (false, true, 0.0, at, {});
+
+            for (int i = 1; i <= 10; ++i)
+                if (auto to = w.tick (i * 0.02, at, {}))
+                    at = *to;
+
+            c.check ("winding: rewind goes back, and no further than the start", at == 0.0, std::to_string (at));
+
+            Winder both;
+            at = 5.0;
+            both.press (true, true, 0.0, at, {});
+            both.press (false, true, 0.0, at, {});
+
+            for (int i = 1; i <= 10; ++i)
+                if (auto to = both.tick (i * 0.02, at, {}))
+                    at = *to;
+
+            c.check ("winding: with both held, fast forward's", at > 5.0, std::to_string (at));
+        }
+
+        // Snapping (to whole seconds here): a press jumps to the next line, then waits half a
+        // second before it winds, onto the lines
+        {
+            const Winder::Snap toSeconds = [] (double s, bool forwards) { return forwards ? std::ceil (s - 1.0e-9) : std::floor (s + 1.0e-9); };
+            Winder w;
+            const auto first = w.press (true, true, 0.0, 2.3, toSeconds);
+            const auto waiting = w.tick (0.2, 3.0, toSeconds);
+            double at = 3.0;
+
+            for (int i = 0; i < 40; ++i)
+                if (auto to = w.tick (0.5 + i * 0.02, at, toSeconds))
+                    at = *to;
+
+            c.check ("winding: snapping, a press jumps to the next line, waits half a second, then winds onto the lines",
+                     first.has_value() && near (*first, 3.0) && ! waiting.has_value() && at > 3.0 && near (at, std::round (at)),
+                     std::to_string (first.value_or (-1.0)) + ", then " + std::to_string (at));
+
+            Winder back;
+            const auto r = back.press (false, true, 0.0, 3.0, toSeconds);
+            c.check ("winding: snapping, rewind from a line jumps to the one before", r.has_value() && near (*r, 2.0), std::to_string (r.value_or (-1.0)));
+        }
+
+        // The jog wheel: a tenth of a second a step, onto the lines when snapping, never before
+        // the start
+        {
+            const Winder::Snap toSeconds = [] (double s, bool forwards) { return forwards ? std::ceil (s - 1.0e-9) : std::floor (s + 1.0e-9); };
+            c.check ("winding: the jog wheel moves a tenth of a second a step",
+                     near (Winder::jog (1.0, 3.0, {}), 1.3) && near (Winder::jog (1.0, -2.0, {}), 0.8) && Winder::jog (0.1, -5.0, {}) == 0.0);
+            c.check ("winding: and onto the lines when snapping",
+                     near (Winder::jog (1.0, 3.0, toSeconds), 2.0) && near (Winder::jog (1.5, -2.0, toSeconds), 1.0));
+        }
+    }
+
     void songTransportChecks (Checks& c)
     {
         // What plays the song, pretended: it does as it's told, unless told to refuse
@@ -7817,6 +7904,7 @@ int run (std::ostream& log)
     songUpgradeChecks (c);
     levelMeterChecks (c);
     songTransportChecks (c);
+    windingChecks (c);
     liveInputsChecks (c);
     inputRoutingChecks (c);
     preparedOnceChecks (c);

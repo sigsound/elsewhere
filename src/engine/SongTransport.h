@@ -8,6 +8,9 @@
 #include <cmath>
 #include <functional>
 #include <map>
+#include <optional>
+
+#include "Winding.h"
 
 namespace elsewhere::engine
 {
@@ -47,6 +50,10 @@ public:
         /** Whether it's playing or recording now (for followed()). */
         virtual bool isPlaying() const = 0;
         virtual bool isRecording() const = 0;
+
+        /** Rewind or fast forward held down, or let go: while held, the play head's being
+            dragged, and keepWinding() wants calling every twentieth of a second or so. */
+        virtual void windingHeld (bool) {}
     };
 
     /** What it needs to know of the song: its loop or punch range and whether it loops or
@@ -62,6 +69,11 @@ public:
         virtual bool isPunching() const = 0;
         virtual int preRollBars() const = 0;
         virtual double barsBefore (double seconds, int bars) const = 0;
+
+        /** Whether winding snaps to the grid, and the grid's next line from a time, forwards
+            or back (the time itself if it's on one). */
+        virtual bool snaps() const                                      { return false; }
+        virtual double snapped (double seconds, bool) const             { return seconds; }
     };
 
     SongTransport (Driver& d, const Song& s) : driver (d), song (s) {}
@@ -115,6 +127,35 @@ public:
             stop();
         else
             setPosition (0.0);
+    }
+
+    //==============================================================================
+    /** Rewind or fast forward pressed or let go (`now` in seconds, on any clock that only goes
+        forwards): see Winder. */
+    void wind (bool forwards, bool down, double now)
+    {
+        const bool was = winder.isHeld();
+
+        if (auto to = winder.press (forwards, down, now, getPosition(), snapping()))
+            setPosition (*to);
+
+        if (winder.isHeld() != was)
+            driver.windingHeld (winder.isHeld());
+    }
+
+    /** While rewind or fast forward's held, every twentieth of a second or so. */
+    void keepWinding (double now)
+    {
+        if (auto to = winder.tick (now, getPosition(), snapping()))
+            setPosition (*to);
+    }
+
+    bool isWinding() const noexcept         { return winder.isHeld(); }
+
+    /** A jog wheel turned (forwards positive), each step a tenth of a second. */
+    void jog (double turns)
+    {
+        setPosition (Winder::jog (getPosition(), turns, snapping()));
     }
 
     /** Starts recording from where it is (records Session launches and automation even with
@@ -197,6 +238,16 @@ public:
     void unwatch (int key)                  { watchers.erase (key); }
 
 private:
+    Winder winder;
+
+    Winder::Snap snapping() const
+    {
+        if (! song.snaps())
+            return {};
+
+        return [this] (double s, bool forwards) { return song.snapped (s, forwards); };
+    }
+
     /** Where playing starts: the play head, or in a loop the loop's top. */
     double startOfPlaying() const
     {

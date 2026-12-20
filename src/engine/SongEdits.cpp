@@ -2589,6 +2589,14 @@ LoopBrace loopBraceOf (const Node& song)
     return b;
 }
 
+bool snapsOf (const Node& song)
+{
+    if (auto* t = song.firstChild ("TRANSPORT"))
+        return Values::getBool (*t, "snapToTimecode", true);
+
+    return true;
+}
+
 double putPositionOf (const Node& song)
 {
     if (auto* t = song.firstChild ("TRANSPORT"))

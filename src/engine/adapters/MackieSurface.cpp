@@ -709,7 +709,6 @@ private:
 
     Switches switches() override
     {
-        auto& tc = edit->getTransport();
         auto& automation = edit->getAutomationRecordManager();
         Playback playback (*edit);
         Switches s;
@@ -717,7 +716,7 @@ private:
         s.recording = playback.isRecording();
         s.readingAutomation = automation.isReadingAutomation();
         s.writingAutomation = AutomationWriting::isOn (*edit);
-        s.snap = tc.snapToTimecode;
+        s.snap = song::snapsOf (songOf (*edit));
         s.loop = loopBraceOf (*edit).looping;
         s.click = edit->clickTrackEnabled;
         s.punch = loopBraceOf (*edit).punching;
@@ -1024,17 +1023,17 @@ private:
 
             case Command::rewind:
                 if (ok && edit != nullptr)
-                    edit->getTransport().setRewindButtonDown (a.flag);
+                    Playback (*edit).wind (false, a.flag);
                 break;
 
             case Command::fastForward:
                 if (ok && edit != nullptr)
-                    edit->getTransport().setFastForwardButtonDown (a.flag);
+                    Playback (*edit).wind (true, a.flag);
                 break;
 
             case Command::jogWheel:
                 if (ok && edit != nullptr)
-                    te::scrub (edit->getTransport(), v);
+                    Playback (*edit).jog (v);
                 break;
 
             case Command::stop:
