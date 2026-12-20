@@ -28073,9 +28073,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
     {
         const auto reads = engine::LivePlayback::getClickRecordingReads();
-        c.check ("the click's \"only while recording\": every read of it from the engine (recording asked for, its count-in and all), all through the tests, as Tracktion's transport has it",
+        c.check ("the click's \"only while recording\": every read of it from the engine (recording asked for, its count-in and all), all through the tests, as Tracktion's transport has it (but for a block between the two being set)",
                  reads.first > 0 && reads.second == 0,
-                 juce::String (reads.second) + " of " + juce::String (reads.first) + " differ");
+                 juce::String (reads.second) + " of " + juce::String (reads.first) + " differ, "
+                     + juce::String (engine::LivePlayback::getClickRecordingSteps()) + " a block apart");
     }
 
     {

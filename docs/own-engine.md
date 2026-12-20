@@ -4757,6 +4757,13 @@ nothing that plays sound depends on Tracktion's objects.
     engine's times 10 ms late: the live recording cases record different notes from
     Tracktion's (6 failures).
 
+    The click's "only while recording" read from the engine is compared with Tracktion's
+    transport allowing one block out of step: the two are set one just after the other on
+    the main thread (as recording stops, the engine's first), so a read on the audio thread
+    can fall between them. A read that differs counts only if the one before it did too;
+    the single ones are counted apart (6 all through the tests). Failing with the engine's
+    left unset as recording starts while playing: 594 reads differ.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

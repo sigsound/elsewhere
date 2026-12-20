@@ -1733,12 +1733,17 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
         std::atomic<bool> recording { false };                  // from punching in until recording stops
         std::atomic<bool> recordAsked { false };                // from recording being asked for (its count-in and all) until it stops
+        mutable std::atomic<bool> clickDiffered { false };      // whether the click's last read of it differed from Tracktion's (audio thread)
     };
 
-    std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 };
+    std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 }, clickRecordingSteps { 0 };
 
     /** Whether the click's "only while recording" clicks: from recording being asked for, as
-        the engine has it (compared with Tracktion's transport, which it's read in step with). */
+        the engine has it (compared with Tracktion's transport, which it's read in step with).
+        The engine's and Tracktion's are set one just after the other on the main thread, so
+        a read can fall between the two: a read that differs counts as a difference only if
+        the one before it did too (otherwise it's counted as a step, the two out of step for
+        one block). */
     bool clickHearsRecording (const SongPlayHead* head, bool tracktions) noexcept
     {
         if (head == nullptr)
@@ -1747,8 +1752,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         const bool ours = head->recordAsked.load (std::memory_order_relaxed);
         clickRecordingReads.fetch_add (1, std::memory_order_relaxed);
 
-        if (ours != tracktions)
+        if (ours == tracktions)
+            head->clickDiffered.store (false, std::memory_order_relaxed);
+        else if (head->clickDiffered.exchange (true, std::memory_order_relaxed))
             clickRecordingDifferences.fetch_add (1, std::memory_order_relaxed);
+        else
+            clickRecordingSteps.fetch_add (1, std::memory_order_relaxed);
 
         return ours;
     }
@@ -3392,6 +3401,7 @@ std::optional<bool> LivePlayback::recordingOf (te::Edit& edit, std::optional<boo
 }
 
 std::pair<int64_t, int64_t> LivePlayback::getClickRecordingReads() noexcept { return { clickRecordingReads.load(), clickRecordingDifferences.load() }; }
+int64_t LivePlayback::getClickRecordingSteps() noexcept { return clickRecordingSteps.load(); }
 
 std::pair<int64_t, int64_t> LivePlayback::getRecordingReads() noexcept
 {

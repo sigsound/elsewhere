@@ -108,6 +108,10 @@ namespace elsewhere::engine
             (its count-in and all), and how many of those Tracktion's transport said otherwise. */
         std::pair<int64_t, int64_t> getClickRecordingReads() noexcept;
 
+        /** How many of those reads differed from Tracktion's for one block only, falling
+            between the two being set, one just after the other (not counted as differing). */
+        int64_t getClickRecordingSteps() noexcept;
+
         /** How many times the engine has worked out where recording punches in, how many of
             those Tracktion's (worked out alongside) was elsewhere, and the last difference,
             for tests. */
