@@ -108,6 +108,11 @@ namespace elsewhere::engine::Recording
     int getNumStartsByEngine();
     void startTakesByEngine (bool);
 
+    /** For tests: how many times recording's stopped with the engine stopping its audio takes
+        itself; and Tracktion's context asking each input instead (false), to compare. */
+    int getNumStopsByEngine();
+    void stopTakesByEngine (bool);
+
     /** For tests: how many times the targets an input records onto have been read from the
         song as recording starts, and how many of those Tracktion's input had otherwise. */
     std::pair<int64_t, int64_t> getTargetReads() noexcept;

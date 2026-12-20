@@ -4705,6 +4705,17 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with the takes got ready but never started: the record suite's takes put nothing
     on the tracks (16 failures).
 
+    15h-6e-8c: as recording stops, the engine stops its audio takes itself: all got ready to
+    stop before any's stopped (but those left to finish themselves as the song plays on),
+    then each stopped and put in, in the order Tracktion's context has them. Tracktion's
+    context asks the engine (`hostPreparesToStopTakes`, `hostStopsTakes`, in the stop-takes
+    patch) in place of those inputs, and asks the rest as before; what went wrong comes back
+    as before (the clips each made, which the transport doesn't use, too). Still Tracktion's
+    way: an input stopped on its own, and every take thrown away as the context's let go
+    (8d, with the context's own inputs). Tests: the full suites, every stop of a recording
+    all through them the engine's. Failing with the engine's takes never stopped: the record
+    suite's takes put nothing on the tracks (13 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

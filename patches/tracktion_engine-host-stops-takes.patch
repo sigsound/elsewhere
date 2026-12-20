@@ -22,19 +22,26 @@
      /** Stops a recording from receiving any more input.
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -52,7 +52,8 @@
+@@ -52,7 +52,15 @@
      void syncToContext (EditPlaybackContext* contextToSyncTo, TimePosition previousBarTime, TimeDuration syncInterval);
  
      tl::expected<Clip::Array, juce::String> stopRecording (InputDeviceInstance&, bool discardRecordings);
 -    tl::expected<Clip::Array, juce::String> stopRecording (TimePosition unloopedEnd, bool discardRecordings);
 +    tl::expected<Clip::Array, juce::String> stopRecording (TimePosition unloopedEnd, bool discardRecordings,
 +                                                           bool letHostTakesFinish = false);
++
++    /** For a host that stops the takes of the audio inputs it records itself (those that
++        record through it): asked as recording stops to get them ready to stop (before any
++        input's stopped), then to stop them, handing back the clips they've made or why it
++        couldn't. False from the first: it doesn't, and each input's asked as before. */
++    static inline std::function<bool (EditPlaybackContext&, const InputDeviceInstance::StopRecordingParameters&)> hostPreparesToStopTakes;
++    static inline std::function<tl::expected<Clip::Array, juce::String> (EditPlaybackContext&, const InputDeviceInstance::StopRecordingParameters&)> hostStopsTakes;
      juce::Result applyRetrospectiveRecord (juce::Array<Clip*>* clipsCreated = nullptr, bool armedOnly = false);
  
      juce::Array<InputDeviceInstance*> getAllInputs();
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
-@@ -844,7 +844,8 @@
+@@ -865,7 +865,8 @@
      return in.stopRecording (params);
  }
  
@@ -44,7 +51,7 @@
  {
      TRACKTION_ASSERT_MESSAGE_THREAD
      CRASH_TRACER
-@@ -856,12 +857,15 @@
+@@ -877,17 +878,30 @@
      params.isLooping = transport.looping;
      params.markedRange = transport.getLoopRange();
      params.discardRecordings = discardRecordings;
@@ -53,18 +60,35 @@
      auto allInputs = getAllInputs();
  
 -    // Prepare all to stop first to avoid extra audio blocks
+-    for (auto in : allInputs)
+-        in->prepareToStopRecording (params.targetsToStop);
++    // The audio inputs a host stops itself
++    const bool hostStops = hostPreparesToStopTakes && hostStopsTakes && hostPreparesToStopTakes (*this, params);
++    auto stoppedByHost = [&] (InputDeviceInstance* in) { return hostStops && in->recordsThroughHost() && waveInputs.contains (in); };
+ 
 +    // Prepare all to stop first to avoid extra audio blocks (but not inputs a host records,
 +    // whose takes may finish themselves)
      for (auto in : allInputs)
--        in->prepareToStopRecording (params.targetsToStop);
-+        if (! (letHostTakesFinish && in->recordsThroughHost()))
+-        in->stopRecording (params)
++        if (! stoppedByHost (in) && ! (letHostTakesFinish && in->recordsThroughHost()))
 +            in->prepareToStopRecording (params.targetsToStop);
++
++    if (hostStops)
++        hostStopsTakes (*this, params)
+             .map ([&] (auto c) { clips.addArray (std::move (c)); })
+             .map_error ([&] (auto err) { error = err; });
++
++    for (auto in : allInputs)
++        if (! stoppedByHost (in))
++            in->stopRecording (params)
++                .map ([&] (auto c) { clips.addArray (std::move (c)); })
++                .map_error ([&] (auto err) { error = err; });
  
-     for (auto in : allInputs)
-         in->stopRecording (params)
+     if (! error.isEmpty())
+         return tl::unexpected (error);
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
-@@ -1622,7 +1622,8 @@
+@@ -1624,7 +1624,8 @@
          const bool discardRecordings = transportState->discardRecordings;
          const auto syncPoint = playbackContext->getSyncPoint();
          assert (syncPoint);

@@ -28086,6 +28086,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         // when it's due to on the next block: for the record)
         c.check ("recording started with the engine getting its audio takes ready and starting them itself, all through the tests",
                  engine::Recording::getNumStartsByEngine() > 0, juce::String (engine::Recording::getNumStartsByEngine()) + " starts");
+        c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
+                 engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
         const auto targets = engine::Recording::getTargetReads();
         c.check ("what each input records onto as recording starts: read from the song, all through the tests, as Tracktion's input has it",
                  targets.first > 0 && targets.second == 0,

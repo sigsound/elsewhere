@@ -130,7 +130,8 @@ namespace
 
     std::atomic<int64_t> targetReads { 0 }, targetsDiffering { 0 };
     std::atomic<int> startsPrepared { 0 };
-    std::atomic<bool> enginesStartTakes { true };
+    std::atomic<bool> enginesStartTakes { true }, enginesStopTakes { true };
+    std::atomic<int> stopsByEngine { 0 };
 
     /** The targets an input records onto as recording starts, each once: the engine's say,
         from the song (where it's armed, if it makes recordings), but those its take goes to a
@@ -2053,6 +2054,58 @@ void install (te::Engine&)
         return result;
     };
 
+    // ... and stopped by the engine, as recording stops (in the order Tracktion's context
+    // has them): all got ready to stop before any's stopped, but those that may finish
+    // themselves, then each stopped, handing back what it made
+    te::EditPlaybackContext::hostPreparesToStopTakes = [] (te::EditPlaybackContext& context, const te::InputDeviceInstance::StopRecordingParameters& params)
+    {
+        if (! isOwn() || ! enginesStopTakes.load())
+            return false;
+
+        if (! params.letHostTakesFinish)
+        {
+            const auto feed = takeFeedFor (context);
+            std::vector<EngineInputRecording*> recordings;
+
+            {
+                const std::shared_lock sl (feed->lock);
+                recordings = feed->recordings;
+            }
+
+            for (auto* r : recordings)
+                r->prepareToStopRecording (params.targetsToStop);
+        }
+
+        return true;
+    };
+
+    te::EditPlaybackContext::hostStopsTakes = [] (te::EditPlaybackContext& context, const te::InputDeviceInstance::StopRecordingParameters& params)
+        -> tl::expected<te::Clip::Array, juce::String>
+    {
+        const auto feed = takeFeedFor (context);
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings = feed->recordings;
+        }
+
+        te::Clip::Array clips;
+        juce::String error;
+
+        for (auto* r : recordings)
+            r->stopRecording (params)
+                .map ([&] (auto c) { clips.addArray (std::move (c)); })
+                .map_error ([&] (auto e) { error = e; });
+
+        stopsByEngine.fetch_add (1, std::memory_order_relaxed);
+
+        if (error.isNotEmpty())
+            return tl::unexpected (error);
+
+        return clips;
+    };
+
     te::EditPlaybackContext::hostStartsTakes = [] (te::EditPlaybackContext& context)
     {
         const auto feed = takeFeedFor (context);
@@ -2184,6 +2237,8 @@ void install (te::Engine&)
 int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumStartsByEngine()  { return startsPrepared.load(); }
 void startTakesByEngine (bool on)   { enginesStartTakes = on; }
+int getNumStopsByEngine()   { return stopsByEngine.load(); }
+void stopTakesByEngine (bool on)    { enginesStopTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }
 
