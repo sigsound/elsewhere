@@ -3323,6 +3323,33 @@ juce::String LivePlayback::whyNotWhole (te::Edit& edit)
     return "no song";
 }
 
+std::optional<LivePlayback::TransportNow> LivePlayback::transportNowOf (te::Edit& edit)
+{
+    auto& m = songPlayHeads();
+    const auto i = m.find (&edit);
+    const auto head = i != m.end() ? i->second.lock() : nullptr;
+    auto* transport = head != nullptr ? head->transport.load() : nullptr;
+    const double rate = edit.engine.getDeviceManager().getSampleRate();
+
+    if (transport == nullptr || rate <= 0.0)
+        return std::nullopt;
+
+    TransportNow now;
+    now.playing = transport->isPlaying();
+    now.looping = transport->isLooping();
+    const auto loop = transport->getLoopRange();
+    now.loopStart = (double) loop.start / rate;
+    now.loopEnd = (double) loop.end / rate;
+    now.unlooped = (double) transport->getUnloopedPosition() / rate;
+
+    if (auto found = liveSongs().find (&edit); found != liveSongs().end())
+        if (auto song = found->second.lock())
+            if (const auto* plan = song->getHostGraph())
+                now.latency = plan->latency;
+
+    return now;
+}
+
 LivePlayback::SongTimes LivePlayback::songTimesOf (te::EditPlaybackContext& context)
 {
     auto* head = context.getNodePlayHead();

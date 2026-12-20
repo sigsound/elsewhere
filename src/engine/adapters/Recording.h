@@ -117,6 +117,12 @@ namespace elsewhere::engine::Recording
         themselves), how many of them Tracktion's input instances also timed, how many of
         those Tracktion's timed elsewhere, and how many were timed by Tracktion's context (in
         a song Tracktion's graph played). */
+    /** For tests: how many times the engine's recordings read the song's transport from the
+        engine (whether it plays and loops, its loop, where it is, how late it plays), how
+        many of those Tracktion's context said otherwise, and the last difference. */
+    std::pair<int64_t, int64_t> getTransportReads();
+    std::string getLastTransportDifference();
+
     struct MidiHeard { int64_t heard = 0, compared = 0, differing = 0, timedByTracktion = 0; };
     MidiHeard getMidiHeard();
 

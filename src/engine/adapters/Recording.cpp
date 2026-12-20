@@ -189,6 +189,47 @@ namespace
         return { te::TimePosition::fromSeconds (r.start), te::TimePosition::fromSeconds (r.end) };
     }
 
+    std::atomic<int64_t> nowReads { 0 }, nowDiffering { 0 };
+    std::string lastNowDifference;
+
+    /** The song's transport for its recordings, as the engine keeps it (compared with what
+        Tracktion's context, playing on the same transport, says); the context's where the
+        engine keeps none. Main thread. */
+    LivePlayback::TransportNow transportNow (const te::EditPlaybackContext& context)
+    {
+        LivePlayback::TransportNow theirs;
+        theirs.playing = context.isPlaying();
+        theirs.looping = context.isLooping();
+        theirs.loopStart = context.getLoopTimes().getStart().inSeconds();
+        theirs.loopEnd = context.getLoopTimes().getEnd().inSeconds();
+        theirs.unlooped = context.getUnloopedPosition().inSeconds();
+        theirs.latency = context.getLatencySamples();
+
+        const auto ours = LivePlayback::transportNowOf (context.edit);
+
+        if (! ours.has_value())
+            return theirs;
+
+        nowReads.fetch_add (1, std::memory_order_relaxed);
+        auto near = [] (double a, double b) { return std::abs (a - b) <= 1.0e-9; };
+
+        if (ours->playing != theirs.playing || ours->looping != theirs.looping || ! near (ours->loopStart, theirs.loopStart)
+             || ! near (ours->loopEnd, theirs.loopEnd) || ! near (ours->unlooped, theirs.unlooped) || ours->latency != theirs.latency)
+        {
+            nowDiffering.fetch_add (1, std::memory_order_relaxed);
+            auto say = [] (const LivePlayback::TransportNow& n)
+            {
+                return std::string (n.playing ? "playing" : "stopped") + (n.looping ? " looping " : " ")
+                         + std::to_string (n.loopStart) + "-" + std::to_string (n.loopEnd) + " at " + std::to_string (n.unlooped)
+                         + " latency " + std::to_string (n.latency);
+            };
+
+            lastNowDifference = say (*ours) + " against the context's " + say (theirs);
+        }
+
+        return *ours;
+    }
+
     /** Where the song is as recording starts, for the engine's plan. */
     takePlan::Song songFor (const te::EditPlaybackContext& context, double playStart, double recordStart)
     {
@@ -198,8 +239,9 @@ namespace
         const auto brace = loopBraceOf (context.edit);
         song.punching = brace.punching;
         song.loop = { brace.start, brace.end };
-        song.looping = context.isLooping();
-        song.playLoopStart = context.getLoopTimes().getStart().inSeconds();
+        const auto now = transportNow (context);
+        song.looping = now.looping;
+        song.playLoopStart = now.loopStart;
         song.countIn = countsIn (context.edit);
         song.songEnd = te::Edit::getMaximumEditEnd().inSeconds();
         return song;
@@ -1163,7 +1205,7 @@ namespace
                         continue;
 
                     // Playing on: it records on until it has what was played up to the stop
-                    if (params.letHostTakesFinish && context.isPlaying() && ! params.discardRecordings)
+                    if (params.letHostTakesFinish && transportNow (context).playing && ! params.discardRecordings)
                     {
                         t->take->setBlocksEnd (params.unloopedTimeToEndRecording + t->adjustAtStart);
                         t->stopParams = params;
@@ -1342,7 +1384,7 @@ namespace
             in.tracksOwn = device.isTrackDevice();
             in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
                                                           edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
-            in.latencySamples = context.getLatencySamples();
+            in.latencySamples = transportNow (context).latency;
             in.triggerDb = settings.triggerDb;
 
             const auto plan = takePlan::takeOf (songFor (context, 0.0, 0.0), rangeOfTime (punchAskedFor), in);
@@ -1428,10 +1470,11 @@ namespace
             std::vector<te::InputDeviceInstance::StopRecordingParameters> done;
 
             {
+                const bool playing = transportNow (context).playing;
                 const std::shared_lock sl (lock);
 
                 for (auto& t : takes)
-                    if (t->finishing && (t->take->isComplete() || ! context.isPlaying()))
+                    if (t->finishing && (t->take->isComplete() || ! playing))
                         done.push_back (t->stopParams);
             }
 
@@ -1473,7 +1516,7 @@ namespace
             };
 
             // Stopped before it got as far as anything to keep
-            if (punchIn >= context.getUnloopedPosition())
+            if (punchIn.inSeconds() >= transportNow (context).unlooped)
                 return nothing (true);
 
             if (! file.existsAsFile() || file.getSize() == 0)
@@ -1987,7 +2030,7 @@ namespace
             auto adjustMs = inputSettingsOf (device).adjustSeconds * 1000.0;
 
             if (context.getNodePlayHead() != nullptr)
-                adjustMs -= 1000.0 * tracktion::graph::sampleToTime (context.getLatencySamples(), edit.engine.getDeviceManager().getSampleRate());
+                adjustMs -= 1000.0 * tracktion::graph::sampleToTime (transportNow (context).latency, edit.engine.getDeviceManager().getSampleRate());
 
             if (adjustMs != 0.0)
                 recorded.addTimeToMessages (adjustMs * 0.001);
@@ -2405,7 +2448,7 @@ void install (te::Engine&)
         in.tracksOwn = wi.isTrackDevice();
         in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
                                                       edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
-        in.latencySamples = context.getLatencySamples();
+        in.latencySamples = transportNow (context).latency;
         in.triggerDb = settings.triggerDb;
 
         auto song = songFor (context, 0.0, 0.0);
@@ -2485,6 +2528,8 @@ int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumStartsByEngine()  { return startsPrepared.load(); }
 void startTakesByEngine (bool on)   { enginesStartTakes = on; }
 int getNumStopsByEngine()   { return stopsByEngine.load(); }
+std::pair<int64_t, int64_t> getTransportReads()    { return { nowReads.load(), nowDiffering.load() }; }
+std::string getLastTransportDifference()            { return lastNowDifference; }
 MidiHeard getMidiHeard()    { return { midiHeard.load(), midiCompared.load(), midiDiffering.load(), midiTimedByTracktion.load() }; }
 void stopTakesByEngine (bool on)    { enginesStopTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }

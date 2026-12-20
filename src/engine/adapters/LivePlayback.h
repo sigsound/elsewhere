@@ -79,6 +79,19 @@ namespace elsewhere::engine
             Main thread. */
         std::optional<PlayHeadNow> playHeadOf (te::Edit&, std::optional<bool> tracktionPlaying = std::nullopt);
 
+        /** The song's transport as the engine keeps it, for its recordings: whether it's
+            playing and looping, its loop, where it is as if it hadn't looped (in seconds), and
+            how late the engine plays it (in samples, the latest of the outputs it plays into);
+            nothing while the engine keeps no transport for it. Main thread. */
+        struct TransportNow
+        {
+            bool playing = false, looping = false;
+            double loopStart = 0.0, loopEnd = 0.0, unlooped = 0.0;
+            int latency = 0;
+        };
+
+        std::optional<TransportNow> transportNowOf (te::Edit&);
+
         /** Where a time on the audio stream (in seconds) falls in the song, as the engine's
             transport, which the context plays with, has it: looped, and as if it hadn't
             looped, in seconds. Nothing (an empty function) if the context doesn't play with

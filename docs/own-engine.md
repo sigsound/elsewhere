@@ -4779,6 +4779,30 @@ nothing that plays sound depends on Tracktion's objects.
     suites. Failing with a new handle made each time one's asked for: the Session clips
     never play (37 failures).
 
+    15h-6e-11 has no playback context made for a song the engine plays. What a context
+    still does for such a song, each in its own part:
+    - 11a: its recordings' reading of the transport (playing, looping, the loop, where it
+      is, how late the song plays), now read from the engine's transport and song.
+    - 11b: the take feeds and the engine's recordings kept for the song, not the context;
+      the count of what's recording, which the click and the transport read, the engine's.
+    - 11c: the song's play head, clock, timing and MIDI outputs' dispatch made by the
+      engine for the song and kept by its guest, not made through the context's hooks.
+    - 11d: each block played by the guest straight to each of its songs (the block
+      started, played whole, its MIDI sent), Tracktion's context passed over for them.
+    - 11e: the inputs recorded with no input instances made (the engine's recordings made
+      for each armed input as recording starts, not as an instance asks).
+    - 11f: the transport's playing, stopping and recording with no context (Tracktion's
+      transport asking the engine), and no context made.
+
+    15h-6e-11a: the engine's recordings read the song's transport from the engine
+    (`LivePlayback::transportNowOf`: whether it plays and loops, its loop, where it is as if
+    it hadn't looped, and how late the engine plays the song), not from Tracktion's context,
+    which played the same transport through its play head. What the context says is still
+    worked out and compared, where the engine keeps the transport. Tests: a global check
+    that every reading was the context's (78, latency and all); the full suites. Failing
+    with the engine's latency 64 samples late: takes placed apart from Tracktion's (12
+    record suite failures, 17 in the live recording cases).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

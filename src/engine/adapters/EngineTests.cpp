@@ -28102,6 +28102,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                  engine::Launching::getNumHandlesShared() > 0, juce::String (engine::Launching::getNumHandlesShared()) + " shared");
         c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
                  engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
+        const auto transportReads = engine::Recording::getTransportReads();
+        c.check ("the song's transport read by its recordings from the engine (playing, looping, its loop, where it is, how late it plays), all through the tests, as Tracktion's context has it",
+                 transportReads.first > 0 && transportReads.second == 0,
+                 juce::String (transportReads.second) + " of " + juce::String (transportReads.first) + " differ; "
+                     + juce::String (engine::Recording::getLastTransportDifference()));
         const auto midiHeard = engine::Recording::getMidiHeard();
         c.check ("what MIDI inputs played while recording: heard and timed in the song by the engine, all through the tests, where Tracktion's inputs would have timed it",
                  midiHeard.heard > 0 && midiHeard.compared == midiHeard.heard && midiHeard.differing == 0,
