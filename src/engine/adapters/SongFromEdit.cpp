@@ -1288,20 +1288,6 @@ namespace
         }
 
         //==============================================================================
-        static std::shared_ptr<te::LaunchHandle> launchHandleOf (te::Clip& c)
-        {
-            if (auto* acb = dynamic_cast<te::AudioClipBase*> (&c))
-                return acb->getLaunchHandle();
-
-            if (auto* mc = dynamic_cast<te::MidiClip*> (&c))
-                return mc->getLaunchHandle();
-
-            if (auto* sc = dynamic_cast<te::StepClip*> (&c))
-                return sc->getLaunchHandle();
-
-            return {};
-        }
-
         /** A MIDI clip played in beats: a Session clip (with no range, from where it's
             launched), or one in the Arrangement whose stretched file is switched off. */
         /** A MIDI clip played in beats as the engine reads it from its own tree of the song
@@ -1595,7 +1581,7 @@ namespace
                 if (mc == nullptr && acb == nullptr)
                     return fail ("a Session clip that's neither MIDI nor audio");
 
-                auto handle = Launching::engineHandleOf (launchHandleOf (*c));
+                auto handle = Launching::handleFor (c->edit, c->itemID.getRawID());
 
                 if (handle == nullptr)
                     return fail ("a Session clip launched by Tracktion");

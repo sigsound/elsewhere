@@ -12710,6 +12710,17 @@ namespace
 
                     c.check ("live " + session->name + ": launched through " + juce::String (own ? "the engine's handles" : "Tracktion's") + " (block " + juce::String (block) + ")",
                              (engine::Launching::getNumEngineLaunches() > launchesBefore) == own);
+
+                    // The engine keeps the clip's handle by its id, and Tracktion's handle for it
+                    // is the engine's (as Tracktion plays it, what's launched is the same)
+                    if (clip != nullptr)
+                    {
+                        const auto byId = engine::Launching::handleFor (e, clipId);
+                        const auto inTracktions = engine::Launching::engineHandleOf (clip->getLaunchHandle());
+                        c.check ("live " + session->name + ": the clip's launch handle kept by the engine by its id, Tracktion's for it the same, "
+                                     + juce::String (own ? "while the engine's on" : "and none with it off") + " (block " + juce::String (block) + ")",
+                                 own ? byId != nullptr && byId == inTracktions : byId == nullptr && inTracktions == nullptr);
+                    }
                 }
 
                 for (auto& l : session->launches)
@@ -28087,6 +28098,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         // when it's due to on the next block: for the record)
         c.check ("recording started with the engine getting its audio takes ready and starting them itself, all through the tests",
                  engine::Recording::getNumStartsByEngine() > 0, juce::String (engine::Recording::getNumStartsByEngine()) + " starts");
+        c.check ("clips' launch handles kept by the engine, each of Tracktion's sharing it, all through the tests",
+                 engine::Launching::getNumHandlesShared() > 0, juce::String (engine::Launching::getNumHandlesShared()) + " shared");
         c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
                  engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
         const auto midiHeard = engine::Recording::getMidiHeard();

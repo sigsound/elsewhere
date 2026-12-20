@@ -1,14 +1,21 @@
-diff --git a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
-index 11403ea9c24..7ddd3d39fcf 100644
 --- a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
 +++ b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.cpp
-@@ -14,46 +14,76 @@ namespace tracktion::inline engine
+@@ -14,46 +14,85 @@
  {
  
  //==============================================================================
 +LaunchHandle::LaunchHandle()
 +{
 +    if (hostLaunches)
++        host = hostLaunches();
++}
++
++LaunchHandle::LaunchHandle (Clip& clip)
++{
++    if (hostLaunchesFor)
++        host = hostLaunchesFor (clip);
++
++    if (host == nullptr && hostLaunches)
 +        host = hostLaunches();
 +}
 +
@@ -80,7 +87,7 @@ index 11403ea9c24..7ddd3d39fcf 100644
      if (currentPlayState.load (std::memory_order_acquire) != PlayState::playing)
          return;
  
-@@ -68,6 +98,9 @@ void LaunchHandle::nudge (BeatDuration duration)
+@@ -68,6 +107,9 @@
  
  void LaunchHandle::stop (std::optional<MonotonicBeat> pos)
  {
@@ -90,7 +97,7 @@ index 11403ea9c24..7ddd3d39fcf 100644
      if (currentPlayState.load (std::memory_order_acquire) == PlayState::stopped)
      {
          if (getQueuedStatus() == QueueState::playQueued)
-@@ -84,6 +117,9 @@ void LaunchHandle::stop (std::optional<MonotonicBeat> pos)
+@@ -84,6 +126,9 @@
  
  std::optional<BeatRange> LaunchHandle::getPlayedRange() const
  {
@@ -100,7 +107,7 @@ index 11403ea9c24..7ddd3d39fcf 100644
      if (auto c = currentState.load())
          return BeatRange (c->startBeat, c->duration);
  
-@@ -92,6 +128,9 @@ std::optional<BeatRange> LaunchHandle::getPlayedRange() const
+@@ -92,6 +137,9 @@
  
  std::optional<MonotonicBeatRange> LaunchHandle::getPlayedMonotonicRange() const
  {
@@ -110,7 +117,7 @@ index 11403ea9c24..7ddd3d39fcf 100644
      if (auto c = currentState.load())
          return MonotonicBeatRange { BeatRange (c->startMonotonicBeat.v, c->duration) };
  
-@@ -100,11 +139,17 @@ std::optional<MonotonicBeatRange> LaunchHandle::getPlayedMonotonicRange() const
+@@ -100,11 +148,17 @@
  
  std::optional<BeatRange> LaunchHandle::getLastPlayedRange() const
  {
@@ -128,11 +135,18 @@ index 11403ea9c24..7ddd3d39fcf 100644
      const auto blockEditBeatRange = getBeatRange (syncRange);
      const auto blockMonotonicBeatRange = getMonotonicBeatRange (syncRange);
      const auto duration = blockMonotonicBeatRange.v.getLength();
-diff --git a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
-index 264346b5f0c..72157a2b3e4 100644
 --- a/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
 +++ b/modules/tracktion_engine/model/clips/tracktion_LaunchHandle.h
-@@ -39,8 +39,8 @@ public:
+@@ -13,6 +13,8 @@
+ namespace tracktion::inline engine
+ {
+ 
++class Clip;
++
+ //==============================================================================
+ //==============================================================================
+ /**
+@@ -39,9 +41,12 @@
      };
  
      //==============================================================================
@@ -141,9 +155,13 @@ index 264346b5f0c..72157a2b3e4 100644
 +    /** Creates a LaunchHandle (the host's, if it keeps them). */
 +    LaunchHandle();
  
++    /** Creates a clip's LaunchHandle (the host's for the clip, if it keeps them). */
++    explicit LaunchHandle (Clip&);
++
      /** Creates a copy of another LaunchHandle. */
      LaunchHandle (const LaunchHandle&);
-@@ -108,7 +108,38 @@ public:
+ 
+@@ -108,7 +113,42 @@
      /** @internal */
      std::optional<BeatRange> getLastPlayedRange() const;
  
@@ -173,6 +191,10 @@ index 264346b5f0c..72157a2b3e4 100644
 +    /** If set, asked for a handle as each is made; if it returns one, that does the work. */
 +    static inline std::function<std::unique_ptr<HostLaunchHandle>()> hostLaunches;
 +
++    /** If set, asked for a clip's handle as it's made; if it returns one, that does the work
++        (else hostLaunches is asked, as for any other). */
++    static inline std::function<std::unique_ptr<HostLaunchHandle> (Clip&)> hostLaunchesFor;
++
 +    /** The host's handle doing this one's work, or null. */
 +    HostLaunchHandle* getHost() const noexcept     { return host.get(); }
 +
@@ -182,3 +204,36 @@ index 264346b5f0c..72157a2b3e4 100644
      //==============================================================================
      // audio-write, message-read
      std::atomic<PlayState> currentPlayState { PlayState::stopped };
+--- a/modules/tracktion_engine/model/clips/tracktion_MidiClip.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_MidiClip.cpp
+@@ -379,7 +379,7 @@
+ std::shared_ptr<LaunchHandle> MidiClip::getLaunchHandle()
+ {
+     if (! launchHandle)
+-        launchHandle = std::make_shared<LaunchHandle>();
++        launchHandle = std::make_shared<LaunchHandle> (*this);
+ 
+     return launchHandle;
+ }
+--- a/modules/tracktion_engine/model/clips/tracktion_StepClip.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_StepClip.cpp
+@@ -817,7 +817,7 @@
+ std::shared_ptr<LaunchHandle> StepClip::getLaunchHandle()
+ {
+     if (! launchHandle)
+-        launchHandle = std::make_shared<LaunchHandle>();
++        launchHandle = std::make_shared<LaunchHandle> (*this);
+ 
+     return launchHandle;
+ }
+--- a/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
++++ b/modules/tracktion_engine/model/clips/tracktion_AudioClipBase.cpp
+@@ -1695,7 +1695,7 @@
+ std::shared_ptr<LaunchHandle> AudioClipBase::getLaunchHandle()
+ {
+     if (! launchHandle)
+-        launchHandle = std::make_shared<LaunchHandle>();
++        launchHandle = std::make_shared<LaunchHandle> (*this);
+ 
+     return launchHandle;
+ }

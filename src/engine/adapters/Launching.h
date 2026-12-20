@@ -19,9 +19,17 @@ namespace elsewhere::engine::Launching
     int getNumHandlesMade();
     int64_t getNumBlocksAdvanced();
 
-    /** The engine's own handle inside one of Tracktion's (sharing its life), or null if the
+    /** The engine's own handle inside one of Tracktion's, or null if the
         engine doesn't keep it (it was made while the engine was switched off). */
     std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te::LaunchHandle>&);
+
+    /** A clip's launch handle, by its id, kept by the engine for the song (Tracktion's handle
+        for the clip shares it); or null if the song's isn't the engine's (made or opened
+        while it was switched off). */
+    std::shared_ptr<Launcher::LaunchHandle> handleFor (te::Edit&, uint64_t clip);
+
+    /** How many of Tracktion's clips' handles have shared the engine's, for tests. */
+    int getNumHandlesShared();
 
     //==============================================================================
     // Launching Session clips, as the app does: through the engine's own handles while it

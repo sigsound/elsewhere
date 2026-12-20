@@ -8,6 +8,9 @@
 #include "OpenSong.h"
 #include "../../Playback.h"
 
+#include <map>
+#include <mutex>
+
 namespace elsewhere::engine::Launching
 {
 namespace
@@ -30,12 +33,15 @@ namespace
     class EngineLaunchHandle final : public te::LaunchHandle::HostLaunchHandle
     {
     public:
-        EngineLaunchHandle() = default;
-        explicit EngineLaunchHandle (const Launcher::LaunchHandle& other) : handle (other) {}
+        /** A handle of its own (one Tracktion makes for something other than a clip). */
+        EngineLaunchHandle() : shared (std::make_shared<Launcher::LaunchHandle>()), handle (*shared) {}
+
+        /** The song's handle for a clip, kept by the engine (shared with it). */
+        explicit EngineLaunchHandle (std::shared_ptr<Launcher::LaunchHandle> h) : shared (std::move (h)), handle (*shared) {}
 
         std::unique_ptr<HostLaunchHandle> copy() const override
         {
-            return std::make_unique<EngineLaunchHandle> (handle);
+            return std::make_unique<EngineLaunchHandle> (std::make_shared<Launcher::LaunchHandle> (handle));
         }
 
         te::LaunchHandle::PlayState getPlayingStatus() const override
@@ -109,12 +115,88 @@ namespace
             return std::nullopt;
         }
 
-        Launcher::LaunchHandle handle;
+        std::shared_ptr<Launcher::LaunchHandle> shared;
+        Launcher::LaunchHandle& handle;
     };
+
+    //==============================================================================
+    /** A song's launch handles, kept by the engine: one for each clip, by its id. Whether the
+        engine plays the song is settled as the first is asked for (as Tracktion's handles
+        were, as each was made): with the engine switched off, it keeps none. */
+    struct SongHandles
+    {
+        juce::ValueTree state;
+        bool own = false;
+        std::map<uint64_t, std::shared_ptr<Launcher::LaunchHandle>> byClip;
+    };
+
+    std::mutex& handlesLock()
+    {
+        static std::mutex m;
+        return m;
+    }
+
+    std::map<const te::Edit*, std::unique_ptr<SongHandles>>& allHandles()
+    {
+        static std::map<const te::Edit*, std::unique_ptr<SongHandles>> m;
+        return m;
+    }
+
+    std::atomic<int> handlesShared { 0 };
+}
+
+std::shared_ptr<Launcher::LaunchHandle> handleFor (te::Edit& edit, uint64_t clip)
+{
+    const std::lock_guard sl (handlesLock());
+    auto& all = allHandles();
+    auto& song = all[&edit];
+
+    // A new song (or another where a closed one was): start again, and let go of songs closed
+    if (song == nullptr || song->state != edit.state)
+    {
+        song = std::make_unique<SongHandles>();
+        song->state = edit.state;
+        song->own = isOwn();
+
+        for (auto i = all.begin(); i != all.end();)
+            i = i->first != &edit && i->second->state.getReferenceCount() <= 1 ? all.erase (i) : std::next (i);
+    }
+
+    if (! song->own)
+        return {};
+
+    auto& h = song->byClip[clip];
+
+    if (h == nullptr)
+    {
+        h = std::make_shared<Launcher::LaunchHandle>();
+        ++handlesMade;
+    }
+
+    return h;
+}
+
+int getNumHandlesShared()       { return handlesShared.load(); }
+
+namespace
+{
 }
 
 void install()
 {
+    // A clip's: the song's, kept by the engine
+    te::LaunchHandle::hostLaunchesFor = [] (te::Clip& c) -> std::unique_ptr<te::LaunchHandle::HostLaunchHandle>
+    {
+        if (auto h = handleFor (c.edit, c.itemID.getRawID()))
+        {
+            ++handlesShared;
+            return std::make_unique<EngineLaunchHandle> (std::move (h));
+        }
+
+        return {};
+    };
+
+    // Any other made while the engine's switched on
     te::LaunchHandle::hostLaunches = []() -> std::unique_ptr<te::LaunchHandle::HostLaunchHandle>
     {
         if (! isOwn())
@@ -131,7 +213,7 @@ std::shared_ptr<Launcher::LaunchHandle> engineHandleOf (const std::shared_ptr<te
         return {};
 
     if (auto* e = dynamic_cast<EngineLaunchHandle*> (h->getHost()))
-        return std::shared_ptr<Launcher::LaunchHandle> (h, &e->handle);
+        return e->shared;
 
     return {};
 }
@@ -151,7 +233,7 @@ namespace
     /** The engine's handle for a clip, or null when Tracktion's is the one. */
     std::shared_ptr<Launcher::LaunchHandle> engineHandleOfClip (te::Clip& c)
     {
-        return engineHandleOf (c.getLaunchHandle());
+        return handleFor (c.edit, c.itemID.getRawID());
     }
 
     /** Starts the song from the top of the bar it's in, if it's stopped. */
@@ -395,12 +477,10 @@ namespace
         return ids;
     }
 
-    /** The engine's handle for a clip, by id (still made inside Tracktion's, until the engine
-        plays songs itself), or null when Tracktion's is the one. */
+    /** The engine's handle for a clip, by id, or null when Tracktion's is the one. */
     std::shared_ptr<Launcher::LaunchHandle> handleOf (OpenSong& song, uint64_t clip)
     {
-        auto* c = song.tracktionClip (clip);
-        return c != nullptr ? engineHandleOf (c->getLaunchHandle()) : nullptr;
+        return handleFor (song.tracktionEdit(), clip);
     }
 
     /** Starts the song from the top of the bar it's in, if it's stopped. */

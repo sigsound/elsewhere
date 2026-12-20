@@ -4764,6 +4764,21 @@ nothing that plays sound depends on Tracktion's objects.
     the single ones are counted apart (6 all through the tests). Failing with the engine's
     left unset as recording starts while playing: 594 reads differ.
 
+    15h-6e-10: a Session clip's launch handle is kept by the engine for the song, by the
+    clip's id (`Launching::handleFor`), not found inside Tracktion's handle for the clip.
+    The app's launching, the song's Session slots (SongFromEdit) and what a clip's played
+    all take it by the id. Tracktion's handle for a clip, as it's made, asks the engine for
+    the clip's (`hostLaunchesFor`, in the host-launches patch: the clip handed to the
+    handle as it's made) and shares it, so what Tracktion's graph would launch is the same.
+    Whether the engine keeps a song's handles is settled as the first is asked for, as
+    Tracktion's were as each was made; with the engine switched off it keeps none, and
+    Tracktion's handles launch as before. The handles go with the song as it closes. Tests:
+    each Session case's launches check that the clip's handle is kept by the engine by its
+    id and that Tracktion's for it is the same one (and that there's none with the engine
+    off); a global check that Tracktion's clips' handles shared the engine's; the full
+    suites. Failing with a new handle made each time one's asked for: the Session clips
+    never play (37 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
