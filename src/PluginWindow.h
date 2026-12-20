@@ -172,7 +172,22 @@ public:
         PluginWindows::recreateContentAsync (p);
     }
 
-    /** The engine shows every warning as a two-second bubble wherever the mouse happens to be,
+    /** Set for test runs: the engine's alerts written to the log rather than shown, so nothing
+        waits on a click (a test run that hits one fails, rather than hanging). */
+    static std::atomic<bool>& alertsLogged()    { static std::atomic<bool> b { false }; return b; }
+
+    void showWarningAlert (const juce::String& title, const juce::String& message) override
+    {
+        if (alertsLogged().load())
+        {
+            std::fprintf (stderr, "ALERT (not shown, a test run): %s: %s\n", title.toRawUTF8(), message.toRawUTF8());
+            return;
+        }
+
+        UIBehaviour::showWarningAlert (title, message);
+    }
+
+        /** The engine shows every warning as a two-second bubble wherever the mouse happens to be,
         which suits its passing remarks ("can't add that here"). The ones about a recording are
         things to act on, so those stay on screen until they're read. */
     void showWarningMessage (const juce::String& message) override

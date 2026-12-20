@@ -2263,6 +2263,7 @@ namespace
     std::atomic<int64_t> tempoMovesByEngine { 0 }, tempoMovesCompared { 0 }, tempoMoveDifferences { 0 };
     std::atomic<int64_t> blocksStretched { 0 }, wholeBlocksPlayed { 0 }, wholeBlocksLost { 0 };
     std::atomic<bool> wholeBlocksByEngine { true };
+    std::atomic<bool> tracktionKeptInStep { false };   // (tests: Tracktion's process state kept in step, to compare)
     std::atomic<int64_t> blocksHosted { 0 };
 
     /** Plays a song's whole block itself, in place of Tracktion's graph, whenever the graph
@@ -2389,12 +2390,24 @@ namespace
         /** A piece the engine's block player plays: the clock moved on by the engine itself,
             from where its transport has the piece; Tracktion's update of its process state,
             which follows, takes it and compares its own. Audio thread. */
-        void advanceOwn (SampleRange reference, SampleRange timeline, int64_t unloopedEnd, double sampleRate) noexcept
+        void advanceOwn (SampleRange reference, SampleRange timeline, int64_t unloopedEnd, double sampleRate,
+                         std::optional<te::SyncPoint> startFrom) noexcept
         {
             const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
 
-            if (tempo == nullptr || ! following)
-                return;     // (Tracktion's update moves it on, as before the engine played it)
+            if (tempo == nullptr)
+                return;
+
+            // Not yet keeping it: from where Tracktion's count had got to, if Tracktion's update
+            // won't start it (or it moves it on, as before the engine played it)
+            if (! following)
+            {
+                if (! startFrom.has_value())
+                    return;
+
+                clock.continueFrom (fromTracktion (*startFrom));
+                following = true;
+            }
 
             clock.advance (reference, timeline, unloopedEnd, sampleRate, *tempo);
             advancedOwn = true;
@@ -2570,6 +2583,9 @@ namespace
 
         bool keepsBeatsAcrossTempoChanges() const override          { return keepingBeats; }
 
+        /** Where the block last moved on to ends, in beats, if the engine's keeping the beat. */
+        std::optional<double> getLastBeat() const noexcept          { return keepingBeats ? lastBeat : std::nullopt; }
+
         void tracktionWouldMoveTo (std::optional<int64_t> theirs) override
         {
             if (! theirs.has_value() && ! movedTo.has_value())
@@ -2677,10 +2693,17 @@ namespace
             if (! canPlayWhole (ps, numChannels, numSamples))
                 return false;
 
+            // Tracktion's process state left alone (nothing reads it while the engine plays the
+            // whole block), but where a test keeps it in step to compare
+            inStep = tracktionKeptInStep.load (std::memory_order_relaxed);
+            lastStart.reset();
             int numToPlay = numSamples;
             double speedRatio = 1.0;
             timing->nextBlock (numSamples, numToPlay, speedRatio);
-            ps.setPlaybackSpeedRatio (speedRatio);
+
+            if (inStep)
+                ps.setPlaybackSpeedRatio (speedRatio);
+
             const auto reference = timing->getReferenceSampleRange();
             timing->applyPending (playbackContext.getSampleRate());
 
@@ -2691,7 +2714,23 @@ namespace
                                                   reference, ps, audibleTime));
 
             (played ? wholeBlocksPlayed : wholeBlocksLost).fetch_add (1, std::memory_order_relaxed);
+            inStep = true;
             return true;
+        }
+
+        std::optional<double> lastPieceStart() const override      { return lastStart; }
+        std::optional<double> beatLeftAt() const override          { return timing != nullptr ? timing->getLastBeat() : std::nullopt; }
+
+        std::optional<te::SyncPoint> syncPoint() const override
+        {
+            auto& clocks = engineClocks();
+
+            if (auto i = clocks.find (&edit); i != clocks.end())
+                if (auto clock = i->second.lock())
+                    if (auto p = clock->getSyncPoint())
+                        return toTracktion (*p);
+
+            return std::nullopt;
         }
 
         bool process (const choc::buffer::ChannelArrayView<float>& audio, juce::Range<int64_t> referenceSampleRange,
@@ -2739,7 +2778,8 @@ namespace
             playHead.setReferenceSampleRange (pc.referenceSampleRange);
             const SampleRange reference { pc.referenceSampleRange.getStart(), pc.referenceSampleRange.getEnd() };
             const auto split = ownTransport->referenceSampleRangeToSplitTimelineRange (reference);
-            compareLoopSplit (playHead, split);
+            if (inStep)
+                compareLoopSplit (playHead, split);
 
             if (split.isSplit)
             {
@@ -2802,6 +2842,8 @@ namespace
     private:
         static constexpr choc::buffer::FrameCount maxSamples = 16384;
         std::shared_ptr<EngineTiming> timing;
+        bool inStep = true;                 // Tracktion's process state kept in step with the block
+        std::optional<double> lastStart;    // where the last piece of the block played whole started
 
         /** Whether the engine can play the whole of a device's block: what process() asks of a
             block, asked before the timing's moved on. */
@@ -2889,9 +2931,13 @@ namespace
                 return;
 
             ownState (range, false);
-            ps.playHeadState.playHead.setReferenceSampleRange (range);
-            ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
-            compareState (ps, false);
+
+            if (inStep)
+            {
+                ps.playHeadState.playHead.setReferenceSampleRange (range);
+                ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
+                compareState (ps, false);
+            }
 
             auto piece = [&] (double from, double to)
             {
@@ -2923,7 +2969,8 @@ namespace
                 }
             }
 
-            compareSplit (ps, numFrames, split);
+            if (inStep)
+                compareSplit (ps, numFrames, split);
 
             if (split.has_value())
             {
@@ -3023,10 +3070,16 @@ namespace
 
             if (clock != nullptr)
                 clock->advanceOwn (state.reference, state.timeline,
-                                   ownTransport->referenceSamplePositionToTimelinePositionUnlooped (state.reference.end), plan->sampleRate);
+                                   ownTransport->referenceSamplePositionToTimelinePositionUnlooped (state.reference.end), plan->sampleRate,
+                                   inStep ? std::nullopt : std::optional<te::SyncPoint> (ps.getSyncPoint()));
 
-            ps.update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
-            compareState (ps, true);
+            if (inStep)
+            {
+                ps.update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
+                compareState (ps, true);
+            }
+
+            lastStart = state.startSeconds;
             const auto clocked = clock != nullptr ? clock->getSyncRange() : std::nullopt;
             const auto monotonicBeat = clocked ? clocked->start.monotonicBeat : ps.getSyncRange().start.monotonicBeat.v.inBeats();
             const auto n = (int) (to - from);
@@ -3358,6 +3411,7 @@ int64_t LivePlayback::getNumBlocksClockedByPlayer() noexcept { return blocksCloc
 int64_t LivePlayback::getNumBlocksStretched() noexcept     { return blocksStretched.load(); }
 std::pair<int64_t, int64_t> LivePlayback::getWholeBlocks() noexcept { return { wholeBlocksPlayed.load(), wholeBlocksLost.load() }; }
 void LivePlayback::playWholeBlocks (bool b) noexcept       { wholeBlocksByEngine.store (b); }
+void LivePlayback::keepTracktionInStep (bool b) noexcept   { tracktionKeptInStep.store (b); }
 LivePlayback::TempoMoves LivePlayback::getTempoMoves() noexcept { return { tempoMovesByEngine.load(), tempoMovesCompared.load(), tempoMoveDifferences.load() }; }
 int64_t LivePlayback::getNumClockDifferences() noexcept     { return clockDifferences.load(); }
 

@@ -12177,6 +12177,10 @@ namespace
 
     void liveInputsAndClick (Checks& c, const juce::File& outDir)
     {
+        // Tracktion's process state kept in step here, to compare its working-out of every block
+        // with the engine's (the song cases play without it, as the app does)
+        engine::LivePlayback::keepTracktionInStep (true);
+        struct NotInStepAfter { ~NotInStepAfter() { engine::LivePlayback::keepTracktionInStep (false); } } notInStepAfter;
         auto folder = outDir.getChildFile ("live-inputs");
         folder.createDirectory();
         const auto latenciesAtStart = engine::LivePlayback::getPlanLatenciesCompared();

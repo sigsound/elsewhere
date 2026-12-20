@@ -323,6 +323,7 @@ public:
             Legacy::moveAppFolders();
 
         appLog = std::make_unique<AppLog> (isTestRun ? "Elsewhere Test" : "Elsewhere");
+        ElsewhereUIBehaviour::alertsLogged() = isTestRun;
         engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
         Settings::current() = &engine->getPropertyStorage().getPropertiesFile();    // (Tracktion's file until 15h, see Settings)
         Export::registerMp3Encoder (*engine);

@@ -4541,6 +4541,21 @@ nothing that plays sound depends on Tracktion's objects.
     heads apart from Tracktion's from the first block. Not covered: the context taking a song
     back just after its tempo's changed.
 
+    15h-6e-6c: Tracktion's process state is no longer kept in step for the songs the engine
+    plays whole: nothing reads it there now. What its context read from it comes from the
+    engine (folded into the hosted-blocks patch): where the song is (`syncPoint`, for starting
+    and stopping recordings, punching in and waiting for the next block), where what's pending
+    for the MIDI outputs is sent from, and the beat the context starts from if it takes the
+    song back. The engine's clock starts itself where Tracktion's update no longer starts it. A
+    test can keep Tracktion's state in step (`keepTracktionInStep`) to compare its working-out of
+    each block with the engine's, as the live input and click cases do; the song cases, and the
+    rest of the suites, play as the app does, without it. The first run of this step hung on
+    Tracktion's "Recording" alert, the context still answering from the state no longer kept:
+    test runs now write the engine's alerts to the log rather than show them, so a run fails
+    rather than waits on a click. Failing with the engine not saying where the song is: the
+    recording suite never finishes (the context's wait for the next block waits for ever, on a
+    state that no longer moves), caught by the suites' time limits.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

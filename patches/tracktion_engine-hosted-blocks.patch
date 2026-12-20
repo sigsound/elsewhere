@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -112,6 +112,43 @@
+@@ -112,6 +112,54 @@
      double getSampleRate() const;
      void updateNumCPUs();
  
@@ -31,6 +31,17 @@
 +        {
 +            return false;
 +        }
++
++        /** Where the last piece of the block the host played whole started in the edit (what's
++            pending for the MIDI outputs is sent from there), and where it left the edit, in beats
++            (where the context's record of the tempo starts from if it takes over): nothing to
++            read them from the process state. */
++        virtual std::optional<double> lastPieceStart() const     { return {}; }
++        virtual std::optional<double> beatLeftAt() const         { return {}; }
++
++        /** Where the song is now, for a song the host plays whole: what the context answers for
++            it, as it no longer keeps its process state. Any thread. */
++        virtual std::optional<SyncPoint> syncPoint() const      { return {}; }
 +    };
 +
 +    /** Elsewhere: makes what plays an edit's blocks in place of its graph, for a host that plays
@@ -69,7 +80,7 @@
  
              // Then resample them to the dest num samples
              const double ratio = numSamplesToProcess / (double) destNumSamples;
-@@ -418,13 +423,30 @@
+@@ -418,13 +423,41 @@
                                                                     (choc::buffer::ChannelCount) numChannels,
                                                                     numSamplesToProcess);
              tracktion::graph::Node::ProcessContext pc { numSamplesToProcess, referenceSampleRange, { audioView, scratchMidiBuffer } };
@@ -88,25 +99,48 @@
 +    {
 +        if (hostPlayer != nullptr && hostPlayer->playWhole (allChannels, numChannels, numSamples, processState, editPlaybackContext.audiblePlaybackTime))
 +        {
-+            hostPlayedWhole = true;
++            hostPlayedWhole.store (true, std::memory_order_release);
 +            return true;
 +        }
 +
-+        if (std::exchange (hostPlayedWhole, false))
-+            tempoState = { tempoSequence.getInternalSequence().hash(), processState.editBeatRange.getEnd() };
++        if (hostPlayedWhole.exchange (false, std::memory_order_acq_rel))
++        {
++            const auto left = hostPlayer != nullptr ? hostPlayer->beatLeftAt() : std::nullopt;
++            tempoState = { tempoSequence.getInternalSequence().hash(), left ? BeatPosition::fromBeats (*left) : processState.editBeatRange.getEnd() };
++        }
 +
 +        return false;
++    }
++
++    /** Elsewhere: where what's pending for the MIDI outputs is sent from, for a block the host
++        played whole. */
++    TimePosition hostPieceStart() const
++    {
++        const auto start = hostPlayer != nullptr ? hostPlayer->lastPieceStart() : std::nullopt;
++        return start ? TimePosition::fromSeconds (*start) : processState.getSyncRange().start.time;
 +    }
 +
      double getSampleRate() const
      {
          return player.getSampleRate();
-@@ -457,6 +479,21 @@
+@@ -432,6 +465,11 @@
+ 
+     SyncPoint getSyncPoint() const
+     {
++        // Elsewhere: the host's, for a song it plays whole
++        if (hostPlayedWhole.load (std::memory_order_acquire) && hostPlayer != nullptr)
++            if (auto p = hostPlayer->syncPoint())
++                return *p;
++
+         return processState.getSyncPoint();
+     }
+ 
+@@ -457,6 +495,21 @@
      std::vector<std::unique_ptr<juce::LagrangeInterpolator>> interpolators;
      bool isUsingInterpolator = false;
  
 +    // Elsewhere: what plays the blocks in place of the graph, if the host plays them
-+    bool hostPlayedWhole = false;
++    std::atomic<bool> hostPlayedWhole { false };
 +    std::shared_ptr<EditPlaybackContext::HostBlockPlayer> hostPlayer { EditPlaybackContext::makeBlockPlayer ? EditPlaybackContext::makeBlockPlayer (editPlaybackContext)
 +                                                                                                         : nullptr };
 +
@@ -123,14 +157,14 @@
      struct TempoState
      {
          size_t hash = 0;
-@@ -967,6 +1004,13 @@
+@@ -967,6 +1020,13 @@
  
  void EditPlaybackContext::fillNextNodeBlock (float* const* allChannels, int numChannels, int numSamples)
  {
 +    // Elsewhere: the whole block played by the host, if it plays it
 +    if (nodePlaybackContext->hostPlaysWhole (allChannels, numChannels, numSamples))
 +    {
-+        midiDispatcher.dispatchPendingMessagesForDevices (nodePlaybackContext->processState.getSyncRange().start.time);
++        midiDispatcher.dispatchPendingMessagesForDevices (nodePlaybackContext->hostPieceStart());
 +        return;
 +    }
 +

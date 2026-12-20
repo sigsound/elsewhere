@@ -202,6 +202,11 @@ namespace elsewhere::engine
         std::pair<int64_t, int64_t> getWholeBlocks() noexcept;
         void playWholeBlocks (bool) noexcept;
 
+        /** Whether Tracktion's process state is kept in step with the blocks the engine plays
+            whole (false: nothing reads it then), so a test can compare the engine's reading of
+            each block with Tracktion's. */
+        void keepTracktionInStep (bool) noexcept;
+
         /** How many blocks songs have played with the engine keeping time, for tests. */
         int64_t getNumTimedBlocks() noexcept;
 
