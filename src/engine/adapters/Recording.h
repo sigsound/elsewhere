@@ -113,6 +113,13 @@ namespace elsewhere::engine::Recording
     int getNumStopsByEngine();
     void stopTakesByEngine (bool);
 
+    /** For tests: how many messages the engine's MIDI recordings heard (and timed in the song
+        themselves), how many of them Tracktion's input instances also timed, how many of
+        those Tracktion's timed elsewhere, and how many were timed by Tracktion's context (in
+        a song Tracktion's graph played). */
+    struct MidiHeard { int64_t heard = 0, compared = 0, differing = 0, timedByTracktion = 0; };
+    MidiHeard getMidiHeard();
+
     /** For tests: how many times the targets an input records onto have been read from the
         song as recording starts, and how many of those Tracktion's input had otherwise. */
     std::pair<int64_t, int64_t> getTargetReads() noexcept;

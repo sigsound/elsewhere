@@ -524,6 +524,7 @@ namespace
 
     //==============================================================================
     std::atomic<int> midiTakesStarted { 0 };
+    std::atomic<int64_t> midiHeard { 0 }, midiCompared { 0 }, midiDiffering { 0 }, midiTimedByTracktion { 0 };   // what the engine's MIDI recordings heard
     std::atomic<int64_t> midiHistoryKept { 0 };
 
     MidiMessage toEngine (const juce::MidiMessage& m)
@@ -1620,13 +1621,38 @@ namespace
             : context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
         {
             feed->midiRecordings.push_back (this);
+
+            const std::unique_lock sl (hearingLock());
+            hearing().push_back (this);
         }
 
         ~EngineMidiRecording() override
         {
+            {
+                const std::unique_lock sl (hearingLock());
+                auto& h = hearing();
+                h.erase (std::remove (h.begin(), h.end(), this), h.end());
+            }
+
             auto& r = feed->midiRecordings;
             r.erase (std::remove (r.begin(), r.end(), this), r.end());
         }
+
+        //==============================================================================
+        /** What the engine's recordings hear: each message an input brings in (for one
+            song, if it's stamped for one), timed where it falls in the song by the engine's
+            transport. Whichever thread the input's messages come on. */
+        static void hear (te::MidiInputDevice& device, const juce::MidiMessage& message, te::EditPlaybackContext* onlyFor)
+        {
+            const std::shared_lock sl (hearingLock());
+
+            for (auto* r : hearing())
+                if (&r->device == &device && (onlyFor == nullptr || onlyFor == &r->context))
+                    r->heard (message);
+        }
+
+        static std::shared_mutex& hearingLock()                  { static std::shared_mutex m; return m; }
+        static std::vector<EngineMidiRecording*>& hearing()       { static std::vector<EngineMidiRecording*> v; return v; }
 
         /** How what's playing the input is told to let go of what it was recording (given by
             Tracktion's instance of the input while it has one). */
@@ -1712,9 +1738,11 @@ namespace
                 const auto target = prepared->take->target;
 
                 {
+                    auto times = LivePlayback::songTimesOf (context);
                     const std::unique_lock sl (lock);
                     prepared->take->muting.set (! device.mergeRecordings);
                     takes.push_back (std::move (prepared->take));
+                    songTimes = std::move (times);
                 }
 
                 started = true;
@@ -1728,9 +1756,38 @@ namespace
             return others;
         }
 
+        /** What Tracktion's instance of the input would have recorded, as it timed it: only
+            compared with what the engine heard just before (the same message, as the input
+            handed it to the engine first). */
         void add (const juce::MidiMessage& looped, const juce::MidiMessage& unlooped) override
         {
+            midiCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (! (std::abs (lastLooped.load() - looped.getTimeStamp()) <= 1.0e-9
+                    && std::abs (lastUnlooped.load() - unlooped.getTimeStamp()) <= 1.0e-9))
+                midiDiffering.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        /** A message the input brought in: recorded into each take, timed by the engine. */
+        void heard (const juce::MidiMessage& message)
+        {
             const std::shared_lock sl (lock);
+
+            if (takes.empty())
+                return;
+
+            // (a song Tracktion's graph plays, as the tests compare: timed as Tracktion's context has it)
+            const auto when = songTimes ? songTimes (message.getTimeStamp())
+                                        : std::pair { context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds(),
+                                                      context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds() };
+
+            if (! songTimes)
+                midiTimedByTracktion.fetch_add (1, std::memory_order_relaxed);
+
+            lastLooped.store (when.first);
+            lastUnlooped.store (when.second);
+            midiHeard.fetch_add (1, std::memory_order_relaxed);
+            const juce::MidiMessage looped (message, when.first), unlooped (message, when.second);
 
             for (auto& t : takes)
             {
@@ -1815,6 +1872,9 @@ namespace
         te::MidiInputDevice& device;
         std::shared_ptr<TakeFeed> feed;
         std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> pending;   // got ready, to start once playing has
+        LivePlayback::SongTimes songTimes;      // where what's heard falls in the song (set as takes start, under the lock)
+        std::atomic<double> lastLooped { std::numeric_limits<double>::quiet_NaN() },
+                            lastUnlooped { std::numeric_limits<double>::quiet_NaN() };   // what was last heard, to compare
 
         te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
         std::function<void (te::EditItemID)> discardRecordings;
@@ -2394,6 +2454,14 @@ void install (te::Engine&)
         return std::make_unique<ForwardedRecording> (recordingFor (context, *device));
     };
 
+    // What a MIDI input brings in, heard by the engine's recordings of it
+    te::MidiInputDevice::hostHearsMidi = [] (te::MidiInputDevice& device, const juce::MidiMessage& message, te::EditPlaybackContext* onlyFor)
+    {
+        // (only the engine's recordings hear: whichever engine plays songs made from now on,
+        // as the tests switch)
+        EngineMidiRecording::hear (device, message, onlyFor);
+    };
+
     // A MIDI input recorded by the engine itself
     te::MidiInputDevice::hostRecordsMidiInput = [] (te::InputDeviceInstance& instance, te::EditPlaybackContext& context,
                                                     std::function<void (te::EditItemID)> discard)
@@ -2417,6 +2485,7 @@ int getNumTakesStarted()    { return takesStarted.load(); }
 int getNumStartsByEngine()  { return startsPrepared.load(); }
 void startTakesByEngine (bool on)   { enginesStartTakes = on; }
 int getNumStopsByEngine()   { return stopsByEngine.load(); }
+MidiHeard getMidiHeard()    { return { midiHeard.load(), midiCompared.load(), midiDiffering.load(), midiTimedByTracktion.load() }; }
 void stopTakesByEngine (bool on)    { enginesStopTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }

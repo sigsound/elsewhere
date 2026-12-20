@@ -414,21 +414,20 @@
          const std::shared_lock sl (contextLock);
          return ! recordingContexts.empty();
      }
-@@ -1042,8 +1104,13 @@
+@@ -1042,7 +1104,12 @@
  
          const bool recording = isRecording();
  
 -        if (recording)
 +        if (recording && hostRecording != nullptr)
-         {
++        {
 +            hostRecording->add (juce::MidiMessage (message, context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds()),
 +                                juce::MidiMessage (message, context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds()));
 +        }
 +        else if (recording)
-+        {
+         {
              auto m1 = juce::MidiMessage (message, context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds());
              auto m2 = juce::MidiMessage (message, context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds());
- 
 @@ -1498,6 +1565,7 @@
      MPESourceID midiSourceID = createUniqueMPESourceID();
      ActiveNoteList activeNotes;
@@ -455,9 +454,19 @@
  
      sendNoteOnToMidiKeyListeners (m);
      return true;
+@@ -1624,6 +1702,9 @@
+ 
+ void MidiInputDevice::sendMessageToInstances (const juce::MidiMessage& message, MPESourceID sourceID)
+ {
++    if (hostHearsMidi)
++        hostHearsMidi (*this, message, nullptr);
++
+     bool messageUnused = true;
+ 
+     {
 --- a/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
 +++ b/modules/tracktion_engine/playback/devices/tracktion_MidiInputDevice.h
-@@ -108,6 +108,50 @@
+@@ -108,6 +108,56 @@
      MPESourceID getMPESourceID() const                              { return midiSourceID; }
  
      //==============================================================================
@@ -488,6 +497,12 @@
 +    static inline std::function<std::unique_ptr<HostMidiRecording> (InputDeviceInstance&, EditPlaybackContext&,
 +                                                                    std::function<void (EditItemID)> discardRecordings)> hostRecordsMidiInput;
 +
++    /** If set, hears every message an input brings in (and its instances are handed), as it's
++        handed them: so the host can record what's played without them. Given the context
++        it's for, if it's for only one (stamped for it, as a plug-in's host hands them in).
++        Whichever thread the input's messages come on. */
++    static inline std::function<void (MidiInputDevice&, const juce::MidiMessage&, EditPlaybackContext*)> hostHearsMidi;
++
 +    /** What an input played lately, kept by the host in place of the device's retrospective buffer. */
 +    struct HostMidiHistory
 +    {
@@ -508,3 +523,16 @@
      /** Gets notified (lazily, not in real-time) when any MidiInputDevice's key's state changes. */
      struct MidiKeyChangeDispatcher
      {
+--- a/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp
++++ b/modules/tracktion_engine/playback/tracktion_HostedAudioDevice.cpp
+@@ -239,6 +239,10 @@
+ 
+                 auto msg = mmm.getMessage();
+                 msg.setTimeStamp (globalStreamTime + blockStreamTime);
++
++                if (MidiInputDevice::hostHearsMidi)
++                    MidiInputDevice::hostHearsMidi (getMidiInput(), msg, &context);
++
+                 handleIncomingMidiMessage (std::move (msg), mpeSourceID);
+             }
+         }

@@ -4743,6 +4743,20 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: the full suites. Failing with the MIDI takes never started: 26 failures in the
     live recording cases (no takes placed, no notes recorded).
 
+    15h-6e-9b: what a MIDI input's recording records is heard by the engine itself, not
+    handed over by Tracktion's instance of the input. The input hands each message it
+    brings in to the host first (`hostHearsMidi`, in the host-records patch: as it's sent to
+    its instances, and as a plug-in's host hands one in stamped for a song's context), and
+    the engine's recordings of the input (in that song, if it's for one) put it in their
+    takes, timed where it falls in the song by the engine's transport (`songTimesOf`, from
+    the play head the song's context plays with). Tracktion's instance still works out
+    where it would have put each one, only to compare. A song the engine's transport
+    doesn't play, as the tests compare, would be timed by Tracktion's context (none, all
+    through the tests). Tests: a global check that every message heard was timed where
+    Tracktion's would have it (1141 heard, none apart); the full suites. Failing with the
+    engine's times 10 ms late: the live recording cases record different notes from
+    Tracktion's (6 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

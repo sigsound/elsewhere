@@ -3314,6 +3314,23 @@ juce::String LivePlayback::whyNotWhole (te::Edit& edit)
     return "no song";
 }
 
+LivePlayback::SongTimes LivePlayback::songTimesOf (te::EditPlaybackContext& context)
+{
+    auto* head = context.getNodePlayHead();
+    auto* transport = head != nullptr ? engineTransportOf (*head) : nullptr;
+    const double rate = context.getSampleRate();
+
+    if (transport == nullptr || rate <= 0.0)
+        return {};
+
+    return [transport, rate] (double streamSeconds)
+    {
+        const auto sample = tracktion::graph::timeToSample (streamSeconds, rate);
+        return std::pair { (double) transport->referenceSamplePositionToTimelinePosition (sample) / rate,
+                           (double) transport->referenceSamplePositionToTimelinePositionUnlooped (sample) / rate };
+    };
+}
+
 std::optional<LivePlayback::PlayHeadNow> LivePlayback::playHeadOf (te::Edit& edit, std::optional<bool> tracktionPlaying)
 {
     auto& m = songPlayHeads();

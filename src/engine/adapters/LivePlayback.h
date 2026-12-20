@@ -6,6 +6,7 @@
 #include "../../Common.h"
 
 #include <chrono>
+#include <functional>
 #include <optional>
 
 namespace elsewhere::engine
@@ -77,6 +78,14 @@ namespace elsewhere::engine
             whether Tracktion's transport says it's playing, counts whether the two differ.
             Main thread. */
         std::optional<PlayHeadNow> playHeadOf (te::Edit&, std::optional<bool> tracktionPlaying = std::nullopt);
+
+        /** Where a time on the audio stream (in seconds) falls in the song, as the engine's
+            transport, which the context plays with, has it: looped, and as if it hadn't
+            looped, in seconds. Nothing (an empty function) if the context doesn't play with
+            the engine's transport. Made on the main thread; asked on any, while the context's
+            there. */
+        using SongTimes = std::function<std::pair<double, double> (double streamSeconds)>;
+        SongTimes songTimesOf (te::EditPlaybackContext&);
 
         /** How many times the engine has set a song's play head up to start, for tests. */
         int getNumPlayHeadsSetUp() noexcept;

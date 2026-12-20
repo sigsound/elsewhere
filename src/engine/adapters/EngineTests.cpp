@@ -28088,6 +28088,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                  engine::Recording::getNumStartsByEngine() > 0, juce::String (engine::Recording::getNumStartsByEngine()) + " starts");
         c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
                  engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
+        const auto midiHeard = engine::Recording::getMidiHeard();
+        c.check ("what MIDI inputs played while recording: heard and timed in the song by the engine, all through the tests, where Tracktion's inputs would have timed it",
+                 midiHeard.heard > 0 && midiHeard.compared == midiHeard.heard && midiHeard.differing == 0,
+                 juce::String (midiHeard.heard) + " heard, " + juce::String (midiHeard.compared) + " compared, "
+                     + juce::String (midiHeard.differing) + " differ, " + juce::String (midiHeard.timedByTracktion) + " timed by Tracktion's context");
         const auto targets = engine::Recording::getTargetReads();
         c.check ("what each input records onto as recording starts: read from the song, all through the tests, as Tracktion's input has it",
                  targets.first > 0 && targets.second == 0,
