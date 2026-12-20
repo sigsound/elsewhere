@@ -11705,6 +11705,25 @@ namespace
                     wait (100);
                 }
 
+                // 15h-6e-7c: a recording thrown away goes back to where playing started, as the
+                // engine has it
+                {
+                    playback.setPosition (1.5);
+                    wait (100);
+                    playback.record();
+                    wait (400);
+                    const double started = playback.getTimeWhenStarted();
+                    theirs.stop (true, false);
+                    wait (200);
+                    const double back = engine::putPositionOf (*edit);
+                    c.check ("song transport: a recording thrown away goes back to where playing started, as the engine has it",
+                             std::abs (back - started) < 1.0e-9 && std::abs (started - theirs.getTimeWhenStarted().inSeconds()) < 1.0e-9,
+                             "back at " + juce::String (back, 6) + ", started at " + juce::String (started, 6) + ", Tracktion's "
+                               + juce::String (theirs.getTimeWhenStarted().inSeconds(), 6));
+                    playback.setPosition (0.0);
+                    wait (100);
+                }
+
                 auto same = [&] (const juce::String& what)
                 {
                     const auto ours = playback.getTimeWhenStarted(), tracktions = theirs.getTimeWhenStarted().inSeconds();
@@ -27995,6 +28014,18 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     albumAgainstTracktion (c, engine, outDir);
     shuffleAgainstTracktion (c, engine, outDir);
     loopBraceFromSong (c, engine, outDir);
+
+    {
+        const auto reads = engine::getStartReads();
+        const auto playing = engine::LivePlayback::getPlayingReads(), recording = engine::LivePlayback::getRecordingReads();
+        // (whether it's playing and recording are compared as each live case plays; all through
+        // the tests, they're apart only as a song starts or stops, the engine's playing from
+        // when it's due to on the next block: for the record)
+        c.check ("where playing started: every read of it from the engine, all through the tests, as Tracktion's transport has it",
+                 reads.first > 0 && reads.second == 0,
+                 juce::String (reads.second) + " of " + juce::String (reads.first) + " starts, " + juce::String (playing.second) + " of "
+                   + juce::String (playing.first) + " playing, " + juce::String (recording.second) + " of " + juce::String (recording.first) + " recording differ");
+    }
 
     {
         const auto h = engine::getHeardPositions();

@@ -1022,7 +1022,7 @@ namespace
                     Meters::holdInputMeter (device, trigger);
                 }
 
-                if (! edit.getTransport().isPlaying())
+                if (! isPlayingNow (edit))
                     edit.getTransport().play (false);
             }
 
@@ -1544,7 +1544,7 @@ namespace
                 context.transport.callRecordingAboutToStartListeners (instance, target);
             }
 
-            if (started && ! edit.getTransport().isPlaying())
+            if (started && ! isPlayingNow (edit))
                 edit.getTransport().play (false);
 
             return others;

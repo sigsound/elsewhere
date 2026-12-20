@@ -133,24 +133,8 @@ namespace
         }
         bool isUserDragging() const override            { return tc().isUserDragging(); }
         /** Whether it's playing: the engine's transport, while the song's connected. */
-        bool isPlaying() const override
-        {
-            const bool theirs = tc().isPlaying();
-
-            if (auto own = LivePlayback::playHeadOf (edit, theirs))
-                return own->playing;
-
-            return theirs;
-        }
-        bool isRecording() const override
-        {
-            const bool theirs = tc().isRecording();
-
-            if (auto ours = LivePlayback::recordingOf (edit, theirs))
-                return *ours;
-
-            return theirs;
-        }
+        bool isPlaying() const override                 { return isPlayingNow (edit); }
+        bool isRecording() const override               { return isRecordingNow (edit); }
 
         // Song
         double loopStart() const override               { return loopBraceOf (edit).start; }
@@ -214,6 +198,51 @@ bool keepHeardPosition (te::Edit& edit, std::optional<double> tracktionWould)
     auto it = m.find (&edit);
     return it != m.end() && ! it->second->isGone() && it->second->keepHeard (tracktionWould);
 }
+
+bool isPlayingNow (te::Edit& edit)
+{
+    const bool theirs = edit.getTransport().isPlaying();
+
+    if (auto own = LivePlayback::playHeadOf (edit, theirs))
+        return own->playing;
+
+    return theirs;
+}
+
+bool isRecordingNow (te::Edit& edit)
+{
+    const bool theirs = edit.getTransport().isRecording();
+
+    if (auto ours = LivePlayback::recordingOf (edit, theirs))
+        return *ours;
+
+    return theirs;
+}
+
+namespace
+{
+    std::atomic<int64_t> startReads { 0 }, startDifferences { 0 };
+}
+
+double timeWhenStarted (te::Edit& edit)
+{
+    const double theirs = edit.getTransport().getTimeWhenStarted().inSeconds();
+
+    if (auto* t = existingTransportOf (edit))
+    {
+        const double ours = t->getTimeWhenStarted();
+        startReads.fetch_add (1, std::memory_order_relaxed);
+
+        if (std::abs (ours - theirs) > 1.0e-9)
+            startDifferences.fetch_add (1, std::memory_order_relaxed);
+
+        return ours;
+    }
+
+    return theirs;
+}
+
+std::pair<int64_t, int64_t> getStartReads() noexcept    { return { startReads.load(), startDifferences.load() }; }
 
 HeardPositions getHeardPositions() noexcept
 {

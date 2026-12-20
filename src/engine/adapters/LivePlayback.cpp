@@ -77,13 +77,13 @@ namespace
         te::TimePosition moveTo (te::TransportControl& tc, te::TimePosition requested) override
         {
             movesPlanned.fetch_add (1, std::memory_order_relaxed);
-            return te::TimePosition::fromSeconds (TransportPlan::moveTo (transportSongOf (tc), tc.isPlaying(), requested.inSeconds()));
+            return te::TimePosition::fromSeconds (TransportPlan::moveTo (transportSongOf (tc), isPlayingNow (tc.edit), requested.inSeconds()));
         }
 
         te::TimePosition afterRecording (te::TransportControl& tc, te::TimePosition stoppedAt, te::TimePosition loopedAt, bool discarded) override
         {
             movesPlanned.fetch_add (1, std::memory_order_relaxed);
-            return te::TimePosition::fromSeconds (TransportPlan::afterRecording (transportSongOf (tc), tc.getTimeWhenStarted().inSeconds(),
+            return te::TimePosition::fromSeconds (TransportPlan::afterRecording (transportSongOf (tc), timeWhenStarted (tc.edit),
                                                                                  stoppedAt.inSeconds(), loopedAt.inSeconds(), discarded));
         }
     };

@@ -31,6 +31,20 @@ namespace elsewhere::engine
         would have written the same, and how many one would have written where the other
         wouldn't; and whether the engine keeps it at all (true, unless a test has Tracktion's
         transport keep it, to compare). */
+    /** Whether the song's playing and recording, as the engine's transport has it while the
+        song's connected (Tracktion's otherwise); each read compared with Tracktion's. Main
+        thread. */
+    bool isPlayingNow (tracktion::Edit&);
+    bool isRecordingNow (tracktion::Edit&);
+
+    /** Where playing (or recording) last started, as the song's transport keeps it (Tracktion's
+        transport's, for a song without one); each read compared with Tracktion's. Main thread. */
+    double timeWhenStarted (tracktion::Edit&);
+
+    /** For tests: how many times where it started has been read, and how many of those
+        Tracktion's transport had otherwise. */
+    std::pair<int64_t, int64_t> getStartReads() noexcept;
+
     struct HeardPositions { int64_t kept = 0, written = 0, valuesDiffer = 0, choicesDiffer = 0; };
     HeardPositions getHeardPositions() noexcept;
     void keepHeardPositions (bool) noexcept;

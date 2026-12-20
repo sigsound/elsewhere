@@ -11,6 +11,7 @@
 #include "Launching.h"
 #include "ValueTreeMirror.h"
 #include "SongState.h"
+#include "EditTransport.h"
 #include "../SongEdits.h"
 #include "../Clips.h"
 #include "../FoldDown.h"
@@ -2193,7 +2194,7 @@ TransportState transportStateOf (te::Edit& edit)
     const auto brace = loopBraceOf (edit);
 
     TransportState t;
-    t.recording = edit.getTransport().isRecording();
+    t.recording = isRecordingNow (edit);
     t.looping = brace.looping;
     t.loopStartSeconds = brace.start;
     t.loopEndSeconds = brace.end;

@@ -4618,6 +4618,21 @@ nothing that plays sound depends on Tracktion's objects.
     transport and the engine's play head there; everything else the same. Failing with the
     move not written: that check fails, all three still at the start.
 
+    15h-6e-7c: whether the song plays and records, and where playing last started, are the
+    engine's where the app and the engine's adapters read them on the main thread
+    (`isPlayingNow`, `isRecordingNow`, `timeWhenStarted`): the engine's moves (whether it's
+    playing, to keep a move inside a playing loop; where it started, for where a recording
+    thrown away goes back to), the song's state, and the takes starting the song playing.
+    Each read's compared with Tracktion's transport: where it started, none apart; whether
+    it's playing and recording, apart only as a song starts or stops (the engine's playing
+    from when it's due to on the next block), and the same as each live case plays. Still
+    Tracktion's: the click's "only while recording", which clicks through a count-in, from
+    record being pressed (the engine's recording runs from the punch-in: 7d keeps the
+    other), and a take's punch-in time where it has none of its own, which Tracktion asks
+    for off the main thread. Tests: a recording thrown away going back where playing started
+    (the app never throws one away, so nothing had); failing with where it started read a
+    second late: that check fails, back at 2.5 against 1.5.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
