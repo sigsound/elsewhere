@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "EditTransport.h"
 #include "EditSongWriter.h"
 #include "EditSelection.h"
 #include "SongState.h"
@@ -408,7 +409,7 @@ namespace edits
 
             if (clearWave || clearMidi)
             {
-                edit.getTransport().freePlaybackContext();
+                transportOf (edit).disconnect();
 
                 for (auto other : audioTracks)
                 {

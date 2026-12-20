@@ -54,6 +54,12 @@ public:
         /** Rewind or fast forward held down, or let go: while held, the play head's being
             dragged, and keepWinding() wants calling every twentieth of a second or so. */
         virtual void windingHeld (bool) {}
+
+        /** Connected to the audio devices, ready to play (and record) at once; and let go of
+            them. */
+        virtual void connect() {}
+        virtual bool isConnected() const                { return false; }
+        virtual void disconnect() {}
     };
 
     /** What it needs to know of the song: its loop or punch range and whether it loops or
@@ -151,6 +157,18 @@ public:
     }
 
     bool isWinding() const noexcept         { return winder.isHeld(); }
+
+    //==============================================================================
+    /** Connects the song to the audio devices, so it's ready to play (and its inputs heard). */
+    void connect()                          { driver.connect(); }
+    bool isConnected() const                { return driver.isConnected(); }
+
+    /** Lets go of the audio devices (the song stops, if it's playing). */
+    void disconnect()
+    {
+        driver.disconnect();
+        catchUp (startedAt);
+    }
 
     /** A jog wheel turned (forwards positive), each step a tenth of a second. */
     void jog (double turns)

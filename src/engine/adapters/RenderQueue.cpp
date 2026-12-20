@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Fuzz LLC
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+#include "EditTransport.h"
 #include "RenderQueue.h"
 #include "FileInfo.h"
 #include "OwnEngine.h"
@@ -1245,7 +1246,7 @@ bool RenderQueue::renderNow (te::Edit& edit, const RenderPlan::Spec& spec, const
     {
         const te::FreezePointPlugin::ScopedTrackSoloIsolator isolator (edit, tracks);
         const te::Renderer::ScopedClipSlotDisabler slotDisabler (edit, tracks);
-        te::TransportControl::stopAllTransports (edit.engine, false, true);
+        stopEverySong (edit.engine, true);
         te::Renderer::turnOffAllPlugins (edit);
 
         if (renderToFile (r, description, true, error))
@@ -1279,7 +1280,7 @@ te::Renderer::Statistics RenderQueue::measure (const juce::String& description, 
     {
         // As Tracktion measures: the transport stopped and devices reset either side
         const te::Edit::ScopedRenderStatus srs (edit, true);
-        te::TransportControl::stopAllTransports (edit.engine, false, true);
+        stopEverySong (edit.engine, true);
         te::Renderer::turnOffAllPlugins (edit);
 
         te::Renderer::Parameters r (edit);

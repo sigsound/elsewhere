@@ -9,7 +9,7 @@
 #include <optional>
 
 // Included from Common.h (through Playback.h), so it can't include it back
-namespace tracktion::inline engine { class Edit; }
+namespace tracktion::inline engine { class Edit; class Engine; }
 
 namespace elsewhere::engine
 {
@@ -17,6 +17,10 @@ namespace elsewhere::engine
         kept for as long as the song is. What it tells to play the song is Tracktion's
         transport, until the engine plays the song from its own callback. Main thread. */
     SongTransport& transportOf (tracktion::Edit&);
+
+    /** Stops every song playing (and recording, keeping what was recorded); and lets go of the
+        audio devices if asked. Main thread. */
+    void stopEverySong (tracktion::Engine&, bool letGoOfDevices);
 
     /** The song's transport if it has one and the song isn't going, without making one. */
     SongTransport* existingTransportOf (tracktion::Edit&);

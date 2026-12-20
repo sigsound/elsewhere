@@ -11724,6 +11724,33 @@ namespace
                     wait (100);
                 }
 
+                // 15h-6e-7e: every song stopped, and a song let go of the devices, by the engine's
+                // transport (which hears it)
+                {
+                    int heard = 0;
+                    auto& songs = engine::transportOf (*edit);
+                    const int key = songs.watch ([&heard] { ++heard; });
+                    playback.play();
+                    wait (300);
+                    const bool wasPlaying = playback.isPlaying();
+                    heard = 0;
+                    engine::stopEverySong (edit->engine, false);
+                    wait (200);
+                    c.check ("song transport: every song stopped by the engine, which hears it",
+                             wasPlaying && ! playback.isPlaying() && ! theirs.isPlaying() && heard > 0 && playback.isConnected(),
+                             juce::String ("heard ") + juce::String (heard));
+
+                    playback.connect();
+                    const bool connected = playback.isConnected();
+                    songs.disconnect();
+                    wait (100);
+                    c.check ("song transport: and a song let go of the devices, and connected again",
+                             connected && ! playback.isConnected() && ! theirs.isPlayContextActive());
+                    playback.connect();
+                    wait (100);
+                    songs.unwatch (key);
+                }
+
                 auto same = [&] (const juce::String& what)
                 {
                     const auto ours = playback.getTimeWhenStarted(), tracktions = theirs.getTimeWhenStarted().inSeconds();

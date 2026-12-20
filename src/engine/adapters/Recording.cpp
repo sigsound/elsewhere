@@ -16,6 +16,7 @@
 #include "EditSongWriter.h"
 #include "InputSettings.h"
 #include "LivePlayback.h"
+#include "EditTransport.h"
 #include "../LiveInputs.h"
 #include "OwnEngine.h"
 #include "Launching.h"
@@ -224,7 +225,7 @@ namespace
                 // As before: a recording that can't be written stops everything
                 warned = true;
                 DBG ("Audio recording failed to write to disk!");
-                juce::MessageManager::callAsync ([&e = engine] { te::TransportControl::stopAllTransports (e, false, false); });
+                juce::MessageManager::callAsync ([&e = engine] { stopEverySong (e, false); });
             }
 
             if (thumbnail != nullptr)
@@ -288,7 +289,7 @@ namespace
                 // As before: a recording that can't be written stops everything
                 warned = true;
                 DBG ("Audio recording failed to write to disk!");
-                juce::MessageManager::callAsync ([&e = engine] { te::TransportControl::stopAllTransports (e, false, false); });
+                juce::MessageManager::callAsync ([&e = engine] { stopEverySong (e, false); });
             }
 
             if (thumbnail != nullptr)
@@ -356,7 +357,7 @@ namespace
                 if (! warned)
                 {
                     warned = true;
-                    juce::MessageManager::callAsync ([&e = engine] { te::TransportControl::stopAllTransports (e, false, false); });
+                    juce::MessageManager::callAsync ([&e = engine] { stopEverySong (e, false); });
                 }
 
                 return false;

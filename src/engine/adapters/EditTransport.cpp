@@ -137,6 +137,9 @@ namespace
         bool isUserDragging() const override            { return tc().isUserDragging(); }
         /** Winding held: the play head's dragged (Tracktion's transport's dragging it too,
             for the play head it plays from), and wound on every twentieth of a second. */
+        void connect() override                         { tc().ensureContextAllocated(); }
+        bool isConnected() const override               { return tc().isPlayContextActive(); }
+        void disconnect() override                      { tc().freePlaybackContext(); }
         void windingHeld (bool held) override
         {
             tc().setUserDragging (held);
@@ -231,6 +234,13 @@ bool keepHeardPosition (te::Edit& edit, std::optional<double> tracktionWould)
     auto& m = EditTransport::all();
     auto it = m.find (&edit);
     return it != m.end() && ! it->second->isGone() && it->second->keepHeard (tracktionWould);
+}
+
+void stopEverySong (te::Engine& engine, bool letGoOfDevices)
+{
+    // Every song with Tracktion's transport about it (each that's open, or rendering)
+    for (auto* tc : te::TransportControl::getAllActiveTransports (engine))
+        transportOf (tc->edit).stop (letGoOfDevices);
 }
 
 bool isPlayingNow (te::Edit& edit)

@@ -4669,6 +4669,18 @@ nothing that plays sound depends on Tracktion's objects.
     wheel, snapping to the millisecond and not). Failing with fast forward and rewind
     swapped: both of the surface's winding checks fail.
 
+    15h-6e-7e: the last calls on Tracktion's transport go through the song's transport: every
+    song stopped (`stopEverySong`: a recording that can't be written to disk, and a render
+    starting or finishing, letting go of the devices), a song connected to the audio devices
+    and let go of them (`SongTransport::connect`, `isConnected`, `disconnect`: `Playback`, and
+    an input moved off the tracks that had it). The song's transport hears each, as it hears
+    a stop of its own. Outside the adapters, the app now reads and moves the transport through
+    `Playback` and the engine's `SongTransport` alone; Tracktion's `TransportControl` is the
+    song's transport's driver, and is otherwise read only by its own insides and the checks
+    against it. Tests: every song stopped, heard by the engine; a song let go of the devices
+    and connected again. Failing with every song left playing: that check fails, the stop never
+    heard.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

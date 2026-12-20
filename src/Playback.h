@@ -72,8 +72,8 @@ public:
     void stopAndDisconnect()                    { song().stop (true); }
 
     /** Gets the song ready to play through the audio devices, if it isn't already. */
-    void connect()                              { transport().ensureContextAllocated(); }
-    bool isConnected() const                    { return transport().isPlayContextActive(); }
+    void connect()                              { song().connect(); }
+    bool isConnected() const                    { return song().isConnected(); }
 
     /** Starts recording, from the playhead. It records Session launches and automation even
         with nothing armed. */
