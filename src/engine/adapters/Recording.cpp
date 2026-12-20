@@ -131,24 +131,24 @@ namespace
     std::atomic<int64_t> targetReads { 0 }, targetsDiffering { 0 };
     std::atomic<int> startsPrepared { 0 };
     std::atomic<bool> enginesStartTakes { true }, enginesStopTakes { true };
-    std::atomic<int> stopsByEngine { 0 };
+    std::atomic<int> stopsByEngine { 0 }, recordingsMade { 0 };
 
     /** The targets an input records onto as recording starts, each once: the engine's say,
         from the song (where it's armed, if it makes recordings), but those its take goes to a
         slot from; compared with Tracktion's (its input instance's destinations). Tracktion's
         where the song doesn't have the input (a track's input, or one of Tracktion's hosted
         MIDI inputs). */
-    std::vector<te::EditItemID> targetsRecordedOnto (te::Edit& edit, te::InputDeviceInstance& instance)
+    std::vector<te::EditItemID> targetsRecordedOnto (te::Edit& edit, te::InputDevice& device, te::InputDeviceInstance* instance)
     {
         std::vector<te::EditItemID> theirs;
 
-        for (auto dest : instance.destinations)
-            if (recordsAsSongHasIt (instance, dest->targetID).value_or (dest->recordEnabled)
-                 && ! leftToSlot (edit, instance.owner, dest->targetID)
-                 && std::find (theirs.begin(), theirs.end(), dest->targetID) == theirs.end())
-                theirs.push_back (dest->targetID);
+        if (instance != nullptr)
+            for (auto dest : instance->destinations)
+                if (recordsAsSongHasIt (*instance, dest->targetID).value_or (dest->recordEnabled)
+                     && ! leftToSlot (edit, device, dest->targetID)
+                     && std::find (theirs.begin(), theirs.end(), dest->targetID) == theirs.end())
+                    theirs.push_back (dest->targetID);
 
-        auto& device = instance.owner;
         auto* midi = dynamic_cast<te::MidiInputDevice*> (&device);
 
         if (! isOwn() || device.isTrackDevice() || (midi != nullptr && te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midi)))
@@ -168,10 +168,13 @@ namespace
             if (const auto target = te::EditItemID::fromString (juce::String (id)); ! leftToSlot (edit, device, target))
                 ours.push_back (target);
 
-        targetReads.fetch_add (1, std::memory_order_relaxed);
+        if (instance != nullptr)
+        {
+            targetReads.fetch_add (1, std::memory_order_relaxed);
 
-        if (ours != theirs)
-            targetsDiffering.fetch_add (1, std::memory_order_relaxed);
+            if (ours != theirs)
+                targetsDiffering.fetch_add (1, std::memory_order_relaxed);
+        }
 
         return ours;
     }
@@ -968,6 +971,7 @@ class TakeFeed
 public:
     std::shared_mutex lock;     // the recordings: changed on the message thread, read on the audio thread
     std::vector<EngineInputRecording*> recordings;
+    std::map<const te::WaveInputDevice*, std::weak_ptr<EngineInputRecording>> byDevice;   // (message thread)
     std::atomic<int> engineTimers { 0 };
 
     bool isFedByEngine() const noexcept     { return engineTimers.load (std::memory_order_acquire) > 0; }
@@ -993,8 +997,8 @@ namespace
                                        private juce::Timer
     {
     public:
-        EngineInputRecording (te::InputDeviceInstance& i, te::EditPlaybackContext& c, te::WaveInputDevice& d)
-            : instance (i), context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
+        EngineInputRecording (te::EditPlaybackContext& c, te::WaveInputDevice& d)
+            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
         {
             const std::unique_lock sl (feed->lock);
             feed->recordings.push_back (this);
@@ -1011,7 +1015,7 @@ namespace
         te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
         {
             if (params.targets.empty())
-                params.targets = targetsRecordedOnto (edit, instance);
+                params.targets = targetsRecordedOnto (edit, device, instanceNow());
 
             te::InputDeviceInstance::PreparedContext results;
 
@@ -1045,7 +1049,8 @@ namespace
                 }
 
                 started = true;
-                context.transport.callRecordingAboutToStartListeners (instance, target);
+                if (auto* in = instanceNow())
+                    context.transport.callRecordingAboutToStartListeners (*in, target);
             }
 
             if (started)
@@ -1072,7 +1077,9 @@ namespace
         {
             pending.clear();
 
-            if (! recordsAsSongHasIt (instance, std::nullopt).value_or (instance.isRecordingActive()))
+            auto* instance = instanceNow();
+
+            if (instance == nullptr || ! recordsAsSongHasIt (*instance, std::nullopt).value_or (instance->isRecordingActive()))
                 return {};
 
             for (auto& r : prepareToRecord (te::getDefaultRecordingParameters (context, start, punchIn)))
@@ -1179,7 +1186,8 @@ namespace
             for (auto& t : stopping)
             {
                 const auto target = t->target;
-                context.transport.callRecordingAboutToStopListeners (instance, target);
+                if (auto* in = instanceNow())
+                    context.transport.callRecordingAboutToStopListeners (*in, target);
                 auto res = apply (std::move (t), params);
 
                 res.map ([&] (auto c) { clips.addArray (std::move (c)); })
@@ -1251,7 +1259,6 @@ namespace
             std::unique_ptr<Take> take;
         };
 
-        te::InputDeviceInstance& instance;
         te::EditPlaybackContext& context;
         te::Edit& edit;
         te::WaveInputDevice& device;
@@ -1265,6 +1272,10 @@ namespace
         {
             return std::find (ids.begin(), ids.end(), id) != ids.end();
         }
+
+        /** Tracktion's instance of the input, which its listeners are told of (and its say
+            compared with), while the context has one. */
+        te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
 
         Take* find (te::EditItemID target) const
         {
@@ -1559,6 +1570,44 @@ namespace
         recordings, the engine keeps each take of what's played, lays it out and puts it in,
         tells the app, and answers what's asked of the input about recording. Tracktion's
         input still hands over each message as it comes, timed in the song. */
+    /** The engine's recording of an audio input in a song: one for each input, made the first
+        time it's asked for and kept while anything holds it. Message thread. */
+    std::shared_ptr<EngineInputRecording> recordingFor (te::EditPlaybackContext& context, te::WaveInputDevice& device)
+    {
+        const auto feed = takeFeedFor (context);
+
+        if (auto existing = feed->byDevice[&device].lock())
+            return existing;
+
+        auto made = std::make_shared<EngineInputRecording> (context, device);
+        feed->byDevice[&device] = made;
+        recordingsMade.fetch_add (1, std::memory_order_relaxed);
+        return made;
+    }
+
+    /** What Tracktion's instance of an audio input holds to record through the engine: what it
+        asks handed to the engine's recording of the input. */
+    class ForwardedRecording final : public te::WaveInputDevice::HostRecording
+    {
+    public:
+        explicit ForwardedRecording (std::shared_ptr<EngineInputRecording> r) : recording (std::move (r)) {}
+
+        te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters p) override    { return recording->prepareToRecord (std::move (p)); }
+        std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>>
+            startRecording (std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> c) override           { return recording->startRecording (std::move (c)); }
+        void prepareToStopRecording (std::vector<te::EditItemID> t) override                                                  { recording->prepareToStopRecording (std::move (t)); }
+        tl::expected<te::Clip::Array, juce::String> stopRecording (te::InputDeviceInstance::StopRecordingParameters p) override { return recording->stopRecording (std::move (p)); }
+        bool isRecording (te::EditItemID t) override                    { return recording->isRecording (t); }
+        bool isRecording() override                                     { return recording->isRecording(); }
+        bool isRecordingQueuedToStop (te::EditItemID t) override        { return recording->isRecordingQueuedToStop (t); }
+        bool shouldTrackContentsBeMuted (const te::Track& t) override   { return recording->shouldTrackContentsBeMuted (t); }
+        juce::File getRecordingFile (te::EditItemID t) const override   { return recording->getRecordingFile (t); }
+        void addBlock (te::TimePosition start, int n) override          { recording->addBlock (start, n); }
+
+    private:
+        std::shared_ptr<EngineInputRecording> recording;
+    };
+
     class EngineMidiRecording final : public te::MidiInputDevice::HostMidiRecording
     {
     public:
@@ -1571,7 +1620,7 @@ namespace
         te::InputDeviceInstance::PreparedContext prepareToRecord (te::InputDeviceInstance::RecordingParameters params) override
         {
             if (params.targets.empty())
-                params.targets = targetsRecordedOnto (edit, instance);
+                params.targets = targetsRecordedOnto (edit, instance.owner, &instance);
 
             te::InputDeviceInstance::PreparedContext results;
 
@@ -2212,7 +2261,7 @@ void install (te::Engine&)
         if (! isOwn() || device == nullptr || te::getProjectForEdit (context.edit) != nullptr)
             return {};
 
-        return std::make_unique<EngineInputRecording> (instance, context, *device);
+        return std::make_unique<ForwardedRecording> (recordingFor (context, *device));
     };
 
     // A MIDI input recorded by the engine itself

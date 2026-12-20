@@ -4716,6 +4716,17 @@ nothing that plays sound depends on Tracktion's objects.
     all through them the engine's. Failing with the engine's takes never stopped: the record
     suite's takes put nothing on the tracks (13 failures).
 
+    15h-6e-8d: the engine's recording of an audio input is the song's, one for each input
+    (`recordingFor`, kept by the song's take feed while anything holds it), not one made by
+    and for each of Tracktion's input instances. What Tracktion's instance holds is a
+    forwarder (`ForwardedRecording`) handing what it asks to the engine's recording, so an
+    input stopped on its own, and every take thrown away as the context's let go, are the
+    engine's recording's too. The recording keeps no instance: it looks one up (`getInputFor`)
+    only to tell Tracktion's listeners a take starts or stops, and to compare what it records
+    onto and whether it records with Tracktion's say; with none, it records nothing. So
+    6e-11 can make the recordings with no instance at all. Tests: the full suites. Failing
+    with the instance never found: the record suite records nothing (20 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
