@@ -1318,10 +1318,11 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
     /** Lets go of a song on the main thread, where it has to go, from wherever a graph
         lets go of it. */
-    void releaseOnMainThread (std::shared_ptr<LiveSong>& song)
+    template <typename Kept>
+    void releaseOnMainThread (std::shared_ptr<Kept>& kept)
     {
         if (! juce::MessageManager::getInstance()->isThisTheMessageThread())
-            juce::MessageManager::callAsync ([s = std::move (song)] {});
+            juce::MessageManager::callAsync ([s = std::move (kept)] {});
     }
 
     //==============================================================================
@@ -1723,18 +1724,71 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     //==============================================================================
     /** The click, played by the engine where Tracktion plays its own: after the song's level
         meter and fade, while the song plays the engine's way. */
+    /** Where a song's play head is, as the engine has it: its transport (while the song's
+        connected) and the time being heard (while the engine plays the song's block). */
+    struct SongPlayHead
+    {
+        std::atomic<Transport*> transport { nullptr };
+        std::atomic<LiveTiming*> timing { nullptr };           // its play waiting for the next block, and where it goes then
+        std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
+        std::atomic<bool> recording { false };                  // from punching in until recording stops
+        std::atomic<bool> recordAsked { false };                // from recording being asked for (its count-in and all) until it stops
+    };
+
+    std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 };
+
+    /** Whether the click's "only while recording" clicks: from recording being asked for, as
+        the engine has it (compared with Tracktion's transport, which it's read in step with). */
+    bool clickHearsRecording (const SongPlayHead* head, bool tracktions) noexcept
+    {
+        if (head == nullptr)
+            return tracktions;
+
+        const bool ours = head->recordAsked.load (std::memory_order_relaxed);
+        clickRecordingReads.fetch_add (1, std::memory_order_relaxed);
+
+        if (ours != tracktions)
+            clickRecordingDifferences.fetch_add (1, std::memory_order_relaxed);
+
+        return ours;
+    }
+
+    std::map<te::Edit*, std::weak_ptr<SongPlayHead>>& songPlayHeads()
+    {
+        static std::map<te::Edit*, std::weak_ptr<SongPlayHead>> m;
+        return m;
+    }
+
+    /** The song's play head, made if it hasn't one. Main thread. */
+    std::shared_ptr<SongPlayHead> songPlayHeadFor (te::Edit& edit)
+    {
+        auto& m = songPlayHeads();
+
+        for (auto i = m.begin(); i != m.end();)
+            i = i->second.expired() ? m.erase (i) : std::next (i);
+
+        if (auto i = m.find (&edit); i != m.end())
+            if (auto existing = i->second.lock())
+                return existing;
+
+        auto made = std::make_shared<SongPlayHead>();
+        m[&edit] = made;
+        return made;
+    }
+
     class LiveClickNode final : public tracktion::graph::Node
     {
     public:
         LiveClickNode (te::Edit& e, std::shared_ptr<LiveSong> s, int channels, tracktion::graph::PlayHead& ph)
             : edit (e), song (std::move (s)), numChannels (channels), playHead (ph),
-              context (edit.getTransport().getCurrentPlaybackContext())
+              context (edit.getTransport().getCurrentPlaybackContext()), songHead (songPlayHeadFor (edit))
         {
         }
 
         ~LiveClickNode() override
         {
             releaseOnMainThread (song);
+            releaseOnMainThread (songHead);
         }
 
         tracktion::graph::NodeProperties getNodeProperties() override
@@ -1779,7 +1833,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             Click::Settings s;
             s.on = edit.clickTrackEnabled.get();
             s.recordingOnly = edit.clickTrackRecordingOnly.get();
-            s.recording = edit.getTransport().isRecording()
+            s.recording = clickHearsRecording (songHead.get(), edit.getTransport().isRecording())
                             || (context != nullptr && context->getNumActivelyRecordingDevices() >= 1);
             s.emphasiseBars = edit.clickTrackEmphasiseBars.get();
             s.gain = edit.getClickTrackVolume();
@@ -1798,6 +1852,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         int numChannels;
         tracktion::graph::PlayHead& playHead;
         const te::EditPlaybackContext* context;
+        std::shared_ptr<SongPlayHead> songHead;
         double sampleRate = 0.0;
         Click click;
     };
@@ -2281,38 +2336,6 @@ namespace
 
     std::atomic<int64_t> blockStatesCompared { 0 }, blockStateDifferences { 0 }, splitsCompared { 0 }, splitDifferences { 0 };
 
-    /** Where a song's play head is, as the engine has it: its transport (while the song's
-        connected) and the time being heard (while the engine plays the song's block). */
-    struct SongPlayHead
-    {
-        std::atomic<Transport*> transport { nullptr };
-        std::atomic<LiveTiming*> timing { nullptr };           // its play waiting for the next block, and where it goes then
-        std::atomic<double> audible { std::numeric_limits<double>::quiet_NaN() };
-        std::atomic<bool> recording { false };                  // from punching in until recording stops
-    };
-
-    std::map<te::Edit*, std::weak_ptr<SongPlayHead>>& songPlayHeads()
-    {
-        static std::map<te::Edit*, std::weak_ptr<SongPlayHead>> m;
-        return m;
-    }
-
-    /** The song's play head, made if it hasn't one. Main thread. */
-    std::shared_ptr<SongPlayHead> songPlayHeadFor (te::Edit& edit)
-    {
-        auto& m = songPlayHeads();
-
-        for (auto i = m.begin(); i != m.end();)
-            i = i->second.expired() ? m.erase (i) : std::next (i);
-
-        if (auto i = m.find (&edit); i != m.end())
-            if (auto existing = i->second.lock())
-                return existing;
-
-        auto made = std::make_shared<SongPlayHead>();
-        m[&edit] = made;
-        return made;
-    }
 
     std::atomic<int64_t> playingReads { 0 }, playingDifferences { 0 };
     std::atomic<int64_t> recordingReads { 0 }, recordingDifferences { 0 };
@@ -3229,7 +3252,7 @@ namespace
             Click::Settings settings;
             settings.on = edit.clickTrackEnabled.get();
             settings.recordingOnly = edit.clickTrackRecordingOnly.get();
-            settings.recording = edit.getTransport().isRecording() || playbackContext.getNumActivelyRecordingDevices() >= 1;
+            settings.recording = clickHearsRecording (playHead.get(), edit.getTransport().isRecording()) || playbackContext.getNumActivelyRecordingDevices() >= 1;
             settings.emphasiseBars = edit.clickTrackEmphasiseBars.get();
             settings.gain = edit.getClickTrackVolume();
             settings.rangeStart = range.getStart().inSeconds();
@@ -3350,6 +3373,8 @@ std::optional<bool> LivePlayback::recordingOf (te::Edit& edit, std::optional<boo
 
     return recording;
 }
+
+std::pair<int64_t, int64_t> LivePlayback::getClickRecordingReads() noexcept { return { clickRecordingReads.load(), clickRecordingDifferences.load() }; }
 
 std::pair<int64_t, int64_t> LivePlayback::getRecordingReads() noexcept
 {
@@ -3585,6 +3610,8 @@ void LivePlayback::install (te::Engine& engine)
         if (! recording)
             head->recording = false;
 
+        head->recordAsked = recording;
+
         const double rate = context->getSampleRate();
         const auto song = transportSongOf (tc);
         const auto setUp = recording ? TransportPlan::setUpToRecord (song, range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), rate)
@@ -3634,6 +3661,7 @@ void LivePlayback::install (te::Engine& engine)
                                                   punchInTime ? std::optional<double> (punchInTime->inSeconds()) : std::nullopt,
                                                   context->getSampleRate());
         head->recording = true;
+        head->recordAsked = true;   // (asked for while it plays: no play head set up for it)
         punchesPlanned.fetch_add (1, std::memory_order_relaxed);
 
         const auto close = [] (double a, double b) { return std::abs (a - b) < 1.0e-9; };
@@ -3681,7 +3709,10 @@ void LivePlayback::install (te::Engine& engine)
     te::TransportControl::hostRecordingStops = [] (te::TransportControl& tc)
     {
         if (const auto head = connectedPlayHead (tc.edit))
+        {
             head->recording = false;
+            head->recordAsked = false;
+        }
     };
 
     // Where the play head's been heard, kept by the engine

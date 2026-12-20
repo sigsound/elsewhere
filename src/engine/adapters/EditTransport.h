@@ -45,7 +45,7 @@ namespace elsewhere::engine
         Tracktion's transport had otherwise. */
     std::pair<int64_t, int64_t> getStartReads() noexcept;
 
-    struct HeardPositions { int64_t kept = 0, written = 0, valuesDiffer = 0, choicesDiffer = 0; };
+    struct HeardPositions { int64_t kept = 0, written = 0, valuesDiffer = 0, choicesDiffer = 0, aBlockApart = 0; };
     HeardPositions getHeardPositions() noexcept;
     void keepHeardPositions (bool) noexcept;
 }

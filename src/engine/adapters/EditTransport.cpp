@@ -77,7 +77,7 @@ namespace
                 if (toSamples (heard, rate) != toSamples (putPositionOf (edit), rate))
                     ours = heard;
 
-            countHeard (ours, tracktionWould);
+            countHeard (ours, tracktionWould, rate > 0.0 ? edit.engine.getDeviceManager().getBlockSize() / rate : 0.0);
 
             if (ours.has_value())
                 tc().hostHeardAt (te::TimePosition::fromSeconds (*ours));
@@ -92,7 +92,7 @@ namespace
         bool gone = false;
         juce::uint32 lastMoved = 0;     // when the engine last put the play head, or saw it dragged
 
-        static void countHeard (std::optional<double> ours, std::optional<double> theirs);
+        static void countHeard (std::optional<double> ours, std::optional<double> theirs, double aBlock);
 
         te::TransportControl& tc() const                { return edit.getTransport(); }
 
@@ -172,11 +172,11 @@ namespace
 
 namespace
 {
-    std::atomic<int64_t> heardKept { 0 }, heardWritten { 0 }, heardValuesDiffer { 0 }, heardChoicesDiffer { 0 };
+    std::atomic<int64_t> heardKept { 0 }, heardWritten { 0 }, heardValuesDiffer { 0 }, heardChoicesDiffer { 0 }, heardABlockApart { 0 };
     std::atomic<bool> enginesKeepsHeard { true };
 }
 
-void EditTransport::countHeard (std::optional<double> ours, std::optional<double> theirs)
+void EditTransport::countHeard (std::optional<double> ours, std::optional<double> theirs, double aBlock)
 {
     heardKept.fetch_add (1, std::memory_order_relaxed);
 
@@ -186,7 +186,14 @@ void EditTransport::countHeard (std::optional<double> ours, std::optional<double
     if (ours.has_value() != theirs.has_value())
         heardChoicesDiffer.fetch_add (1, std::memory_order_relaxed);
     else if (ours.has_value() && *ours != *theirs)
-        heardValuesDiffer.fetch_add (1, std::memory_order_relaxed);
+    {
+        // (Tracktion's read a moment before the engine's: a block the device played in between
+        // puts them a block apart, each right for when it was read)
+        if (std::abs (*ours - *theirs) <= aBlock + 1.0e-9)
+            heardABlockApart.fetch_add (1, std::memory_order_relaxed);
+        else
+            heardValuesDiffer.fetch_add (1, std::memory_order_relaxed);
+    }
 }
 
 bool keepHeardPosition (te::Edit& edit, std::optional<double> tracktionWould)
@@ -246,7 +253,7 @@ std::pair<int64_t, int64_t> getStartReads() noexcept    { return { startReads.lo
 
 HeardPositions getHeardPositions() noexcept
 {
-    return { heardKept.load(), heardWritten.load(), heardValuesDiffer.load(), heardChoicesDiffer.load() };
+    return { heardKept.load(), heardWritten.load(), heardValuesDiffer.load(), heardChoicesDiffer.load(), heardABlockApart.load() };
 }
 
 void keepHeardPositions (bool b) noexcept     { enginesKeepsHeard.store (b); }

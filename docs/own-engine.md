@@ -4633,6 +4633,21 @@ nothing that plays sound depends on Tracktion's objects.
     (the app never throws one away, so nothing had); failing with where it started read a
     second late: that check fails, back at 2.5 against 1.5.
 
+    15h-6e-7d-1: the click's "only while recording" is heard as the engine has recording asked
+    for (`recordAsked` on the song's play head, from the engine setting the play head up to
+    record until recording stops: through a count-in or pre-roll, where the engine's
+    `recording` runs only from the punch-in). Read on the audio thread by both the engine's
+    click and the click node in a song Tracktion's graph builds, each compared with Tracktion's
+    transport. It decides only where nothing armed is recording (recording what's launched,
+    or automation): an input recording clicks it anyway, and a count-in clicks of its own.
+    Tests: a new live case, recording with nothing armed, the click only while recording: the
+    same to the bit as Tracktion's; every read all through the tests the same. Failing with
+    recording never asked for: that case's click goes missing from sample 12000. Recording
+    asked for while the song plays goes straight to the punch-in, with no play head set up, so
+    it's asked for there too: without it, 589 of 68704 reads all through the tests were apart
+    from Tracktion's, and the click only while recording would have stayed quiet recording
+    with nothing armed as the song played.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

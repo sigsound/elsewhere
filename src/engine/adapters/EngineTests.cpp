@@ -12469,6 +12469,16 @@ namespace
             e.setCountInMode (te::Edit::CountIn::oneBar);
         }, { route (true, false, true), [] (Playback& p) { p.record(); }, sound }, true });
 
+        // 15h-6e-7d-1: the click only while recording, with nothing armed (recording what's
+        // launched, or automation): heard as the engine has recording asked for, there being
+        // no input recording to say so
+        cases.push_back ({ "recording with nothing armed, the click only while recording", [&] (te::Edit& e)
+        {
+            besideChords (e);
+            e.clickTrackEnabled = true;
+            e.clickTrackRecordingOnly = true;
+        }, { [] (te::Edit&) {}, [] (Playback& p) { p.record(); }, sound }, true });
+
         // Between punch markers, over a clip already there
         cases.push_back ({ "recording an audio input between punch markers", [&] (te::Edit& e)
         {
@@ -28016,6 +28026,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     loopBraceFromSong (c, engine, outDir);
 
     {
+        const auto reads = engine::LivePlayback::getClickRecordingReads();
+        c.check ("the click's \"only while recording\": every read of it from the engine (recording asked for, its count-in and all), all through the tests, as Tracktion's transport has it",
+                 reads.first > 0 && reads.second == 0,
+                 juce::String (reads.second) + " of " + juce::String (reads.first) + " differ");
+    }
+
+    {
         const auto reads = engine::getStartReads();
         const auto playing = engine::LivePlayback::getPlayingReads(), recording = engine::LivePlayback::getRecordingReads();
         // (whether it's playing and recording are compared as each live case plays; all through
@@ -28032,7 +28049,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("where the play head's been heard kept by the engine, all through the tests, where Tracktion's transport would have copied it from its play head",
                  h.kept > 0 && h.written > 0 && h.valuesDiffer == 0,
                  juce::String (h.written) + " written in " + juce::String (h.kept) + " looks, " + juce::String (h.valuesDiffer)
-                   + " somewhere else, " + juce::String (h.choicesDiffer) + " where only one of them would have written");
+                   + " somewhere else, " + juce::String (h.aBlockApart) + " a block apart (Tracktion's read a moment before), "
+                   + juce::String (h.choicesDiffer) + " where only one of them would have written");
     }
 
     {
