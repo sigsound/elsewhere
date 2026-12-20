@@ -850,6 +850,10 @@ namespace song
         "position", which is saved with it): where it stopped, was moved to, or was last seen
         playing. */
     double putPositionOf (const Node& song);
+
+    /** Puts the play head (its TRANSPORT's "position"), where it's asked to go: what plays the
+        song decides where that lands. Not undone, as the transport never has been. */
+    void setPutPosition (Writer&, const Node& transport, double seconds);
 }
 
 } // namespace elsewhere::engine

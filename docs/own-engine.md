@@ -4599,6 +4599,25 @@ nothing that plays sound depends on Tracktion's objects.
     play head on a marker, kept to 15 or 16 figures, could read a hair before it. Failing with
     the position read half a second late: four live checks, each playing from the wrong place.
 
+    15h-6e-7b-2: the engine keeps where the play head is. A move is written on the song by the
+    engine (`song::setPutPosition`); Tracktion's transport follows it there, its move asking the
+    engine where it lands, as before. As the song plays, where it's been heard is written there
+    by the engine too (`keepHeardPosition`), where Tracktion's transport copied it from its play
+    head 50 times a second: what's heard while it plays, where the play head stands while it
+    doesn't; not while it's dragged or for a fifth of a second after a move, nor stopped in a
+    loop; and only off the sample the song has it on, keeping a position put precisely.
+    Tracktion's transport asks the engine as it would copy it (`hostKeepsPosition`, folded into
+    the transport plan's patch) and writes nothing itself. Each time it's compared with what
+    Tracktion would have written: none somewhere else in 897 written; 115 times one of them
+    would have written where the other wouldn't (each times a move from when it's made, the
+    engine from its own move, Tracktion from its transport's), which come right by the next
+    look. Using what's heard while stopped too was tried first: it's a sample behind where the
+    play head stands, and would have moved a play head put on a sample back by one. The song's
+    position is now compared with Tracktion's tree, which its move reads (its cached position
+    catches up only after the move has started). Tests: a move put on the song, Tracktion's
+    transport and the engine's play head there; everything else the same. Failing with the
+    move not written: that check fails, all three still at the start.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

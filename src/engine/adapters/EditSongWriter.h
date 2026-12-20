@@ -365,6 +365,9 @@ namespace edits
     /** The song's loop, within the song and three quarters of the longest a song can be past
         it; looping, and punching in and out (each turning the other off). */
     void setLoopRange (te::Edit&, te::TimeRange);
+
+    /** Puts the play head, the song's own way (Tracktion's transport following it). */
+    void setPutPosition (te::Edit&, double seconds);
     void setLooping (te::Edit&, bool);
     void setPunching (te::Edit&, bool);
 

@@ -5,6 +5,8 @@
 #include "EditTransport.h"
 #include "LivePlayback.h"
 #include "SongState.h"
+#include "EditSongWriter.h"
+#include "../TempoMap.h"
 
 #include <map>
 
@@ -48,11 +50,49 @@ namespace
             return m;
         }
 
+    public:
+        /** Where the play head's been heard, written to the song as Tracktion's transport
+            would copy it from its play head: what's heard while it plays, where it stands
+            while it doesn't; not while it's being dragged or for a fifth of a second after it's
+            moved, nor while it's stopped in a loop; and only when it's off the sample the song
+            has it on (keeping a position put precisely). */
+        bool keepHeard (std::optional<double> tracktionWould)
+        {
+            auto own = LivePlayback::playHeadOf (edit);
+
+            if (! own.has_value() || ! own->audible.has_value() || ! own->at.has_value())
+                return false;   // (not the engine's to keep)
+
+            const double heard = own->playing ? *own->audible : *own->at;
+
+            const auto now = juce::Time::getMillisecondCounter();
+
+            if (own->dragging)
+                lastMoved = now;
+
+            std::optional<double> ours;
+            const double rate = edit.engine.getDeviceManager().getSampleRate();
+
+            if (! own->dragging && now - lastMoved > 200 && (! loopBraceOf (edit).looping || own->playing) && rate > 0.0)
+                if (toSamples (heard, rate) != toSamples (putPositionOf (edit), rate))
+                    ours = heard;
+
+            countHeard (ours, tracktionWould);
+
+            if (ours.has_value())
+                tc().hostHeardAt (te::TimePosition::fromSeconds (*ours));
+
+            return true;
+        }
+
     private:
         te::Edit& edit;
         te::SafeSelectable<te::Edit> alive;
         SongTransport transport;
         bool gone = false;
+        juce::uint32 lastMoved = 0;     // when the engine last put the play head, or saw it dragged
+
+        static void countHeard (std::optional<double> ours, std::optional<double> theirs);
 
         te::TransportControl& tc() const                { return edit.getTransport(); }
 
@@ -61,7 +101,13 @@ namespace
         void stop (bool letGo) override                 { tc().stop (false, letGo); }
         void record() override                          { tc().record (false, true); }
         void stopRecording() override                   { tc().stopRecording (false); }
-        void setPosition (double s) override            { tc().setPosition (te::TimePosition::fromSeconds (s)); }
+        /** The play head put by the engine, on the song: Tracktion's transport follows it there
+            (and the engine's moves decide where it lands). */
+        void setPosition (double s) override
+        {
+            lastMoved = juce::Time::getMillisecondCounter();
+            edits::setPutPosition (edit, s);
+        }
         /** Where the play head is: while the song plays, the time being heard, as the engine
             has it (unless the play head's being dragged, or was moved or let go less than a
             fifth of a second ago, when it's where it was put); otherwise where it was put. */
@@ -139,6 +185,42 @@ namespace
         }
     };
 }
+
+namespace
+{
+    std::atomic<int64_t> heardKept { 0 }, heardWritten { 0 }, heardValuesDiffer { 0 }, heardChoicesDiffer { 0 };
+    std::atomic<bool> enginesKeepsHeard { true };
+}
+
+void EditTransport::countHeard (std::optional<double> ours, std::optional<double> theirs)
+{
+    heardKept.fetch_add (1, std::memory_order_relaxed);
+
+    if (ours.has_value())
+        heardWritten.fetch_add (1, std::memory_order_relaxed);
+
+    if (ours.has_value() != theirs.has_value())
+        heardChoicesDiffer.fetch_add (1, std::memory_order_relaxed);
+    else if (ours.has_value() && *ours != *theirs)
+        heardValuesDiffer.fetch_add (1, std::memory_order_relaxed);
+}
+
+bool keepHeardPosition (te::Edit& edit, std::optional<double> tracktionWould)
+{
+    if (! enginesKeepsHeard.load())
+        return false;
+
+    auto& m = EditTransport::all();
+    auto it = m.find (&edit);
+    return it != m.end() && ! it->second->isGone() && it->second->keepHeard (tracktionWould);
+}
+
+HeardPositions getHeardPositions() noexcept
+{
+    return { heardKept.load(), heardWritten.load(), heardValuesDiffer.load(), heardChoicesDiffer.load() };
+}
+
+void keepHeardPositions (bool b) noexcept     { enginesKeepsHeard.store (b); }
 
 SongTransport& transportOf (te::Edit& edit)
 {

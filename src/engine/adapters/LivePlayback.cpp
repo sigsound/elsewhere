@@ -4,6 +4,7 @@
 #include "../RealtimeThread.h"
 #include "LivePlayback.h"
 #include "SongState.h"
+#include "EditTransport.h"
 #include "AutomationWriting.h"
 #include "../../LambdaTimer.h"
 #include "../BeatClock.h"
@@ -3314,6 +3315,9 @@ std::optional<LivePlayback::PlayHeadNow> LivePlayback::playHeadOf (te::Edit& edi
     if (const double a = head->audible.load (std::memory_order_relaxed); ! std::isnan (a))
         now.audible = a;
 
+    if (const double rate = edit.engine.getDeviceManager().getSampleRate(); rate > 0.0)
+        now.at = toSeconds (transport->getPosition(), rate);
+
     if (tracktionPlaying.has_value())
     {
         playingReads.fetch_add (1, std::memory_order_relaxed);
@@ -3678,6 +3682,15 @@ void LivePlayback::install (te::Engine& engine)
     {
         if (const auto head = connectedPlayHead (tc.edit))
             head->recording = false;
+    };
+
+    // Where the play head's been heard, kept by the engine
+    te::TransportControl::hostKeepsPosition = [] (te::TransportControl& tc, std::optional<te::TimePosition> would)
+    {
+        if (! isOwn())
+            return false;
+
+        return keepHeardPosition (tc.edit, would ? std::optional<double> (would->inSeconds()) : std::nullopt);
     };
 
     te::TransportControl::hostMoves = [] (te::TransportControl&) -> te::TransportControl::HostMoves*

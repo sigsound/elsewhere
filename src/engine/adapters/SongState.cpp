@@ -111,8 +111,11 @@ double putPositionOf (te::Edit& edit)
     const auto ours = song::putPositionOf (songOf (edit));
     putReads.fetch_add (1, std::memory_order_relaxed);
 
-    // (to within a nanosecond, as the brace)
-    if (std::abs (ours - edit.getTransport().getPosition().inSeconds()) > 1.0e-9)
+    // (to within a nanosecond, as the brace; with Tracktion's tree, which its move reads, as
+    // its cached position catches up only after the move that changes it has started)
+    const double theirs = edit.getTransport().state.getProperty (te::IDs::position);
+
+    if (std::abs (ours - theirs) > 1.0e-9)
         putDifferences.fetch_add (1, std::memory_order_relaxed);
 
     return ours;

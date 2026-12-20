@@ -70,6 +70,7 @@ namespace elsewhere::engine
             bool playing = false, dragging = false;
             double sinceTouched = 0.0;
             std::optional<double> audible;
+            std::optional<double> at;       ///< where the play head stands on the engine's transport, in seconds
         };
 
         /** The song's play head, if it's connected and the engine keeps its transport; given

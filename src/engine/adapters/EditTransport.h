@@ -5,6 +5,9 @@
 
 #include "../SongTransport.h"
 
+#include <cstdint>
+#include <optional>
+
 // Included from Common.h (through Playback.h), so it can't include it back
 namespace tracktion::inline engine { class Edit; }
 
@@ -17,4 +20,18 @@ namespace elsewhere::engine
 
     /** The song's transport if it has one and the song isn't going, without making one. */
     SongTransport* existingTransportOf (tracktion::Edit&);
+
+    /** Where the play head's been heard, kept by the engine (written to the song as Tracktion's
+        transport would copy it from its play head), if the song's connected and has a
+        transport: given what Tracktion would have written, which it's compared with. True if
+        the engine kept it. Main thread, as Tracktion's transport asks it. */
+    bool keepHeardPosition (tracktion::Edit&, std::optional<double> tracktionWould);
+
+    /** For tests: how many times the engine has kept it, how many of those it and Tracktion
+        would have written the same, and how many one would have written where the other
+        wouldn't; and whether the engine keeps it at all (true, unless a test has Tracktion's
+        transport keep it, to compare). */
+    struct HeardPositions { int64_t kept = 0, written = 0, valuesDiffer = 0, choicesDiffer = 0; };
+    HeardPositions getHeardPositions() noexcept;
+    void keepHeardPositions (bool) noexcept;
 }

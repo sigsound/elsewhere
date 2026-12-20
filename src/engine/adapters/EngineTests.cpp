@@ -11688,6 +11688,23 @@ namespace
                 Playback::Watch watch (*edit, [&] { ++heard; });
                 wait (100);
 
+                // 15h-6e-7b-2: a move put on the song by the engine, Tracktion's transport and the
+                // engine's play head following it there
+                {
+                    playback.setPosition (3.25);
+                    wait (100);
+                    const auto head = engine::LivePlayback::playHeadOf (*edit);
+                    const double song = engine::putPositionOf (*edit), tracktions = theirs.getPosition().inSeconds();
+                    const double at = head.has_value() && head->at.has_value() ? *head->at : -1.0;
+                    c.check ("song transport: a move put on the song by the engine, Tracktion's transport and the engine's play head following it there",
+                             std::abs (song - 3.25) < 1.0e-9 && std::abs (tracktions - 3.25) < 1.0e-9 && std::abs (at - 3.25) < 1.0e-4
+                               && std::abs (playback.getPosition() - 3.25) < 1.0e-9,
+                             "the song " + juce::String (song, 6) + ", Tracktion's " + juce::String (tracktions, 6) + ", the engine's play head "
+                               + juce::String (at, 6) + ", read back " + juce::String (playback.getPosition(), 6));
+                    playback.setPosition (0.0);
+                    wait (100);
+                }
+
                 auto same = [&] (const juce::String& what)
                 {
                     const auto ours = playback.getTimeWhenStarted(), tracktions = theirs.getTimeWhenStarted().inSeconds();
@@ -27978,6 +27995,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     albumAgainstTracktion (c, engine, outDir);
     shuffleAgainstTracktion (c, engine, outDir);
     loopBraceFromSong (c, engine, outDir);
+
+    {
+        const auto h = engine::getHeardPositions();
+        c.check ("where the play head's been heard kept by the engine, all through the tests, where Tracktion's transport would have copied it from its play head",
+                 h.kept > 0 && h.written > 0 && h.valuesDiffer == 0,
+                 juce::String (h.written) + " written in " + juce::String (h.kept) + " looks, " + juce::String (h.valuesDiffer)
+                   + " somewhere else, " + juce::String (h.choicesDiffer) + " where only one of them would have written");
+    }
 
     {
         const auto reads = engine::getPutPositionReads();

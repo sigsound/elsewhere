@@ -1840,6 +1840,17 @@ namespace edits
             transport.setLoopRange (range);
     }
 
+    void setPutPosition (te::Edit& edit, double seconds)
+    {
+        auto& transport = edit.getTransport();
+        EditSongWriter w (edit);
+
+        if (auto* n = w.nodeFor (transport.state))
+            song::setPutPosition (w, *n, seconds);
+        else
+            transport.setPosition (te::TimePosition::fromSeconds (seconds));
+    }
+
     void setLooping (te::Edit& edit, bool on)
     {
         EditSongWriter w (edit);

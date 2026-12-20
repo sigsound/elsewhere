@@ -2597,6 +2597,11 @@ double putPositionOf (const Node& song)
     return 0.0;
 }
 
+void setPutPosition (Writer& w, const Node& transport, double seconds)
+{
+    setProperty (w, transport, "position", Values::fromDouble (seconds), Writer::Undo::no);
+}
+
 void setPunching (Writer& w, const Node& transport, bool on)
 {
     const auto path = transport.path();
