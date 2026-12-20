@@ -5,12 +5,14 @@
 
 #include "Tree.h"
 
+#include <algorithm>
 #include <atomic>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace elsewhere::engine
 {
@@ -186,6 +188,24 @@ namespace inputs
                     return true;
 
         return false;
+    }
+
+    /** The targets an input records onto as recording starts, in the song's order, each once:
+        where it's armed, if it makes recordings. */
+    inline std::vector<std::string> targetsRecordedOnto (const Node& input, const Settings& settings, bool midi)
+    {
+        std::vector<std::string> targets;
+
+        if (! makesRecordings (settings, midi))
+            return targets;
+
+        for (size_t i = 0; i < input.numChildren(); ++i)
+            if (auto& d = input.child (i); d.hasType ("INPUTDEVICEDESTINATION"))
+                if (const auto armed = d.get ("armed"); armed == "1" || armed == "true")
+                    if (const auto id = std::string (d.get ("targetID")); std::find (targets.begin(), targets.end(), id) == targets.end())
+                        targets.push_back (id);
+
+        return targets;
     }
 
     /** Whether a track hears an input: the track takes input, the input's switched on and goes

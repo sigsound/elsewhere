@@ -28065,6 +28065,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         // (whether it's playing and recording are compared as each live case plays; all through
         // the tests, they're apart only as a song starts or stops, the engine's playing from
         // when it's due to on the next block: for the record)
+        const auto targets = engine::Recording::getTargetReads();
+        c.check ("what each input records onto as recording starts: read from the song, all through the tests, as Tracktion's input has it",
+                 targets.first > 0 && targets.second == 0,
+                 juce::String (targets.second) + " of " + juce::String (targets.first) + " differ");
         c.check ("where playing started: every read of it from the engine, all through the tests, as Tracktion's transport has it",
                  reads.first > 0 && reads.second == 0,
                  juce::String (reads.second) + " of " + juce::String (reads.first) + " starts, " + juce::String (playing.second) + " of "

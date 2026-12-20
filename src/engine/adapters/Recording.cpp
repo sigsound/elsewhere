@@ -128,18 +128,49 @@ namespace
         return ours;
     }
 
-    /** The targets an input records onto as recording starts, each once. */
+    std::atomic<int64_t> targetReads { 0 }, targetsDiffering { 0 };
+
+    /** The targets an input records onto as recording starts, each once: the engine's say,
+        from the song (where it's armed, if it makes recordings), but those its take goes to a
+        slot from; compared with Tracktion's (its input instance's destinations). Tracktion's
+        where the song doesn't have the input (a track's input, or one of Tracktion's hosted
+        MIDI inputs). */
     std::vector<te::EditItemID> targetsRecordedOnto (te::Edit& edit, te::InputDeviceInstance& instance)
     {
-        std::vector<te::EditItemID> targets;
+        std::vector<te::EditItemID> theirs;
 
         for (auto dest : instance.destinations)
             if (recordsAsSongHasIt (instance, dest->targetID).value_or (dest->recordEnabled)
                  && ! leftToSlot (edit, instance.owner, dest->targetID)
-                 && std::find (targets.begin(), targets.end(), dest->targetID) == targets.end())
-                targets.push_back (dest->targetID);
+                 && std::find (theirs.begin(), theirs.end(), dest->targetID) == theirs.end())
+                theirs.push_back (dest->targetID);
 
-        return targets;
+        auto& device = instance.owner;
+        auto* midi = dynamic_cast<te::MidiInputDevice*> (&device);
+
+        if (! isOwn() || device.isTrackDevice() || (midi != nullptr && te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midi)))
+            return theirs;
+
+        EditSongWriter songNow (edit);
+        const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
+        const auto* input = songInputs == nullptr ? nullptr
+                                                  : inputs::find (*songInputs, device.getDeviceID().toStdString(), device.getName().toStdString());
+
+        if (input == nullptr)
+            return theirs;
+
+        std::vector<te::EditItemID> ours;
+
+        for (auto& id : inputs::targetsRecordedOnto (*input, inputSettingsOf (device), midi != nullptr))
+            if (const auto target = te::EditItemID::fromString (juce::String (id)); ! leftToSlot (edit, device, target))
+                ours.push_back (target);
+
+        targetReads.fetch_add (1, std::memory_order_relaxed);
+
+        if (ours != theirs)
+            targetsDiffering.fetch_add (1, std::memory_order_relaxed);
+
+        return ours;
     }
 
     std::atomic<int> plansMade { 0 }, plansDiffering { 0 };
@@ -1801,6 +1832,8 @@ std::shared_ptr<ClipsMuting> clipsMutingOf (te::Edit& edit, uint64_t track)
     m[{ &edit, track }] = made;
     return made;
 }
+
+std::pair<int64_t, int64_t> getTargetReads() noexcept     { return { targetReads.load(), targetsDiffering.load() }; }
 
 te::InputDeviceInstance* inputOnTrack (te::AudioTrack& t)
 {

@@ -4681,6 +4681,19 @@ nothing that plays sound depends on Tracktion's objects.
     and connected again. Failing with every song left playing: that check fails, the stop never
     heard.
 
+    15h-6e-8, audio takes with no input instances, in four: what an input records onto read
+    from the song (8a), its takes started by the engine (8b) and stopped by it (8c), and the
+    engine's recordings made for each song and input, not for each of Tracktion's input
+    instances (8d). MIDI follows in 6e-9.
+
+    15h-6e-8a: the targets an input records onto as recording starts are read from the song
+    (`inputs::targetsRecordedOnto`: where its INPUTDEVICEDESTINATIONs are armed, in the
+    song's order, if it makes recordings), less those whose take goes to a Session slot;
+    each read compared with Tracktion's input instance's destinations: none apart all
+    through the tests. Tracktion's for an input the song doesn't have (a track's own input,
+    or one of Tracktion's hosted MIDI inputs). Tests: the full suites. Failing with no
+    targets read: the record suite's takes put nothing on the tracks (20 failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

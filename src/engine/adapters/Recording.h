@@ -102,6 +102,10 @@ namespace elsewhere::engine::Recording
         any of them holds it. Not on the audio thread (it locks). */
     std::shared_ptr<ClipsMuting> clipsMutingOf (te::Edit&, uint64_t track);
 
+    /** For tests: how many times the targets an input records onto have been read from the
+        song as recording starts, and how many of those Tracktion's input had otherwise. */
+    std::pair<int64_t, int64_t> getTargetReads() noexcept;
+
     /** The device-layer input recording onto a track (its first), or null. */
     te::InputDeviceInstance* inputOnTrack (te::AudioTrack&);
 
