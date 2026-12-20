@@ -2589,6 +2589,14 @@ LoopBrace loopBraceOf (const Node& song)
     return b;
 }
 
+double putPositionOf (const Node& song)
+{
+    if (auto* t = song.firstChild ("TRANSPORT"))
+        return Values::getDouble (*t, "position", 0.0);
+
+    return 0.0;
+}
+
 void setPunching (Writer& w, const Node& transport, bool on)
 {
     const auto path = transport.path();

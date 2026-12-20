@@ -67,7 +67,7 @@ namespace
             fifth of a second ago, when it's where it was put); otherwise where it was put. */
         double getPosition() const override
         {
-            const double put = tc().getPosition().inSeconds();
+            const double put = putPositionOf (edit);
 
             if (auto own = LivePlayback::playHeadOf (edit))
             {

@@ -59,7 +59,7 @@ namespace
         auto& tempo = edit.tempoSequence;
         TransportPlan::Song song;
         const auto brace = loopBraceOf (edit);
-        song.position = tc.getPosition().inSeconds();
+        song.position = putPositionOf (edit);
         song.looping = brace.looping;
         song.punching = brace.punching;
         song.loopStart = brace.start;

@@ -845,6 +845,11 @@ namespace song
     };
 
     LoopBrace loopBraceOf (const Node& song);
+
+    /** Where the play head was put, in seconds, as the song keeps it (its TRANSPORT's
+        "position", which is saved with it): where it stopped, was moved to, or was last seen
+        playing. */
+    double putPositionOf (const Node& song);
 }
 
 } // namespace elsewhere::engine

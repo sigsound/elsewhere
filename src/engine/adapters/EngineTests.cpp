@@ -21642,7 +21642,9 @@ namespace
                         {
                             const auto at = m->getPosition().getStart().inSeconds();
 
-                            if (forwards && at > now && ! to)
+                            // (more than a millisecond after it: the song keeps the play head to 15
+                            // or 16 figures, so one on a marker can read a hair before it)
+                            if (forwards && at - now > 0.001 && ! to)
                                 to = at;
                             else if (! forwards && at < now - 0.001)
                                 to = at;
@@ -27976,6 +27978,13 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     albumAgainstTracktion (c, engine, outDir);
     shuffleAgainstTracktion (c, engine, outDir);
     loopBraceFromSong (c, engine, outDir);
+
+    {
+        const auto reads = engine::getPutPositionReads();
+        c.check ("where the play head was put: every read of it from the song, all through the tests, as Tracktion's transport has it",
+                 reads.first > 0 && reads.second == 0,
+                 juce::String (reads.second) + " of " + juce::String (reads.first) + " differ");
+    }
 
     {
         const auto reads = engine::getLoopBraceReads();

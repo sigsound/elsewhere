@@ -100,6 +100,25 @@ song::LoopBrace loopBraceOf (te::Edit& edit)
 }
 
 std::pair<int64_t, int64_t> getLoopBraceReads() noexcept    { return { braceReads.load(), braceDifferences.load() }; }
+
+namespace
+{
+    std::atomic<int64_t> putReads { 0 }, putDifferences { 0 };
+}
+
+double putPositionOf (te::Edit& edit)
+{
+    const auto ours = song::putPositionOf (songOf (edit));
+    putReads.fetch_add (1, std::memory_order_relaxed);
+
+    // (to within a nanosecond, as the brace)
+    if (std::abs (ours - edit.getTransport().getPosition().inSeconds()) > 1.0e-9)
+        putDifferences.fetch_add (1, std::memory_order_relaxed);
+
+    return ours;
+}
+
+std::pair<int64_t, int64_t> getPutPositionReads() noexcept  { return { putReads.load(), putDifferences.load() }; }
 juce::String& lastBraceDifference()                         { static juce::String s; return s; }
 
 Tree& songTreeOf (te::Edit& edit)                   { return const_cast<Tree&> (mirrorOf (edit).tree()); }  // (the mirror's tree is changed only by its source)

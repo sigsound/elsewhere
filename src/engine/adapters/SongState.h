@@ -34,6 +34,13 @@ song::LoopBrace loopBraceOf (te::Edit&);
 std::pair<int64_t, int64_t> getLoopBraceReads() noexcept;
 juce::String& lastBraceDifference();    ///< the last read that differed (message thread)
 
+/** Where the play head was put, from the song. Each read's compared with Tracktion's
+    transport, which still keeps it in step. */
+double putPositionOf (te::Edit&);
+
+/** For tests: how many times it's been read, and how many of those Tracktion had otherwise. */
+std::pair<int64_t, int64_t> getPutPositionReads() noexcept;
+
 /** The tree the song's held in, for listening to it (OpenSong). */
 Tree& songTreeOf (te::Edit&);
 const Node* nodeOf (const te::Track&);

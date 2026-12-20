@@ -4583,6 +4583,22 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with the points
     as written: the check fails, Tracktion's first point after its second.
 
+    15h-6e-7b, split: 7b-1 reads where the play head was put from the song; 7b-2 has the engine
+    write it there, Tracktion's transport following it through the song (its `position` is a
+    cached value on the song's TRANSPORT, not undone). Reading where the play head is from the
+    engine's transport while it's stopped was tried first and isn't right: Tracktion's play head
+    is put where the song says only as it starts playing, and after a recording the song's
+    position moves while the play head doesn't (197 of 1635 reads apart).
+
+    15h-6e-7b-1: where the play head was put is read from the song (`song::putPositionOf`, its
+    TRANSPORT's position, which is saved with it): by the transport's driver (where the play
+    head is, while it's stopped or just moved) and the transport's plan (where playing starts).
+    Each read's compared with Tracktion's transport: none apart in 75308, to within a
+    nanosecond. The checks' own way of going to the next marker now goes to the one more than a
+    millisecond after the play head, as the app does (`song::markerAfter`); compared exactly, a
+    play head on a marker, kept to 15 or 16 figures, could read a hair before it. Failing with
+    the position read half a second late: four live checks, each playing from the wrong place.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
