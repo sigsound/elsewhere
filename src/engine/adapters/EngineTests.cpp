@@ -10475,6 +10475,11 @@ namespace
             c.check (label + ": the same to the bit as Tracktion's (peak " + juce::String (peak, 3) + ")",
                      firstDifference < 0 && peak > 0.001f,
                      firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference));
+
+            const auto trackInputs = engine::LivePlayback::getTrackInputsRead();
+            c.check (label + ": where the tracks' inputs go and whether they're heard, read by the engine from the song, as Tracktion's instances have it",
+                     trackInputs.first > 0 && trackInputs.second == 0,
+                     juce::String (trackInputs.second) + " of " + juce::String (trackInputs.first) + " differ");
         }();
     }
 
@@ -28156,7 +28161,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         const auto inputLists = engine::LivePlayback::getInputListsRead();
         c.check ("the inputs a song may hear listed by the engine from the device manager's own, as Tracktion's context lists them, all through the tests",
                  inputLists.first > 0 && inputLists.second == 0,
-                 juce::String (inputLists.second) + " of " + juce::String (inputLists.first) + " differ");
+                 juce::String (inputLists.second) + " of " + juce::String (inputLists.first) + " differ; " + engine::LivePlayback::getLastInputListDifference());
+        const auto trackInputs = engine::LivePlayback::getTrackInputsRead();
+        c.check ("where the tracks' own inputs go and whether they're heard there, read by the engine from the song, as Tracktion's instances have it, all through the tests",
+                 trackInputs.first > 0 && trackInputs.second == 0,
+                 juce::String (trackInputs.second) + " of " + juce::String (trackInputs.first) + " differ");
         const auto countReads = engine::Recording::getRecordingCountReads();
         c.check ("whether any take's recording, for the click: from the engine's count of the song's takes, all through the tests, as Tracktion's context counts them",
                  countReads.first > 0 && countReads.second == 0,

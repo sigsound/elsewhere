@@ -1920,6 +1920,37 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         return false;
     }
 
+    std::atomic<int64_t> trackInputsRead { 0 }, trackInputsDiffering { 0 };
+
+    /** Whether a track's own input goes to a track, and is heard there, as the song has it
+        (the input's monitoring: always, while it's armed anywhere, or never); compared with
+        Tracktion's instance of it, where there's one. */
+    std::pair<bool, bool> trackInputOn (const Node* songInputs, te::InputDevice& device, te::InputDeviceInstance* in, te::AudioTrack& t)
+    {
+        const auto* source = trackPlaying (t.edit, device);
+        const auto* node = songInputs == nullptr || source == nullptr ? nullptr
+            : inputs::findTrackInput (*songInputs, source->itemID.toString().toStdString(), dynamic_cast<te::MidiInputDevice*> (&device) != nullptr);
+        const bool goes = node != nullptr && device.isEnabled() && inputs::goesTo (*node, t.itemID.toString().toStdString());
+        bool heard = false;
+
+        switch (device.getMonitorMode())
+        {
+            case te::InputDevice::MonitorMode::on:          heard = true; break;
+            case te::InputDevice::MonitorMode::automatic:   heard = node != nullptr && inputs::isArmedAnywhere (*node); break;
+            case te::InputDevice::MonitorMode::off:         heard = false; break;
+        }
+
+        if (in != nullptr)
+        {
+            trackInputsRead.fetch_add (1, std::memory_order_relaxed);
+
+            if (goes != in->getTargets().contains (t.itemID) || (goes && heard != monitorsTrack (*in)))
+                trackInputsDiffering.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        return { goes, heard };
+    }
+
     /** An input's settings: the engine's. */
     inputs::Settings settingsOf (te::InputDevice& device)
     {
@@ -2051,7 +2082,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                     {
                         LiveSong::Input from;
                         from.fromTrack = trackPlaying (edit, device);
-                        from.monitored = monitorsTrack (*in);
+                        from.monitored = trackInputOn (songInputs, device, in, *t).second;
                         list.push_back (from);
                         continue;
                     }
@@ -2083,7 +2114,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         return node;
     }
 
-    std::atomic<int64_t> inputListsRead { 0 }, inputListsDiffering { 0 };
+    std::atomic<int64_t> inputListsRead { 0 }, inputListsDiffering { 0 }, inputsAheadOfContext { 0 };
+    juce::String& lastInputListDifference()     { static juce::String d; return d; }    // (main thread)
 
     /** An input a song may hear: the device, and Tracktion's instance of it, if there's one. */
     struct InputSource
@@ -2104,10 +2136,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         auto tracks = [&] (bool midi)
         {
-            if (context != nullptr)
-                for (auto* in : context->getAllInputs())
-                    if (in->getInputDevice().isTrackDevice() && (dynamic_cast<te::MidiInputDevice*> (&in->getInputDevice()) != nullptr) == midi)
-                        sources.push_back ({ &in->getInputDevice(), in });
+            for (auto t : te::getAudioTracks (edit))
+                if (auto& d = midi ? static_cast<te::InputDevice&> (t->getMidiInputDevice()) : static_cast<te::InputDevice&> (t->getWaveInputDevice()); d.isEnabled())
+                    sources.push_back ({ &d, instanceOf (d) });
         };
 
         for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
@@ -2124,16 +2155,39 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         if (context != nullptr)
         {
+            // (an input just turned on that the context hasn't made an instance of yet, as it
+            // makes them a moment later, is counted apart: the engine's list is the newer)
             const auto theirs = context->getAllInputs();
-            bool same = (int) sources.size() == theirs.size();
+            std::vector<te::InputDeviceInstance*> ours;
 
-            for (size_t i = 0; same && i < sources.size(); ++i)
-                same = sources[i].instance == theirs[(int) i];
+            for (auto& src : sources)
+                if (src.instance != nullptr)
+                    ours.push_back (src.instance);
+                else
+                    inputsAheadOfContext.fetch_add (1, std::memory_order_relaxed);
+
+            bool same = (int) ours.size() == theirs.size();
+
+            for (size_t i = 0; same && i < ours.size(); ++i)
+                same = ours[i] == theirs[(int) i];
 
             inputListsRead.fetch_add (1, std::memory_order_relaxed);
 
             if (! same)
+            {
                 inputListsDiffering.fetch_add (1, std::memory_order_relaxed);
+                juce::String d = "ours:";
+
+                for (auto& src : sources)
+                    d << " " << src.device->getName() << (src.device->isTrackDevice() ? "(t)" : "") << (src.instance == nullptr ? "(no instance)" : "");
+
+                d << "; theirs:";
+
+                for (auto* in : theirs)
+                    d << " " << in->getInputDevice().getName() << (in->getInputDevice().isTrackDevice() ? "(t)" : "");
+
+                lastInputListDifference() = d;
+            }
         }
 
         return sources;
@@ -2184,7 +2238,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             {
                 auto* in = source.instance;
                 auto& device = *source.device;
-                const bool tracktions = in != nullptr && (in->isLivePlayEnabled (*t) || device.isTrackDevice()) && in->getTargets().contains (t->itemID);
+                const auto [trackGoes, trackHeard] = device.isTrackDevice() ? trackInputOn (songInputs, device, in, *t) : std::pair { false, false };
+                const bool tracktions = device.isTrackDevice() ? trackGoes
+                                                               : in != nullptr && in->isLivePlayEnabled (*t) && in->getTargets().contains (t->itemID);
 
                 if (! device.isTrackDevice())
                 {
@@ -2244,7 +2300,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
                 LiveSong::Input from;
                 from.fromTrack = trackPlaying (edit, device);
-                from.monitored = monitorsTrack (*in);
+                from.monitored = trackHeard;
                 list.push_back (from);
             }
 
@@ -3612,6 +3668,16 @@ namespace
             guestBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
     }
+}
+
+std::pair<int64_t, int64_t> LivePlayback::getTrackInputsRead() noexcept
+{
+    return { trackInputsRead.load(), trackInputsDiffering.load() };
+}
+
+juce::String LivePlayback::getLastInputListDifference()
+{
+    return juce::String (inputsAheadOfContext.load()) + " inputs listed before the context had them; " + lastInputListDifference();
 }
 
 std::pair<int64_t, int64_t> LivePlayback::getInputListsRead() noexcept

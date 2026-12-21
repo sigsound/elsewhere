@@ -138,6 +138,29 @@ namespace inputs
         return nullptr;
     }
 
+    /** The song's INPUTDEVICE for a track's own input (its sound, or its MIDI, played into
+        other tracks), found by the track it comes from; null if the song has none for it. */
+    inline const Node* findTrackInput (const Node& inputDevices, std::string_view sourceTrackId, bool midi) noexcept
+    {
+        for (size_t i = 0; i < inputDevices.numChildren(); ++i)
+            if (auto& n = inputDevices.child (i); n.hasType ("INPUTDEVICE") && n.get ("sourceTrack") == sourceTrackId)
+                if (const auto type = n.get ("type"); midi ? type == "MIDI" : type == "audio")
+                    return &n;
+
+        return nullptr;
+    }
+
+    /** Whether an input is armed to record anywhere (whatever its settings). */
+    inline bool isArmedAnywhere (const Node& input) noexcept
+    {
+        for (size_t i = 0; i < input.numChildren(); ++i)
+            if (auto& d = input.child (i); d.hasType ("INPUTDEVICEDESTINATION"))
+                if (const auto armed = d.get ("armed"); armed == "1" || armed == "true")
+                    return true;
+
+        return false;
+    }
+
     /** Whether an input goes to a target. */
     inline bool goesTo (const Node& input, std::string_view targetId) noexcept
     {

@@ -4891,6 +4891,18 @@ nothing that plays sound depends on Tracktion's objects.
     tests. Failing with the MIDI inputs left off the list: 13 live failures (instruments
     played live not heard).
 
+    15h-6e-11f-2: the tracks' own inputs read from the song. Whether a track's sound or MIDI
+    goes into another track, and is heard there, is the song's say (the INPUTDEVICE whose
+    `sourceTrack` is the track, its destinations, and the input's monitoring: always, while
+    it's armed anywhere, or never), both as the engine builds the song from Tracktion's
+    graph build and as it builds it anew alone; Tracktion's instances only compared. The
+    tracks' inputs on the engine's list come from the tracks themselves. Tests: a check in
+    the tracks-played-into-tracks case (0 of 14 differ) and one all through the full run.
+    Failing with whether it's heard turned round: that case's sound differs, 9 of 14 reads.
+    The engine's list can be a moment ahead of the context's: a track's input just turned on
+    is on it before the context has made an instance of it (it does so a moment later). Such
+    inputs are counted apart, not as a difference (one in a full run).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
