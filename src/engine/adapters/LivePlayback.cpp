@@ -109,7 +109,28 @@ namespace
             return "a preview";
 
         // (a track sent to another output, audio or MIDI, plays there through the engine, and
-        // so does a track played into another, unless it's recorded there)
+        // so does a track played into another, unless it's recorded there: as the song has it
+        // where there's no context of Tracktion's, holding no instances of the inputs)
+        if (edit.getCurrentPlaybackContext() == nullptr)
+        {
+            for (auto& routes : edits::songInputRoutes (edit))
+            {
+                auto& device = *routes.device;
+
+                if (! device.isTrackDevice())
+                    continue;
+
+                for (auto& [target, armed] : routes.targets)
+                    if (armed)
+                        return "a track recorded on another (" + device.getName() + ")";
+
+                if (! routes.targets.empty() && ! device.isEnabled())
+                    return "a track played into another that isn't sending (" + device.getName() + ")";
+            }
+
+            return {};
+        }
+
         for (auto* input : edit.getAllInputDevices())
         {
             auto& device = input->getInputDevice();
@@ -1129,7 +1150,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             // Something recording onto it (as it was when the graph was built): its clips go
             // quiet while a take says so
+            // (as the song has it where there's no context of Tracktion's, holding no instances)
             bool recording = false;
+
+            if (edit.getCurrentPlaybackContext() == nullptr)
+                for (auto& in : edits::inputsGoingTo (edit, t.itemID))
+                    recording = recording || in.armed;
 
             for (auto* in : edit.getAllInputDevices())
                 recording = recording || (in->isRecordingActive (t.itemID) && in->getTargets().contains (t.itemID));

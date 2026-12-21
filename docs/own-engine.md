@@ -5095,6 +5095,22 @@ nothing that plays sound depends on Tracktion's objects.
     now fail only where they ask for a context. Failing with the play head not moved: the
     move check fails (the throwing away still passes, its move coming another way).
 
+    15h-6e-11g-8: what the engine leaves to Tracktion, and what goes quiet while recording,
+    read from the song where it holds the song. Whether the engine can play a song live
+    (whyNotLive: not with a track recorded on another, or played into another that isn't
+    sending) and whether a track's clips go quiet while something records over it asked
+    Tracktion's context's instances of the inputs: where the engine holds the song there
+    are none, so a song it can't play would have been held anyway. Both now read the song
+    where there's no context (edits::songInputRoutes: each input the song has, its device,
+    and the targets it goes to, armed or not). A track's own input is kept in the song by
+    its track and kind (sourceTrack, type), not a device ID: found that way, as a lookup by
+    ID missed it (and so did the surface's arming of one, from 11g-6). Test: a track's
+    output armed to record on another, the context freed, and played again with songs held
+    alone: not held, turned away before it's built, and Tracktion's context plays it.
+    (Disconnecting kept the first context, so holding was never asked until it was freed.)
+    Failing with the song's inputs not read: held. Where clips go quiet is the same read,
+    not yet tested on its own.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -373,6 +373,11 @@ namespace edits
     /** The inputs this computer has that go to a target (a track or a slot), as the song has
         them, and whether each is armed to record onto it: with no instance of Tracktion's. */
     struct InputGoing { te::InputDevice* device = nullptr; bool armed = false; };
+
+    /** Every input the song has that this computer knows (a track's own too, and those
+        switched off): its device, and the targets it goes to, each armed or not. */
+    struct InputRoutes { te::InputDevice* device = nullptr; std::vector<std::pair<te::EditItemID, bool>> targets; };
+    std::vector<InputRoutes> songInputRoutes (te::Edit&);
     std::vector<InputGoing> inputsGoingTo (te::Edit&, te::EditItemID target);
 
     /** The song's loop, within the song and three quarters of the longest a song can be past

@@ -1893,9 +1893,9 @@ namespace edits
         return juce::Result::ok();
     }
 
-    std::vector<InputGoing> inputsGoingTo (te::Edit& edit, te::EditItemID target)
+    std::vector<InputRoutes> songInputRoutes (te::Edit& edit)
     {
-        std::vector<InputGoing> found;
+        std::vector<InputRoutes> found;
         EditSongWriter songNow (edit);
         const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
 
@@ -1903,27 +1903,64 @@ namespace edits
             return found;
 
         auto& dm = edit.engine.getDeviceManager();
-        const auto id = target.toString().toStdString();
 
-        // (a track's own input found from its track, as the device manager hasn't it)
-        auto deviceFor = [&] (const juce::String& deviceId) -> te::InputDevice*
+        // (a track's own input kept by its track and kind, as the device manager hasn't it)
+        auto deviceFor = [&] (const Node& n) -> te::InputDevice*
         {
-            if (auto* d = dm.findInputDeviceForID (deviceId))
-                return d;
-
-            for (auto* t : te::getAudioTracks (edit))
+            if (const auto source = std::string (n.get ("sourceTrack")); ! source.empty())
             {
-                if (t->getWaveInputDevice().getDeviceID() == deviceId)  return &t->getWaveInputDevice();
-                if (t->getMidiInputDevice().getDeviceID() == deviceId)  return &t->getMidiInputDevice();
+                const auto id = te::EditItemID::fromRawID ((uint64_t) std::strtoull (source.c_str(), nullptr, 10));
+
+                for (auto* t : te::getAudioTracks (edit))
+                    if (t->itemID == id)
+                        return std::string (n.get ("type")) == "MIDI" ? static_cast<te::InputDevice*> (&t->getMidiInputDevice())
+                                                                      : static_cast<te::InputDevice*> (&t->getWaveInputDevice());
+
+                return nullptr;
             }
 
-            return nullptr;
+            return dm.findInputDeviceForID (juce::String::fromUTF8 (std::string (n.get ("deviceID")).c_str()));
         };
 
         for (size_t i = 0; i < songInputs->numChildren(); ++i)
-            if (auto& n = songInputs->child (i); n.hasType ("INPUTDEVICE") && inputs::goesTo (n, id))
-                if (auto* d = deviceFor (juce::String::fromUTF8 (std::string (n.get ("deviceID")).c_str())); d != nullptr && d->isEnabled())
-                    found.push_back ({ d, inputs::isArmed (n, id) });
+        {
+            auto& n = songInputs->child (i);
+
+            if (! n.hasType ("INPUTDEVICE"))
+                continue;
+
+            auto* d = deviceFor (n);
+
+            if (d == nullptr)
+                continue;
+
+            InputRoutes routes { d, {} };
+
+            for (size_t k = 0; k < n.numChildren(); ++k)
+                if (auto& dest = n.child (k); dest.hasType ("INPUTDEVICEDESTINATION"))
+                {
+                    const auto t = std::string (dest.get ("targetID"));
+                    const auto id = te::EditItemID::fromRawID ((uint64_t) std::strtoull (t.c_str(), nullptr, 10));
+
+                    if (std::none_of (routes.targets.begin(), routes.targets.end(), [id] (auto& r) { return r.first == id; }))
+                        routes.targets.push_back ({ id, inputs::isArmed (n, t) });
+                }
+
+            found.push_back (std::move (routes));
+        }
+
+        return found;
+    }
+
+    std::vector<InputGoing> inputsGoingTo (te::Edit& edit, te::EditItemID target)
+    {
+        std::vector<InputGoing> found;
+
+        for (auto& routes : songInputRoutes (edit))
+            if (routes.device->isEnabled())
+                for (auto& [id, armed] : routes.targets)
+                    if (id == target)
+                        found.push_back ({ routes.device, armed });
 
         return found;
     }

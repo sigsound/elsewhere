@@ -11779,6 +11779,59 @@ namespace
                          ! gains.empty() && gains[0] > 0.0f && gains[0] == handedGain,
                          juce::String (gains.empty() ? 0.0f : gains[0], 9) + " and " + juce::String (handedGain, 9));
 
+                // A track recorded on another (which the engine leaves to Tracktion): not held by
+                // the engine alone, as the song has it with no instances of Tracktion's to ask, so
+                // Tracktion's context plays it
+                {
+                    bool routed = false, held = true, context = false;
+                    int64_t refused = 0;
+                    bool freed = false;
+                    juce::String whyNot;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("held-refused.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (2);
+                        auto tracks = te::getAudioTracks (*edit);
+                        auto& source = tracks[0]->getWaveInputDevice();
+                        source.setEnabled (true);
+
+                        {
+                            Playback first (*edit);
+                            first.connect();
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                            for (auto* in : edit->getAllInputDevices())
+                                if (&in->getInputDevice() == &source)
+                                {
+                                    routed = engine::edits::setTarget (*in, tracks[1]->itemID, true, false).has_value();
+                                    engine::edits::setRecordingEnabled (*in, tracks[1]->itemID, true);
+                                }
+
+                            first.stopAndDisconnect();
+                            edit->getTransport().freePlaybackContext();
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                            freed = edit->getCurrentPlaybackContext() == nullptr;
+                        }
+
+                        const auto heldBefore = engine::LivePlayback::getHeld();
+                        engine::LivePlayback::holdSongsAlone (true);
+                        Playback second (*edit);
+                        second.connect();
+                        engine::LivePlayback::holdSongsAlone (false);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                        held = engine::LivePlayback::isHeldAlone (*edit);
+                        context = edit->getCurrentPlaybackContext() != nullptr;
+                        refused = engine::LivePlayback::getHeld().refused - heldBefore.refused;
+                        engine::LivePlayback::playsOnEngine (*edit, &whyNot);
+                        second.stopAndDisconnect();
+                    }
+
+                    c.check ("input through the device layer: a track recorded on another, not held by the engine alone (turned away before it's built), Tracktion's context playing it",
+                             routed && freed && ! held && context && refused == 0,
+                             juce::String (routed ? "routed" : "not routed") + ", " + (held ? "held" : "not held") + ", " + (context ? "a context" : "no context")
+                               + ", " + juce::String (refused) + " refused as it was built; " + whyNot + (freed ? "" : "; the first context kept"));
+                }
+
                 // Recorded, the song held by the engine alone (no context of Tracktion's): its takes
                 // started and stopped by the engine as the transport records and stops, and the
                 // take what went in, every block of it in order
