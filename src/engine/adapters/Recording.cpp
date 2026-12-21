@@ -208,8 +208,15 @@ namespace
     /** The song's transport for its recordings, as the engine keeps it (compared with what
         Tracktion's context, playing on the same transport, says); the context's where the
         engine keeps none. Main thread. */
-    LivePlayback::TransportNow transportNow (const te::EditPlaybackContext& context)
+    LivePlayback::TransportNow transportNow (const te::Edit& edit, const te::EditPlaybackContext* contextOrNull)
     {
+        const auto ours = LivePlayback::transportNowOf (const_cast<te::Edit&> (edit));
+
+        // (where the engine holds the song, there's no context: the engine's is all there is)
+        if (contextOrNull == nullptr)
+            return ours.value_or (LivePlayback::TransportNow {});
+
+        const auto& context = *contextOrNull;
         LivePlayback::TransportNow theirs;
         theirs.playing = context.isPlaying();
         theirs.looping = context.isLooping();
@@ -217,8 +224,6 @@ namespace
         theirs.loopEnd = context.getLoopTimes().getEnd().inSeconds();
         theirs.unlooped = context.getUnloopedPosition().inSeconds();
         theirs.latency = context.getLatencySamples();
-
-        const auto ours = LivePlayback::transportNowOf (context.edit);
 
         if (! ours.has_value())
             return theirs;
@@ -228,7 +233,7 @@ namespace
 
         // (where it is, read from each a moment apart, may be a block on from one to the other
         // while it plays)
-        auto& dm = context.edit.engine.getDeviceManager();
+        auto& dm = edit.engine.getDeviceManager();
         const double rate = dm.getSampleRate(), block = rate > 0.0 ? dm.getBlockSize() / rate : 0.0;
         auto nearWhere = [&] (double a, double b) { return near (a, b) || (ours->playing && std::abs (a - b) <= block + 1.0e-9); };
 
@@ -250,20 +255,33 @@ namespace
     }
 
     /** Where the song is as recording starts, for the engine's plan. */
-    takePlan::Song songFor (const te::EditPlaybackContext& context, double playStart, double recordStart)
+    takePlan::Song songFor (te::Edit& edit, const te::EditPlaybackContext* context, double playStart, double recordStart)
     {
         takePlan::Song song;
         song.playStart = playStart;
         song.recordStart = recordStart;
-        const auto brace = loopBraceOf (context.edit);
+        const auto brace = loopBraceOf (edit);
         song.punching = brace.punching;
         song.loop = { brace.start, brace.end };
-        const auto now = transportNow (context);
+        const auto now = transportNow (edit, context);
         song.looping = now.looping;
         song.playLoopStart = now.loopStart;
-        song.countIn = countsIn (context.edit);
+        song.countIn = countsIn (edit);
         song.songEnd = te::Edit::getMaximumEditEnd().inSeconds();
         return song;
+    }
+
+    /** What a recording's asked to keep as it starts: as Tracktion's context works it out, or
+        where there's none, the engine's own plan (the same, as hostPlansPunch compares). */
+    te::InputDeviceInstance::RecordingParameters recordingParametersFor (te::Edit& edit, const te::EditPlaybackContext* context,
+                                                                       te::TimePosition start, te::TimePosition punchIn)
+    {
+        if (context != nullptr)
+            return te::getDefaultRecordingParameters (*context, start, punchIn);
+
+        te::InputDeviceInstance::RecordingParameters params;
+        params.punchRange = timeRangeOf (takePlan::punchOf (songFor (edit, nullptr, start.inSeconds(), punchIn.inSeconds())));
+        return params;
     }
 
     std::atomic<int> namesMade { 0 }, namesDiffering { 0 };
@@ -1054,9 +1072,12 @@ namespace
         too, while there is one, for what of Tracktion's still asks it). */
     struct CountedTake
     {
-        CountedTake (std::shared_ptr<TakeFeed> f, te::EditPlaybackContext& context)
-            : feed (std::move (f)), tracktions (context)
+        CountedTake (std::shared_ptr<TakeFeed> f, te::EditPlaybackContext* context)
+            : feed (std::move (f))
         {
+            if (context != nullptr)
+                tracktions.emplace (*context);
+
             feed->takesRecording.fetch_add (1, std::memory_order_acq_rel);
         }
 
@@ -1066,7 +1087,7 @@ namespace
         }
 
         std::shared_ptr<TakeFeed> feed;
-        tracktion::engine::detail::ScopedActiveRecordingDevice tracktions;
+        std::optional<tracktion::engine::detail::ScopedActiveRecordingDevice> tracktions;    // (where there's a context)
     };
 }
 
@@ -1090,8 +1111,10 @@ namespace
                                        private juce::Timer
     {
     public:
-        EngineInputRecording (te::EditPlaybackContext& c, te::WaveInputDevice& d)
-            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c.edit))
+        /** For the song, and Tracktion's context while there is one (none where the engine
+            holds the song). */
+        EngineInputRecording (te::Edit& e, te::EditPlaybackContext* c, te::WaveInputDevice& d)
+            : context (c), edit (e), device (d), feed (takeFeedFor (e))
         {
             const std::unique_lock sl (feed->lock);
             feed->recordings.push_back (this);
@@ -1143,7 +1166,7 @@ namespace
 
                 started = true;
                 if (auto* in = instanceNow())
-                    context.transport.callRecordingAboutToStartListeners (*in, target);
+                    edit.getTransport().callRecordingAboutToStartListeners (*in, target);
             }
 
             if (started)
@@ -1173,7 +1196,7 @@ namespace
             if (! recordsNow())
                 return {};
 
-            for (auto& r : prepareToRecord (te::getDefaultRecordingParameters (context, start, punchIn)))
+            for (auto& r : prepareToRecord (recordingParametersFor (edit, context, start, punchIn)))
             {
                 if (! r)
                 {
@@ -1250,7 +1273,7 @@ namespace
                         continue;
 
                     // Playing on: it records on until it has what was played up to the stop
-                    if (params.letHostTakesFinish && transportNow (context).playing && ! params.discardRecordings)
+                    if (params.letHostTakesFinish && transportNow (edit, context).playing && ! params.discardRecordings)
                     {
                         t->take->setBlocksEnd (params.unloopedTimeToEndRecording + t->adjustAtStart);
                         t->stopParams = params;
@@ -1278,7 +1301,7 @@ namespace
             {
                 const auto target = t->target;
                 if (auto* in = instanceNow())
-                    context.transport.callRecordingAboutToStopListeners (*in, target);
+                    edit.getTransport().callRecordingAboutToStopListeners (*in, target);
                 auto res = apply (std::move (t), params);
 
                 res.map ([&] (auto c) { clips.addArray (std::move (c)); })
@@ -1350,7 +1373,7 @@ namespace
             std::unique_ptr<Take> take;
         };
 
-        te::EditPlaybackContext& context;
+        te::EditPlaybackContext* context;   // (none where the engine holds the song)
         te::Edit& edit;
         te::WaveInputDevice& device;
 
@@ -1366,7 +1389,7 @@ namespace
 
         /** Tracktion's instance of the input, which its listeners are told of (and its say
             compared with), while the context has one. */
-        te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
+        te::InputDeviceInstance* instanceNow() const    { return context != nullptr ? context->getInputFor (&device) : nullptr; }
 
         /** Whether the input records as recording starts: the song's say (compared with
             Tracktion's, where it has an instance of the input); Tracktion's, where the song
@@ -1381,7 +1404,7 @@ namespace
 
     public:
         /** Whether it's for this context (a context made again for the song has its own). */
-        bool isFor (const te::EditPlaybackContext& c) const noexcept    { return &context == &c; }
+        bool isFor (const te::EditPlaybackContext* c) const noexcept    { return context == c; }
 
     private:
 
@@ -1446,10 +1469,10 @@ namespace
             in.tracksOwn = device.isTrackDevice();
             in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
                                                           edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
-            in.latencySamples = transportNow (context).latency;
+            in.latencySamples = transportNow (edit, context).latency;
             in.triggerDb = settings.triggerDb;
 
-            const auto plan = takePlan::takeOf (songFor (context, 0.0, 0.0), rangeOfTime (punchAskedFor), in);
+            const auto plan = takePlan::takeOf (songFor (edit, context, 0.0, 0.0), rangeOfTime (punchAskedFor), in);
             ++plansMade;
 
             // Its waveform drawn as it records
@@ -1532,7 +1555,7 @@ namespace
             std::vector<te::InputDeviceInstance::StopRecordingParameters> done;
 
             {
-                const bool playing = transportNow (context).playing;
+                const bool playing = transportNow (edit, context).playing;
                 const std::shared_lock sl (lock);
 
                 for (auto& t : takes)
@@ -1578,7 +1601,7 @@ namespace
             };
 
             // Stopped before it got as far as anything to keep
-            if (punchIn.inSeconds() >= transportNow (context).unlooped)
+            if (punchIn.inSeconds() >= transportNow (edit, context).unlooped)
                 return nothing (true);
 
             if (! file.existsAsFile() || file.getSize() == 0)
@@ -1681,16 +1704,16 @@ namespace
         input still hands over each message as it comes, timed in the song. */
     /** The engine's recording of an audio input in a song: one for each input, made the first
         time it's asked for and kept while anything holds it. Message thread. */
-    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::EditPlaybackContext&, te::MidiInputDevice&);
+    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::Edit&, te::EditPlaybackContext*, te::MidiInputDevice&);
 
-    std::shared_ptr<EngineInputRecording> recordingFor (te::EditPlaybackContext& context, te::WaveInputDevice& device)
+    std::shared_ptr<EngineInputRecording> recordingFor (te::Edit& edit, te::EditPlaybackContext* context, te::WaveInputDevice& device)
     {
-        const auto feed = takeFeedFor (context.edit);
+        const auto feed = takeFeedFor (edit);
 
         if (auto existing = feed->byDevice[&device].lock(); existing != nullptr && existing->isFor (context))
             return existing;
 
-        auto made = std::make_shared<EngineInputRecording> (context, device);
+        auto made = std::make_shared<EngineInputRecording> (edit, context, device);
         feed->byDevice[&device] = made;
         recordingsMade.fetch_add (1, std::memory_order_relaxed);
         return made;
@@ -1722,8 +1745,8 @@ namespace
     class EngineMidiRecording final : public te::MidiInputDevice::HostMidiRecording
     {
     public:
-        EngineMidiRecording (te::EditPlaybackContext& c, te::MidiInputDevice& d)
-            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c.edit))
+        EngineMidiRecording (te::Edit& e, te::EditPlaybackContext* c, te::MidiInputDevice& d)
+            : context (c), edit (e), device (d), feed (takeFeedFor (e))
         {
             feed->midiRecordings.push_back (this);
 
@@ -1752,7 +1775,7 @@ namespace
             const std::shared_lock sl (hearingLock());
 
             for (auto* r : hearing())
-                if (&r->device == &device && (onlyFor == nullptr || onlyFor == &r->context))
+                if (&r->device == &device && (onlyFor == nullptr || onlyFor == r->context))
                     r->heard (message);
         }
 
@@ -1797,7 +1820,7 @@ namespace
             if (! recordsNow())
                 return {};
 
-            for (auto& r : prepareToRecord (te::getDefaultRecordingParameters (context, start, punchIn)))
+            for (auto& r : prepareToRecord (recordingParametersFor (edit, context, start, punchIn)))
             {
                 if (! r)
                 {
@@ -1867,7 +1890,7 @@ namespace
                 const auto target = prepared->take->target;
 
                 {
-                    auto times = LivePlayback::songTimesOf (context);
+                    auto times = context != nullptr ? LivePlayback::songTimesOf (*context) : LivePlayback::songTimesOf (edit);
                     const std::unique_lock sl (lock);
                     prepared->take->muting.set (! device.mergeRecordings);
                     takes.push_back (std::move (prepared->take));
@@ -1876,7 +1899,7 @@ namespace
 
                 started = true;
                 if (auto* in = instanceNow())
-                    context.transport.callRecordingAboutToStartListeners (*in, target);
+                    edit.getTransport().callRecordingAboutToStartListeners (*in, target);
             }
 
             if (started && ! isPlayingNow (edit))
@@ -1907,8 +1930,9 @@ namespace
 
             // (a song Tracktion's graph plays, as the tests compare: timed as Tracktion's context has it)
             const auto when = songTimes ? songTimes (message.getTimeStamp())
-                                        : std::pair { context.globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds(),
-                                                      context.globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds() };
+                                        : context != nullptr ? std::pair { context->globalStreamTimeToEditTime (message.getTimeStamp()).inSeconds(),
+                                                                           context->globalStreamTimeToEditTimeUnlooped (message.getTimeStamp()).inSeconds() }
+                                                             : std::pair { 0.0, 0.0 };
 
             if (! songTimes)
                 midiTimedByTracktion.fetch_add (1, std::memory_order_relaxed);
@@ -1945,7 +1969,7 @@ namespace
             for (auto& t : stopping)
             {
                 if (auto* in = instanceNow())
-                    context.transport.callRecordingAboutToStopListeners (*in, t->target);
+                    edit.getTransport().callRecordingAboutToStopListeners (*in, t->target);
                 clips.addArray (apply (std::move (t), params));
             }
 
@@ -1996,7 +2020,7 @@ namespace
             std::unique_ptr<Take> take;
         };
 
-        te::EditPlaybackContext& context;
+        te::EditPlaybackContext* context;   // (none where the engine holds the song)
         te::Edit& edit;
         te::MidiInputDevice& device;
         std::shared_ptr<TakeFeed> feed;
@@ -2005,7 +2029,7 @@ namespace
         std::atomic<double> lastLooped { std::numeric_limits<double>::quiet_NaN() },
                             lastUnlooped { std::numeric_limits<double>::quiet_NaN() };   // what was last heard, to compare
 
-        te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
+        te::InputDeviceInstance* instanceNow() const    { return context != nullptr ? context->getInputFor (&device) : nullptr; }
 
         /** Whether the input records as recording starts: the song's say (compared with
             Tracktion's, where it has an instance of the input); Tracktion's, where the song
@@ -2020,7 +2044,7 @@ namespace
 
     public:
         /** Whether it's for this context (a context made again for the song has its own). */
-        bool isFor (const te::EditPlaybackContext& c) const noexcept    { return &context == &c; }
+        bool isFor (const te::EditPlaybackContext* c) const noexcept    { return context == c; }
 
     private:
         std::function<void (te::EditItemID)> discardRecordings;
@@ -2145,8 +2169,8 @@ namespace
             // Moved by the input's own adjustment, less what the graph delays
             auto adjustMs = inputSettingsOf (device).adjustSeconds * 1000.0;
 
-            if (context.getNodePlayHead() != nullptr)
-                adjustMs -= 1000.0 * tracktion::graph::sampleToTime (transportNow (context).latency, edit.engine.getDeviceManager().getSampleRate());
+            if (context == nullptr || context->getNodePlayHead() != nullptr)
+                adjustMs -= 1000.0 * tracktion::graph::sampleToTime (transportNow (edit, context).latency, edit.engine.getDeviceManager().getSampleRate());
 
             if (adjustMs != 0.0)
                 recorded.addTimeToMessages (adjustMs * 0.001);
@@ -2191,14 +2215,14 @@ namespace
 
     /** The engine's recording of a MIDI input in a song: one for each input, as the audio
         inputs' (recordingFor). Message thread. */
-    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::EditPlaybackContext& context, te::MidiInputDevice& device)
+    std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::Edit& edit, te::EditPlaybackContext* context, te::MidiInputDevice& device)
     {
-        const auto feed = takeFeedFor (context.edit);
+        const auto feed = takeFeedFor (edit);
 
         if (auto existing = feed->byMidiDevice[&device].lock(); existing != nullptr && existing->isFor (context))
             return existing;
 
-        auto made = std::make_shared<EngineMidiRecording> (context, device);
+        auto made = std::make_shared<EngineMidiRecording> (edit, context, device);
         feed->byMidiDevice[&device] = made;
         return made;
     }
@@ -2398,9 +2422,8 @@ namespace
     /** The engine's recording of each input the song records from, made by the engine (or
         the one it has) and kept by the song: Tracktion's instances of the inputs aren't
         needed for them. Message thread, as recording starts. */
-    void keepRecordingsFor (te::EditPlaybackContext& context)
+    void keepRecordingsFor (te::Edit& edit, te::EditPlaybackContext* context)
     {
-        auto& edit = context.edit;
         auto& dm = edit.engine.getDeviceManager();
         const auto feed = takeFeedFor (edit);
         auto records = [&edit] (te::InputDevice& d) { return d.isEnabled() && songRecordsFrom (edit, d, std::nullopt).value_or (false); };
@@ -2410,14 +2433,14 @@ namespace
             for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
                 if (auto* wi = dm.getWaveInDevice (i); wi != nullptr && records (*wi))
                 {
-                    feed->kept[wi] = { &context, recordingFor (context, *wi) };
+                    feed->kept[wi] = { context, recordingFor (edit, context, *wi) };
                     recordingsKept.fetch_add (1, std::memory_order_relaxed);
                 }
 
         for (int i = 0; i < dm.getNumMidiInDevices(); ++i)
             if (auto mi = dm.getMidiInDevice (i); mi != nullptr && records (*mi))
             {
-                feed->kept[mi.get()] = { &context, midiRecordingFor (context, *mi) };
+                feed->kept[mi.get()] = { context, midiRecordingFor (edit, context, *mi) };
                 recordingsKept.fetch_add (1, std::memory_order_relaxed);
             }
     }
@@ -2492,7 +2515,7 @@ void install (te::Engine&)
         if (! isOwn() || ! enginesStartTakes.load())
             return std::nullopt;
 
-        keepRecordingsFor (context);
+        keepRecordingsFor (context.edit, &context);
 
         const auto feed = takeFeedFor (context.edit);
         te::EditPlaybackContext::HostTakes result;
@@ -2636,7 +2659,7 @@ void install (te::Engine&)
     // out too and kept to compare (any difference noted), and kept on its fallback.
     te::hostPlansPunch = [] (const te::EditPlaybackContext& context, te::TimePosition playStart, te::TimePosition punchIn, te::TimeRange& range)
     {
-        const auto ours = takePlan::punchOf (songFor (context, playStart.inSeconds(), punchIn.inSeconds()));
+        const auto ours = takePlan::punchOf (songFor (context.edit, &context, playStart.inSeconds(), punchIn.inSeconds()));
 
         if (! (ours.start == range.getStart().inSeconds() && ours.end == range.getEnd().inSeconds()))
             noteDifference ("punch " + juce::String (ours.start) + "-" + juce::String (ours.end) + " against "
@@ -2656,10 +2679,10 @@ void install (te::Engine&)
         in.tracksOwn = wi.isTrackDevice();
         in.adjustSeconds = takePlan::adjustSecondsOf (settings.adjustSeconds * 1000.0,
                                                       edit.engine.getDeviceManager().getRecordAdjustmentMs(), in.tracksOwn);
-        in.latencySamples = transportNow (context).latency;
+        in.latencySamples = transportNow (context.edit, &context).latency;
         in.triggerDb = settings.triggerDb;
 
-        auto song = songFor (context, 0.0, 0.0);
+        auto song = songFor (context.edit, &context, 0.0, 0.0);
         const auto ours = takePlan::takeOf (song, rangeOfTime (punchAskedFor), in);
         ++plansMade;
 
@@ -2705,7 +2728,7 @@ void install (te::Engine&)
         if (instancesLeftOut.load())
             return std::make_unique<LeftOutRecording>();
 
-        return std::make_unique<ForwardedRecording> (recordingFor (context, *device));
+        return std::make_unique<ForwardedRecording> (recordingFor (context.edit, &context, *device));
     };
 
     // What a MIDI input brings in, heard by the engine's recordings of it
@@ -2734,7 +2757,7 @@ void install (te::Engine&)
         if (instancesLeftOut.load())
             return std::make_unique<LeftOutMidiRecording>();
 
-        return std::make_unique<ForwardedMidiRecording> (midiRecordingFor (context, *device), std::move (discard));
+        return std::make_unique<ForwardedMidiRecording> (midiRecordingFor (context.edit, &context, *device), std::move (discard));
     };
 
     te::MidiInputDevice::hostKeepsMidiHistory = [] (te::MidiInputDevice&) -> std::unique_ptr<te::MidiInputDevice::HostMidiHistory>

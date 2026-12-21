@@ -4746,4 +4746,24 @@ LiveInputs& liveInputsFor (te::Engine& engine)
 {
     return liveInputsForEngine (engine);
 }
+
+LivePlayback::SongTimes LivePlayback::songTimesOf (te::Edit& edit)
+{
+    auto i = heldSongs().find (&edit);
+    const double rate = edit.engine.getDeviceManager().getSampleRate();
+
+    if (i == heldSongs().end() || rate <= 0.0)
+        return {};
+
+    auto* transport = &i->second->parts->transport;
+
+    return [transport, rate] (double streamSeconds)
+    {
+        const auto sample = tracktion::graph::timeToSample (streamSeconds, rate);
+        return std::pair { (double) transport->referenceSamplePositionToTimelinePosition (sample) / rate,
+                           (double) transport->referenceSamplePositionToTimelinePositionUnlooped (sample) / rate };
+    };
 }
+
+}
+

@@ -168,6 +168,7 @@ namespace elsewhere::engine
             there. */
         using SongTimes = std::function<std::pair<double, double> (double streamSeconds)>;
         SongTimes songTimesOf (te::EditPlaybackContext&);
+        SongTimes songTimesOf (te::Edit&);      // (a song the engine holds, with no context)
 
         /** How many times the engine has set a song's play head up to start, for tests. */
         int getNumPlayHeadsSetUp() noexcept;

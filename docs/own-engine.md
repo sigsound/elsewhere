@@ -5013,6 +5013,19 @@ nothing that plays sound depends on Tracktion's objects.
     order, at the same level as through a context, and no context made. Failing with the
     routing not written to the song: nothing heard.
 
+    15h-6e-11g-3: the engine's recordings made for the song, Tracktion's context only
+    compared with where there is one. Each input's recording (audio and MIDI) belonged to a
+    context: it told its listeners through the context's transport, asked the context for
+    where the song is, what to keep and Tracktion's instance of the input, and counted its
+    takes on the context. Now each is made for the edit, with a context where there is one:
+    listeners are told through the edit's transport (the same transport), where the song is
+    is the engine's (compared with the context's where there's one), what to keep is the
+    engine's own plan where there's no context (the same as Tracktion's, as hostPlansPunch
+    already compares), MIDI is timed on the engine's transport, and takes are counted on a
+    context only where there's one. Nothing changes while every recording has a context, as
+    they all still do: the suites as before are the test. It's what lets a song the engine
+    holds record, next.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
