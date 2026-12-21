@@ -26122,6 +26122,51 @@ namespace
         engine::EditSelection smB (*editB);
         auto* wasFocused = ElsewhereUIBehaviour::currentEdit();
 
+        // Both playing, Tracktion's through its context and the engine's held by the engine
+        // alone (no context, so no instances of Tracktion's inputs), with an input going to two
+        // tracks on each: the surfaces' arm buttons and lights, for the engine's, from the song
+        engine::LivePlayback::holdSongsAlone (false);
+        Playback (*editA).connect();
+        engine::LivePlayback::holdSongsAlone (true);
+        Playback (*editB).connect();
+        engine::LivePlayback::holdSongsAlone (false);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+        const bool deskHeld = engine::LivePlayback::isHeldAlone (*editB) && editB->getCurrentPlaybackContext() == nullptr;
+        std::vector<te::EditItemID> routedTo;
+        te::InputDevice* routed = nullptr;
+        engine::inputs::Settings routedBefore;
+        juce::String inputsSeen;
+
+        // (an input of this computer's, audio or MIDI, but the surfaces' own ports)
+        for (auto* in : editA->getAllInputDevices())
+        {
+            auto& d = in->getInputDevice();
+            inputsSeen << d.getName() << "; ";
+
+            if (routed != nullptr || d.isTrackDevice() || d.getName().containsIgnoreCase ("mackie")
+                 || std::find (std::begin (ins), std::end (ins), d.getName()) != std::end (ins))
+                continue;
+
+            routed = &d;
+            routedBefore = engine::inputSettingsOf (d);
+            auto quiet = routedBefore;
+            quiet.monitor = engine::inputs::Monitor::off;
+            engine::setInputSettings (d, quiet);
+
+            for (int i : { 0, 2 })
+            {
+                auto* tA = te::getAudioTracks (*editA)[i];
+                const auto r = engine::edits::setTarget (*in, tA->itemID, false, false);
+                const auto r2 = engine::edits::setTarget (*editB, d, tA->itemID, false, false);
+                routedTo.push_back (tA->itemID);
+                inputsSeen << "A " << (r ? "routed" : r.error()) << ", B " << (r2.wasOk() ? "routed" : r2.getErrorMessage()) << " ("
+                           << (int) engine::edits::inputsGoingTo (*editB, tA->itemID).size() << " going); ";
+            }
+        }
+
+        int armingsHeard = 0;
+        std::vector<bool> armedNow (routedTo.size(), false);
+
         auto isChannel = [] (const te::Track& t)
         {
             return (t.isAudioTrack() || t.isFolderTrack()) && ! t.isMasterTrack() && ! EditViewState::isTrackHidden (t);
@@ -26203,8 +26248,40 @@ namespace
                 const int what = random.nextInt (16);
                 const float v = random.nextFloat();
                 const int pick = random.nextInt (100), flag = random.nextInt (2);
+                const int scripted = 8 - (steps - step);     // (the last eight steps: see below)
 
-                if (what < 7)
+                if (scripted >= 0)
+                {
+                    // To end: every track shown, the surfaces banked back to the first channels,
+                    // then the two tracks the input goes to armed and disarmed from their record
+                    // buttons, on both
+                    if (scripted == 0)
+                    {
+                        for (auto* e : edits)
+                            for (auto* t : te::getAllTracks (*e))
+                                if (EditViewState::isTrackHidden (*t))
+                                    EditViewState::setTrackHidden (*t, false);
+
+                        said = "every track shown";
+                    }
+                    else
+                    {
+                        const std::uint8_t b = scripted <= 3 ? 0x2e : (scripted % 2 == 0 ? 0x00 : 0x02);
+                        const std::uint8_t press[] = { 0x90, b, 0x7f }, release[] = { 0x90, b, 0x00 };
+                        said = scripted <= 3 ? "banked to the start" : "a routed track armed or disarmed";
+
+                        for (int i = 0; i < 2; ++i)
+                        {
+                            ElsewhereUIBehaviour::currentEdit() = edits[i];
+                            DeviceLayer::sendToTestInput (ins[i], press, 3);
+                            DeviceLayer::sendToTestInput (ins[i], release, 3);
+
+                            for (int k = 0; k < 10; ++k)
+                                pump (5);
+                        }
+                    }
+                }
+                else if (what < 7)
                 {
                     // The same message from both surfaces
                     std::vector<std::uint8_t> bytes, release;
@@ -26290,6 +26367,20 @@ namespace
 
                 settle();
 
+                // (arming that reached the held song, from its surface)
+                for (size_t r = 0; r < routedTo.size(); ++r)
+                {
+                    bool armed = false;
+
+                    for (auto& in : engine::edits::inputsGoingTo (*editB, routedTo[r]))
+                        armed = armed || in.armed;
+
+                    if (armed != armedNow[r])
+                        ++armingsHeard;
+
+                    armedNow[r] = armed;
+                }
+
                 // The lights that flash, the timecode and its lights aren't compared
                 std::set<std::string> skip { "led 71", "led 72" };
 
@@ -26365,7 +26456,16 @@ namespace
         ecm.setCurrentEdit (nullptr, nullptr);
         ecm.deleteController (theirController);
         ElsewhereUIBehaviour::currentEdit() = wasFocused;
+
+        if (routed != nullptr)
+            engine::setInputSettings (*routed, routedBefore);
+
         cleanUp();
+
+        c.check ("Mackie desk: the engine's song held by the engine alone, with no context, an input going to two of its tracks; armed from its surface ("
+                   + juce::String (armingsHeard) + " times)",
+                 deskHeld && routed != nullptr && armingsHeard >= 4,
+                 juce::String (deskHeld ? "held" : "not held") + (routed != nullptr ? ", " + routed->getName() + ": " : ", no input to route: ") + inputsSeen);
 
         c.check ("Mackie desk: " + juce::String (steps) + " steps (the songs changed, and the surfaces used, alike) leave the engine's surface showing what Tracktion's does ("
                    + juce::String ((int) compared) + " things compared)",
@@ -28198,6 +28298,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             sessionViewAgainstTracktion (c, engine, outDir);
         if (juce::String ("inputs and arming").contains (only))
             inputsAndArmingAgainstTracktion (c, engine, outDir);
+
+        if (juce::String ("mackie desk").contains (only))
+            deskAgainstTracktion (c, engine, outDir);
         if (juce::String ("track menus").contains (only))
             trackMenusAgainstTracktion (c, engine, outDir);
         if (juce::String ("album").contains (only))

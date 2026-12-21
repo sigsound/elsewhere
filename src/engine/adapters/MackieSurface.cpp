@@ -677,9 +677,8 @@ private:
                 c.pan = vp->getPan();
             }
 
-            for (auto* in : edit->getAllInputDevices())
-                if (in->isRecordingActive (at->itemID) && in->getTargets().contains (at->itemID))
-                    c.recording = true;
+            for (auto& in : edits::inputsGoingTo (*edit, at->itemID))
+                c.recording = c.recording || in.armed;
         }
         else if (auto* ft = dynamic_cast<te::FolderTrack*> (t))
         {
@@ -908,27 +907,38 @@ private:
         if (t == nullptr)
             return;
 
-        juce::Array<te::InputDeviceInstance*> active, inactive;
+        // (the inputs going to the track as the song has them: no instance of Tracktion's needed)
+        std::vector<te::InputDevice*> active, inactive;
 
-        for (auto* in : ed->getAllInputDevices())
-            if (in->getTargets().contains (t->itemID))
-                (in->isRecordingActive (t->itemID) ? active : inactive).add (in);
+        for (auto& in : edits::inputsGoingTo (*ed, t->itemID))
+            (in.armed ? active : inactive).push_back (in.device);
 
         if (monitoring)
         {
-            for (auto* in : active)     flipMonitoringIfNotAutomatic (in->owner);
-            for (auto* in : inactive)   flipMonitoringIfNotAutomatic (in->owner);
+            for (auto* in : active)     flipMonitoringIfNotAutomatic (*in);
+            for (auto* in : inactive)   flipMonitoringIfNotAutomatic (*in);
             return;
         }
 
-        if (! active.isEmpty())
+        // (a track's own input, still Tracktion's, armed through its instance)
+        auto arm = [ed, id = t->itemID] (te::InputDevice& d, bool armed)
+        {
+            if (! d.isTrackDevice())
+                [[maybe_unused]] auto r = edits::setRecordingEnabled (*ed, d, id, armed);
+            else
+                for (auto* in : ed->getAllInputDevices())
+                    if (&in->owner == &d)
+                        edits::setRecordingEnabled (*in, id, armed);
+        };
+
+        if (! active.empty())
             for (auto* in : active)
-                edits::setRecordingEnabled (*in, t->itemID, false);
+                arm (*in, false);
         else
             for (auto* in : inactive)
-                edits::setRecordingEnabled (*in, t->itemID, true);
+                arm (*in, true);
 
-        if (! active.isEmpty() || ! inactive.isEmpty())
+        if (! active.empty() || ! inactive.empty())
             ed->restartPlayback();
     }
 

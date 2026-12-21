@@ -364,10 +364,16 @@ namespace edits
 
     /** The same, from the device itself, with no instance of Tracktion's (none's made where the
         engine holds the song): written to the song, where the device's settings for the song
-        are kept. Refused for a track's own input (still Tracktion's) and while recording. */
+        are kept. Refused for a track's own input (still Tracktion's), and but for arming, while
+        recording. */
     juce::Result setTarget (te::Edit&, te::InputDevice&, te::EditItemID, bool only, bool undoable, std::optional<int> index = std::nullopt);
     juce::Result removeTarget (te::Edit&, te::InputDevice&, te::EditItemID, bool undoable);
     juce::Result setRecordingEnabled (te::Edit&, te::InputDevice&, te::EditItemID, bool);
+
+    /** The inputs this computer has that go to a target (a track or a slot), as the song has
+        them, and whether each is armed to record onto it: with no instance of Tracktion's. */
+    struct InputGoing { te::InputDevice* device = nullptr; bool armed = false; };
+    std::vector<InputGoing> inputsGoingTo (te::Edit&, te::EditItemID target);
 
     /** The song's loop, within the song and three quarters of the longest a song can be past
         it; looping, and punching in and out (each turning the other off). */

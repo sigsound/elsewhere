@@ -5065,6 +5065,22 @@ nothing that plays sound depends on Tracktion's objects.
     made the song's INPUTDEVICEs as it drew, and five of the views' comparisons with
     Tracktion's way found the song changed where it hadn't been.
 
+    15h-6e-11g-6: the control surface arms tracks, and shows them armed, from the song. The
+    Mackie surface found which inputs go to a track, and whether they're armed, from
+    Tracktion's context's instances of them: where the engine holds the song there are
+    none, so its record buttons did nothing and its lights stayed out. It now reads the
+    song (edits::inputsGoingTo: each INPUTDEVICE going to the track, its device, armed or
+    not) and arms each from its device, as the song has it (a track's own input, still
+    Tracktion's, through its instance). Arming, unlike choosing an input, isn't refused
+    while recording, as Tracktion's instances let it be. Test: the desk comparison, with
+    both songs now playing (Tracktion's through its context, the engine's held alone) and
+    an input going to two tracks on each, ends with every track shown, the surfaces banked
+    to the start and both tracks armed and disarmed from their record buttons: the arming
+    reaches the held song (4 times) and every step's lights are Tracktion's. (The random
+    steps alone pressed one of those buttons with its track in view about once in 300.)
+    Failing with no inputs found going to the track: nothing armed, and the record light
+    out where Tracktion's lit.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

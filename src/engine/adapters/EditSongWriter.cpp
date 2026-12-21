@@ -3,6 +3,7 @@
 
 #include "EditTransport.h"
 #include "EditSongWriter.h"
+#include "../InputRouting.h"
 #include "EditSelection.h"
 #include "SongState.h"
 #include "FileInfo.h"
@@ -1833,12 +1834,13 @@ namespace edits
     {
         /** Where a device's settings for the song are kept: its node in the song, found from the
             device (made in the edit's inputs if it isn't there yet), or why it can't be. */
-        tl::expected<const Node*, juce::String> inputNodeOf (EditSongWriter& w, te::Edit& edit, te::InputDevice& device)
+        tl::expected<const Node*, juce::String> inputNodeOf (EditSongWriter& w, te::Edit& edit, te::InputDevice& device,
+                                                             bool refusedWhileRecording = true)
         {
             if (device.isTrackDevice())
                 return tl::unexpected (juce::String ("a track's own input is still Tracktion's"));
 
-            if (edit.getTransport().isRecording())
+            if (refusedWhileRecording && edit.getTransport().isRecording())
                 return tl::unexpected (TRANS("Can't change tracks whilst recording is active"));
 
             const auto state = edit.getEditInputDevices().getInstanceStateForInputDevice (device);
@@ -1880,14 +1882,50 @@ namespace edits
 
     juce::Result setRecordingEnabled (te::Edit& edit, te::InputDevice& device, te::EditItemID target, bool armed)
     {
+        // (armed or disarmed while recording, as Tracktion's instances let it be)
         EditSongWriter w (edit);
-        const auto n = inputNodeOf (w, edit, device);
+        const auto n = inputNodeOf (w, edit, device, false);
 
         if (! n)
             return juce::Result::fail (n.error());
 
         song::setInputArmed (w, **n, target.toString().toStdString(), armed);
         return juce::Result::ok();
+    }
+
+    std::vector<InputGoing> inputsGoingTo (te::Edit& edit, te::EditItemID target)
+    {
+        std::vector<InputGoing> found;
+        EditSongWriter songNow (edit);
+        const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
+
+        if (songInputs == nullptr)
+            return found;
+
+        auto& dm = edit.engine.getDeviceManager();
+        const auto id = target.toString().toStdString();
+
+        // (a track's own input found from its track, as the device manager hasn't it)
+        auto deviceFor = [&] (const juce::String& deviceId) -> te::InputDevice*
+        {
+            if (auto* d = dm.findInputDeviceForID (deviceId))
+                return d;
+
+            for (auto* t : te::getAudioTracks (edit))
+            {
+                if (t->getWaveInputDevice().getDeviceID() == deviceId)  return &t->getWaveInputDevice();
+                if (t->getMidiInputDevice().getDeviceID() == deviceId)  return &t->getMidiInputDevice();
+            }
+
+            return nullptr;
+        };
+
+        for (size_t i = 0; i < songInputs->numChildren(); ++i)
+            if (auto& n = songInputs->child (i); n.hasType ("INPUTDEVICE") && inputs::goesTo (n, id))
+                if (auto* d = deviceFor (juce::String::fromUTF8 (std::string (n.get ("deviceID")).c_str())); d != nullptr && d->isEnabled())
+                    found.push_back ({ d, inputs::isArmed (n, id) });
+
+        return found;
     }
 
     //==============================================================================
