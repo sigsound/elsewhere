@@ -1738,6 +1738,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
     std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 }, clickRecordingSteps { 0 };
     std::atomic<int64_t> rateReads { 0 }, rateDifferences { 0 }, partsMade { 0 };
+    std::atomic<int64_t> clockStartsCompared { 0 }, clockStartsDiffering { 0 }, rangesCompared { 0 }, rangesDiffering { 0 };
     std::atomic<double> lastRateGiven { 0.0 }, lastRateTaken { 0.0 };
     std::atomic<bool> lastRateFirst { false };
 
@@ -2444,7 +2445,7 @@ namespace
             from where its transport has the piece; Tracktion's update of its process state,
             which follows, takes it and compares its own. Audio thread. */
         void advanceOwn (SampleRange reference, SampleRange timeline, int64_t unloopedEnd, double sampleRate,
-                         std::optional<te::SyncPoint> startFrom) noexcept
+                         std::optional<SyncPoint> startFrom) noexcept
         {
             const auto* tempo = song != nullptr && song->isLive() ? song->getTempo() : nullptr;
 
@@ -2458,7 +2459,7 @@ namespace
                 if (! startFrom.has_value())
                     return;
 
-                clock.continueFrom (fromTracktion (*startFrom));
+                clock.continueFrom (*startFrom);
                 following = true;
             }
 
@@ -2466,6 +2467,13 @@ namespace
             advancedOwn = true;
             blocksClockedOwn.fetch_add (1, std::memory_order_relaxed);
         }
+
+        /** Whether it's keeping the song's beats yet. Audio thread. */
+        bool isFollowing() const noexcept       { return following.load (std::memory_order_relaxed); }
+
+        /** Where its count has got to, keeping the song's beats or not (Tracktion's moves it on
+            as Tracktion plays the song; nothing has, the beginning). Audio thread. */
+        SyncPoint countSoFar() const noexcept   { return clock.getSyncPoint(); }
 
         /** Where the last piece started and ended, if the engine's keeping its clock. */
         std::optional<SyncRange> getSyncRange() const noexcept
@@ -2702,7 +2710,6 @@ namespace
             new rate as the device's changes): Tracktion's context, for now. Main thread. */
         void playedBy (const te::EditPlaybackContext* c) noexcept     { player.store (c, std::memory_order_release); }
 
-    private:
         /** The rate the song plays at, as what plays it says (the device's, with nothing
             playing it). */
         double sampleRate() const
@@ -2807,10 +2814,18 @@ namespace
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
     public:
-        EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s, std::shared_ptr<EngineTiming> t)
+        /** Plays the song with its parts (its transport, clock and timing), as the engine made them. */
+        EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s, std::shared_ptr<SongParts> p)
             : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit)),
-              playHead (songPlayHeadFor (context.edit)), timing (std::move (t)), feed (Recording::takeFeedFor (context.edit))
+              playHead (songPlayHeadFor (context.edit)), parts (std::move (p)),
+              timing (parts != nullptr ? parts->timing : nullptr), feed (Recording::takeFeedFor (context.edit))
         {
+            if (parts != nullptr)
+            {
+                ownTransport = &parts->transport;
+                clock = parts->clock.get();
+            }
+
             for (auto& c : scratch)
                 c.resize (maxSamples);
 
@@ -2853,7 +2868,7 @@ namespace
                 ps.setPlaybackSpeedRatio (speedRatio);
 
             const auto reference = timing->getReferenceSampleRange();
-            timing->applyPending (playbackContext.getSampleRate());
+            timing->applyPending (timing->sampleRate());
 
             const bool played = processWhole (allChannels, numChannels, numSamples, numToPlay, reference, ps, audibleTime)
                                  || (numToPlay == numSamples
@@ -2897,9 +2912,6 @@ namespace
 
             // Where the song is, read from the engine's own transport
             if (ownTransport == nullptr)
-                ownTransport = engineTransportOf (ps.playHeadState.playHead);
-
-            if (ownTransport == nullptr)
                 return decline (declinedOther);
 
             plan = song->getHostGraph();
@@ -2922,12 +2934,18 @@ namespace
 
             // Split round the end of the loop where the engine's transport says the block goes
             // (compared with where Tracktion's reading of the same play head would split it)
-            auto& playHead = ps.playHeadState.playHead;
-            playHead.setReferenceSampleRange (pc.referenceSampleRange);
             const SampleRange reference { pc.referenceSampleRange.getStart(), pc.referenceSampleRange.getEnd() };
+            // (the song's timing has already put the block's range on its transport: compared)
+            rangesCompared.fetch_add (1, std::memory_order_relaxed);
+
+            if (! (ownTransport->getReferenceSampleRange() == reference))
+                rangesDiffering.fetch_add (1, std::memory_order_relaxed);
+
+            blocksTimed.fetch_add (1, std::memory_order_relaxed);
             const auto split = ownTransport->referenceSampleRangeToSplitTimelineRange (reference);
+
             if (inStep)
-                compareLoopSplit (playHead, split);
+                compareLoopSplit (ps.playHeadState.playHead, split);
 
             if (split.isSplit)
             {
@@ -2989,6 +3007,7 @@ namespace
 
     private:
         static constexpr choc::buffer::FrameCount maxSamples = 16384;
+        std::shared_ptr<SongParts> parts;
         std::shared_ptr<EngineTiming> timing;
         std::shared_ptr<Recording::TakeFeed> feed;      // the song's takes, to know what's recording
         bool inStep = true;                 // Tracktion's process state kept in step with the block
@@ -3007,9 +3026,6 @@ namespace
 
             if (numSamples <= 0 || most > (int) maxSamples || most + stretchPadding > maxStretchSamples || numChannels > maxStretchChannels)
                 return false;
-
-            if (ownTransport == nullptr)
-                ownTransport = engineTransportOf (ps.playHeadState.playHead);
 
             const auto* next = song->getHostGraph();
 
@@ -3214,13 +3230,22 @@ namespace
             // process state, still kept for what reads it, compared
             ownState (ref, true);
 
-            if (clock == nullptr)
-                clock = dynamic_cast<EngineClock*> (ps.hostClock.get());
-
+            // (where the engine takes the song's clock up, it carries on from where its count
+            // has got to, as Tracktion's count has it: compared)
             if (clock != nullptr)
+            {
+                if (! inStep && ! clock->isFollowing())
+                {
+                    clockStartsCompared.fetch_add (1, std::memory_order_relaxed);
+
+                    if (! (fromTracktion (ps.getSyncPoint()) == clock->countSoFar()))
+                        clockStartsDiffering.fetch_add (1, std::memory_order_relaxed);
+                }
+
                 clock->advanceOwn (state.reference, state.timeline,
                                    ownTransport->referenceSamplePositionToTimelinePositionUnlooped (state.reference.end), plan->sampleRate,
-                                   inStep ? std::nullopt : std::optional<te::SyncPoint> (ps.getSyncPoint()));
+                                   inStep ? std::nullopt : std::optional<SyncPoint> (clock->countSoFar()));
+            }
 
             if (inStep)
             {
@@ -3230,7 +3255,7 @@ namespace
 
             lastStart = state.startSeconds;
             const auto clocked = clock != nullptr ? clock->getSyncRange() : std::nullopt;
-            const auto monotonicBeat = clocked ? clocked->start.monotonicBeat : ps.getSyncRange().start.monotonicBeat.v.inBeats();
+            const auto monotonicBeat = clocked ? clocked->start.monotonicBeat : 0.0;
             const auto n = (int) (to - from);
             float* channels[2] = { scratch[0].data(), scratch[1].data() };
 
@@ -3575,6 +3600,10 @@ LivePlayback::SongPartsMade LivePlayback::getSongPartsMade()
     made.made = partsMade.load();
     made.rateReads = rateReads.load();
     made.rateDifferences = rateDifferences.load();
+    made.clockStarts = clockStartsCompared.load();
+    made.clockStartsDiffering = clockStartsDiffering.load();
+    made.ranges = rangesCompared.load();
+    made.rangesDiffering = rangesDiffering.load();
     made.lastDifference = "last given " + std::to_string (lastRateGiven.load()) + ", taken " + std::to_string (lastRateTaken.load())
                             + (lastRateFirst.load() ? " (with nothing playing it)" : "");
 
@@ -3741,8 +3770,7 @@ void LivePlayback::install (te::Engine& engine)
 
         // The song's parts, just made with the context's play head (which the context, being
         // made, can't give yet)
-        auto parts = latestPartsFor (context.edit);
-        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), parts != nullptr ? parts->timing : nullptr);
+        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), latestPartsFor (context.edit));
     };
 
     // The song's parts made by the engine as Tracktion's context is made: the context's play

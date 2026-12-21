@@ -27811,6 +27811,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             takeFilesAgainstTracktion (c, engine, outDir);
 
             const auto partsMade = engine::LivePlayback::getSongPartsMade();
+            c.check ("live inputs: each block the engine plays already on the song's transport, as its timing moved it on",
+                     partsMade.ranges > 0 && partsMade.rangesDiffering == 0,
+                     juce::String (partsMade.rangesDiffering) + " of " + juce::String (partsMade.ranges) + " differ");
+            c.check ("live inputs: songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them",
+                     partsMade.clockStartsDiffering == 0,
+                     juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");
             c.check ("live inputs: the rate songs' timing plays at, as each block's played",
                      partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
                      juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " differ; " + juce::String (partsMade.lastDifference));
@@ -28128,6 +28134,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("songs' transport, clock and timing made by the engine as one set for each song, none needing Tracktion's context: the rate the timing plays at as the context has it, all through the tests",
                  partsMade.made > 0 && partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
                  juce::String (partsMade.made) + " sets made; " + juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " rates differ; " + juce::String (partsMade.lastDifference));
+        c.check ("songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them, all through the tests",
+                 partsMade.clockStartsDiffering == 0,
+                 juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");
         const auto countReads = engine::Recording::getRecordingCountReads();
         c.check ("whether any take's recording, for the click: from the engine's count of the song's takes, all through the tests, as Tracktion's context counts them",
                  countReads.first > 0 && countReads.second == 0,

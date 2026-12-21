@@ -4830,6 +4830,19 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with the context given a clock of its own, not the parts': the song's beats lost
     (35 failures in the live cases).
 
+    15h-6e-11d is in two parts. 11d-1: the engine's block player takes its transport, clock
+    and timing from the song's parts, as they're made, not from Tracktion's process state
+    (its play head and clock), and applies what's pending at the timing's own rate; it reads
+    Tracktion's process state only to compare, where a test keeps it in step. The block's
+    range is no longer put on the play head as it plays: the song's timing has already moved
+    the transport on to it (compared for every block: 0 of 23919 differ in the live cases;
+    taking that away changed nothing). Where the engine takes a song's clock up, it carries
+    on from where the clock's count has got to (Tracktion's moves it on as Tracktion plays
+    the song, before it keeps the song's beats), as Tracktion's count has it: compared. (From
+    the beginning instead, 64 of 137 differed through the engine suite.) Failing with the block
+    player not given the parts' clock: the song's clock never moved on (50 failures in the
+    live cases). 11d-2: the guest plays each block to its songs itself.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

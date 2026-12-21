@@ -91,6 +91,8 @@ namespace elsewhere::engine
         {
             int64_t made = 0, rateReads = 0, rateDifferences = 0;
             int kept = 0, playedByContext = 0;
+            int64_t ranges = 0, rangesDiffering = 0;     // blocks played whose range wasn't on the song's transport already
+            int64_t clockStarts = 0, clockStartsDiffering = 0;     // songs' clocks started by the engine, where Tracktion's count was elsewhere
             std::string lastDifference;
         };
 
