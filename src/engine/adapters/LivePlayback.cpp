@@ -506,6 +506,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             std::shared_ptr<TapBuffer> buffer;
             std::array<int, 2> deviceIndex { -1, -1 };
             te::MidiOutputDeviceInstance* midiOut = nullptr;
+            std::shared_ptr<MidiSendingHost::SongSender> sender;   // the engine's sending to it (not the context's)
             std::unique_ptr<Delay> delay;   // null for none
             te::MidiMessageArray midi;      // what goes to the MIDI output, each piece
         };
@@ -1460,6 +1461,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 for (size_t c = 0; c < 2; ++c)
                     t.deviceIndex[c] = waveChannels[c].indexInDevice;
             }
+            else if (auto* port = dynamic_cast<te::MidiOutputDevice*> (o.device); port != nullptr && ! dm.isHostedAudioDeviceInterfaceInUse())
+            {
+                // Sent by the engine itself (Tracktion's context only for its hosted outputs)
+                t.sender = MidiSendingHost::senderFor (edit, *port);
+                t.midi.reserve (1024);
+            }
             else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)))
             {
                 t.midiOut = out;
@@ -1473,7 +1480,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             // An audio output's sound comes out with the main output's, as Tracktion's graph
             // lines them up; a MIDI output's is handed over as it's played, as Tracktion's is
             // (its sending schedules it), so it isn't held back
-            if (t.midiOut == nullptr)
+            if (t.midiOut == nullptr && t.sender == nullptr)
                 t.delay = delayFor (plan->latency - o.latency);
 
             Player::Tap arg;
@@ -3508,7 +3515,7 @@ namespace
                 buffer.midi.allNotesOff = allNotesOff;
             }
 
-            if (tap.midiOut == nullptr)
+            if (tap.midiOut == nullptr && tap.sender == nullptr)
             {
                 for (size_t c = 0; c < 2; ++c)
                     if (const auto index = tap.deviceIndex[c]; index >= 0 && index < out.getNumChannels())
@@ -3517,7 +3524,13 @@ namespace
                 return;
             }
 
-            tap.midiOut->addMidiClockMessagesToCurrentBlock (ownTransport->isPlaying(), ownTransport->isUserDragging(), songTime());
+            // (the engine's sender: the song's clock as each block starts; songs sending a MIDI
+            // clock or timecode are Tracktion's to play)
+            if (tap.sender != nullptr && from == 0)
+                tap.sender->blockStarts (songTime().getStart().inSeconds());
+
+            if (tap.midiOut != nullptr)
+                tap.midiOut->addMidiClockMessagesToCurrentBlock (ownTransport->isPlaying(), ownTransport->isUserDragging(), songTime());
 
             if (buffer.midi.empty() && ! buffer.midi.allNotesOff)
                 return;
@@ -3528,7 +3541,10 @@ namespace
             for (auto m : buffer.midi)
                 tap.midi.addMidiMessage (juce::MidiMessage (m.data, (int) m.size, m.time), m.time, (te::MPESourceID) m.source);
 
-            tap.midiOut->mergeInMidiMessages (tap.midi, songTime().getStart());
+            if (tap.sender != nullptr)
+                tap.sender->add (tap.midi, songTime().getStart().inSeconds(), tap.midi.isAllNotesOff);
+            else
+                tap.midiOut->mergeInMidiMessages (tap.midi, songTime().getStart());
         }
 
         /** Delays the click's channels by the song's latency, in place. */
@@ -3678,6 +3694,11 @@ std::pair<int64_t, int64_t> LivePlayback::getTrackInputsRead() noexcept
 juce::String LivePlayback::getLastInputListDifference()
 {
     return juce::String (inputsAheadOfContext.load()) + " inputs listed before the context had them; " + lastInputListDifference();
+}
+
+int64_t LivePlayback::getNumMidiSentByEngine()
+{
+    return MidiSendingHost::getNumSentBySongs();
 }
 
 std::pair<int64_t, int64_t> LivePlayback::getInputListsRead() noexcept

@@ -10752,6 +10752,135 @@ namespace
                      onset < 0 ? juce::String ("nothing came out") : "first differs at " + juce::String (first) + " after the onset, by up to " + juce::String (largest, 9));
         }
 
+        // A track sent to a MIDI output, played through the device layer: the same notes go out,
+        // as far apart, on the engine as on Tracktion (notes and their ends 8 ms apart, so
+        // several in a block go out spread across it, each when it's due)
+        {
+            const juce::String outName = "Elsewhere Song Out Test";
+            struct Sent { double ms; std::vector<std::uint8_t> bytes; };
+            std::mutex sentLock;
+            std::vector<Sent> sent;
+
+            DeviceLayer::setTestOutput (outName, [&] (const std::uint8_t* d, std::size_t n)
+            {
+                const std::lock_guard<std::mutex> sl (sentLock);
+                sent.push_back ({ juce::Time::getMillisecondCounterHiRes(), std::vector<std::uint8_t> (d, d + n) });
+            });
+
+            auto notesOf = [&]
+            {
+                const std::lock_guard<std::mutex> sl (sentLock);
+                std::vector<Sent> notes;
+
+                for (auto& m : sent)
+                    if (! m.bytes.empty() && ((m.bytes[0] & 0xf0) == 0x90 || (m.bytes[0] & 0xf0) == 0x80))
+                        notes.push_back (m);
+
+                return notes;
+            };
+
+            std::vector<Sent> theirs, ours;
+            int64_t engineSent = -1;
+
+            for (const bool onEngine : { false, true })
+            {
+                DeviceRig rig (rate, block);
+                auto& dm = rig.engine.getDeviceManager();
+                te::MidiOutputDevice* out = nullptr;
+
+                for (int i = 0; i < 100 && out == nullptr; ++i)
+                {
+                    dm.rescanMidiDeviceList();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+                    for (int j = 0; j < dm.getNumMidiOutDevices() && out == nullptr; ++j)
+                        if (auto d = dm.getMidiOutDevice (j); d != nullptr && d->getName() == outName)
+                            out = d;
+                }
+
+                if (! c.check (juce::String ("live through the device layer, a track sent to a MIDI output: the test output's there ") + (onEngine ? "(engine)" : "(Tracktion)"),
+                               out != nullptr, juce::String (dm.getNumMidiOutDevices()) + " outputs"))
+                    continue;
+
+                out->setEnabled (true);
+                juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                const auto outID = out->getDeviceID();
+
+                auto makeMidi = [&] (te::Edit& edit)
+                {
+                    make (edit);
+                    edit.ensureNumberOfAudioTracks (2);
+                    auto t = te::getAudioTracks (edit)[1];
+
+                    if (auto clip = dynamic_cast<te::MidiClip*> (t->insertNewClip (te::TrackItem::Type::midi, "notes",
+                                                                                    { te::TimePosition::fromSeconds (0.25), te::TimePosition::fromSeconds (1.6) }, nullptr)))
+                        for (int n = 0; n < 48; ++n)
+                            clip->getSequence().addNote (60 + (n * 5) % 12, te::BeatPosition::fromBeats (n / 32.0), te::BeatDuration::fromBeats (1.0 / 64.0),
+                                                          60 + n, 0, nullptr);
+
+                    t->getOutput().setOutputToDeviceID (outID);
+                };
+
+                {
+                    const std::lock_guard<std::mutex> sl (sentLock);
+                    sent.clear();
+                }
+
+                const auto sentBefore = engine::LivePlayback::getNumMidiSentByEngine();
+                bool used = false;
+                rig.play (makeMidi, folder.getChildFile (juce::String ("device-midi-out-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
+                          1.8, onEngine, used);
+
+                if (onEngine)
+                {
+                    c.check ("live through the device layer, a track sent to a MIDI output: played by the engine", used, rig.details);
+                    engineSent = engine::LivePlayback::getNumMidiSentByEngine() - sentBefore;
+                    ours = notesOf();
+                }
+                else
+                {
+                    theirs = notesOf();
+                }
+            }
+
+            DeviceLayer::setTestOutput (outName, {});
+
+            bool sameNotes = theirs.size() > 40 && theirs.size() == ours.size();
+
+            for (size_t i = 0; sameNotes && i < theirs.size(); ++i)
+                sameNotes = theirs[i].bytes == ours[i].bytes;
+
+            // How far each gap is from what the song has (a 64th of a beat at 120 bpm: every
+            // note and its end that far apart), on each
+            struct Gaps { int off = 0; double mean = 0.0; };
+            auto gapsOf = [] (const std::vector<Sent>& sentNotes)
+            {
+                Gaps g;
+                const double each = 60000.0 / 120.0 / 64.0;
+
+                for (size_t i = 1; i < sentNotes.size(); ++i)
+                {
+                    const auto off = std::abs ((sentNotes[i].ms - sentNotes[i - 1].ms) - each);
+                    g.mean += off / (double) (sentNotes.size() - 1);
+
+                    if (off > 3.0)
+                        ++g.off;
+                }
+
+                return g;
+            };
+
+            const auto ourGaps = gapsOf (ours), theirGaps = gapsOf (theirs);
+
+            c.check ("live through the device layer, a track sent to a MIDI output: the same notes sent on the engine as on Tracktion, as far apart as the song has them, as nearly as Tracktion sends them",
+                     sameNotes && ourGaps.mean <= theirGaps.mean + 1.0 && ourGaps.off <= theirGaps.off + (int) theirs.size() / 10,
+                     juce::String ((int) ours.size()) + " and " + juce::String ((int) theirs.size()) + " notes; gaps off by "
+                       + juce::String (ourGaps.mean, 2) + " ms on average and " + juce::String (ourGaps.off) + " by more than 3 ms; Tracktion's by "
+                       + juce::String (theirGaps.mean, 2) + " ms and " + juce::String (theirGaps.off));
+            c.check ("live through the device layer, a track sent to a MIDI output: sent by the engine itself, not through Tracktion's context",
+                     engineSent > 0, juce::String (engineSent) + " sent");
+        }
+
         // Something else played through the device beside the song: added and taken away while
         // the device runs, heard added to whatever else plays, and the load measured
         {

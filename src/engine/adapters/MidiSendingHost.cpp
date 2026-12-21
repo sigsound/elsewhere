@@ -6,6 +6,7 @@
 #include "../MidiSending.h"
 
 #include <atomic>
+#include <map>
 #include <mutex>
 #include <set>
 #include <shared_mutex>
@@ -196,6 +197,137 @@ void install (te::Engine&)
         return std::make_unique<EngineDispatch>();
     };
 }
+
+namespace
+{
+    std::atomic<int64_t> sentBySongs { 0 };
+
+    class EngineSongSender;
+
+    /** Every song sender, and the one 1 ms timer that sends what comes due on them. */
+    class SongSenders final : private juce::HighResolutionTimer
+    {
+    public:
+        static SongSenders& get()
+        {
+            static SongSenders s;
+            return s;
+        }
+
+        ~SongSenders() override     { stopTimer(); }
+
+        void added (EngineSongSender* s)
+        {
+            const std::unique_lock sl (lock);
+            senders.push_back (s);
+
+            if (! isTimerRunning())
+                startTimer (1);
+        }
+
+        void removed (EngineSongSender* s)
+        {
+            const std::unique_lock sl (lock);
+            std::erase (senders, s);
+        }
+
+        std::mutex mapLock;
+        std::map<std::pair<te::Edit*, te::MidiOutputDevice*>, std::weak_ptr<SongSender>> byOutput;
+
+    private:
+        std::shared_mutex lock;
+        std::vector<EngineSongSender*> senders;
+
+        void hiResTimerCallback() override;
+    };
+
+    class EngineSongSender final : public SongSender
+    {
+    public:
+        explicit EngineSongSender (te::MidiOutputDevice& d) : device (d)
+        {
+            block.reserve (256);
+            SongSenders::get().added (this);
+        }
+
+        ~EngineSongSender() override    { SongSenders::get().removed (this); }
+
+        void blockStarts (double songSeconds) override
+        {
+            clock.update (songSeconds, juce::Time::getMillisecondCounterHiRes());
+        }
+
+        void add (const te::MidiMessageArray& messages, double pieceStart, bool letGo) override
+        {
+            if (messages.isEmpty() && ! letGo)
+                return;
+
+            // Stamped as Tracktion's output stamps them: the song's time, and the output's delay
+            const double offset = pieceStart + device.getDeviceDelay().inSeconds();
+            block.clear();
+
+            for (auto& m : messages)
+                block.emplace_back (m.getTimeStamp() + offset, m.getRawData(), (size_t) m.getRawDataSize());
+
+            const std::lock_guard<std::mutex> ql (queueLock);
+            queue.add (block, letGo);
+        }
+
+        /** Sends what's due (the timer's thread). */
+        void sendDue()
+        {
+            {
+                const std::lock_guard<std::mutex> ql (queueLock);
+                queue.takeDue (clock.at (juce::Time::getMillisecondCounterHiRes()), due);
+            }
+
+            if (due.letGo)
+                device.sendNoteOffMessages();
+
+            for (auto& m : due.messages)
+            {
+                device.fireMessage (juce::MidiMessage (m.bytes.data(), (int) m.bytes.size(), m.time));
+                sentBySongs.fetch_add (1, std::memory_order_relaxed);
+            }
+        }
+
+    private:
+        te::MidiOutputDevice& device;
+        std::mutex queueLock;
+        MidiSendQueue queue;
+        SongClock clock;
+        std::vector<MidiMessage> block;     // (only on the audio thread)
+        MidiSendQueue::Due due;             // (only on the timer's thread)
+    };
+
+    void SongSenders::hiResTimerCallback()
+    {
+        const std::shared_lock sl (lock);
+
+        for (auto* s : senders)
+            s->sendDue();
+    }
+}
+
+std::shared_ptr<SongSender> senderFor (te::Edit& edit, te::MidiOutputDevice& device)
+{
+    auto& all = SongSenders::get();
+    const std::lock_guard<std::mutex> ml (all.mapLock);
+
+    for (auto it = all.byOutput.begin(); it != all.byOutput.end();)
+        it = it->second.expired() ? all.byOutput.erase (it) : std::next (it);
+
+    auto& slot = all.byOutput[{ &edit, &device }];
+
+    if (auto existing = slot.lock())
+        return existing;
+
+    auto made = std::make_shared<EngineSongSender> (device);
+    slot = made;
+    return made;
+}
+
+int64_t getNumSentBySongs()     { return sentBySongs.load(); }
 
 void leaveToTracktion (const juce::String& name, bool leave)
 {

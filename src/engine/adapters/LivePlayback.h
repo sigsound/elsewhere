@@ -107,6 +107,10 @@ namespace elsewhere::engine
         /** For tests: the inputs a song may hear, listed by the engine from the device
             manager's own, compared with Tracktion's context's list: {read, differing}. */
         std::pair<int64_t, int64_t> getInputListsRead() noexcept;
+
+        /** For tests: the messages songs played by the engine have sent to MIDI outputs, by the
+            engine itself (not through Tracktion's context). */
+        int64_t getNumMidiSentByEngine();
         juce::String getLastInputListDifference();
 
         /** For tests: where the tracks' own inputs go and whether they're heard, read by the

@@ -4903,6 +4903,26 @@ nothing that plays sound depends on Tracktion's objects.
     is on it before the context has made an instance of it (it does so a moment later). Such
     inputs are counted apart, not as a difference (one in a full run).
 
+    What the context still does for a song the engine plays, each taken off it in turn
+    (11f-3 on): sending the song's MIDI to its MIDI outputs; its block bookkeeping as the
+    guest plays (when a block started, what time's heard); the MIDI inputs, still heard
+    through its instances; building the song (through Tracktion's graph build); and playing,
+    stopping and recording (Tracktion's transport, the engine deciding through its hooks).
+    Then no context is made for the songs the engine plays.
+
+    15h-6e-11f-3: the song's MIDI sent to its MIDI outputs by the engine itself. Each output
+    the song plays to has a sender for the song (`MidiSendingHost::senderFor`): what each
+    piece plays there is stamped with when in the song it goes out (and the output's delay),
+    waits in the sender's queue, and one 1 ms timer sends it once the sender's clock (the
+    song's time, set as each block starts) gets there, letting go of what's sounding first
+    where the song asks. Tracktion's output instances and its context's dispatcher aren't
+    used for it; only outputs of Tracktion's hosted interface (the test rigs') still go
+    through them. Tests: a track sent to a test MIDI output through the device layer, notes
+    and their ends 8 ms apart, on the engine and on Tracktion: the same 96 messages, each
+    gap within about a millisecond on average of what the song has (Tracktion's about 1.4),
+    all sent by the engine. Failing with the sender's clock never set (each block's messages
+    sent as it's played): gaps 4.3 ms off on average, 70 by more than 3 ms.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
