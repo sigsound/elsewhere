@@ -1019,15 +1019,38 @@ public:
     std::vector<EngineMidiRecording*> midiRecordings;                                          // (message thread)
     std::map<const te::MidiInputDevice*, std::weak_ptr<EngineMidiRecording>> byMidiDevice;
     std::atomic<int> engineTimers { 0 };
+    std::atomic<int> takesRecording { 0 };      // the song's takes recording now (the click asks)
 
     bool isFedByEngine() const noexcept     { return engineTimers.load (std::memory_order_acquire) > 0; }
 };
 
 namespace
 {
-    std::map<const te::EditPlaybackContext*, std::weak_ptr<TakeFeed>>& takeFeeds()
+    /** A take counted as recording for its song while it's kept (and for Tracktion's context
+        too, while there is one, for what of Tracktion's still asks it). */
+    struct CountedTake
     {
-        static std::map<const te::EditPlaybackContext*, std::weak_ptr<TakeFeed>> m;
+        CountedTake (std::shared_ptr<TakeFeed> f, te::EditPlaybackContext& context)
+            : feed (std::move (f)), tracktions (context)
+        {
+            feed->takesRecording.fetch_add (1, std::memory_order_acq_rel);
+        }
+
+        ~CountedTake()
+        {
+            feed->takesRecording.fetch_sub (1, std::memory_order_acq_rel);
+        }
+
+        std::shared_ptr<TakeFeed> feed;
+        tracktion::engine::detail::ScopedActiveRecordingDevice tracktions;
+    };
+}
+
+namespace
+{
+    std::map<const te::Edit*, std::weak_ptr<TakeFeed>>& takeFeeds()
+    {
+        static std::map<const te::Edit*, std::weak_ptr<TakeFeed>> m;
         return m;
     }
 
@@ -1044,7 +1067,7 @@ namespace
     {
     public:
         EngineInputRecording (te::EditPlaybackContext& c, te::WaveInputDevice& d)
-            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
+            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c.edit))
         {
             const std::unique_lock sl (feed->lock);
             feed->recordings.push_back (this);
@@ -1295,7 +1318,7 @@ namespace
             std::atomic<bool> muteNow { false };
             MutingCount muting;     // its track's clips silenced while it records over them
             te::InputDeviceInstance::StopRecordingParameters stopParams;
-            std::unique_ptr<tracktion::engine::detail::ScopedActiveRecordingDevice> active;    // counted while it records (the click asks)
+            std::unique_ptr<CountedTake> active;    // counted while it records (the click asks)
         };
 
         /** A take ready to start. */
@@ -1322,6 +1345,12 @@ namespace
         /** Tracktion's instance of the input, which its listeners are told of (and its say
             compared with), while the context has one. */
         te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
+
+    public:
+        /** Whether it's for this context (a context made again for the song has its own). */
+        bool isFor (const te::EditPlaybackContext& c) const noexcept    { return &context == &c; }
+
+    private:
 
         Take* find (te::EditItemID target) const
         {
@@ -1451,7 +1480,7 @@ namespace
 
             ++takesStarted;
             auto t = std::make_unique<Take>();
-            t->active = std::make_unique<tracktion::engine::detail::ScopedActiveRecordingDevice> (context);
+            t->active = std::make_unique<CountedTake> (feed, context);
             t->target = target;
             t->muting.muting = clipsMutingOf (edit, target.getRawID());
             t->file = file;
@@ -1623,9 +1652,9 @@ namespace
 
     std::shared_ptr<EngineInputRecording> recordingFor (te::EditPlaybackContext& context, te::WaveInputDevice& device)
     {
-        const auto feed = takeFeedFor (context);
+        const auto feed = takeFeedFor (context.edit);
 
-        if (auto existing = feed->byDevice[&device].lock())
+        if (auto existing = feed->byDevice[&device].lock(); existing != nullptr && existing->isFor (context))
             return existing;
 
         auto made = std::make_shared<EngineInputRecording> (context, device);
@@ -1661,7 +1690,7 @@ namespace
     {
     public:
         EngineMidiRecording (te::EditPlaybackContext& c, te::MidiInputDevice& d)
-            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c))
+            : context (c), edit (c.edit), device (d), feed (takeFeedFor (c.edit))
         {
             feed->midiRecordings.push_back (this);
 
@@ -1751,7 +1780,7 @@ namespace
                 auto t = std::make_unique<Take>();
                 t->target = target;
                 t->punch = params.punchRange;
-                t->active = std::make_unique<tracktion::engine::detail::ScopedActiveRecordingDevice> (context);
+                t->active = std::make_unique<CountedTake> (feed, context);
                 t->liveNotes = std::make_shared<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>>();
                 t->muting.muting = clipsMutingOf (edit, target.getRawID());
                 t->liveNotes->reset (100);
@@ -1900,7 +1929,7 @@ namespace
             te::TimeRange punch;
             MidiTake take;
             std::shared_ptr<choc::fifo::SingleReaderSingleWriterFIFO<juce::MidiMessage>> liveNotes;    // what's played, drawn as it records
-            std::unique_ptr<tracktion::engine::detail::ScopedActiveRecordingDevice> active;
+            std::unique_ptr<CountedTake> active;
             MutingCount muting;     // its track's clips silenced while it records, unless it merges
         };
 
@@ -1920,6 +1949,12 @@ namespace
                             lastUnlooped { std::numeric_limits<double>::quiet_NaN() };   // what was last heard, to compare
 
         te::InputDeviceInstance* instanceNow() const    { return context.getInputFor (&device); }
+
+    public:
+        /** Whether it's for this context (a context made again for the song has its own). */
+        bool isFor (const te::EditPlaybackContext& c) const noexcept    { return &context == &c; }
+
+    private:
         std::function<void (te::EditItemID)> discardRecordings;
 
         mutable std::shared_mutex lock;     // the takes: changed on the message thread, read as messages come
@@ -2075,9 +2110,9 @@ namespace
         inputs' (recordingFor). Message thread. */
     std::shared_ptr<EngineMidiRecording> midiRecordingFor (te::EditPlaybackContext& context, te::MidiInputDevice& device)
     {
-        const auto feed = takeFeedFor (context);
+        const auto feed = takeFeedFor (context.edit);
 
-        if (auto existing = feed->byMidiDevice[&device].lock())
+        if (auto existing = feed->byMidiDevice[&device].lock(); existing != nullptr && existing->isFor (context))
             return existing;
 
         auto made = std::make_shared<EngineMidiRecording> (context, device);
@@ -2286,7 +2321,7 @@ void install (te::Engine&)
         if (! isOwn() || ! enginesStartTakes.load())
             return std::nullopt;
 
-        const auto feed = takeFeedFor (context);
+        const auto feed = takeFeedFor (context.edit);
         te::EditPlaybackContext::HostTakes result;
         std::vector<EngineInputRecording*> recordings;
 
@@ -2337,7 +2372,7 @@ void install (te::Engine&)
 
         if (! params.letHostTakesFinish)
         {
-            const auto feed = takeFeedFor (context);
+            const auto feed = takeFeedFor (context.edit);
             std::vector<EngineInputRecording*> recordings;
 
             {
@@ -2355,7 +2390,7 @@ void install (te::Engine&)
     te::EditPlaybackContext::hostStopsTakes = [] (te::EditPlaybackContext& context, const te::InputDeviceInstance::StopRecordingParameters& params)
         -> tl::expected<te::Clip::Array, juce::String>
     {
-        const auto feed = takeFeedFor (context);
+        const auto feed = takeFeedFor (context.edit);
         std::vector<EngineInputRecording*> recordings;
 
         {
@@ -2387,7 +2422,7 @@ void install (te::Engine&)
 
     te::EditPlaybackContext::hostStartsTakes = [] (te::EditPlaybackContext& context)
     {
-        const auto feed = takeFeedFor (context);
+        const auto feed = takeFeedFor (context.edit);
         std::vector<EngineInputRecording*> recordings;
 
         {
@@ -2535,7 +2570,7 @@ void stopTakesByEngine (bool on)    { enginesStopTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }
 
-std::shared_ptr<TakeFeed> takeFeedFor (te::EditPlaybackContext& context)
+std::shared_ptr<TakeFeed> takeFeedFor (te::Edit& edit)
 {
     JUCE_ASSERT_MESSAGE_THREAD
     auto& m = takeFeeds();
@@ -2543,13 +2578,30 @@ std::shared_ptr<TakeFeed> takeFeedFor (te::EditPlaybackContext& context)
     for (auto it = m.begin(); it != m.end();)
         it = it->second.expired() ? m.erase (it) : std::next (it);
 
-    if (auto existing = m[&context].lock())
+    if (auto existing = m[&edit].lock())
         return existing;
 
     auto made = std::make_shared<TakeFeed>();
-    m[&context] = made;
+    m[&edit] = made;
     return made;
 }
+
+int numTakesRecording (const TakeFeed& feed) noexcept     { return feed.takesRecording.load (std::memory_order_acquire); }
+
+namespace
+{
+    std::atomic<int64_t> countReads { 0 }, countDiffering { 0 };
+}
+
+void countRecordingRead (bool ours, bool tracktions) noexcept
+{
+    countReads.fetch_add (1, std::memory_order_relaxed);
+
+    if (ours != tracktions)
+        countDiffering.fetch_add (1, std::memory_order_relaxed);
+}
+
+std::pair<int64_t, int64_t> getRecordingCountReads()      { return { countReads.load(), countDiffering.load() }; }
 
 void setFedByEngine (TakeFeed& feed, bool fed)
 {

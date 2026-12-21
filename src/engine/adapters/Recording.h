@@ -27,7 +27,16 @@ namespace elsewhere::engine::Recording
         starts (where the song is, as if it hadn't looped): in place of Tracktion's input
         devices handing each block over. Made on the message thread, fed on the audio thread. */
     class TakeFeed;
-    std::shared_ptr<TakeFeed> takeFeedFor (te::EditPlaybackContext&);
+    std::shared_ptr<TakeFeed> takeFeedFor (te::Edit&);
+
+    /** How many of the song's takes are recording now (from getting ready to record until
+        they're stopped), as the engine keeps them; the click and the transport ask. Any thread. */
+    int numTakesRecording (const TakeFeed&) noexcept;
+
+    /** For tests: how many times what's recording has been read from the engine, and how
+        many of those Tracktion's context said otherwise. */
+    std::pair<int64_t, int64_t> getRecordingCountReads();
+    void countRecordingRead (bool ours, bool tracktions) noexcept;
 
     /** The engine's timing takes over feeding the song's takes (or lets go). */
     void setFedByEngine (TakeFeed&, bool);

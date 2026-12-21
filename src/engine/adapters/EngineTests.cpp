@@ -27753,6 +27753,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         if (juce::String ("live through the device layer").contains (only))
             liveThroughDeviceLayer (c, outDir);
 
+        if (juce::String ("midi learn").contains (only))
+            midiLearnAgainstTracktion (c, engine, outDir);
+
         if (juce::String ("song transport").contains (only))
             transportThroughDeviceLayer (c, outDir);
 
@@ -27797,6 +27800,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             takePlansAgainstTracktion (c, made, differing, named, namesDiffering);
             recordingNamesDoneBetter (c, engine, outDir);
             takeFilesAgainstTracktion (c, engine, outDir);
+
+            const auto countReads = engine::Recording::getRecordingCountReads();
+            c.check ("live inputs: whether any take's recording, for the click, from the engine's count as Tracktion's context counts them",
+                     countReads.first > 0 && countReads.second == 0,
+                     juce::String (countReads.second) + " of " + juce::String (countReads.first) + " differ");
         }
 
         if (juce::String ("device lookup").contains (only))
@@ -28102,6 +28110,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                  engine::Launching::getNumHandlesShared() > 0, juce::String (engine::Launching::getNumHandlesShared()) + " shared");
         c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
                  engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
+        const auto countReads = engine::Recording::getRecordingCountReads();
+        c.check ("whether any take's recording, for the click: from the engine's count of the song's takes, all through the tests, as Tracktion's context counts them",
+                 countReads.first > 0 && countReads.second == 0,
+                 juce::String (countReads.second) + " of " + juce::String (countReads.first) + " differ");
         const auto transportReads = engine::Recording::getTransportReads();
         c.check ("the song's transport read by its recordings from the engine (playing, looping, its loop, where it is, how late it plays), all through the tests, as Tracktion's context has it",
                  transportReads.first > 0 && transportReads.second == 0,

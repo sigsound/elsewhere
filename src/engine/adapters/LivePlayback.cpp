@@ -1738,6 +1738,18 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
     std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 }, clickRecordingSteps { 0 };
 
+    /** Whether any of the song's takes is recording, for the click: the engine's count
+        (compared with Tracktion's context's count, while there's a context). Audio thread. */
+    bool anyRecording (const Recording::TakeFeed& feed, const te::EditPlaybackContext* context) noexcept
+    {
+        const bool ours = Recording::numTakesRecording (feed) >= 1;
+
+        if (context != nullptr)
+            Recording::countRecordingRead (ours, context->getNumActivelyRecordingDevices() >= 1);
+
+        return ours;
+    }
+
     /** Whether the click's "only while recording" clicks: from recording being asked for, as
         the engine has it (compared with Tracktion's transport, which it's read in step with).
         The engine's and Tracktion's are set one just after the other on the main thread, so
@@ -1790,7 +1802,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     public:
         LiveClickNode (te::Edit& e, std::shared_ptr<LiveSong> s, int channels, tracktion::graph::PlayHead& ph)
             : edit (e), song (std::move (s)), numChannels (channels), playHead (ph),
-              context (edit.getTransport().getCurrentPlaybackContext()), songHead (songPlayHeadFor (edit))
+              context (edit.getTransport().getCurrentPlaybackContext()), songHead (songPlayHeadFor (edit)),
+              feed (Recording::takeFeedFor (edit))
         {
         }
 
@@ -1798,6 +1811,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         {
             releaseOnMainThread (song);
             releaseOnMainThread (songHead);
+            releaseOnMainThread (feed);
         }
 
         tracktion::graph::NodeProperties getNodeProperties() override
@@ -1842,8 +1856,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             Click::Settings s;
             s.on = edit.clickTrackEnabled.get();
             s.recordingOnly = edit.clickTrackRecordingOnly.get();
-            s.recording = clickHearsRecording (songHead.get(), edit.getTransport().isRecording())
-                            || (context != nullptr && context->getNumActivelyRecordingDevices() >= 1);
+            const bool takesRecording = anyRecording (*feed, context);
+            s.recording = clickHearsRecording (songHead.get(), edit.getTransport().isRecording()) || takesRecording;
             s.emphasiseBars = edit.clickTrackEmphasiseBars.get();
             s.gain = edit.getClickTrackVolume();
             s.rangeStart = range.getStart().inSeconds();
@@ -1862,6 +1876,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         tracktion::graph::PlayHead& playHead;
         const te::EditPlaybackContext* context;
         std::shared_ptr<SongPlayHead> songHead;
+        std::shared_ptr<Recording::TakeFeed> feed;     // the song's takes, to know what's recording
         double sampleRate = 0.0;
         Click click;
     };
@@ -2553,7 +2568,7 @@ namespace
     {
     public:
         EngineTiming (Transport& t, te::EditPlaybackContext& c)
-            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c)), playHead (songPlayHeadFor (c.edit)),
+            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c.edit)), playHead (songPlayHeadFor (c.edit)),
               song (liveSongFor (c.edit))
         {
             Recording::setFedByEngine (*feed, true);
@@ -2697,7 +2712,7 @@ namespace
     public:
         EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s, std::shared_ptr<EngineTiming> t)
             : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit)),
-              playHead (songPlayHeadFor (context.edit)), timing (std::move (t))
+              playHead (songPlayHeadFor (context.edit)), timing (std::move (t)), feed (Recording::takeFeedFor (context.edit))
         {
             for (auto& c : scratch)
                 c.resize (maxSamples);
@@ -2715,6 +2730,7 @@ namespace
         ~EngineBlockPlayer() override
         {
             releaseOnMainThread (song);
+            releaseOnMainThread (feed);
         }
 
         /** The device's whole block, played by the engine, Tracktion's context only passing it on:
@@ -2877,6 +2893,7 @@ namespace
     private:
         static constexpr choc::buffer::FrameCount maxSamples = 16384;
         std::shared_ptr<EngineTiming> timing;
+        std::shared_ptr<Recording::TakeFeed> feed;      // the song's takes, to know what's recording
         bool inStep = true;                 // Tracktion's process state kept in step with the block
         std::optional<double> lastStart;    // where the last piece of the block played whole started
 
@@ -3261,7 +3278,8 @@ namespace
             Click::Settings settings;
             settings.on = edit.clickTrackEnabled.get();
             settings.recordingOnly = edit.clickTrackRecordingOnly.get();
-            settings.recording = clickHearsRecording (playHead.get(), edit.getTransport().isRecording()) || playbackContext.getNumActivelyRecordingDevices() >= 1;
+            const bool takesRecording = anyRecording (*feed, &playbackContext);
+            settings.recording = clickHearsRecording (playHead.get(), edit.getTransport().isRecording()) || takesRecording;
             settings.emphasiseBars = edit.clickTrackEmphasiseBars.get();
             settings.gain = edit.getClickTrackVolume();
             settings.rangeStart = range.getStart().inSeconds();

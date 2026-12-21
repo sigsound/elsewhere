@@ -4803,6 +4803,17 @@ nothing that plays sound depends on Tracktion's objects.
     with the engine's latency 64 samples late: takes placed apart from Tracktion's (12
     record suite failures, 17 in the live recording cases).
 
+    15h-6e-11b: a song's take feed (its engine recordings, fed by its timing) is kept for
+    the song, not for Tracktion's context; a context made again for the song makes its own
+    recordings. Each take counts itself as recording in the song's feed while it's kept, and
+    the engine's click asks that count whether any take's recording, not the context's
+    count (which takes still keep, compared on every read). Tests: global and live-input
+    checks that the counts agree on every read (61461 through the engine suite, 30973 in
+    the live cases); the full suites. Failing with takes never counted: 6104 of 30973
+    reads differ. (The count was first read only when the transport wasn't recording, as
+    the second half of an or, where nothing's counted; the sabotage passed until the count
+    was read on every block.)
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
