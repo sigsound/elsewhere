@@ -4841,7 +4841,29 @@ nothing that plays sound depends on Tracktion's objects.
     the song, before it keeps the song's beats), as Tracktion's count has it: compared. (From
     the beginning instead, 64 of 137 differed through the engine suite.) Failing with the block
     player not given the parts' clock: the song's clock never moved on (50 failures in the
-    live cases). 11d-2: the guest plays each block to its songs itself.
+    live cases).
+
+    15h-6e-11d-2: the guest plays each block to its songs itself. It keeps its own list of
+    the songs it plays (each song's parts, which now know their block player and Tracktion's
+    context), changed on the main thread under a lock the device thread only takes if it can
+    at once (else the contexts play them, that piece). For each piece, before Tracktion's
+    device manager has its turn, each song's block is started by its timing and played whole
+    by its block player with no process state of Tracktion's (`playWholeAlone`), the MIDI
+    outputs sent what's pending from where the piece starts; the context is told it was
+    started and played, and leaves that block alone (where the engine turns the block
+    down, Tracktion's graph plays it as before). A context going takes its song off the
+    list first (`hostLetsGo`), before the device manager lets go of it. Where a test keeps
+    Tracktion's process state in step, the contexts play the songs, with it. Patches: the
+    context's block started or played by the host, its audible time for the host, and the
+    hook as it goes (hosted-timing); the device manager's held-back state, and its song loop
+    passing over a block the host played (songs-played-by-host). The device manager's own
+    callback, which the hosted-interface rigs drive, is unchanged. Tests: a device-layer
+    check that the guest played the songs' blocks (216, 1 left to Tracktion's graph), each
+    with a start for the MIDI outputs; the full suites. Failing with the context not told
+    the guest played the block: it plays it again, and what comes out of the device differs
+    from Tracktion's. (The full run had 11a's comparison of the transport differ once, by
+    a block, in where it is: the two read a moment apart as it played. It now allows a
+    block, while playing.)
 
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.

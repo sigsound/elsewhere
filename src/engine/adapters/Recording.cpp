@@ -213,8 +213,14 @@ namespace
         nowReads.fetch_add (1, std::memory_order_relaxed);
         auto near = [] (double a, double b) { return std::abs (a - b) <= 1.0e-9; };
 
+        // (where it is, read from each a moment apart, may be a block on from one to the other
+        // while it plays)
+        auto& dm = context.edit.engine.getDeviceManager();
+        const double rate = dm.getSampleRate(), block = rate > 0.0 ? dm.getBlockSize() / rate : 0.0;
+        auto nearWhere = [&] (double a, double b) { return near (a, b) || (ours->playing && std::abs (a - b) <= block + 1.0e-9); };
+
         if (ours->playing != theirs.playing || ours->looping != theirs.looping || ! near (ours->loopStart, theirs.loopStart)
-             || ! near (ours->loopEnd, theirs.loopEnd) || ! near (ours->unlooped, theirs.unlooped) || ours->latency != theirs.latency)
+             || ! near (ours->loopEnd, theirs.loopEnd) || ! nearWhere (ours->unlooped, theirs.unlooped) || ours->latency != theirs.latency)
         {
             nowDiffering.fetch_add (1, std::memory_order_relaxed);
             auto say = [] (const LivePlayback::TransportNow& n)

@@ -44,6 +44,7 @@
 #include <tracktion_engine/playback/graph/tracktion_ClickNode.h>
 
 #include <map>
+#include <shared_mutex>
 #include <thread>
 
 namespace elsewhere::engine
@@ -242,6 +243,10 @@ namespace
         when a block took longer than it lasts it lets the next one go silent to catch up
         (unless recording, when every sample's kept). With the engine off, JUCE's device
         manager plays it as before. Device thread, apart from starting and stopping. */
+    /** The songs the engine plays, each played its piece by the engine itself, Tracktion's
+        context told to leave it alone (defined further on). Device thread. */
+    void playGuestSongs (float* const* outs, int numOuts, int numSamples) noexcept;
+
     class EngineSongGuest final : public LiveCallback::Guest
     {
     public:
@@ -306,6 +311,11 @@ namespace
                 // last piece (a song the engine declined, or one it doesn't play): the engine
                 // reads, meters and records them itself
                 const bool handInputs = graphPlayedLast || ! inputsSkippedWhenUnused.load (std::memory_order_relaxed);
+
+                // The engine's songs played by the engine itself first; the device manager's turn
+                // leaves them alone
+                if (! dm.isHostSuspended())
+                    playGuestSongs (outPieces.data(), numOuts, num);
 
                 if (dm.hostBlockStarting (inPieces.data(), numIns, num, handInputs))
                 {
@@ -2753,6 +2763,8 @@ namespace
     /** What the engine plays a song with, made by the engine for the song each time it's
         made ready to play: its transport, its clock and its timing from block to block. None
         of it needs Tracktion's context. Main thread to make, audio thread to play. */
+    class EngineBlockPlayer;
+
     class SongParts
     {
     public:
@@ -2767,7 +2779,25 @@ namespace
         Transport transport;
         std::shared_ptr<EngineClock> clock;
         std::shared_ptr<EngineTiming> timing;
+        std::atomic<EngineBlockPlayer*> player { nullptr };             // what plays its blocks, while it's there
+        std::atomic<te::EditPlaybackContext*> context { nullptr };      // Tracktion's, for now, told what's played
     };
+
+    /** The songs the guest plays itself, as the device thread reads them: changed on the main
+        thread under the lock, read on the device thread only if it can have it at once. */
+    struct GuestPlaying
+    {
+        std::shared_mutex lock;
+        std::vector<SongParts*> songs;
+    };
+
+    GuestPlaying& guestPlaying()
+    {
+        static GuestPlaying playing;
+        return playing;
+    }
+
+    std::atomic<int64_t> guestBlocksPlayed { 0 }, guestBlocksDeclined { 0 }, guestBusyPieces { 0 }, guestPieceStartsMissing { 0 };
 
     /** The songs the guest plays: each song's parts, the latest made for it. Main thread. */
     std::map<te::Edit*, std::weak_ptr<SongParts>>& guestSongs()
@@ -2824,6 +2854,7 @@ namespace
             {
                 ownTransport = &parts->transport;
                 clock = parts->clock.get();
+                parts->player.store (this, std::memory_order_release);
             }
 
             for (auto& c : scratch)
@@ -2841,6 +2872,12 @@ namespace
 
         ~EngineBlockPlayer() override
         {
+            if (parts != nullptr)
+            {
+                auto* self = this;
+                parts->player.compare_exchange_strong (self, nullptr);
+            }
+
             releaseOnMainThread (song);
             releaseOnMainThread (feed);
         }
@@ -2850,29 +2887,42 @@ namespace
             done to the play head, and the song's block played, stretched to the device's if the
             speed's compensated, as the context does it. Only taken once nothing can turn it
             down, so the timing never moves on twice for a block. */
-        bool playWhole (float* const* allChannels, int numChannels, int numSamples, te::ProcessState& ps,
+        bool playWhole (float* const* allChannels, int numChannels, int numSamples, te::ProcessState& tracktionState,
                         std::atomic<double>& audibleTime) override
+        {
+            return playWholeWith (allChannels, numChannels, numSamples, &tracktionState, audibleTime);
+        }
+
+        /** The device's whole block, played by the engine with no process state of Tracktion's
+            (the guest's, playing the song itself), where nothing turns it down. */
+        bool playWholeAlone (float* const* allChannels, int numChannels, int numSamples, std::atomic<double>& audibleTime)
+        {
+            return playWholeWith (allChannels, numChannels, numSamples, nullptr, audibleTime);
+        }
+
+        bool playWholeWith (float* const* allChannels, int numChannels, int numSamples, te::ProcessState* ps,
+                            std::atomic<double>& audibleTime)
         {
             if (! canPlayWhole (ps, numChannels, numSamples))
                 return false;
 
             // Tracktion's process state left alone (nothing reads it while the engine plays the
             // whole block), but where a test keeps it in step to compare
-            inStep = tracktionKeptInStep.load (std::memory_order_relaxed);
+            inStep = ps != nullptr && tracktionKeptInStep.load (std::memory_order_relaxed);
             lastStart.reset();
             int numToPlay = numSamples;
             double speedRatio = 1.0;
             timing->nextBlock (numSamples, numToPlay, speedRatio);
 
             if (inStep)
-                ps.setPlaybackSpeedRatio (speedRatio);
+                ps->setPlaybackSpeedRatio (speedRatio);
 
             const auto reference = timing->getReferenceSampleRange();
             timing->applyPending (timing->sampleRate());
 
-            const bool played = processWhole (allChannels, numChannels, numSamples, numToPlay, reference, ps, audibleTime)
+            const bool played = processWholeWith (allChannels, numChannels, numSamples, numToPlay, reference, ps, audibleTime)
                                  || (numToPlay == numSamples
-                                      && process (choc::buffer::createChannelArrayView (allChannels, (choc::buffer::ChannelCount) numChannels,
+                                      && processWith (choc::buffer::createChannelArrayView (allChannels, (choc::buffer::ChannelCount) numChannels,
                                                                                         (choc::buffer::FrameCount) numToPlay),
                                                   reference, ps, audibleTime));
 
@@ -2897,7 +2947,13 @@ namespace
         }
 
         bool process (const choc::buffer::ChannelArrayView<float>& audio, juce::Range<int64_t> referenceSampleRange,
-                      te::ProcessState& ps, std::atomic<double>& audibleTime) override
+                      te::ProcessState& tracktionState, std::atomic<double>& audibleTime) override
+        {
+            return processWith (audio, referenceSampleRange, &tracktionState, audibleTime);
+        }
+
+        bool processWith (const choc::buffer::ChannelArrayView<float>& audio, juce::Range<int64_t> referenceSampleRange,
+                          te::ProcessState* ps, std::atomic<double>& audibleTime)
         {
             const Block pc { audio, referenceSampleRange, audio.getNumFrames() };
 
@@ -2945,7 +3001,7 @@ namespace
             const auto split = ownTransport->referenceSampleRangeToSplitTimelineRange (reference);
 
             if (inStep)
-                compareLoopSplit (ps.playHeadState.playHead, split);
+                compareLoopSplit (ps->playHeadState.playHead, split);
 
             if (split.isSplit)
             {
@@ -2968,7 +3024,13 @@ namespace
             block after it, so the stretching carries on smoothly. Otherwise left to the context,
             which hands the block over as it is. */
         bool processWhole (float* const* allChannels, int numChannels, int destNumSamples, int numToPlay,
-                           juce::Range<int64_t> referenceSampleRange, te::ProcessState& ps, std::atomic<double>& audibleTime) override
+                           juce::Range<int64_t> referenceSampleRange, te::ProcessState& tracktionState, std::atomic<double>& audibleTime) override
+        {
+            return processWholeWith (allChannels, numChannels, destNumSamples, numToPlay, referenceSampleRange, &tracktionState, audibleTime);
+        }
+
+        bool processWholeWith (float* const* allChannels, int numChannels, int destNumSamples, int numToPlay,
+                               juce::Range<int64_t> referenceSampleRange, te::ProcessState* ps, std::atomic<double>& audibleTime)
         {
             if (! stretching && numToPlay == destNumSamples)
                 return false;
@@ -2987,7 +3049,7 @@ namespace
             const auto view = choc::buffer::createChannelArrayView (channels, (choc::buffer::ChannelCount) numChannels,
                                                                     (choc::buffer::FrameCount) numToPlay);
 
-            if (! process (view, referenceSampleRange, ps, audibleTime))
+            if (! processWith (view, referenceSampleRange, ps, audibleTime))
                 return false;
 
             stretching = true;
@@ -3015,7 +3077,7 @@ namespace
 
         /** Whether the engine can play the whole of a device's block: what process() asks of a
             block, asked before the timing's moved on. */
-        bool canPlayWhole (te::ProcessState& ps, int numChannels, int numSamples)
+        bool canPlayWhole (te::ProcessState* ps, int numChannels, int numSamples)
         {
             if (timing == nullptr || ! wholeBlocksByEngine.load (std::memory_order_relaxed) || song == nullptr || ! song->isLive()
                  || declineEveryBlock.load (std::memory_order_relaxed))
@@ -3082,7 +3144,7 @@ namespace
 
         /** A stretch of the block, never round the end of the loop: in pieces at tempo changes
             (no shorter than 128 samples), as Tracktion plays it. */
-        void playRange (const Block& pc, te::ProcessState& ps,
+        void playRange (const Block& pc, te::ProcessState* ps,
                         juce::Range<int64_t> range, std::atomic<double>& audibleTime)
         {
             const auto wholeLength = (double) pc.referenceSampleRange.getLength();
@@ -3099,8 +3161,8 @@ namespace
 
             if (inStep)
             {
-                ps.playHeadState.playHead.setReferenceSampleRange (range);
-                ps.update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
+                ps->playHeadState.playHead.setReferenceSampleRange (range);
+                ps->update (plan->sampleRate, range, te::ProcessState::UpdateContinuityFlags::no);
                 compareState (ps, false);
             }
 
@@ -3155,14 +3217,14 @@ namespace
             state.update (*ownTransport, plan->sampleRate, { range.getStart(), range.getEnd() }, continuity);
         }
 
-        void compareState (te::ProcessState& ps, bool continuity)
+        void compareState (te::ProcessState* ps, bool continuity)
         {
             blockStatesCompared.fetch_add (1, std::memory_order_relaxed);
 
-            const auto& phs = ps.playHeadState;
-            const bool same = state.timeline == SampleRange { ps.timelineSampleRange.getStart(), ps.timelineSampleRange.getEnd() }
-                               && state.startSeconds == ps.editTimeRange.getStart().inSeconds()
-                               && state.endSeconds == ps.editTimeRange.getEnd().inSeconds()
+            const auto& phs = ps->playHeadState;
+            const bool same = state.timeline == SampleRange { ps->timelineSampleRange.getStart(), ps->timelineSampleRange.getEnd() }
+                               && state.startSeconds == ps->editTimeRange.getStart().inSeconds()
+                               && state.endSeconds == ps->editTimeRange.getEnd().inSeconds()
                                && (! continuity || (state.jumped == const_cast<tracktion::graph::PlayHeadState&> (phs).didPlayheadJump()
                                                      && state.firstOfLoop == const_cast<tracktion::graph::PlayHeadState&> (phs).isFirstBlockOfLoop()
                                                      && state.lastOfLoop == const_cast<tracktion::graph::PlayHeadState&> (phs).isLastBlockOfLoop()));
@@ -3188,13 +3250,13 @@ namespace
 
         /** Where Tracktion's graph would have split a range at a tempo change, compared with
             the engine's. */
-        void compareSplit (te::ProcessState& ps, choc::buffer::FrameCount numFrames, std::optional<double> ours)
+        void compareSplit (te::ProcessState* ps, choc::buffer::FrameCount numFrames, std::optional<double> ours)
         {
             std::optional<double> theirs;
 
-            if (auto tempoPosition = ps.getTempoSequencePosition())
+            if (auto tempoPosition = ps->getTempoSequencePosition())
             {
-                const auto timeRange = ps.editTimeRange;
+                const auto timeRange = ps->editTimeRange;
                 const auto next = tempoPosition->getTimeOfNextChange();
 
                 if (next != timeRange.getStart() && timeRange.contains (next))
@@ -3223,7 +3285,7 @@ namespace
         }
 
         /** One piece: the song, metered, into the main output's channels. */
-        void playPiece (const Block& pc, te::ProcessState& ps, juce::Range<int64_t> ref,
+        void playPiece (const Block& pc, te::ProcessState* ps, juce::Range<int64_t> ref,
                         choc::buffer::FrameCount from, choc::buffer::FrameCount to, std::atomic<double>& audibleTime)
         {
             // Where the piece plays, and the song's clock moved on, by the engine; then Tracktion's
@@ -3234,11 +3296,11 @@ namespace
             // has got to, as Tracktion's count has it: compared)
             if (clock != nullptr)
             {
-                if (! inStep && ! clock->isFollowing())
+                if (ps != nullptr && ! inStep && ! clock->isFollowing())
                 {
                     clockStartsCompared.fetch_add (1, std::memory_order_relaxed);
 
-                    if (! (fromTracktion (ps.getSyncPoint()) == clock->countSoFar()))
+                    if (! (fromTracktion (ps->getSyncPoint()) == clock->countSoFar()))
                         clockStartsDiffering.fetch_add (1, std::memory_order_relaxed);
                 }
 
@@ -3249,7 +3311,7 @@ namespace
 
             if (inStep)
             {
-                ps.update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
+                ps->update (plan->sampleRate, ref, te::ProcessState::UpdateContinuityFlags::yes);
                 compareState (ps, true);
             }
 
@@ -3320,7 +3382,7 @@ namespace
 
         /** What the song sent to another output this piece: into its channels, or to its
             MIDI output (with its clock), as Tracktion's graph plays it there. */
-        void playTap (HostGraph::Tap& tap, juce::AudioBuffer<float>& out, te::ProcessState& ps, int from, int n)
+        void playTap (HostGraph::Tap& tap, juce::AudioBuffer<float>& out, te::ProcessState* ps, int from, int n)
         {
             auto& buffer = *tap.buffer;
             const auto num = std::min (n, buffer.numSamples);
@@ -3389,7 +3451,7 @@ namespace
         }
 
         /** The click for a piece, into its own channels; false if it's silent. */
-        bool playClick (te::ProcessState& ps, int n)
+        bool playClick (te::ProcessState* ps, int n)
         {
             auto* click = song->getHostClick();
             const auto* tempo = song->getTempo();
@@ -3418,7 +3480,7 @@ namespace
             return true;
         }
 
-        void updateAudibleTime (te::ProcessState& ps, int64_t numSamples, std::atomic<double>& audibleTime)
+        void updateAudibleTime (te::ProcessState* ps, int64_t numSamples, std::atomic<double>& audibleTime)
         {
             auto referenceSamplePosition = state.reference.start;
 
@@ -3443,6 +3505,60 @@ namespace
         }
     };
 
+}
+
+namespace
+{
+    void playGuestSongs (float* const* outs, int numOuts, int numSamples) noexcept
+    {
+        // (where a test keeps Tracktion's process state in step, the contexts play them, with it)
+        if (tracktionKeptInStep.load (std::memory_order_relaxed))
+            return;
+
+        auto& playing = guestPlaying();
+        const std::shared_lock sl (playing.lock, std::try_to_lock);
+
+        // (the list's being changed: the contexts play them this once)
+        if (! sl.owns_lock())
+        {
+            guestBusyPieces.fetch_add (1, std::memory_order_relaxed);
+            return;
+        }
+
+        for (auto* parts : playing.songs)
+        {
+            auto* player = parts->player.load (std::memory_order_acquire);
+            auto* context = parts->context.load (std::memory_order_acquire);
+
+            if (player == nullptr || context == nullptr || parts->edit.isRendering())
+                continue;
+
+            // The block started, and played whole where the engine can; where it can't,
+            // Tracktion's graph plays it, as the device manager has the context fill it
+            parts->timing->blockStarted();
+            context->hostStartedBlock();
+
+            if (! player->playWholeAlone (outs, numOuts, numSamples, context->hostAudibleTime()))
+            {
+                guestBlocksDeclined.fetch_add (1, std::memory_order_relaxed);
+                continue;
+            }
+
+            context->hostPlayedBlock();
+            const auto start = player->lastPieceStart();
+
+            if (! start.has_value())
+                guestPieceStartsMissing.fetch_add (1, std::memory_order_relaxed);
+
+            context->midiDispatcher.dispatchPendingMessagesForDevices (te::TimePosition::fromSeconds (start.value_or (0.0)));
+            guestBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
+        }
+    }
+}
+
+LivePlayback::GuestPlayed LivePlayback::getGuestPlayed() noexcept
+{
+    return { guestBlocksPlayed.load(), guestBlocksDeclined.load(), guestBusyPieces.load(), guestPieceStartsMissing.load() };
 }
 
 std::pair<int, int> LivePlayback::getWorkers (te::Edit& edit)
@@ -3770,11 +3886,32 @@ void LivePlayback::install (te::Engine& engine)
 
         // The song's parts, just made with the context's play head (which the context, being
         // made, can't give yet)
-        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), latestPartsFor (context.edit));
+        auto parts = latestPartsFor (context.edit);
+        auto player = std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), parts);
+
+        // The song played by the guest itself from now on
+        if (parts != nullptr)
+        {
+            parts->context.store (&context, std::memory_order_release);
+            auto& playing = guestPlaying();
+            const std::unique_lock ul (playing.lock);
+            playing.songs.push_back (parts.get());
+        }
+
+        return player;
     };
 
     // The song's parts made by the engine as Tracktion's context is made: the context's play
     // head plays their transport, and its clock and timing are theirs
+    // A context going: its song no longer played by the guest (once it's done with any block
+    // it's in the middle of)
+    te::EditPlaybackContext::hostLetsGo = [] (te::EditPlaybackContext& context)
+    {
+        auto& playing = guestPlaying();
+        const std::unique_lock ul (playing.lock);
+        std::erase_if (playing.songs, [&context] (SongParts* p) { return p->context.load() == &context; });
+    };
+
     te::EditPlaybackContext::makePlayHead = [] (te::Edit& edit) -> std::unique_ptr<tracktion::graph::PlayHead>
     {
         if (! isOwn())

@@ -27760,7 +27760,15 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             deviceKinds (c, engine, outDir);
 
         if (juce::String ("live through the device layer").contains (only))
+        {
             liveThroughDeviceLayer (c, outDir);
+
+            const auto guest = engine::LivePlayback::getGuestPlayed();
+            c.check ("live through the device layer: songs' blocks played by the guest itself, Tracktion's context left alone, each with where its MIDI goes out from",
+                     guest.played > 0 && guest.startsMissing == 0,
+                     juce::String (guest.played) + " played, " + juce::String (guest.declined) + " left to Tracktion's graph, "
+                       + juce::String (guest.busy) + " pieces while the list changed, " + juce::String (guest.startsMissing) + " with no start");
+        }
 
         if (juce::String ("midi learn").contains (only))
             midiLearnAgainstTracktion (c, engine, outDir);
@@ -28134,6 +28142,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("songs' transport, clock and timing made by the engine as one set for each song, none needing Tracktion's context: the rate the timing plays at as the context has it, all through the tests",
                  partsMade.made > 0 && partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
                  juce::String (partsMade.made) + " sets made; " + juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " rates differ; " + juce::String (partsMade.lastDifference));
+        const auto guestPlayed = engine::LivePlayback::getGuestPlayed();
+        c.check ("songs' blocks played by the guest itself, Tracktion's context left alone, each with where its MIDI goes out from, all through the tests",
+                 guestPlayed.played > 0 && guestPlayed.startsMissing == 0,
+                 juce::String (guestPlayed.played) + " played, " + juce::String (guestPlayed.declined) + " left to Tracktion's graph, "
+                   + juce::String (guestPlayed.busy) + " pieces while the list changed, " + juce::String (guestPlayed.startsMissing) + " with no start");
         c.check ("songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them, all through the tests",
                  partsMade.clockStartsDiffering == 0,
                  juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");

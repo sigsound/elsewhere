@@ -98,6 +98,12 @@ namespace elsewhere::engine
 
         SongPartsMade getSongPartsMade();
 
+        /** For tests: blocks the guest played to songs itself (Tracktion's context left alone),
+            those it left to Tracktion's graph, pieces where its list was being changed (the
+            contexts played them), and blocks played with no piece start for the MIDI outputs. */
+        struct GuestPlayed { int64_t played = 0, declined = 0, busy = 0, startsMissing = 0; };
+        GuestPlayed getGuestPlayed() noexcept;
+
         struct TransportNow
         {
             bool playing = false, looping = false;

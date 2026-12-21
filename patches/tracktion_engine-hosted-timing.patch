@@ -1,6 +1,6 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -178,6 +178,37 @@
+@@ -230,6 +230,49 @@
      /** @see tracktion::graph::ThreadPoolStrategy */
      static int getThreadPoolStrategy();
  
@@ -35,9 +35,32 @@
 +        (or no function) to keep it here. */
 +    static inline std::function<std::shared_ptr<HostTiming> (EditPlaybackContext&, tracktion::graph::PlayHead&)> makeTiming;
 +
++    /** Elsewhere: the host has started this context's next block itself, or played its whole
++        block itself, as it plays the song: the device manager's turn leaves that block alone.
++        Audio thread, just before the device manager's turn. */
++    void hostStartedBlock() noexcept    { hostStarted.store (true, std::memory_order_relaxed); }
++    void hostPlayedBlock() noexcept     { hostPlayed.store (true, std::memory_order_relaxed); }
++
++    /** Elsewhere: when the song's audible, for a host playing the song itself to keep. */
++    std::atomic<double>& hostAudibleTime() noexcept     { return audiblePlaybackTime; }
++
++    /** Elsewhere: told as a context goes, before the device manager lets go of it. */
++    static inline std::function<void (EditPlaybackContext&)> hostLetsGo;
++
      /** Enables reusing of audio buffers during graph processing
          which may reduce the memory use at the cost of some additional overhead.
      */
+@@ -301,6 +344,10 @@
+ 
+     juce::WeakReference<EditPlaybackContext> nodeContextToSyncTo;
+     std::atomic<double> audiblePlaybackTime { 0.0 };
++    std::atomic<bool> hostStarted { false }, hostPlayed { false };     // Elsewhere: this block, by the host (audio thread)
++
++    /** Elsewhere: whether the host played this block whole itself (taking it as told). */
++    bool hostTookBlock();
+     std::atomic<int> activelyRecordingInputDevices { 0 };
+ 
+     void createNode();
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.cpp
 @@ -233,16 +233,25 @@
@@ -109,7 +132,7 @@
          blockLengthScaleFactor = 1.0 + std::clamp (plusOrMinusProportion, -0.5, 0.5);
      }
  
-@@ -298,6 +324,9 @@
+@@ -298,13 +324,49 @@
  
      void nextBlockStarted()
      {
@@ -119,8 +142,14 @@
          // Dispatch pending play
          if (playPending.exchange (false, std::memory_order_acquire))
              playHead.play();
-@@ -305,6 +334,33 @@
+     }
  
++    /** Elsewhere: the host played this block whole itself, as it plays the song. */
++    void hostTookWholeBlock() noexcept
++    {
++        hostPlayedWhole.store (true, std::memory_order_release);
++    }
++
      void updateReferenceSampleRange (int numSamples)
      {
 +        if (hostTiming != nullptr)
@@ -153,7 +182,7 @@
          if (speedCompensation != 0.0)
              numSamples = juce::roundToInt (numSamples * (1.0 + (speedCompensation * 0.01)));
  
-@@ -324,6 +380,9 @@
+@@ -324,6 +386,9 @@
  
      void resyncToReferenceSampleRange (juce::Range<int64_t> newReferenceSampleRange)
      {
@@ -163,7 +192,7 @@
          const double sampleRate = getSampleRate();
          const auto currentPos = tracktion::graph::sampleToTime (playHead.getPosition(), sampleRate);
          referenceStreamRange = juce::Range<double> (static_cast<double> (newReferenceSampleRange.getStart()),
-@@ -336,7 +395,9 @@
+@@ -336,7 +401,9 @@
      {
          const auto referenceSampleRange = getReferenceSampleRange();         // Distpatch pending positions
  
@@ -174,7 +203,7 @@
          {
              const double sampleRate = getSampleRate();
              bool shouldPerformPositionChange = true;
-@@ -450,6 +511,10 @@
+@@ -488,6 +555,10 @@
  
      int latencySamples = 0;
      choc::buffer::FrameCount numSamplesToProcess = 0;
@@ -185,7 +214,7 @@
      juce::Range<double> referenceStreamRange;
      std::atomic<double> pendingPosition { 0.0 }, pendingPositionJumpTime { 0.0 };
      std::atomic<bool> positionUpdatePending { false }, pendingRollInToLoop { false }, pendingPositionJumpTimeValid { false }, playPending { false };
-@@ -478,6 +543,9 @@
+@@ -520,6 +591,9 @@
  
      juce::Range<int64_t> getReferenceSampleRange() const
      {
@@ -195,3 +224,41 @@
          return { static_cast<int64_t> (std::llround (referenceStreamRange.getStart())),
                   static_cast<int64_t> (std::llround (referenceStreamRange.getEnd())) };
      }
+@@ -579,10 +653,26 @@
+ EditPlaybackContext::~EditPlaybackContext()
+ {
+     TRACKTION_ASSERT_MESSAGE_THREAD
++
++    if (hostLetsGo)
++        hostLetsGo (*this);
++
+     releaseDeviceList();
+     edit.engine.getDeviceManager().removeContext (this);
+ }
+ 
++bool EditPlaybackContext::hostTookBlock()
++{
++    // Elsewhere: played whole by the host itself, as it plays the song
++    if (! hostPlayed.exchange (false, std::memory_order_relaxed))
++        return false;
++
++    if (nodePlaybackContext)
++        nodePlaybackContext->hostTookWholeBlock();
++
++    return true;
++}
++
+ void EditPlaybackContext::releaseDeviceList()
+ {
+     TRACKTION_ASSERT_MESSAGE_THREAD
+@@ -1037,6 +1127,10 @@
+     if (! nodePlaybackContext)
+         return;
+ 
++    // Elsewhere: started by the host, as it plays the song
++    if (hostStarted.exchange (false, std::memory_order_relaxed))
++        return;
++
+     nodePlaybackContext->nextBlockStarted();
+ }
+ 
