@@ -4317,6 +4317,8 @@ namespace
         before). Main thread. */
     std::atomic<int64_t> heldSongsRestarted { 0 };
     void restartHeldSongs (te::Engine&);
+    std::mutex notHeldLock;
+    std::map<juce::String, int> notHeldWhy;     // (asked to hold a song, why it wasn't, for test runs)
 
     bool holdSong (te::Edit& edit)
     {
@@ -4331,9 +4333,30 @@ namespace
             return false;
         };
 
-        if (! (songsHeldAlone.load() || songsHeldByDefault.load()) || ! isOwn() || edit.isRendering() || edit.getIsPreviewEdit() || ! whyNotLive (edit).isEmpty()
-             || dm.isHostedAudioDeviceInterfaceInUse() || rate <= 0.0 || blockSize <= 0 || declineEveryBlock.load() || ! wholeBlocksByEngine.load())
-            return heldSongs().count (&edit) > 0 ? refuse() : false;
+        {
+            juce::String no;
+
+            if (! (songsHeldAlone.load() || songsHeldByDefault.load()))   no = "not asked";
+            else if (! isOwn())                                         no = "the engine's off";
+            else if (edit.isRendering())                                no = "rendering";
+            else if (edit.getIsPreviewEdit())                           no = "a preview";
+            else if (auto why = whyNotLive (edit); why.isNotEmpty())    no = why.upToFirstOccurrenceOf (" (", false, false);
+            else if (dm.isHostedAudioDeviceInterfaceInUse())            no = "the hosted interface";
+            else if (rate <= 0.0 || blockSize <= 0)                     no = "no device";
+            else if (declineEveryBlock.load())                          no = "declining every block";
+            else if (! wholeBlocksByEngine.load())                      no = "not whole blocks";
+
+            if (no.isNotEmpty())
+            {
+                if (no != "not asked")
+                {
+                    const std::lock_guard l (notHeldLock);
+                    ++notHeldWhy[no];
+                }
+
+                return heldSongs().count (&edit) > 0 ? refuse() : false;
+            }
+        }
 
         auto& held = heldSongs()[&edit];
         const bool first = held == nullptr;
@@ -4353,9 +4376,18 @@ namespace
         auto song = liveSongFor (edit);
         std::vector<LiveMidiInputParts> made;
         auto channels = inputsAlone (edit, *song, nullptr, song->getInputs(), made);
+        auto refuseFor = [&] (const juce::String& why)
+        {
+            {
+                const std::lock_guard l (notHeldLock);
+                ++notHeldWhy[why];
+            }
+
+            return refuse();
+        };
 
         if (! channels.has_value())
-            return refuse();
+            return refuseFor ("its inputs");
 
         song->setInputs (*channels);
         song->setInputsAllOwn (true);
@@ -4364,13 +4396,13 @@ namespace
         if (! song->build (rate, blockSize, whyNot))
         {
             failedBuilds().add (whyNot);
-            return refuse();
+            return refuseFor ("not built: " + whyNot.upToFirstOccurrenceOf (" (", false, false));
         }
 
         auto plan = planFor (*song, rate, std::max (blockSize, song->getSpec().maxBlockSize), false);
 
         if (! plan->eligible)
-            return refuse();
+            return refuseFor ("its plan");
 
         for (auto& m : made)
             m.receiver->prepare (rate, blockSize);
@@ -4421,6 +4453,17 @@ namespace
 }
 
 int64_t LivePlayback::getHeldSongsRestarted() noexcept     { return heldSongsRestarted.load(); }
+
+juce::String LivePlayback::whyNotHeld()
+{
+    const std::lock_guard l (notHeldLock);
+    juce::StringArray out;
+
+    for (auto& [why, n] : notHeldWhy)
+        out.add (why + " " + juce::String (n));
+
+    return out.joinIntoString (", ");
+}
 
 void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.store (b); }
 

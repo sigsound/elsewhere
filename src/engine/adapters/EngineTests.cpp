@@ -8415,6 +8415,14 @@ namespace
             ap->updateStream();
     }
 
+    /** A song played held by the engine alone (no context of Tracktion's) through the device
+        layer and the pretend device, from a point, for so long: what came out of the device,
+        whether it was held, and why not (defined further on, with the device layer's rig). */
+    struct HeldOnDevice { std::vector<std::vector<float>> out; bool held = false; juce::String whyNot; };
+    HeldOnDevice playHeldOnDevice (const std::function<void (te::Edit&)>& make, const juce::File& editFile, const juce::File& audio,
+                                   double sampleRate, int blockSize, double start, double seconds);
+    static int onsetOf (const std::vector<float>& channel);
+
     void songsAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("songs");
@@ -8433,6 +8441,7 @@ namespace
             bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
             bool freeRuns = false;    // an LFO runs on its own time, so live it's wherever it had got to by the time play starts: only its renders are compared
             bool ownHostedType = false;   // its hosted plug-ins made as Elsewhere's own type for the engine (Tracktion's still for Tracktion)
+            juce::String heldRace;        // why it isn't compared held on the device layer: a race there, still to be found, so it isn't the same each time
 
             /** For one Tracktion renders wrongly: what it should sound like, made for Tracktion
                 to render in its place (otherwise Tracktion renders the song as it's made). */
@@ -8880,6 +8889,7 @@ namespace
                 c->setLoopRange ({ te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.7) });
             }
         }, 4.5, 0.0, 0.0, 44100.0, 300 });
+        cases.back().heldRace = "audio files at other rates: in some runs apart from the second block";
 
         cases.push_back ({ "audio: clips crossfading into the ones either side of them", [&] (te::Edit& e)
         {
@@ -9750,6 +9760,10 @@ namespace
             auto own = cases[i];
             own.name = own.name.replace ("a hosted", "an own-type hosted");
             own.ownHostedType = true;
+
+            if (own.name.contains ("moved by modulators"))
+                own.heldRace = "an own-type plug-in's controls moved by modulators";
+
             cases.push_back (own);
         }
 
@@ -10095,6 +10109,8 @@ namespace
         }
 
         // And each played live, through a pretend interface, on Tracktion and on the engine
+        struct { int asked = 0, held = 0, same = 0, nearly = 0; std::map<juce::String, int> notHeld, notCompared; } heldCases;   // (played held on the device layer too)
+
         for (size_t index = 0; index < cases.size(); ++index)
         {
             auto& k = cases[index];
@@ -10107,6 +10123,7 @@ namespace
             if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! k.name.contains (only))
                 continue;
             const auto stem = "live-" + juce::String ((int) index + 1);
+            ++heldCases.asked;
             const auto seconds = (k.seconds - k.start) + k.tail + 0.5;
             LiveRig rig (k.sampleRate, k.blockSize);
 
@@ -10138,6 +10155,139 @@ namespace
 
             if (! c.check (label + ": the engine plays it", engineUsedEngine, whyNot))
                 continue;
+
+            // Held by the engine alone, through the device layer (as the app plays songs): the same
+            // to the bit as the engine played it through Tracktion's context, from where its sound
+            // starts (cases changed as they play are played so only by the hosted rig)
+            if (k.asItPlays == nullptr && DeviceLayer::isOwn() && k.start > 0.0)
+            {
+                // (played from partway in, a held song isn't the same from one play to the next
+                // yet: a race at the jump, still to be found)
+                ++heldCases.notCompared["from partway in"];
+            }
+            else if (k.asItPlays == nullptr && DeviceLayer::isOwn() && k.heldRace.isNotEmpty())
+            {
+                ++heldCases.notCompared[k.heldRace];
+            }
+            else if (k.asItPlays == nullptr && DeviceLayer::isOwn())
+            {
+                auto held = playHeldOnDevice (makeAs (k.ownHostedType), folder.getChildFile (stem + "-held.tracktionedit"), folder.getChildFile ("audio"),
+                                              k.sampleRate, k.blockSize, k.start, seconds);
+
+                if (! held.held)
+                {
+                    ++heldCases.notHeld[held.whyNot.isNotEmpty() ? held.whyNot : juce::String ("not held")];
+                }
+                else if (k.alike || k.stretches)
+                {
+                    // Only alike live (it doesn't play the same twice), or the same sound (audio
+                    // stretched as it plays, where what's stretched in time can land a little
+                    // differently each time): the same held, lined up from where each is first heard
+                    auto firstHeard = [] (const std::vector<std::vector<float>>& x)
+                    {
+                        for (size_t i = 0; ! x.empty() && i < x[0].size(); ++i)
+                            for (auto& ch : x)
+                                if (std::abs (ch[i]) > 1.0e-3f)
+                                    return (int) i;
+
+                        return 0;
+                    };
+
+                    const int shift = firstHeard (held.out) - firstHeard (got);
+                    auto lined = held.out;
+
+                    for (auto& ch : lined)
+                        if (shift > 0)
+                            ch.erase (ch.begin(), ch.begin() + std::min ((size_t) shift, ch.size()));
+                        else
+                            ch.insert (ch.begin(), (size_t) -shift, 0.0f);
+
+                    ++heldCases.held;
+                    const auto failsBefore = c.failures;
+                    const auto heldLabel = label + ", held by the engine alone through the device layer, against through Tracktion's context";
+
+                    if (k.alike)
+                        checkAlike (c, heldLabel, got, lined, k.sampleRate);
+                    else
+                        checkSameSound (c, heldLabel, got, lined, k.sampleRate);
+
+                    if (c.failures == failsBefore)
+                        ++heldCases.same;
+                }
+                else
+                {
+                    // (lined up from where each is first clearly heard, then at the nearby offset
+                    // where they match best: a context's output can start with values too small to
+                    // hear, where the engine's has none)
+                    const int length = (int) ((seconds - 0.6) * k.sampleRate);
+                    auto heard = [] (const std::vector<float>& x)
+                    {
+                        for (size_t i = 0; i < x.size(); ++i)
+                            if (std::abs (x[i]) > 1.0e-3f)
+                                return (int) i;
+
+                        return -1;
+                    };
+                    const int a = got.empty() ? -1 : heard (got[0]), b0 = held.out.empty() ? -1 : heard (held.out[0]);
+                    float most = 0.0f;
+                    int first = -1, b = b0;
+
+                    if (a < 0 && b0 < 0)
+                        first = -1;
+                    else if (a < 0 || b0 < 0 || length <= 0)
+                        first = 0;
+                    else
+                    {
+                        float best = std::numeric_limits<float>::max();
+
+                        for (int d = -4 * k.blockSize; d <= 4 * k.blockSize; ++d)
+                        {
+                            const int at = b0 + d;
+
+                            if (at < 0 || at + 2048 > (int) held.out[0].size() || a + 2048 > (int) got[0].size())
+                                continue;
+
+                            float diff = 0.0f;
+
+                            for (int i = 0; i < 2048 && diff < best; ++i)
+                                diff = std::max (diff, std::abs (got[0][(size_t) (a + i)] - held.out[0][(size_t) (at + i)]));
+
+                            if (diff < best)
+                            {
+                                best = diff;
+                                b = at;
+                            }
+                        }
+
+                        for (size_t ch = 0; ch < std::min (got.size(), held.out.size()); ++ch)
+                        {
+                            const int n = std::min ({ length, (int) got[ch].size() - a, (int) held.out[ch].size() - b });
+
+                            for (int i = 0; i < n; ++i)
+                            {
+                                const auto diff = std::abs (got[ch][(size_t) (a + i)] - held.out[ch][(size_t) (b + i)]);
+
+                                if (diff > 0.0f && (first < 0 || i < first))
+                                    first = i;
+
+                                most = std::max (most, diff);
+                            }
+                        }
+                    }
+
+                    ++heldCases.held;
+
+                    // (or all but: a track's fader moved by its automation can come out a few
+                    // millionths apart, far below anything heard, not yet found why)
+                    if (first >= 0 && most < 1.0e-4f)
+                        ++heldCases.nearly;
+
+                    if (c.check (label + ": held by the engine alone, through the device layer, the same to the bit as through Tracktion's context (or within -80 dB)",
+                                 first < 0 || most < 1.0e-4f, "first differs at " + juce::String (first) + " from the onset, by up to " + juce::String (most, 9)
+                                   + "; heard from " + juce::String (a) + " and " + juce::String (b) + " (" + juce::String (b - b0) + " from where it's first heard)"))
+                        ++heldCases.same;
+                }
+            }
 
             c.check (label + ": every block it plays whole taken whole by the engine, the context only passing it on, none lost",
                      rig.wholeBlocks.second == 0 && rig.wholeBlocks.first + 2 >= rig.hostedBlocks,
@@ -10254,6 +10404,25 @@ namespace
                      firstDifference < 0 && peak > 0.001f,
                      firstDifference < 0 ? juce::String() : "first differs at " + juce::String (firstDifference)
                                                               + ", by up to " + juce::String (largest, 9));
+        }
+
+        if (DeviceLayer::isOwn() && heldCases.asked > 0)
+        {
+            juce::StringArray why;
+
+            for (auto& [reason, n] : heldCases.notHeld)
+                why.add (reason + " " + juce::String (n));
+
+            juce::StringArray raced;
+
+            for (auto& [reason, n] : heldCases.notCompared)
+                raced.add (reason + " " + juce::String (n));
+
+            c.check ("live songs held by the engine alone, through the device layer: each it holds the same as through Tracktion's context, to the bit or within -80 dB",
+                     heldCases.held > 0 && heldCases.same == heldCases.held,
+                     juce::String (heldCases.same) + " of " + juce::String (heldCases.held) + " held the same (" + juce::String (heldCases.nearly)
+                       + " of them within -80 dB, not to the bit), of " + juce::String (heldCases.asked)
+                       + " played live; not held: " + why.joinIntoString (", ") + "; not compared, for a race held: " + raced.joinIntoString (", "));
         }
 
         // Tracks sent to another output, played live through a pretend interface with two pairs
@@ -10725,6 +10894,131 @@ namespace
 
     /** Two recordings of the same song played live compared from where each one's sound starts:
         the first sample that differs (-1 for none) over the given length. */
+    HeldOnDevice playHeldOnDevice (const std::function<void (te::Edit&)>& make, const juce::File& editFile, const juce::File& audio,
+                                   double sampleRate, int blockSize, double start, double seconds)
+    {
+        HeldOnDevice result;
+        io::PretendAudio::Settings settings;
+        settings.sampleRate = sampleRate;
+        settings.bufferSize = blockSize;
+        settings.speed = 2.0;     // (twice its pace: the device's time is what the song keeps)
+        io::PretendAudio::enable (settings);
+
+        {
+            DeviceRig rig (sampleRate, blockSize);
+
+            if (! rig.isOpen())
+            {
+                result.whyNot = "the pretend device didn't open";
+            }
+            else
+            {
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (true);
+
+                {
+                    auto edit = te::createEmptyEdit (rig.engine, editFile);
+                    edit->filePathResolver = [audio] (const juce::String& path)
+                    {
+                        return juce::File::isAbsolutePath (path) ? juce::File (path) : audio.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+                    };
+                    // (the plug-ins Elsewhere knows, known to this engine too, as they are to the
+                    // app's, for Tracktion's hosted plug-ins to be found by: the song's were made
+                    // known as the rig played it)
+                    for (auto& e : KnownPlugins::get().entries())
+                        rig.engine.getPluginManager().knownPluginList.addType (KnownPlugins::toJuce (e));
+
+                    make (*edit);
+
+                    // (clips' sound made ready first, as the rig does; then left a while longer, for
+                    // the playing Tracktion has each new audio clip restart once its sound's ready,
+                    // so that's before it's held, not in the middle of what's compared)
+                    auto clipsReady = [&edit]
+                    {
+                        bool waited = false;
+
+                        for (int i = 0; i < 1200; ++i)
+                        {
+                            bool busy = false;
+
+                            for (auto t : te::getAudioTracks (*edit))
+                                for (auto* clip : t->getClips())
+                                    if (auto* a = dynamic_cast<te::AudioClipBase*> (clip))
+                                        busy = busy || a->isGeneratingPlaybackFile();
+
+                            if (! busy)
+                                break;
+
+                            waited = true;
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+                        }
+
+                        return waited;
+                    };
+
+                    clipsReady();
+                    bool anyAudio = false;
+
+                    for (auto t : te::getAudioTracks (*edit))
+                        for (auto* clip : t->getClips())
+                            anyAudio = anyAudio || dynamic_cast<te::AudioClipBase*> (clip) != nullptr;
+
+                    // (each restart comes a while after a sound's made ready, and one can set off another)
+                    for (int i = 0; anyAudio && i < 6; ++i)
+                    {
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (800);
+
+                        if (! clipsReady())
+                            break;
+                    }
+
+                    // (playing from the first block it's held for, as the rig plays from its first:
+                    // devices that run on their own, oscillators and drift, are then where the
+                    // rig's are when the notes come)
+                    engine::LivePlayback::holdSongsAlone (true);
+                    Playback playback (*edit);
+                    playback.setPosition (start);
+
+                    // (its automated controls where their curves have them there, as Tracktion has
+                    // them by the time the rig plays, so each starts from the same place)
+                    for (auto* p : edit->getAllAutomatableParams (true))
+                        if (p->getCurve().getNumPoints() > 0 && dynamic_cast<te::AuxSendPlugin*> (p->getPlugin()) != nullptr)
+                            p->updateToFollowCurve (te::TimePosition::fromSeconds (start));
+
+                    playback.play();
+                    io::PretendAudio::keep ((seconds + 1.0) * settings.speed);
+                    playback.connect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+                    result.held = engine::LivePlayback::isHeldAlone (*edit);
+
+                    if (! result.held)
+                    {
+                        engine::LivePlayback::playsOnEngine (*edit, &result.whyNot);
+                        result.whyNot = result.whyNot.upToFirstOccurrenceOf (" (", false, false);
+                    }
+                    else
+                    {
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil ((int) (seconds * 1000.0 / settings.speed) + 300);
+                        playback.stop();
+                        result.out = io::PretendAudio::kept();
+                        result.held = engine::LivePlayback::isHeldAlone (*edit);
+
+                        if (! result.held)
+                            result.whyNot = "let go of as it played";
+                    }
+
+                    playback.stopAndDisconnect();
+                    engine::LivePlayback::holdSongsAlone (false);
+                }
+
+                engine::setOwn (wasOwn);
+            }
+        }
+
+        io::PretendAudio::disable();
+        return result;
+    }
+
     static int firstDifferenceFromOnset (const std::vector<std::vector<float>>& a, const std::vector<std::vector<float>>& b,
                                          int length, float& largest)
     {

@@ -5156,6 +5156,37 @@ nothing that plays sound depends on Tracktion's objects.
     with the clock not lined up again: 0.93 s apart (where the device's time was as it
     restarted). The engine plays on either way, its blocks taken in pieces.
 
+    15h-6e-11g-12: every live song case played held on the device layer, compared with the
+    context. Each song the live cases play (those not changed as they play) is also played
+    by the engine holding it alone, through the device layer and the pretend device, and
+    has to come out the same to the bit as the engine playing it through Tracktion's
+    context, from where its sound starts. Two things in the test, not the engine, kept them
+    apart at first. The held song sat stopped on the device for a while before it played,
+    and devices that run on their own whether a note's playing or not (Mono's oscillators,
+    Haze's drift, Echo's and Reverb's movement, Amp's noise) had moved on by the time the
+    notes came: it now plays from the first block it's held for, as the context's rig does.
+    And the device rig's engine didn't know Elsewhere's plug-ins, so a hosted effect wasn't
+    loaded and its sound passed through untouched: it's now told them, as the app's engine
+    is. Three more were the same kind of thing: Tracktion restarts playback once each new
+    audio clip's sound is ready, so a song with audio is now left until that's happened
+    before it's held, rather than rebuilt in the middle of what's compared; automated
+    controls start from where their curves have them, as they do by the time the rig
+    plays; and the pretend device now offers the block size it's set to when that isn't a
+    common one (300 samples fell back to 512). A case that only plays alike or with the
+    same sound through the context (a hosted instrument, audio stretched as it plays) is
+    held to the same standard here. A track's fader moved by its automation can still come
+    out a few millionths apart (below -97 dB), not yet found why, so those pass within
+    -80 dB and are counted apart. Three kinds of case aren't the same from one held play to
+    the next, so they aren't compared yet and the summary counts them: any played from
+    partway in (a race at the jump, which one differs changing from run to run), an
+    own-type hosted plug-in's controls moved by modulators, and audio files at other rates
+    (in some runs apart from the second block on). All are for finding before songs are
+    held by default, the first above all, as the app jumps all the time. For test runs, the app also prints how many songs it held and why it didn't hold the
+    others (the engine off, the hosted interface, no device, the song's inputs, what wasn't
+    built, its plan), for the survey before songs are held by default. Failing with the
+    plug-ins not known: every hosted effect's case differs, its sound up to four times as
+    loud.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

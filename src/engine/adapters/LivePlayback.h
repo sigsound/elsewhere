@@ -44,6 +44,7 @@ namespace elsewhere::engine
         /** Whether the engine plays this song live as it is now (rather than Tracktion), and
             if it doesn't, why not. Main thread. */
         bool playsOnEngine (te::Edit&, juce::String* whyNot = nullptr);
+        juce::String whyNotHeld();      ///< (each reason a song asked to be held wasn't, with how often: test runs)
         int64_t getHeldSongsRestarted() noexcept;      ///< (held songs restarted as the device started again or its devices were reloaded)
 
         /** Where a control of one of Elsewhere's devices is now as the engine plays it live

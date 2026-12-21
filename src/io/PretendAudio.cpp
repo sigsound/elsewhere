@@ -190,6 +190,10 @@ namespace
 
             d.sampleRates = { s.sampleRate };
             d.bufferSizes = standardBufferSizes (32, 4096);
+
+            // (and the size it's set to, if that isn't one of them, so it can be chosen)
+            if (std::find (d.bufferSizes.begin(), d.bufferSizes.end(), s.bufferSize) == d.bufferSizes.end() && s.bufferSize > 0)
+                d.bufferSizes.insert (std::upper_bound (d.bufferSizes.begin(), d.bufferSizes.end(), s.bufferSize), s.bufferSize);
             d.currentSampleRate = s.sampleRate;
             d.currentBufferSize = s.bufferSize;
             d.isDefaultInput = d.isDefaultOutput = true;

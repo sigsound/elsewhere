@@ -999,6 +999,14 @@ public:
     void shutdown() override
     {
         *appAlive = false;
+
+        // (test runs: how many songs the engine held itself, with no context of Tracktion's)
+        if (isTestRun)
+        {
+            const auto held = engine::LivePlayback::getHeld();
+            std::cout << "SONGS HELD " << held.held << ", refused " << held.refused << ", blocks " << held.blocksPlayed
+                      << ", declined " << held.blocksDeclined << "; not held: " << engine::LivePlayback::whyNotHeld() << std::endl;
+        }
         PluginWindows::closeAll();
 
         if (engine != nullptr)
