@@ -175,6 +175,28 @@ int toInt (std::string_view s)
     return negative ? -(int) v : (int) v;
 }
 
+uint64_t getId (const Node& n, std::string_view name)
+{
+    auto* text = n.find (name);
+
+    if (text == nullptr)
+        return 0;
+
+    const std::string_view s (*text);
+    auto i = skipSpace (s);
+    const bool negative = i < s.size() && s[i] == '-';
+
+    if (negative)
+        ++i;
+
+    uint64_t v = 0;
+
+    for (; i < s.size() && isDigit (s[i]); ++i)
+        v = v * 10u + (uint64_t) (s[i] - '0');
+
+    return negative ? (uint64_t) - (int64_t) v : v;
+}
+
 bool toBool (std::string_view s)
 {
     if (toInt (s) != 0)

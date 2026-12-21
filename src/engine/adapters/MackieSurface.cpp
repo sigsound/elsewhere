@@ -823,7 +823,7 @@ private:
 
             if (auto* n = w.nodeFor (t->state))
                 if (auto* lm = song::levelMeterOf (w.root(), *n))
-                    device = (uint64_t) Values::getInt (*lm, "id", 0);
+                    device = Values::getId (*lm, "id");
         }
 
         auto& m = meters[(size_t) slot];

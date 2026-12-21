@@ -33,6 +33,11 @@ namespace Values
     int getInt (const Node&, std::string_view name, int otherwise);
     bool getBool (const Node&, std::string_view name, bool otherwise);
 
+    /** A node's id (or another property holding one, a track's or a device's) as the whole
+        64-bit number it is: a shared project's ids are past what an int holds. 0 if the node
+        doesn't have it. */
+    uint64_t getId (const Node&, std::string_view name = "id");
+
     /** A decimal number as text, the way projects have always written them: whole numbers
         with ".0" ("3.0"), others with as many digits as it takes and no trailing zeros
         ("0.25", "1.0000000000000002"), and very large or small ones with an exponent ("1.5e7",

@@ -49,7 +49,7 @@ public:
     uint64_t track() const
     {
         if (auto* n = node(); n != nullptr && n->parent() != nullptr && n->parent()->parent() != nullptr)
-            return (uint64_t) engine::Values::getInt (*n->parent()->parent(), "id", 0);
+            return engine::Values::getId (*n->parent()->parent(), "id");
 
         return 0;
     }
@@ -102,7 +102,7 @@ public:
 
         for (auto* a : engine::song::assignmentsOf (song->root(), std::to_string (id)))
             if (auto* owner = a->parent() != nullptr ? a->parent()->parent() : nullptr; owner != nullptr && owner->hasType ("PLUGIN"))
-                out.push_back ({ (uint64_t) engine::Values::getInt (*owner, "id", 0), std::string (a->get ("paramID")),
+                out.push_back ({ engine::Values::getId (*owner, "id"), std::string (a->get ("paramID")),
                                  (float) engine::Values::getDouble (*a, "value", 0.0) });
 
         return out;

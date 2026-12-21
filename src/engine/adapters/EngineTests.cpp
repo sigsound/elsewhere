@@ -1200,6 +1200,94 @@ namespace
         pans and sends dragged, sends switched before and after the fader, tracks played into
         others (loops refused), to main and to nothing, devices keyed from tracks (loops
         refused), inserts bypassed, level matched and removed, undo and redo. */
+    /** A return track made as the app's menu makes it, in a song as the app holds it (with its
+        view of the song): its return and its effect on it, and a send to it on every other
+        track, as the song has them and the mixer shows them; and a device added to it
+        afterwards. Made in a shared project's range of ids, as a collaborator makes it: ids
+        past what an int holds. */
+    void returnTrackMade (Checks& c, te::Engine& engine, const juce::File& outDir)
+    {
+        auto folder = outDir.getChildFile ("return-made");
+        folder.createDirectory();
+        auto edit = te::createEmptyEdit (engine, folder.getChildFile ("return-made.tracktionedit"));
+        edit->ensureNumberOfAudioTracks (3);
+        engine::EditSelection sel (*edit);
+        EditViewState view (*edit, sel);
+        auto& song = view.song();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+        // (as in the app: the mixer showing, the song connected to the device and playing)
+        MixerView mixer (view);
+        mixer.setSize (1200, 800);
+        Playback playback (*edit);
+        playback.connect();
+        playback.play();
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+        // (a collaborator's range, as a shared project gives each one)
+        edit->setNextItemIDRaw (4141860301832200ull);
+        song.newStep ("Insert Return Track");
+        const auto rt = Mixing::createReturnTrack (song);
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+        juce::StringArray onReturn;
+        int tracksWithSends = 0, others = 0;
+
+        if (auto* r = song.track (rt))
+            for (auto* d : engine::song::devicesOf (*r))
+                onReturn.add (juce::String (std::string (d->get ("type"))));
+
+        for (auto* t : song.tracks())
+            if (engine::OpenSong::idOf (*t) != rt && ! engine::OpenSong::isReturn (*t))
+            {
+                ++others;
+                tracksWithSends += SongMixer::sendsOf (song, engine::OpenSong::idOf (*t)).empty() ? 0 : 1;
+            }
+
+        c.check ("a return track made as the menu makes it: its return and its effect, and a send to it on every other track, as the song has them",
+                 rt > 0xffffffffull && onReturn.contains ("auxreturn") && onReturn.contains ("elsewhereReverb") && others > 0 && tracksWithSends == others,
+                 juce::String (rt != 0 ? "made, id " + juce::String ((juce::int64) rt) : juce::String ("not made")) + "; on it: " + onReturn.joinIntoString (", ") + "; "
+                   + juce::String (tracksWithSends) + " of " + juce::String (others) + " tracks sending");
+
+        // And the mixer showing it all: the return's devices and fader, a send on each other strip
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        int stripsSending = 0, returnStrips = 0;
+        juce::String returnShows, firstShows;
+
+        for (auto* strip : mixer.getStrips())
+        {
+            if (strip->describe().contains (" return"))
+            {
+                ++returnStrips;
+                returnShows = strip->describeMix() + (strip->getFader() != nullptr ? "; a fader" : "; no fader");
+            }
+            else
+            {
+                stripsSending += strip->getSend (0) != nullptr ? 1 : 0;
+
+                if (firstShows.isEmpty())
+                    firstShows = strip->describeMix();
+            }
+        }
+
+        c.check ("and the mixer shows it: the return's devices and fader, and a send on every other track's strip",
+                 returnStrips == 1 && returnShows.contains ("insert") && returnShows.contains ("a fader") && stripsSending == others,
+                 juce::String (returnStrips) + " return strips: " + returnShows + "; " + juce::String (stripsSending) + " of "
+                   + juce::String (others) + " sending; first: " + firstShows);
+
+        const auto added = rt != 0 ? engine::edits::addDevice (song, rt, "elsewhereChorus", -1) : 0;
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+        bool shown = false;
+
+        for (auto* strip : mixer.getStrips())
+            if (strip->describe().contains (" return"))
+                shown = strip->describeMix().contains ("Chorus");
+
+        c.check ("and a device added to it afterwards, shown on its strip", added != 0 && shown);
+        playback.stopAndDisconnect();
+    }
+
+
     void mixerAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
         auto folder = outDir.getChildFile ("mixer");
@@ -28540,6 +28628,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
 
         if (juce::String ("mackie desk").contains (only))
             deskAgainstTracktion (c, engine, outDir);
+        if (juce::String ("a return track made").contains (only))
+            returnTrackMade (c, engine, outDir);
         if (juce::String ("track menus").contains (only))
             trackMenusAgainstTracktion (c, engine, outDir);
         if (juce::String ("album").contains (only))
@@ -28950,6 +29040,7 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
     deviceControlsAgainstTracktion (c, engine, outDir);
     deviceChainAgainstTracktion (c, engine, outDir);
     modulatorsAgainstTracktion (c, engine, outDir);
+    returnTrackMade (c, engine, outDir);
     mixerAgainstTracktion (c, engine, outDir);
     audioSelectionAgainstTracktion (c, engine, outDir);
     warpMarkersAgainstTracktion (c, engine, outDir);

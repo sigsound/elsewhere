@@ -64,7 +64,7 @@ namespace Automation
 
         for (auto* d : devicesFor (song, *track))
         {
-            const auto id = (uint64_t) engine::Values::getInt (*d, "id", 0);
+            const auto id = engine::Values::getId (*d, "id");
             const auto type = d->get ("type");
 
             if (type == "auxsend")
@@ -99,7 +99,7 @@ namespace Automation
             return {};
 
         for (auto* d : devicesFor (song, *track))
-            for (auto& control : SongDevice (song, (uint64_t) engine::Values::getInt (*d, "id", 0)).controls())
+            for (auto& control : SongDevice (song, engine::Values::getId (*d, "id")).controls())
                 if (hasPoints (song, control.device(), control.id()))
                     return EditViewState::AutomationChoice { control.device(), juce::String (control.id()) };
 

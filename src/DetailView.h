@@ -489,7 +489,7 @@ private:
 
             for (auto* d : SongDevice::chainOf (song.root(), *t))
             {
-                const auto id = (uint64_t) engine::Values::getInt (*d, "id", 0);
+                const auto id = engine::Values::getId (*d, "id");
 
                 if (SongDevice (song, id).tracktion() == nullptr)
                     continue;

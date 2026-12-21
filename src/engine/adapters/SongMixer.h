@@ -158,7 +158,7 @@ namespace SongMixer
     inline uint64_t keyOf (const SongDevice& device)
     {
         auto* n = device.node();
-        return n != nullptr ? (uint64_t) engine::Values::getInt (*n, "sidechainSourceID", 0) : 0;
+        return n != nullptr ? engine::Values::getId (*n, "sidechainSourceID") : 0;
     }
 
     inline bool keyIsMissing (const SongDevice& device)    { const auto k = keyOf (device); return k != 0 && device.getSong().track (k) == nullptr; }
@@ -234,7 +234,7 @@ namespace SongMixer
         if (auto* t = song.track (trackId))
             for (auto* d : engine::song::devicesOf (*t))
                 if (d->get ("type") == "auxsend")
-                    sends.emplace_back (engine::Values::getInt (*d, "busNum", 0), (uint64_t) engine::Values::getInt (*d, "id", 0));
+                    sends.emplace_back (engine::Values::getInt (*d, "busNum", 0), engine::Values::getId (*d, "id"));
 
         std::stable_sort (sends.begin(), sends.end(), [] (auto& a, auto& b) { return a.first < b.first; });
         std::vector<uint64_t> out;
@@ -257,7 +257,7 @@ namespace SongMixer
     {
         auto* t = song.track (trackId);
         auto* f = t != nullptr ? engine::song::faderOf (song.root(), *t) : nullptr;
-        return f != nullptr ? (uint64_t) engine::Values::getInt (*f, "id", 0) : 0;
+        return f != nullptr ? engine::Values::getId (*f, "id") : 0;
     }
 
     /** A track's level meter device, or the song's output's for the master (0 if it has none). */
@@ -265,7 +265,7 @@ namespace SongMixer
     {
         auto* t = song.track (trackId);
         auto* m = t != nullptr ? engine::song::levelMeterOf (song.root(), *t) : nullptr;
-        return m != nullptr ? (uint64_t) engine::Values::getInt (*m, "id", 0) : 0;
+        return m != nullptr ? engine::Values::getId (*m, "id") : 0;
     }
 
     /** A track's volume, or pan, on its fader, by the fader's id (empty if it has no fader). */

@@ -64,7 +64,7 @@ public:
     {
         if (auto* n = song.track (track))
             for (auto* d : SongDevice::chainOf (song.root(), *n))
-                if (const SongDevice device (song, (uint64_t) engine::Values::getInt (*d, "id", 0)); device.is<EqDevice>())
+                if (const SongDevice device (song, engine::Values::getId (*d, "id")); device.is<EqDevice>())
                     return device.getId();
 
         return 0;
@@ -302,7 +302,7 @@ public:
         if (auto* n = node())
             for (auto* d : SongDevice::chainOf (song.root(), *n))
             {
-                const SongDevice device (song, (uint64_t) engine::Values::getInt (*d, "id", 0));
+                const SongDevice device (song, engine::Values::getId (*d, "id"));
 
                 if (device.getId() == eqId || device.tracktion() == nullptr)
                     continue;
