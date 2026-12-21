@@ -11800,6 +11800,100 @@ namespace
                              juce::String (rebuilds) + " rebuilt by the engine, " + juce::String (fromTracktion) + " by Tracktion");
                 }
 
+                // A MIDI input into an instrument, its monitoring switched on as it plays: heard
+                // from then, the engine making the live input itself as it builds the song anew
+                // alone, Tracktion building no graph
+                {
+                    const juce::String inName = "Elsewhere Live Midi Test In";
+                    DeviceLayer::setTestInput (inName, true);
+                    auto& tdm = rig.engine.getDeviceManager();
+                    te::MidiInputDevice* midiIn = nullptr;
+
+                    for (int i = 0; i < 100 && midiIn == nullptr; ++i)
+                    {
+                        tdm.rescanMidiDeviceList();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+
+                        for (auto& d : tdm.getMidiInDevices())
+                            if (d->getName() == inName)
+                                midiIn = d.get();
+                    }
+
+                    float peakOff = 0.0f, peakOn = 0.0f;
+                    int64_t fromTracktion = -1, rebuilds = -1, madeAlone = -1;
+                    bool stillOnEngine = false;
+
+                    if (c.check ("input through the device layer, a MIDI input: the test input's there", midiIn != nullptr))
+                    {
+                        midiIn->setEnabled (true);
+                        engine::setInputMonitor (*midiIn, engine::inputs::Monitor::off);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("midi-monitor-changed.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+
+                        for (auto* in : edit->getAllInputDevices())
+                            if (&in->getInputDevice() == midiIn)
+                                [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
+
+                        // Notes played through a window, the loudest heard in it
+                        auto peakPlaying = [&] (int ms)
+                        {
+                            io::PretendAudio::keep (0.001 * ms);
+
+                            for (int t = 0; t < ms; t += 50)
+                            {
+                                const std::uint8_t on[] = { 0x90, (std::uint8_t) (60 + (t / 50) % 12), 100 }, off[] = { 0x80, on[1], 0 };
+                                DeviceLayer::sendToTestInput (inName, on, 3);
+                                juce::MessageManager::getInstance()->runDispatchLoopUntil (40);
+                                DeviceLayer::sendToTestInput (inName, off, 3);
+                                juce::MessageManager::getInstance()->runDispatchLoopUntil (10);
+                            }
+
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+                            float peak = 0.0f;
+
+                            for (auto& ch : io::PretendAudio::kept())
+                                for (auto x : ch)
+                                    peak = std::max (peak, std::abs (x));
+
+                            return peak;
+                        };
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        playback.play();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+                        const auto graphs0 = engine::LivePlayback::getNumSongGraphsFromTracktion();
+                        const auto rebuilds0 = engine::LivePlayback::getNumInputRebuilds();
+                        const auto made0 = engine::LivePlayback::getNumMidiInputsMadeAlone();
+                        peakOff = peakPlaying (400);
+                        engine::setInputMonitor (*midiIn, engine::inputs::Monitor::on);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (150);
+                        peakOn = peakPlaying (400);
+                        fromTracktion = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphs0;
+                        rebuilds = engine::LivePlayback::getNumInputRebuilds() - rebuilds0;
+                        madeAlone = engine::LivePlayback::getNumMidiInputsMadeAlone() - made0;
+                        stillOnEngine = engine::LivePlayback::playsOnEngine (*edit);
+                        playback.stopAndDisconnect();
+                        engine::setInputMonitor (*midiIn, engine::inputs::Monitor::automatic);
+                    }
+
+                    DeviceLayer::setTestInput (inName, false);
+
+                    c.check ("input through the device layer, a MIDI input's monitoring switched on as it plays: heard from then, and not before",
+                             peakOff == 0.0f && peakOn > 0.0f, "peaks " + juce::String (peakOff, 4) + ", " + juce::String (peakOn, 4));
+                    c.check ("input through the device layer, a MIDI input's monitoring switched on as it plays: the engine makes the input itself as it builds the song anew alone, Tracktion builds none",
+                             stillOnEngine && rebuilds == 1 && madeAlone == 1 && fromTracktion == 0,
+                             juce::String (rebuilds) + " rebuilt by the engine, " + juce::String (madeAlone) + " MIDI inputs made by it, "
+                               + juce::String (fromTracktion) + " by Tracktion");
+                }
+
                 c.check ("input through the device layer: heard at its gain",
                          gains.size() == 2 && gains[0] > 0.0f
                            && std::abs (gains[1] / gains[0] - std::pow (10.0f, -6.0f / 20.0f)) < 1.0e-5f,

@@ -51,8 +51,12 @@ namespace elsewhere::engine
         std::shared_ptr<LiveMidiInputShare> share;
     };
 
-    LiveMidiInputParts makeLiveMidiInput (te::InputDeviceInstance&, te::MidiInputDevice&,
-                                          tracktion::graph::PlayHeadState&, te::EditItemID target,
+    class Transport;
+
+    /** Made for a song's track, playing on the song's own transport (the engine's); with
+        Tracktion's instance of the input to compare with, where there's one. */
+    LiveMidiInputParts makeLiveMidiInput (te::Edit&, te::InputDeviceInstance*, te::MidiInputDevice&,
+                                          std::shared_ptr<const Transport>, te::EditItemID target,
                                           std::shared_ptr<LiveMidiInput> carriedOn);
 
     /** The player, for the engine's graph (a new one for each graph the engine builds). */

@@ -7,6 +7,7 @@
 #include "../../LambdaTimer.h"
 #include "../LiveMidiInput.h"
 #include "../Processor.h"
+#include "../Transport.h"
 
 #include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
 
@@ -201,9 +202,9 @@ namespace
                                     public te::InputDeviceInstance::Consumer
     {
     public:
-        MidiInputReceiver (te::InputDeviceInstance& idi, te::MidiInputDevice& owner, tracktion::graph::PlayHeadState& phs,
+        MidiInputReceiver (te::Edit& e, te::InputDeviceInstance* idi, te::MidiInputDevice& owner, std::shared_ptr<const Transport> t,
                            te::EditItemID target, std::shared_ptr<LiveMidiInputShare> s)
-            : instance (idi), edit (idi.edit), device (owner), sourceID (owner.getMPESourceID()), playHeadState (phs), targetID (target),
+            : instance (idi), edit (e), device (owner), sourceID (owner.getMPESourceID()), transport (std::move (t)), targetID (target),
               share (std::move (s)), input (share->input)
         {
         }
@@ -215,7 +216,8 @@ namespace
                 std::erase (receivers(), this);
             }
 
-            instance.removeConsumer (this);
+            if (instance != nullptr)
+                instance->removeConsumer (this);
         }
 
         void prepare (double rate, int blockSize) override
@@ -231,7 +233,8 @@ namespace
                 receivers().push_back (this);
             }
 
-            instance.addConsumer (this);    // (only to compare)
+            if (instance != nullptr)
+                instance->addConsumer (this);    // (only to compare)
             loopOverdubsChecker.startTimerHz (1);
         }
 
@@ -242,24 +245,31 @@ namespace
             if (input->activeNode() != share.get())
                 return;
 
-            heardFromInputs.fetch_add (1, std::memory_order_relaxed);
+            if (instance != nullptr)
+                heardFromInputs.fetch_add (1, std::memory_order_relaxed);   // (to compare with what it hands on)
 
             // Recording round a loop: where it goes in the song, quantised as the input says
             // (recording, as the engine's recordings of the input have it, and looping, as
             // the song has it)
             LiveMidiInput::Overdub overdub;
             const LiveMidiInput::Overdub* where = nullptr;
-            auto& playHead = playHeadState.playHead;
+            const auto playing = transport.lock();     // (gone with the song)
             const bool recording = Recording::isMidiRecording (edit, device, std::nullopt);
             const bool looping = loopBraceOf (edit).looping;
-            loopReads.fetch_add (1, std::memory_order_relaxed);
 
-            if (recording != instance.isRecording() || (recording && looping != instance.context.transport.looping))
-                loopsDiffering.fetch_add (1, std::memory_order_relaxed);
-
-            if (playHead.isPlaying() && recording && input->getCanLoop() && looping)
+            if (instance != nullptr)
             {
-                const auto loop = tracktion::timeRangeFromSamples (playHead.getLoopRange(), sampleRate);
+                loopReads.fetch_add (1, std::memory_order_relaxed);
+
+                if (recording != instance->isRecording() || (recording && looping != instance->context.transport.looping))
+                    loopsDiffering.fetch_add (1, std::memory_order_relaxed);
+            }
+
+            if (playing != nullptr && playing->isPlaying() && recording && input->getCanLoop() && looping)
+            {
+                auto& playHead = *playing;
+                const auto range = playHead.getLoopRange();
+                const auto loop = tracktion::timeRangeFromSamples ({ range.start, range.end }, sampleRate);
                 const auto referencePosition = tracktion::graph::timeToSample (message.getTimeStamp(), sampleRate);
                 const auto timelinePosition = playHead.referenceSamplePositionToTimelinePosition (referencePosition);
                 auto sourceTime = tracktion::TimePosition::fromSamples (timelinePosition, sampleRate);
@@ -286,7 +296,9 @@ namespace
         {
             if (target == targetID)
             {
-                discardsByEngine.fetch_add (1, std::memory_order_relaxed);
+                if (instance != nullptr)
+                    discardsByEngine.fetch_add (1, std::memory_order_relaxed);  // (to compare with Tracktion's telling)
+
                 input->discardRecordings();
             }
         }
@@ -308,11 +320,11 @@ namespace
         }
 
     private:
-        te::InputDeviceInstance& instance;
+        te::InputDeviceInstance* instance;      // Tracktion's, to compare with (null for none)
         te::Edit& edit;
         te::MidiInputDevice& device;
         const te::MPESourceID sourceID;
-        tracktion::graph::PlayHeadState& playHeadState;
+        std::weak_ptr<const Transport> transport;       // the song's own (not kept by it: the song keeps this)
         const te::EditItemID targetID;
         std::shared_ptr<LiveMidiInputShare> share;
         std::shared_ptr<LiveMidiInput> input;
@@ -378,8 +390,8 @@ namespace
     };
 }
 
-LiveMidiInputParts makeLiveMidiInput (te::InputDeviceInstance& instance, te::MidiInputDevice& device,
-                                      tracktion::graph::PlayHeadState& playHeadState, te::EditItemID target,
+LiveMidiInputParts makeLiveMidiInput (te::Edit& edit, te::InputDeviceInstance* instance, te::MidiInputDevice& device,
+                                      std::shared_ptr<const Transport> transport, te::EditItemID target,
                                       std::shared_ptr<LiveMidiInput> carriedOn)
 {
     auto share = std::make_shared<LiveMidiInputShare>();
@@ -391,7 +403,7 @@ LiveMidiInputParts makeLiveMidiInput (te::InputDeviceInstance& instance, te::Mid
 
     LiveMidiInputParts parts;
     parts.share = share;
-    parts.receiver = std::make_unique<MidiInputReceiver> (instance, device, playHeadState, target, share);
+    parts.receiver = std::make_unique<MidiInputReceiver> (edit, instance, device, std::move (transport), target, share);
     return parts;
 }
 

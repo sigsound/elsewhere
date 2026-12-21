@@ -108,6 +108,10 @@ namespace elsewhere::engine
             manager's own, compared with Tracktion's context's list: {read, differing}. */
         std::pair<int64_t, int64_t> getInputListsRead() noexcept;
 
+        /** For tests: the MIDI inputs the engine has made itself, building a song anew alone
+            as what's heard changed (not through Tracktion's graph build). */
+        int64_t getNumMidiInputsMadeAlone() noexcept;
+
         /** For tests: the messages songs played by the engine have sent to MIDI outputs, by the
             engine itself (not through Tracktion's context). */
         int64_t getNumMidiSentByEngine();

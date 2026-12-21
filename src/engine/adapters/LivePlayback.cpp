@@ -752,6 +752,41 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         /** The live inputs of the graph last built. */
         const Inputs& getInputs() const noexcept    { return inputs; }
 
+        /** Keeps the receivers of the MIDI inputs the engine made itself, building the song
+            alone (with any new ones), for as long as the song's inputs have them; those it no
+            longer has kept one build more, as the graph before plays on until the new one
+            takes over. Main thread. */
+        void keepReceivers (std::vector<LiveMidiInputParts> made)
+        {
+            for (auto& m : made)
+                ownReceivers.push_back (std::move (m));
+
+            olderReceivers.clear();
+
+            auto used = [this] (const LiveMidiInputParts& p)
+            {
+                for (auto& [_, list] : inputs)
+                    for (auto& in : list)
+                        if (in.midi == p.share)
+                            return true;
+
+                return false;
+            };
+
+            for (auto it = ownReceivers.begin(); it != ownReceivers.end();)
+            {
+                if (used (*it))
+                {
+                    ++it;
+                }
+                else
+                {
+                    olderReceivers.push_back (std::move (*it));
+                    it = ownReceivers.erase (it);
+                }
+            }
+        }
+
         /** Whether every live input of the graph Tracktion last built is the engine's (none is
             a node Tracktion made), so the engine can build a new graph with new inputs alone. */
         void setInputsAllOwn (bool b) noexcept      { inputsAllOwn = b; }
@@ -1042,6 +1077,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         int latency = 0;
         std::atomic<bool> live { false };   // (read on the audio thread by the song's clock)
         bool inputsAllOwn = false;
+        std::vector<LiveMidiInputParts> ownReceivers, olderReceivers;
 
         Inputs inputs;
         std::map<std::pair<te::EditItemID, size_t>, std::shared_ptr<LiveInputSlot>> slots;
@@ -1979,6 +2015,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         return s;
     }
 
+    /** The song's own transport, as the engine's play head for it plays it (null if the
+        engine hasn't made one). Main thread. */
+    std::shared_ptr<const Transport> songTransportFor (te::Edit&);
+
+    std::atomic<int64_t> midiInputsMadeAlone { 0 };
+
     std::unique_ptr<tracktion::graph::Node> nodeFor (te::Edit& edit, const te::CreateNodeParams& params)
     {
         auto song = liveSongFor (edit);
@@ -2066,7 +2108,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                                 {
                                     LiveSong::Input heard;
                                     heard.midiInputId = midiIn->getDeviceID().toStdString();
-                                    auto parts = makeLiveMidiInput (*in, *midiIn, params.processState.playHeadState, t->itemID,
+                                    auto parts = makeLiveMidiInput (edit, in, *midiIn, songTransportFor (edit), t->itemID,
                                                                     song->carriedMidiInput (t->itemID, heard.midiInputId));
                                     heard.midi = parts.share;
                                     receivers.push_back (std::move (parts.receiver));
@@ -2101,6 +2143,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         }
 
         song->setInputs (channels);
+        song->keepReceivers ({});
         song->setInputsAllOwn (allAligned && made.empty());
         juce::String whyNot;
 
@@ -2222,18 +2265,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         const auto& before = song->getInputs();
         LiveSong::Inputs channels;
         const auto sources = inputSourcesOf (edit, context);
-
-        auto midiIdsOf = [] (const std::vector<LiveSong::Input>* list)
-        {
-            std::vector<std::string> ids;
-
-            if (list != nullptr)
-                for (auto& in : *list)
-                    if (in.midi != nullptr)
-                        ids.push_back (in.midiInputId);
-
-            return ids;
-        };
+        std::vector<LiveMidiInputParts> made;   // new MIDI inputs
 
         for (auto t : te::getAudioTracks (edit))
         {
@@ -2289,10 +2321,28 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                                     if (w.midi != nullptr && w.midiInputId == id)
                                         same = &w;
 
-                            if (same == nullptr)
-                                return false;
+                            if (same != nullptr)
+                            {
+                                list.push_back (*same);
+                            }
+                            else
+                            {
+                                // A new one: made by the engine, its receiver kept by the song
+                                auto transport = songTransportFor (edit);
 
-                            list.push_back (*same);
+                                if (transport == nullptr)
+                                    return false;
+
+                                LiveSong::Input heard;
+                                heard.midiInputId = id;
+                                // (no instance of Tracktion's to compare with: the song keeps it,
+                                // which may be longer than Tracktion's context keeps its instances)
+                                auto parts = makeLiveMidiInput (edit, nullptr, *midiIn, std::move (transport), t->itemID,
+                                                                song->carriedMidiInput (t->itemID, id));
+                                heard.midi = parts.share;
+                                made.push_back (std::move (parts));
+                                list.push_back (heard);
+                            }
                         }
 
                         continue;
@@ -2311,12 +2361,20 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 list.push_back (from);
             }
 
-            if (midiIdsOf (&list) != midiIdsOf (wasList))
-                return false;
         }
+
+        // The new MIDI inputs hear their inputs from now (as the graph's node's would, as it's
+        // about to play)
+        const auto spec = song->getSpec();
+
+        for (auto& m : made)
+            m.receiver->prepare (spec.sampleRate, song->getDeviceBlockSize());
 
         if (! song->rebuildWith (std::move (channels)))
             return false;
+
+        midiInputsMadeAlone.fetch_add ((int64_t) made.size(), std::memory_order_relaxed);
+        song->keepReceivers (std::move (made));
 
         if (inputsChanged)
             inputRebuilds.fetch_add (1, std::memory_order_relaxed);
@@ -2953,6 +3011,12 @@ namespace
     {
         auto i = guestSongs().find (&edit);
         return i != guestSongs().end() ? i->second.lock() : nullptr;
+    }
+
+    std::shared_ptr<const Transport> songTransportFor (te::Edit& edit)
+    {
+        auto parts = latestPartsFor (edit);
+        return parts != nullptr ? std::shared_ptr<const Transport> (parts, &parts->transport) : nullptr;
     }
 
     /** The parts of the song a play head plays, if the engine made it. */
@@ -3694,6 +3758,11 @@ std::pair<int64_t, int64_t> LivePlayback::getTrackInputsRead() noexcept
 juce::String LivePlayback::getLastInputListDifference()
 {
     return juce::String (inputsAheadOfContext.load()) + " inputs listed before the context had them; " + lastInputListDifference();
+}
+
+int64_t LivePlayback::getNumMidiInputsMadeAlone() noexcept
+{
+    return midiInputsMadeAlone.load();
 }
 
 int64_t LivePlayback::getNumMidiSentByEngine()

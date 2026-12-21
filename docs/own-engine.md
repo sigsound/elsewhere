@@ -4940,6 +4940,23 @@ nothing that plays sound depends on Tracktion's objects.
     the virtual MIDI input cases' sound differs (3 checks). Failing with the recording state
     ignored: only that check (no live case overdubs round a loop through it).
 
+    15h-6e-11f-5: a MIDI input newly heard made by the engine as it builds the song anew
+    alone. Until now a MIDI input the song started hearing as it played (its monitoring
+    switched on, say) had Tracktion build a graph, as only Tracktion's graph build made the
+    input's receiver. Now the engine makes it, building the song anew alone, and the song
+    keeps it (for as long as its inputs have it, and one build more, as the graph before
+    plays on until the new one takes over). The receiver plays on the song's own transport
+    (the engine's, held weakly: the song keeps the receiver), not Tracktion's graph's play
+    head; it has an instance of Tracktion's to compare with only where Tracktion's graph
+    build made it (one the engine makes may outlive Tracktion's context's instances). Tests:
+    a MIDI input into an instrument through the device layer, its monitoring switched on as
+    it plays: heard from then and not before, the engine building the song anew and making
+    the input, Tracktion building no graph. Failing with new MIDI inputs left to Tracktion:
+    Tracktion builds the graph.
+    (The comparisons with Tracktion's instances count only the inputs that have one: a full
+    run first failed on the engine telling two inputs it made itself to let go of a
+    recording, which no instance of Tracktion's could.)
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
