@@ -11579,19 +11579,27 @@ namespace
                 // (the last with Tracktion's inputs handed every block, as they were: heard the same)
                 // (and one played by Tracktion's graph, the engine declining it: the inputs handed
                 // Tracktion's while it plays, and heard)
-                struct Run { float gainDb; bool skip, declined = false; };
-                float handedGain = 0.0f;
+                // (and one held by the engine alone, no context of Tracktion's made: the input
+                // routed with no instance of Tracktion's, from the device itself)
+                struct Run { float gainDb; bool skip, declined = false, held = false; };
+                float handedGain = 0.0f, heldGain = 0.0f;
+                engine::LivePlayback::Held heldBefore, heldAfter;
 
                 // (every block played, however long it takes: a late one gone silent to catch up, as
                 // can happen with the machine busy, would be one lost)
                 engine::LivePlayback::muteWhenLate (false);
 
-                for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true } })
+                for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true }, Run { 0.0f, true, false, true } })
                 {
                     const auto muted0 = engine::LivePlayback::getNumSongGuestMutedBlocks();
                     const auto gainDb = run.gainDb;
                     const juce::String at = juce::String (gainDb == 0.0f ? "" : " at -6 dB")
-                                             + (run.declined ? ", played by Tracktion's graph" : run.skip ? "" : ", Tracktion's inputs handed every block");
+                                             + (run.held ? ", held by the engine alone" : run.declined ? ", played by Tracktion's graph"
+                                                 : run.skip ? "" : ", Tracktion's inputs handed every block");
+                    engine::LivePlayback::holdSongsAlone (run.held);
+
+                    if (run.held)
+                        heldBefore = engine::LivePlayback::getHeld();
                     engine::LivePlayback::declineBlocksForTests (run.declined);
                     std::vector<std::vector<float>> out;
                     bool onEngine = false;
@@ -11607,31 +11615,62 @@ namespace
                         playback.connect();
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
 
-                        // The device's first channel alone into the track, always heard
-                        for (auto* in : edit->getAllInputDevices())
-                            if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
-                            {
-                                const auto chans = wave->getChannels();
-                                const bool first = ! wave->isTrackDevice() && chans.getNumChannels() == 1
-                                                    && (*chans.begin()).indexInDevice == 0;
+                        // The device's first channel alone into the track, always heard (from the
+                        // device itself where no context's made, so no instance of Tracktion's)
+                        auto isFirst = [] (te::WaveInputDevice& wave)
+                        {
+                            const auto chans = wave.getChannels();
+                            return ! wave.isTrackDevice() && chans.getNumChannels() == 1 && (*chans.begin()).indexInDevice == 0;
+                        };
 
-                                if (! first)
-                                    continue;
+                        if (run.held)
+                        {
+                            auto& dm = rig.engine.getDeviceManager();
 
-                                engine::setInputMonitor (*wave, engine::inputs::Monitor::on);
-                                engine::setInputGainDb (*wave, gainDb);
-                                [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
-                            }
+                            for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+                                if (auto* wave = dm.getWaveInDevice (i); wave != nullptr && wave->isEnabled() && isFirst (*wave))
+                                {
+                                    engine::setInputMonitor (*wave, engine::inputs::Monitor::on);
+                                    engine::setInputGainDb (*wave, gainDb);
+                                    c.check ("input through the device layer" + at + ": routed to the track with no instance of Tracktion's",
+                                             engine::edits::setTarget (*edit, *wave, track->itemID, false, false).wasOk()
+                                              && edit->getAllInputDevices().isEmpty());
+                                }
+                        }
+                        else
+                        {
+                            for (auto* in : edit->getAllInputDevices())
+                                if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
+                                {
+                                    if (! isFirst (*wave))
+                                        continue;
+
+                                    engine::setInputMonitor (*wave, engine::inputs::Monitor::on);
+                                    engine::setInputGainDb (*wave, gainDb);
+                                    [[maybe_unused]] auto r = in->setTarget (track->itemID, false, nullptr);
+                                }
+                        }
 
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
                         io::PretendAudio::keep (1.5);
                         playback.play();
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
                         out = io::PretendAudio::kept();
-                        onEngine = engine::LivePlayback::playsOnEngine (*edit);
+                        onEngine = run.held ? engine::LivePlayback::isHeldAlone (*edit) : engine::LivePlayback::playsOnEngine (*edit);
                         playback.stopAndDisconnect();
                         engine::LivePlayback::skipUnusedInputs (true);
                         engine::LivePlayback::declineBlocksForTests (false);
+                        engine::LivePlayback::holdSongsAlone (false);
+
+                        if (run.held)
+                        {
+                            heldAfter = engine::LivePlayback::getHeld();
+                            auto& dm = rig.engine.getDeviceManager();
+
+                            for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+                                if (auto* wave = dm.getWaveInDevice (i))
+                                    engine::setInputGainDb (*wave, 0.0f);
+                        }
 
                         for (auto* in : edit->getAllInputDevices())
                             if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()))
@@ -11702,7 +11741,17 @@ namespace
                     const auto handed = engine::LivePlayback::getNumInputsHandedBlocks() - handed0;
                     const auto skipped = engine::LivePlayback::getNumInputsSkippedBlocks() - skipped0;
 
-                    if (run.declined)
+                    if (run.held)
+                    {
+                        heldGain = gain;
+                        c.check ("input through the device layer" + at + ": no context made, every block played by the guest alone",
+                                 heldAfter.held - heldBefore.held == 1 && heldAfter.refused == heldBefore.refused
+                                  && heldAfter.blocksPlayed - heldBefore.blocksPlayed > 100 && heldAfter.blocksDeclined == heldBefore.blocksDeclined,
+                                 juce::String (heldAfter.held - heldBefore.held) + " held, " + juce::String (heldAfter.refused - heldBefore.refused) + " refused, "
+                                   + juce::String (heldAfter.blocksPlayed - heldBefore.blocksPlayed) + " blocks played, "
+                                   + juce::String (heldAfter.blocksDeclined - heldBefore.blocksDeclined) + " declined");
+                    }
+                    else if (run.declined)
                     {
                         c.check ("input through the device layer" + at + ": Tracktion's inputs handed the blocks", handed > 100 && skipped <= 5,   // (but those before its graph first plays)
                                  juce::String (skipped) + " skipped, " + juce::String (handed) + " handed");
@@ -11723,6 +11772,9 @@ namespace
 
                 engine::LivePlayback::muteWhenLate (true);
 
+                c.check ("input through the device layer: heard the same held by the engine alone, with no context, as through one",
+                         ! gains.empty() && gains[0] > 0.0f && heldGain == gains[0],
+                         juce::String (gains.empty() ? 0.0f : gains[0], 9) + " and " + juce::String (heldGain, 9));
                 c.check ("input through the device layer: heard the same with Tracktion's inputs not handed the blocks as handed them",
                          ! gains.empty() && gains[0] > 0.0f && gains[0] == handedGain,
                          juce::String (gains.empty() ? 0.0f : gains[0], 9) + " and " + juce::String (handedGain, 9));

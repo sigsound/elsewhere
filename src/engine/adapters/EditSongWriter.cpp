@@ -1829,6 +1829,68 @@ namespace edits
     }
 
     //==============================================================================
+    namespace
+    {
+        /** Where a device's settings for the song are kept: its node in the song, found from the
+            device (made in the edit's inputs if it isn't there yet), or why it can't be. */
+        tl::expected<const Node*, juce::String> inputNodeOf (EditSongWriter& w, te::Edit& edit, te::InputDevice& device)
+        {
+            if (device.isTrackDevice())
+                return tl::unexpected (juce::String ("a track's own input is still Tracktion's"));
+
+            if (edit.getTransport().isRecording())
+                return tl::unexpected (TRANS("Can't change tracks whilst recording is active"));
+
+            const auto state = edit.getEditInputDevices().getInstanceStateForInputDevice (device);
+
+            if (auto* n = w.nodeFor (state))
+                return n;
+
+            return tl::unexpected (juce::String ("the input isn't in the song"));
+        }
+    }
+
+    juce::Result setTarget (te::Edit& edit, te::InputDevice& device, te::EditItemID target, bool only, bool undoable, std::optional<int> index)
+    {
+        if (te::findTrackForID (edit, target) == nullptr && te::findClipSlotForID (edit, target) == nullptr)
+            return juce::Result::fail ("no such track or slot");
+
+        EditSongWriter w (edit);
+        const auto n = inputNodeOf (w, edit, device);
+
+        if (! n)
+            return juce::Result::fail (n.error());
+
+        song::setInputTarget (w, **n, target.toString().toStdString(), only, index,
+                              undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        return juce::Result::ok();
+    }
+
+    juce::Result removeTarget (te::Edit& edit, te::InputDevice& device, te::EditItemID target, bool undoable)
+    {
+        EditSongWriter w (edit);
+        const auto n = inputNodeOf (w, edit, device);
+
+        if (! n)
+            return juce::Result::fail (n.error());
+
+        song::removeInputTarget (w, **n, target.toString().toStdString(), undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
+        return juce::Result::ok();
+    }
+
+    juce::Result setRecordingEnabled (te::Edit& edit, te::InputDevice& device, te::EditItemID target, bool armed)
+    {
+        EditSongWriter w (edit);
+        const auto n = inputNodeOf (w, edit, device);
+
+        if (! n)
+            return juce::Result::fail (n.error());
+
+        song::setInputArmed (w, **n, target.toString().toStdString(), armed);
+        return juce::Result::ok();
+    }
+
+    //==============================================================================
     void setLoopRange (te::Edit& edit, te::TimeRange range)
     {
         auto& transport = edit.getTransport();

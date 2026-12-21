@@ -5001,6 +5001,18 @@ nothing that plays sound depends on Tracktion's objects.
     refusing to hold songs: a context made. Failing with the held song not handed to the
     guest: nothing comes out.
 
+    15h-6e-11g-2: inputs routed from the device itself, and heard by a song the engine
+    holds. With no context there are no instances of Tracktion's to route an input with
+    (the edit's list of them is empty), so an input's targets and arming are set from the
+    device itself (edits::setTarget, removeTarget and setRecordingEnabled taking the edit
+    and the device), written to the song where the device's settings for it are kept, as
+    they were for an instance; a track's own input is still Tracktion's. A song the engine
+    holds builds its inputs from the song (as the engine already did for a context's), so
+    it hears them with nothing more. Tests: an input through the device layer into a song
+    held alone, routed from the device: no instance of Tracktion's, every block heard in
+    order, at the same level as through a context, and no context made. Failing with the
+    routing not written to the song: nothing heard.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

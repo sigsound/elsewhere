@@ -362,6 +362,13 @@ namespace edits
     juce::Result removeTarget (te::InputDeviceInstance&, te::EditItemID, bool undoable);
     void setRecordingEnabled (te::InputDeviceInstance&, te::EditItemID, bool);
 
+    /** The same, from the device itself, with no instance of Tracktion's (none's made where the
+        engine holds the song): written to the song, where the device's settings for the song
+        are kept. Refused for a track's own input (still Tracktion's) and while recording. */
+    juce::Result setTarget (te::Edit&, te::InputDevice&, te::EditItemID, bool only, bool undoable, std::optional<int> index = std::nullopt);
+    juce::Result removeTarget (te::Edit&, te::InputDevice&, te::EditItemID, bool undoable);
+    juce::Result setRecordingEnabled (te::Edit&, te::InputDevice&, te::EditItemID, bool);
+
     /** The song's loop, within the song and three quarters of the longest a song can be past
         it; looping, and punching in and out (each turning the other off). */
     void setLoopRange (te::Edit&, te::TimeRange);
