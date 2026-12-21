@@ -104,6 +104,9 @@
 
 namespace elsewhere::EngineTests
 {
+// Stand-ins asked to play blocks tests had the engine decline
+static int64_t standInsDeclinedByTests = 0;
+
 namespace
 {
     /** The same sample: the same value (0 and -0 alike, as they are in any file and to the
@@ -10727,8 +10730,16 @@ namespace
 
                 const auto guestBefore = engine::LivePlayback::getNumSongGuestBlocks();
                 const auto drivenBefore = engine::LivePlayback::getNumHostDrivenBlocks();
+                const auto builtBefore = engine::LivePlayback::getNumSongsBuiltFirstAlone();
+                const auto graphsBefore = engine::LivePlayback::getNumSongGraphsFromTracktion();
                 deviceOut = rig.play (make, folder.getChildFile (juce::String ("device-") + (onEngine ? "engine" : "tracktion") + ".tracktionedit"),
                                       1.8, onEngine, deviceUsed);
+                const auto built = engine::LivePlayback::getNumSongsBuiltFirstAlone() - builtBefore;
+                const auto graphs = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphsBefore;
+
+                if (onEngine)
+                    c.check ("live through the device layer on the engine: the song built by the engine itself, Tracktion building no graph for it",
+                             built > 0 && graphs == 0, juce::String (built) + " built by the engine, " + juce::String (graphs) + " graphs by Tracktion");
                 details = rig.details;
                 const auto guestBlocks = engine::LivePlayback::getNumSongGuestBlocks() - guestBefore;
                 c.check ("live through the device layer " + who + ": " + (onEngine ? "the engine's own guest hands each block to the song, in place of JUCE's device manager"
@@ -11819,8 +11830,9 @@ namespace
                                 midiIn = d.get();
                     }
 
-                    float peakOff = 0.0f, peakOn = 0.0f;
-                    int64_t fromTracktion = -1, rebuilds = -1, madeAlone = -1;
+                    float peakOff = 0.0f, peakOn = 0.0f, peakAfterDecline = 0.0f, peakAfterRealloc = 0.0f;
+                    int64_t reallocStandIns = -1, reallocBuilt = -1, reallocGraphs = -1;
+                    int64_t fromTracktion = -1, rebuilds = -1, madeAlone = -1, standIns = -1, graphsAfterDecline = -1;
                     bool stillOnEngine = false;
 
                     if (c.check ("input through the device layer, a MIDI input: the test input's there", midiIn != nullptr))
@@ -11880,6 +11892,39 @@ namespace
                         rebuilds = engine::LivePlayback::getNumInputRebuilds() - rebuilds0;
                         madeAlone = engine::LivePlayback::getNumMidiInputsMadeAlone() - made0;
                         stillOnEngine = engine::LivePlayback::playsOnEngine (*edit);
+
+                        // Tracktion's context building anew as it plays: built by the engine again,
+                        // played on with no gap
+                        {
+                            const auto standInsBefore = engine::LivePlayback::getNumStandInsHeard();
+                            const auto builtBefore = engine::LivePlayback::getNumSongsBuiltFirstAlone();
+                            const auto graphsBefore = engine::LivePlayback::getNumSongGraphsFromTracktion();
+
+                            // (taking a while to build, as a big song would: blocks go by meanwhile)
+                            engine::LivePlayback::slowFirstBuildsForTests (60);
+
+                            if (auto* context = edit->getCurrentPlaybackContext())
+                                context->reallocate();
+
+                            engine::LivePlayback::slowFirstBuildsForTests (0);
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (700);
+                            reallocStandIns = engine::LivePlayback::getNumStandInsHeard() - standInsBefore;
+                            reallocBuilt = engine::LivePlayback::getNumSongsBuiltFirstAlone() - builtBefore;
+                            reallocGraphs = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphsBefore;
+                            peakAfterRealloc = peakPlaying (400);
+                        }
+
+                        // Its blocks declined by the engine as it plays: Tracktion's graph built in
+                        // the stand-in's place, the notes still heard
+                        const auto standIns0 = engine::LivePlayback::getNumStandInsHeard();
+                        const auto graphs1 = engine::LivePlayback::getNumSongGraphsFromTracktion();
+                        engine::LivePlayback::declineBlocksForTests (true);
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
+                        peakAfterDecline = peakPlaying (400);
+                        engine::LivePlayback::declineBlocksForTests (false);
+                        standIns = engine::LivePlayback::getNumStandInsHeard() - standIns0;
+                        graphsAfterDecline = engine::LivePlayback::getNumSongGraphsFromTracktion() - graphs1;
+                        standInsDeclinedByTests += std::max<int64_t> (0, standIns);
                         playback.stopAndDisconnect();
                         engine::setInputMonitor (*midiIn, engine::inputs::Monitor::automatic);
                     }
@@ -11892,6 +11937,14 @@ namespace
                              stillOnEngine && rebuilds == 1 && madeAlone == 1 && fromTracktion == 0,
                              juce::String (rebuilds) + " rebuilt by the engine, " + juce::String (madeAlone) + " MIDI inputs made by it, "
                                + juce::String (fromTracktion) + " by Tracktion");
+                    c.check ("input through the device layer, a song the engine built itself, Tracktion's context building anew as it plays: built by the engine again, played on by it meanwhile, the notes heard after",
+                             reallocStandIns == 0 && reallocBuilt == 1 && reallocGraphs == 0 && peakAfterRealloc > 0.0f,
+                             juce::String (reallocStandIns) + " stand-ins asked to play, " + juce::String (reallocBuilt) + " built by the engine, "
+                               + juce::String (reallocGraphs) + " graphs by Tracktion, peak " + juce::String (peakAfterRealloc, 4));
+                    c.check ("input through the device layer, a song the engine built itself, its blocks then declined by it: Tracktion's graph built in its place, the notes still heard",
+                             standIns == 1 && graphsAfterDecline >= 1 && peakAfterDecline > 0.0f,
+                             juce::String (standIns) + " stand-ins asked to play, " + juce::String (graphsAfterDecline) + " graphs by Tracktion, peak "
+                               + juce::String (peakAfterDecline, 4));
                 }
 
                 c.check ("input through the device layer: heard at its gain",
@@ -28387,6 +28440,22 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them, all through the tests",
                  partsMade.clockStartsDiffering == 0,
                  juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");
+        {
+            // (a song that stops being one the engine plays is handed back to Tracktion's graph,
+            // its stand-in asked to play as that's built: as it should be)
+            auto byWhy = engine::LivePlayback::getStandInsHeardByWhy();
+            const auto byTests = byWhy["a test"], notLive = byWhy["not live"];
+            juce::String others;
+
+            for (auto& [why, n] : byWhy)
+                if (n > 0 && why != "a test" && why != "not live")
+                    others << (others.isEmpty() ? "" : ", ") << n << " declined for " << why;
+
+            c.check ("all through the tests, no song the engine built itself left a block unplayed while it plays it, but where a test declined it (Tracktion then building its graph)",
+                     byTests == standInsDeclinedByTests && others.isEmpty(),
+                     juce::String (byTests) + " where tests declined blocks (" + juce::String (standInsDeclinedByTests) + " expected), "
+                       + juce::String (notLive) + " handed back to Tracktion" + (others.isEmpty() ? juce::String() : ", " + others));
+        }
         {
             const auto liveMidi = engine::getLiveMidiHeard();
             c.check ("all through the tests, the MIDI inputs played live hear their inputs themselves, every message Tracktion's instances hand on; recording round a loop as the engine's recordings and the song have it, as Tracktion's instances do; and what recordings let go of told by the engine",

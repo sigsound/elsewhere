@@ -44,6 +44,7 @@
 #include <tracktion_engine/playback/graph/tracktion_ClickNode.h>
 
 #include <map>
+#include <set>
 #include <shared_mutex>
 #include <thread>
 
@@ -2247,25 +2248,17 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         now heard, without Tracktion building one, where every input's the engine's and the
         MIDI inputs it plays are the same ones (each keeps its receiver in the song's node).
         False if Tracktion's to build it. Main thread. */
-    bool rebuildInputsAlone (te::Edit& edit, bool inputsChanged)
+    /** The song's live inputs, as the engine would play them, building the song alone: each
+        track's inputs as the song and the inputs' settings have them; MIDI inputs it heard
+        before (in `before`) carried on with, new ones made (into `made`, their receivers to
+        be kept by the song). Empty if an input's one only Tracktion plays. Main thread. */
+    std::optional<LiveSong::Inputs> inputsAlone (te::Edit& edit, LiveSong& song, te::EditPlaybackContext* context,
+                                                 const LiveSong::Inputs& before, std::vector<LiveMidiInputParts>& made)
     {
-        auto context = edit.getCurrentPlaybackContext();
-
-        if (context == nullptr)
-            return true;    // (nothing's playing it: its next graph reads the settings)
-
-        auto found = liveSongs().find (&edit);
-        auto song = found != liveSongs().end() ? found->second.lock() : nullptr;
-
-        if (song == nullptr || ! song->isLive() || ! song->areInputsAllOwn() || ! whyNotLive (edit).isEmpty())
-            return false;
-
         EditSongWriter songNow (edit);
         const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
-        const auto& before = song->getInputs();
         LiveSong::Inputs channels;
         const auto sources = inputSourcesOf (edit, context);
-        std::vector<LiveMidiInputParts> made;   // new MIDI inputs
 
         for (auto t : te::getAudioTracks (edit))
         {
@@ -2304,7 +2297,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                     if (auto* midiIn = dynamic_cast<te::MidiInputDevice*> (&device))
                     {
                         if (te::HostedAudioDeviceInterface::isHostedMidiInputDevice (*midiIn))
-                            return false;
+                            return std::nullopt;
 
                         const auto* inputNode = songInputs == nullptr ? nullptr
                             : inputs::find (*songInputs, midiIn->getDeviceID().toStdString(), midiIn->getName().toStdString());
@@ -2331,14 +2324,14 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                                 auto transport = songTransportFor (edit);
 
                                 if (transport == nullptr)
-                                    return false;
+                                    return std::nullopt;
 
                                 LiveSong::Input heard;
                                 heard.midiInputId = id;
                                 // (no instance of Tracktion's to compare with: the song keeps it,
                                 // which may be longer than Tracktion's context keeps its instances)
                                 auto parts = makeLiveMidiInput (edit, nullptr, *midiIn, std::move (transport), t->itemID,
-                                                                song->carriedMidiInput (t->itemID, id));
+                                                                song.carriedMidiInput (t->itemID, id));
                                 heard.midi = parts.share;
                                 made.push_back (std::move (parts));
                                 list.push_back (heard);
@@ -2353,7 +2346,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                     continue;
 
                 if (! device.isTrackDevice())
-                    return false;   // (one only Tracktion plays)
+                    return std::nullopt;   // (one only Tracktion plays)
 
                 LiveSong::Input from;
                 from.fromTrack = trackPlaying (edit, device);
@@ -2362,6 +2355,30 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             }
 
         }
+
+        return channels;
+    }
+
+    bool rebuildInputsAlone (te::Edit& edit, bool inputsChanged)
+    {
+        auto context = edit.getCurrentPlaybackContext();
+
+        if (context == nullptr)
+            return true;    // (nothing's playing it: its next graph reads the settings)
+
+        auto found = liveSongs().find (&edit);
+        auto song = found != liveSongs().end() ? found->second.lock() : nullptr;
+
+        if (song == nullptr || ! song->isLive() || ! song->areInputsAllOwn() || ! whyNotLive (edit).isEmpty())
+            return false;
+
+        std::vector<LiveMidiInputParts> made;   // new MIDI inputs
+        auto collected = inputsAlone (edit, *song, context, song->getInputs(), made);
+
+        if (! collected.has_value())
+            return false;
+
+        auto channels = std::move (*collected);
 
         // The new MIDI inputs hear their inputs from now (as the graph's node's would, as it's
         // about to play)
@@ -3026,6 +3043,151 @@ namespace
         return own != nullptr ? own->getParts() : nullptr;
     }
 
+    std::atomic<int64_t> songsBuiltFirstAlone { 0 }, standInsHeard { 0 };
+    // Why the engine last declined a whole block (see canPlayWhole): a test had it; the song's
+    // no longer one it plays (handed back to Tracktion's graph, as it should be); or the rest,
+    // which a song it built shouldn't meet
+    enum { wholeDeclinedUnknown, wholeDeclinedByTest, wholeDeclinedNotLive, wholeDeclinedNoTiming, wholeDeclinedBlockSize, wholeDeclinedPlan, wholeDeclinedChannels, numWholeDeclineReasons };
+    const juce::StringArray declineReasons { "?", "a test", "not live", "no timing", "block size", "plan", "channels" };
+    std::atomic<int> lastDeclineWhy { 0 };
+    std::array<std::atomic<int64_t>, numWholeDeclineReasons> standInsByWhy {};    // stand-ins asked to play, by why
+    std::atomic<bool> firstBuildsAlone { true };
+    std::atomic<int> firstBuildsSlowedBy { 0 };   // ms (tests: a song that takes a while to build)
+
+    /** Edits whose next graph Tracktion's to build: their stand-in was asked to play a block
+        the engine declined. Main thread. */
+    std::set<te::Edit*>& tracktionBuildsNext()
+    {
+        static std::set<te::Edit*> edits;
+        return edits;
+    }
+
+    /** What stands in for the graph of a song the engine built itself, in Tracktion's context:
+        plays nothing (the engine plays every block), as late as the engine's plan for it. */
+    class SongStandInNode final : public tracktion::graph::Node
+    {
+    public:
+        SongStandInNode (std::shared_ptr<LiveSong> s, int latencySamples, size_t id)
+            : song (std::move (s)), latency (latencySamples), nodeID (id), edit (&song->getEdit())
+        {
+        }
+
+        ~SongStandInNode() override         { releaseOnMainThread (song); }
+
+        tracktion::graph::NodeProperties getNodeProperties() override
+        {
+            tracktion::graph::NodeProperties props;
+            props.hasAudio = true;
+            props.numberOfChannels = 2;
+            props.latencyNumSamples = latency;
+            props.nodeID = nodeID;
+            return props;
+        }
+
+        std::vector<tracktion::graph::Node*> getDirectInputNodes() override    { return {}; }
+        bool isReadyToProcess() override                                        { return true; }
+
+        void process (ProcessContext& pc) override
+        {
+            pc.buffers.audio.clear();
+            pc.buffers.midi.clear();
+
+            // A block the engine declined (it plays every block it can, so this shouldn't be):
+            // Tracktion's graph built in its place, so nothing's left unplayed again
+            if (! heard.exchange (true, std::memory_order_relaxed))
+            {
+                const auto why = juce::jlimit (0, (int) numWholeDeclineReasons - 1, lastDeclineWhy.load (std::memory_order_relaxed));
+                standInsByWhy[(size_t) why].fetch_add (1, std::memory_order_relaxed);
+                standInsHeard.fetch_add (1, std::memory_order_relaxed);
+                fallBack.triggerAsyncUpdate();
+            }
+        }
+
+    private:
+        std::shared_ptr<LiveSong> song;
+        int latency;
+        size_t nodeID;
+        std::atomic<bool> heard { false };
+
+        struct FallBack final : public juce::AsyncUpdater
+        {
+            explicit FallBack (te::Edit* e) : edit (e) {}
+            ~FallBack() override    { cancelPendingUpdate(); }
+
+            void handleAsyncUpdate() override
+            {
+                auto* e = edit.get();
+                auto* context = e != nullptr ? e->getCurrentPlaybackContext() : nullptr;
+
+                if (e != nullptr)
+                    if (context != nullptr)
+                    {
+                        tracktionBuildsNext().insert (e);
+                        context->reallocate();
+                    }
+            }
+
+            te::SafeSelectable<te::Edit> edit;
+        };
+
+        te::Edit* edit;
+        FallBack fallBack { edit };
+    };
+
+    /** The song built by the engine itself as Tracktion's context would build its graph, and
+        the plan it plays by made from it: a node to stand in for the graph, or null if
+        Tracktion's to build it (the engine won't play it, won't play its whole blocks, or an
+        input's one only Tracktion plays). Main thread. */
+    std::unique_ptr<tracktion::graph::Node> buildSongAlone (te::EditPlaybackContext& context, double sampleRate, int blockSize)
+    {
+        auto& edit = context.edit;
+
+        if (tracktionBuildsNext().erase (&edit) > 0)
+            return {};
+
+        if (! firstBuildsAlone.load() || ! songsRebuiltAlone.load() || ! isOwn() || declineEveryBlock.load()
+             || ! wholeBlocksByEngine.load() || ! whyNotLive (edit).isEmpty())
+            return {};
+
+        // (the plan it plays by now left as it is until the next's ready: if the context's
+        // building anew as it plays, the stand-in before has the engine play on meanwhile,
+        // with no graph of Tracktion's to play it instead)
+        auto song = liveSongFor (edit);
+        std::vector<LiveMidiInputParts> made;
+        auto channels = inputsAlone (edit, *song, &context, {}, made);
+
+        if (! channels.has_value())
+            return {};
+
+        if (const auto ms = firstBuildsSlowedBy.load(); ms > 0)
+            juce::Thread::sleep (ms);
+
+        song->setInputs (*channels);
+        song->setInputsAllOwn (true);
+        juce::String whyNot;
+
+        if (! song->build (sampleRate, blockSize, whyNot))
+        {
+            failedBuilds().add (whyNot);
+            return {};
+        }
+
+        auto plan = planFor (*song, sampleRate, std::max (blockSize, song->getSpec().maxBlockSize), false);
+
+        if (! plan->eligible)
+            return {};
+
+        for (auto& m : made)
+            m.receiver->prepare (sampleRate, blockSize);
+
+        midiInputsMadeAlone.fetch_add ((int64_t) made.size(), std::memory_order_relaxed);
+        song->keepReceivers (std::move (made));
+        const int latency = plan->latency;
+        song->setHostGraph (std::move (plan));
+        songsBuiltFirstAlone.fetch_add (1, std::memory_order_relaxed);
+        return std::make_unique<SongStandInNode> (std::move (song), latency, (size_t) std::hash<const void*>() (&edit) ^ 0x7f4a7c15);
+    }
+
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
     {
     public:
@@ -3264,25 +3426,30 @@ namespace
             block, asked before the timing's moved on. */
         bool canPlayWhole (te::ProcessState* ps, int numChannels, int numSamples)
         {
-            if (timing == nullptr || ! wholeBlocksByEngine.load (std::memory_order_relaxed) || song == nullptr || ! song->isLive()
-                 || declineEveryBlock.load (std::memory_order_relaxed))
-                return false;
+            if (declineEveryBlock.load (std::memory_order_relaxed))
+                { lastDeclineWhy.store (wholeDeclinedByTest, std::memory_order_relaxed); return false; }
+
+            if (song == nullptr || ! song->isLive())
+                { lastDeclineWhy.store (wholeDeclinedNotLive, std::memory_order_relaxed); return false; }
+
+            if (timing == nullptr || ! wholeBlocksByEngine.load (std::memory_order_relaxed))
+                { lastDeclineWhy.store (wholeDeclinedNoTiming, std::memory_order_relaxed); return false; }
 
             // (as long as it can be with the speed compensated, and stretched)
             const auto most = LiveSong::mostSamplesPerBlock (numSamples);
 
             if (numSamples <= 0 || most > (int) maxSamples || most + stretchPadding > maxStretchSamples || numChannels > maxStretchChannels)
-                return false;
+                { lastDeclineWhy.store (wholeDeclinedBlockSize, std::memory_order_relaxed); return false; }
 
             const auto* next = song->getHostGraph();
 
             if (ownTransport == nullptr || next == nullptr || next->sampleRate <= 0.0 || ! next->eligible
                  || next->songLatency < 0 || next->songLatency > delayCapacity - (int) maxSamples)
-                return false;
+                { lastDeclineWhy.store (wholeDeclinedPlan, std::memory_order_relaxed); return false; }
 
             for (int c = 0; c < next->numDeviceChannels; ++c)
                 if (next->deviceIndex[(size_t) c] >= numChannels)
-                    return false;
+                    { lastDeclineWhy.store (wholeDeclinedChannels, std::memory_order_relaxed); return false; }
 
             return true;
         }
@@ -3759,6 +3926,21 @@ juce::String LivePlayback::getLastInputListDifference()
 {
     return juce::String (inputsAheadOfContext.load()) + " inputs listed before the context had them; " + lastInputListDifference();
 }
+
+int64_t LivePlayback::getNumSongsBuiltFirstAlone() noexcept       { return songsBuiltFirstAlone.load(); }
+int64_t LivePlayback::getNumStandInsHeard() noexcept                { return standInsHeard.load(); }
+std::map<juce::String, int64_t> LivePlayback::getStandInsHeardByWhy()
+{
+    std::map<juce::String, int64_t> heard;
+
+    for (int i = 0; i < (int) numWholeDeclineReasons; ++i)
+        if (const auto n = standInsByWhy[(size_t) i].load(); n > 0)
+            heard[declineReasons[i]] = n;
+
+    return heard;
+}
+void LivePlayback::buildSongsFirstAlone (bool b) noexcept           { firstBuildsAlone.store (b); }
+void LivePlayback::slowFirstBuildsForTests (int ms) noexcept        { firstBuildsSlowedBy.store (ms); }
 
 int64_t LivePlayback::getNumMidiInputsMadeAlone() noexcept
 {
@@ -4323,6 +4505,12 @@ void LivePlayback::install (te::Engine& engine)
     te::TransportControl::hostRebuilds = [] (te::TransportControl& tc)
     {
         return rebuildSongAlone (tc.edit);
+    };
+
+    // The song built by the engine itself, with no graph of Tracktion's, where it can
+    te::EditPlaybackContext::hostBuildsSong = [] (te::EditPlaybackContext& context, double sampleRate, int blockSize)
+    {
+        return buildSongAlone (context, sampleRate, blockSize);
     };
 
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)

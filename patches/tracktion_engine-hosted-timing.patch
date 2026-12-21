@@ -1,9 +1,10 @@
 --- a/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
 +++ b/modules/tracktion_engine/playback/tracktion_EditPlaybackContext.h
-@@ -230,6 +230,49 @@
+@@ -229,7 +229,55 @@
+     static void setThreadPoolStrategy (int);
      /** @see tracktion::graph::ThreadPoolStrategy */
      static int getThreadPoolStrategy();
- 
++
 +    /** Elsewhere: a host that keeps an edit's timing from block to block itself: which of the
 +        device's samples each block is, and the play, jumps and roll-ins asked for since the last
 +        block, done to the play head as the block starts. Positions in seconds. */
@@ -30,7 +31,7 @@
 +        virtual bool keepsBeatsAcrossTempoChanges() const    { return false; }
 +        virtual void tracktionWouldMoveTo (std::optional<int64_t>) {}
 +    };
-+
+ 
 +    /** Elsewhere: makes what keeps an edit's timing, given the play head it plays from; null
 +        (or no function) to keep it here. */
 +    static inline std::function<std::shared_ptr<HostTiming> (EditPlaybackContext&, tracktion::graph::PlayHead&)> makeTiming;
@@ -47,10 +48,15 @@
 +    /** Elsewhere: told as a context goes, before the device manager lets go of it. */
 +    static inline std::function<void (EditPlaybackContext&)> hostLetsGo;
 +
++    /** Elsewhere: if set and it returns a node, the host has built the song itself (for this
++        rate and block size) and plays it: the node, which plays nothing, stands in for the
++        edit's graph, and none is built. */
++    static inline std::function<std::unique_ptr<graph::Node> (EditPlaybackContext&, double sampleRate, int blockSize)> hostBuildsSong;
++
      /** Enables reusing of audio buffers during graph processing
          which may reduce the memory use at the cost of some additional overhead.
      */
-@@ -301,6 +344,10 @@
+@@ -301,6 +349,10 @@
  
      juce::WeakReference<EditPlaybackContext> nodeContextToSyncTo;
      std::atomic<double> audiblePlaybackTime { 0.0 };
@@ -251,7 +257,26 @@
  void EditPlaybackContext::releaseDeviceList()
  {
      TRACKTION_ASSERT_MESSAGE_THREAD
-@@ -1037,6 +1127,10 @@
+@@ -734,6 +824,18 @@
+     cnp.allowClipSlots = engineBehaviour.areClipSlotsEnabled();
+     cnp.readAheadTimeStretchNodes = engineBehaviour.enableReadAheadForTimeStretchNodes();
+     cnp.insertOptionalLastStageNodeForDevice = insertOptionalLastStageNodeForDeviceCallback;
++
++    // Elsewhere: the song built by the host itself, if it can, and no graph built for it
++    if (hostBuildsSong)
++    {
++        if (auto standIn = hostBuildsSong (*this, cnp.sampleRate, cnp.blockSize))
++        {
++            nodePlaybackContext->setNode (std::move (standIn), cnp.sampleRate, cnp.blockSize);
++            updateNumCPUs();
++            return;
++        }
++    }
++
+     auto editNode = createNodeForEdit (*this, audiblePlaybackTime, cnp);
+ 
+     nodePlaybackContext->setNode (std::move (editNode), cnp.sampleRate, cnp.blockSize);
+@@ -1037,6 +1139,10 @@
      if (! nodePlaybackContext)
          return;
  

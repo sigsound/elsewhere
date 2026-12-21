@@ -4957,6 +4957,33 @@ nothing that plays sound depends on Tracktion's objects.
     run first failed on the engine telling two inputs it made itself to let go of a
     recording, which no instance of Tracktion's could.)
 
+    15h-6e-11f-6: the song built by the engine itself as Tracktion's context would build its
+    graph, no graph built. A patched hook in the context's node creation asks the engine
+    first: if it can play the song (its inputs all its own, every block played whole by it),
+    it builds the song, its inputs (MIDI inputs made by it, as in 11f-5) and the plan it
+    plays by, and hands the context a node that stands in for the graph: it plays nothing,
+    as the engine plays every block, and is as late as the engine's plan. Where the engine
+    can't, Tracktion builds its graph as before. Should the stand-in ever be asked to play
+    (the engine declining a block), Tracktion's graph is built in its place at once, so
+    nothing is left unplayed. Tests: a song through the device layer on the engine is built
+    by it, Tracktion building no graph; a song the engine built, its blocks then declined:
+    Tracktion's graph built in its place, the notes still heard; all through the tests, no
+    stand-in asked to play but where a test declined its blocks; Tracktion's context building
+    anew as an engine-built song plays (taking a while to build): built by the engine again,
+    no stand-in asked to play meanwhile, no graph of Tracktion's. A full run first failed on
+    that last: the engine let go of the plan it played by as it began building anew (as it
+    does where Tracktion's graph build follows, whose graph before plays on meanwhile), but
+    a stand-in has nothing to play on with, so the plan is now kept until the next is ready.
+    Failing with the fallback left out: silence. Failing with first builds left to
+    Tracktion: Tracktion builds the graph. Failing with the plan let go of as the build
+    begins: a stand-in asked to play, and Tracktion's graph built.
+    The check all through the tests counts the stand-ins asked to play by why the engine
+    declined the block: where a test had it decline them, and where the song stopped being
+    one the engine plays (as its devices close, say), handed back to Tracktion's graph as it
+    should be, are expected; any other (no timing, a block too long, no plan, the device's
+    channels short) is the engine leaving a block of a song it built unplayed, and fails it.
+    (A full run found one handed back, which the first count took for a gap.)
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

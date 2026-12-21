@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <map>
+
 #include "../../Common.h"
 
 #include <chrono>
@@ -111,6 +113,23 @@ namespace elsewhere::engine
         /** For tests: the MIDI inputs the engine has made itself, building a song anew alone
             as what's heard changed (not through Tracktion's graph build). */
         int64_t getNumMidiInputsMadeAlone() noexcept;
+
+        /** For tests: the songs the engine has built itself as Tracktion's context would build
+            its graph, none built (a node standing in for it); and whether it does (on unless a
+            test turns it off, to compare with Tracktion's graph build). */
+        int64_t getNumSongsBuiltFirstAlone() noexcept;
+        void buildSongsFirstAlone (bool) noexcept;
+        /** For tests: each song the engine builds itself as Tracktion's context would build its
+            graph taking this much longer (ms; 0 for none). */
+        void slowFirstBuildsForTests (int ms) noexcept;
+        /** For tests: stand-ins asked to play a block the engine declined (each has Tracktion
+            build the graph in its place). */
+        int64_t getNumStandInsHeard() noexcept;
+
+        /** For tests: the stand-ins asked to play, by why the engine declined the block ("a
+            test", "not live": a song no longer one it plays, handed back to Tracktion's graph as
+            it should be; or one a song it built shouldn't meet). */
+        std::map<juce::String, int64_t> getStandInsHeardByWhy();
 
         /** For tests: the messages songs played by the engine have sent to MIDI outputs, by the
             engine itself (not through Tracktion's context). */
