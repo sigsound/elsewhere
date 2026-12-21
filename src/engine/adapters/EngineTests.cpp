@@ -28153,6 +28153,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them, all through the tests",
                  partsMade.clockStartsDiffering == 0,
                  juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");
+        const auto inputLists = engine::LivePlayback::getInputListsRead();
+        c.check ("the inputs a song may hear listed by the engine from the device manager's own, as Tracktion's context lists them, all through the tests",
+                 inputLists.first > 0 && inputLists.second == 0,
+                 juce::String (inputLists.second) + " of " + juce::String (inputLists.first) + " differ");
         const auto countReads = engine::Recording::getRecordingCountReads();
         c.check ("whether any take's recording, for the click: from the engine's count of the song's takes, all through the tests, as Tracktion's context counts them",
                  countReads.first > 0 && countReads.second == 0,

@@ -2083,6 +2083,62 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         return node;
     }
 
+    std::atomic<int64_t> inputListsRead { 0 }, inputListsDiffering { 0 };
+
+    /** An input a song may hear: the device, and Tracktion's instance of it, if there's one. */
+    struct InputSource
+    {
+        te::InputDevice* device = nullptr;
+        te::InputDeviceInstance* instance = nullptr;
+    };
+
+    /** The inputs a song may hear, from the device manager's own (those turned on), in the
+        order Tracktion's context keeps its instances of them: the audio inputs, then the
+        tracks' (the context's, while there's one), then the MIDI inputs, then the tracks'.
+        Compared with the context's list. Main thread. */
+    std::vector<InputSource> inputSourcesOf (te::Edit& edit, te::EditPlaybackContext* context)
+    {
+        auto& dm = edit.engine.getDeviceManager();
+        std::vector<InputSource> sources;
+        auto instanceOf = [context] (te::InputDevice& d) { return context != nullptr ? context->getInputFor (&d) : nullptr; };
+
+        auto tracks = [&] (bool midi)
+        {
+            if (context != nullptr)
+                for (auto* in : context->getAllInputs())
+                    if (in->getInputDevice().isTrackDevice() && (dynamic_cast<te::MidiInputDevice*> (&in->getInputDevice()) != nullptr) == midi)
+                        sources.push_back ({ &in->getInputDevice(), in });
+        };
+
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* wi = dm.getWaveInDevice (i); wi != nullptr && wi->isEnabled())
+                sources.push_back ({ wi, instanceOf (*wi) });
+
+        tracks (false);
+
+        for (int i = 0; i < dm.getNumMidiInDevices(); ++i)
+            if (auto mi = dm.getMidiInDevice (i); mi != nullptr && mi->isEnabled())
+                sources.push_back ({ mi.get(), instanceOf (*mi) });
+
+        tracks (true);
+
+        if (context != nullptr)
+        {
+            const auto theirs = context->getAllInputs();
+            bool same = (int) sources.size() == theirs.size();
+
+            for (size_t i = 0; same && i < sources.size(); ++i)
+                same = sources[i].instance == theirs[(int) i];
+
+            inputListsRead.fetch_add (1, std::memory_order_relaxed);
+
+            if (! same)
+                inputListsDiffering.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        return sources;
+    }
+
     /** An input's monitoring changed: the song's graph built anew by the engine with the inputs
         now heard, without Tracktion building one, where every input's the engine's and the
         MIDI inputs it plays are the same ones (each keeps its receiver in the song's node).
@@ -2104,6 +2160,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         const auto* songInputs = songNow.nodeFor (edit.state.getChildWithName (te::IDs::INPUTDEVICES));
         const auto& before = song->getInputs();
         LiveSong::Inputs channels;
+        const auto sources = inputSourcesOf (edit, context);
 
         auto midiIdsOf = [] (const std::vector<LiveSong::Input>* list)
         {
@@ -2123,10 +2180,11 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             auto was = before.find (t->itemID);
             const auto* wasList = was != before.end() ? &was->second : nullptr;
 
-            for (auto* in : context->getAllInputs())
+            for (auto& source : sources)
             {
-                auto& device = in->getInputDevice();
-                const bool tracktions = (in->isLivePlayEnabled (*t) || device.isTrackDevice()) && in->getTargets().contains (t->itemID);
+                auto* in = source.instance;
+                auto& device = *source.device;
+                const bool tracktions = in != nullptr && (in->isLivePlayEnabled (*t) || device.isTrackDevice()) && in->getTargets().contains (t->itemID);
 
                 if (! device.isTrackDevice())
                 {
@@ -3554,6 +3612,11 @@ namespace
             guestBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
     }
+}
+
+std::pair<int64_t, int64_t> LivePlayback::getInputListsRead() noexcept
+{
+    return { inputListsRead.load(), inputListsDiffering.load() };
 }
 
 LivePlayback::GuestPlayed LivePlayback::getGuestPlayed() noexcept

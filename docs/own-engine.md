@@ -4880,6 +4880,17 @@ nothing that plays sound depends on Tracktion's objects.
     instances left out. Failing with them left out and the engine not keeping its own:
     nothing recorded (20 record suite failures).
 
+    15h-6e-11f-1: the inputs a song may hear, listed by the engine. When the engine builds a
+    song anew for a change in what's heard, it lists the inputs from the device manager's own
+    (those turned on: audio, then the tracks', then MIDI, then the tracks', as Tracktion's
+    context keeps its instances), each with Tracktion's instance where there's one, rather
+    than going through the context's list; the context's list is only compared. Next (11f-2
+    on): the tracks' own inputs and what's heard without instances, then the transport
+    playing, stopping and recording with no context, and no context made for the songs the
+    engine plays. Tests: a check that the engine's list is the context's all through the
+    tests. Failing with the MIDI inputs left off the list: 13 live failures (instruments
+    played live not heard).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

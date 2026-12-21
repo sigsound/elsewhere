@@ -104,6 +104,10 @@ namespace elsewhere::engine
         struct GuestPlayed { int64_t played = 0, declined = 0, busy = 0, startsMissing = 0; };
         GuestPlayed getGuestPlayed() noexcept;
 
+        /** For tests: the inputs a song may hear, listed by the engine from the device
+            manager's own, compared with Tracktion's context's list: {read, differing}. */
+        std::pair<int64_t, int64_t> getInputListsRead() noexcept;
+
         struct TransportNow
         {
             bool playing = false, looping = false;
