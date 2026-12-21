@@ -1,10 +1,9 @@
 --- a/modules/tracktion_engine/playback/tracktion_DeviceManager.h
 +++ b/modules/tracktion_engine/playback/tracktion_DeviceManager.h
-@@ -270,7 +270,23 @@
- 
+@@ -271,6 +271,27 @@
      /** Returns a previously set globalOutputAudioProcessor. */
      juce::AudioProcessor* getGlobalOutputAudioProcessor() const     { return globalOutputAudioProcessor.get(); }
-+
+ 
 +    /** Elsewhere: for a host that plays each block of the device itself, in place of the
 +        audio callback, what's still done around the songs' blocks, in order. Before the songs
 +        play: the file cache and the MIDI inputs told a block's starting and when, each song
@@ -16,10 +15,15 @@
 +    bool hostBlockStarting (const float* const* inputs, int numInputs, int numSamples, bool handInputs = true);
 +    void hostPlaysSongs (float* const* outputs, int numOutputs, int numSamples);
 +    void hostBlockEnded (int numSamples);
- 
++
 +    /** Elsewhere: whether blocks are held back for now (as the devices start or change), for
 +        a host playing songs itself to hold its own back too. */
 +    bool isHostSuspended() const noexcept       { return isSuspended.load(); }
++
++    /** Elsewhere: called (message thread) as the device starts again, or the devices are
++        reloaded, once each context's been restarted: for a host playing songs with no context
++        to restart those too. */
++    std::function<void()> onHostDevicesRestarted;
 +
      /** If this is set, it will get called (possibly on the midi thread) when incoming
          messages seem to be unused. May want to use it to warn the user.
@@ -50,8 +54,8 @@
 +            wi->consumeNextAudioBlock (inputs, numInputs, numSamples, streamTime);
 +
 +    return true;
- }
- 
++}
++
 +void DeviceManager::hostPlaysSongs (float* const* outputs, int numOutputs, int numSamples)
 +{
 +    const std::shared_lock sl (contextLock);
@@ -60,8 +64,8 @@
 +    for (auto c : activeContexts)
 +        if (! c->hostTookBlock())
 +            c->fillNextNodeBlock (outputs, numOutputs, numSamples);
-+}
-+
+ }
+ 
 +void DeviceManager::hostBlockEnded (int numSamples)
 +{
 +    if (currentSampleRate > 0)
@@ -71,3 +75,37 @@
  void DeviceManager::audioDeviceAboutToStart (juce::AudioIODevice* device)
  {
      streamTime = 0;
+@@ -1539,6 +1575,9 @@
+             }
+         }
+ 
++        if (onHostDevicesRestarted)
++            onHostDevicesRestarted();
++
+         isSuspended = false;
+     }
+ }
+@@ -1614,13 +1653,18 @@
+ 
+ void DeviceManager::reloadAllContextDevices()
+ {
+-    const std::shared_lock sl (contextLock);
+-
+-    for (auto c : activeContexts)
+     {
+-        const EditPlaybackContext::ScopedDeviceListReleaser rebuilder (*c, true);
+-        c->edit.restartPlayback();
++        const std::shared_lock sl (contextLock);
++
++        for (auto c : activeContexts)
++        {
++            const EditPlaybackContext::ScopedDeviceListReleaser rebuilder (*c, true);
++            c->edit.restartPlayback();
++        }
+     }
++
++    if (onHostDevicesRestarted)
++        onHostDevicesRestarted();
+ }
+ 
+ void DeviceManager::setGlobalOutputAudioProcessor (std::unique_ptr<juce::AudioProcessor> newProcessor)

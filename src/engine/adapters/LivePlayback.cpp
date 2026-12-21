@@ -3008,7 +3008,7 @@ namespace
         std::atomic<EngineBlockPlayer*> player { nullptr };             // what plays its blocks, while it's there
         std::atomic<te::EditPlaybackContext*> context { nullptr };      // Tracktion's, for now, told what's played
         std::atomic<double> audible { 0.0 };    // where it's heard, where there's no context to keep it
-        bool inStepWithDevice = false;          // (where there's no context: its clock lined up with the device's, audio thread)
+        std::atomic<bool> inStepWithDevice { false };   // (where there's no context: its clock lined up with the device's; cleared as the device restarts)
     };
 
     /** The songs the guest plays itself, as the device thread reads them: changed on the main
@@ -3935,7 +3935,7 @@ namespace
             // (where there's no context to line its clock up with the device's, lined up by the
             // engine as it first plays: as the device manager lines up a context's, from the
             // device's time for the block)
-            if (context == nullptr && ! parts->inStepWithDevice)
+            if (context == nullptr && ! parts->inStepWithDevice.load (std::memory_order_acquire))
             {
                 const double rate = parts->edit.engine.getDeviceManager().getSampleRate();
 
@@ -3943,7 +3943,7 @@ namespace
                 {
                     const auto streamSample = static_cast<int64_t> (parts->edit.engine.getDeviceManager().getCurrentStreamTime() * rate + 0.5);
                     parts->timing->resync ({ streamSample, streamSample + numSamples }, rate);
-                    parts->inStepWithDevice = true;
+                    parts->inStepWithDevice.store (true, std::memory_order_release);
                 }
             }
 
@@ -4315,6 +4315,9 @@ namespace
         it: built (as the engine builds it for a context, its inputs its own) and played by the
         guest. False, and nothing held, if it can't be (Tracktion then makes a context, as
         before). Main thread. */
+    std::atomic<int64_t> heldSongsRestarted { 0 };
+    void restartHeldSongs (te::Engine&);
+
     bool holdSong (te::Edit& edit)
     {
         auto& dm = edit.engine.getDeviceManager();
@@ -4337,6 +4340,10 @@ namespace
 
         if (first)
         {
+            // (restarted with the device, as its device manager restarts the contexts)
+            if (! dm.onHostDevicesRestarted)
+                dm.onHostDevicesRestarted = [&e = edit.engine] { restartHeldSongs (e); };
+
             held = std::make_unique<HeldSong>();
             held->parts = makeSongParts (edit);
             held->head = std::make_unique<EnginePlayHead> (held->parts, held->parts->transport);
@@ -4388,7 +4395,32 @@ namespace
     {
         return heldSongs().count (&edit) > 0;
     }
+
+
+    /** The songs the engine holds, restarted as the device starts again or its devices are
+        reloaded, as Tracktion's device manager restarts each context's: built again for the
+        device as it is now, and their clocks lined up with the device's again (its time starts
+        over). Message thread. */
+    void restartHeldSongs (te::Engine& engine)
+    {
+        std::vector<te::Edit*> edits;
+
+        for (auto& [edit, held] : heldSongs())
+            if (&edit->engine == &engine)
+            {
+                held->parts->inStepWithDevice.store (false, std::memory_order_release);
+                edits.push_back (edit);
+            }
+
+        for (auto* edit : edits)
+        {
+            heldSongsRestarted.fetch_add (1, std::memory_order_relaxed);
+            edit->restartPlayback();
+        }
+    }
 }
+
+int64_t LivePlayback::getHeldSongsRestarted() noexcept     { return heldSongsRestarted.load(); }
 
 void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.store (b); }
 

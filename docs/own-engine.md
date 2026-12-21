@@ -5140,6 +5140,22 @@ nothing that plays sound depends on Tracktion's objects.
     showcase built (its song saved with no input going anywhere) and the input check run
     (Input 3 to the track, the track's meter reading it), by hand.
 
+    15h-6e-11g-11: a song the engine holds restarted with the device. As the device starts
+    again (its rate or buffer size changed) or its devices are reloaded, Tracktion's device
+    manager restarts each context: lines its clock up with the device's again (the device's
+    time starting over) and has its song rebuilt for the device as it is now. A song the
+    engine holds has no context, so it kept its first lining up and its first build. The
+    device manager now tells the engine once the contexts are restarted (a patch,
+    songs-played-by-host: onHostDevicesRestarted, set as a song's first held), and the
+    engine does the same for each song it holds: its clock lined up again as it next plays,
+    and the song restarted (built again where the device's rate or block size changed, as
+    the engine's rebuild in place declines then). Test: a song held alone, playing through
+    the device layer, the device's buffer size changed from 512 to 1024 as it plays: the
+    song restarted with it, still held with no context, every block played, moving a second
+    in a second, the tone after it heard, and its clock 0.02 s from the device's. Failing
+    with the clock not lined up again: 0.93 s apart (where the device's time was as it
+    restarted). The engine plays on either way, its blocks taken in pieces.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -10803,6 +10803,91 @@ namespace
             }
         }
 
+        // The song held by the engine alone through the device starting again (its buffer size
+        // changed as it plays, from 512 to 1024): restarted with the device, as Tracktion's device
+        // manager restarts a context's, built again for the device as it is now, and played on in
+        // time, its clock lined up with the device's again (the device's time starting over)
+        {
+            DeviceRig rig (rate, block);
+
+            if (rig.isOpen())
+            {
+                const bool wasOwn = engine::isOwn();
+                engine::setOwn (true);
+                bool held = false, context = true;
+                int64_t restarted = 0, declined = 0, played = 0;
+                double moved = 0.0, apart = 1.0e9;
+                float peak = 0.0f;
+                juce::String why;
+
+                {
+                    auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("device-restart-held.tracktionedit"));
+                    edit->filePathResolver = [folder] (const juce::String& path)
+                    {
+                        return juce::File::isAbsolutePath (path) ? juce::File (path) : folder.getChildFile (juce::File::createFileWithoutCheckingPath (path).getFileName());
+                    };
+                    edit->ensureNumberOfAudioTracks (1);
+                    auto clip = te::getAudioTracks (*edit)[0]->insertWaveClip ("tone", tone, { { te::TimePosition::fromSeconds (1.6), te::TimePosition::fromSeconds (2.6) },
+                                                                                               te::TimeDuration() }, false);
+
+                    // (its sound made ready first, as the rig does)
+                    for (int i = 0; i < 1200 && clip != nullptr && clip->isGeneratingPlaybackFile(); ++i)
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (50);
+
+                    engine::LivePlayback::holdSongsAlone (true);
+                    Playback playback (*edit);
+                    playback.connect();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                    playback.setPosition (0.0);
+                    playback.play();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+
+                    juce::String whyNot;
+                    engine::LivePlayback::playsOnEngine (*edit, &whyNot);
+                    why << "before: " << (engine::LivePlayback::isHeldAlone (*edit) ? "held" : "not held") << (edit->getCurrentPlaybackContext() != nullptr ? ", a context" : "")
+                        << (playback.isPlaying() ? ", playing at " : ", stopped at ") << juce::String (playback.getPosition(), 3) << " " << whyNot << "; ";
+                    const auto restartsBefore = engine::LivePlayback::getHeldSongsRestarted();
+                    auto setup = rig.devices().getAudioDeviceSetup();
+                    setup.bufferSize = block * 2;
+                    why << rig.devices().setAudioDeviceSetup (setup, true);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+
+                    const auto heldBefore = engine::LivePlayback::getHeld();
+                    const double from = playback.getPosition();
+                    io::PretendAudio::keep (2.0);
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
+                    moved = playback.getPosition() - from;
+
+                    if (auto sp = engine::LivePlayback::syncPointOf (*edit))
+                        apart = (double) sp->referenceSample / rate - rig.engine.getDeviceManager().getCurrentStreamTime();
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (1200);
+                    const auto out = io::PretendAudio::kept();
+                    const auto heldAfter = engine::LivePlayback::getHeld();
+
+                    for (auto& ch : out)
+                        for (auto x : ch)
+                            peak = std::max (peak, std::abs (x));
+
+                    restarted = engine::LivePlayback::getHeldSongsRestarted() - restartsBefore;
+                    played = heldAfter.blocksPlayed - heldBefore.blocksPlayed;
+                    declined = heldAfter.blocksDeclined - heldBefore.blocksDeclined;
+                    held = engine::LivePlayback::isHeldAlone (*edit);
+                    context = edit->getCurrentPlaybackContext() != nullptr;
+                    playback.stopAndDisconnect();
+                    engine::LivePlayback::holdSongsAlone (false);
+                }
+
+                engine::setOwn (wasOwn);
+                c.check ("live through the device layer, held by the engine alone, the device started again with another buffer size: restarted with it, still held with no context, "
+                         "every block played, moving in time and heard, its clock the device's",
+                         restarted >= 1 && held && ! context && played > 0 && declined == 0 && std::abs (moved - 1.0) < 0.25 && peak > 0.1f
+                           && std::abs (apart) < 0.1,
+                         why + juce::String (restarted) + " restarted, " + (held ? "held" : "not held") + (context ? ", a context" : "") + ", "
+                           + juce::String (played) + " blocks played, " + juce::String (declined) + " declined, moved " + juce::String (moved, 3)
+                           + " s in a second, peak " + juce::String (peak, 3) + ", its clock " + juce::String (apart, 3) + " s from the device's");
+            }
+        }
+
         // A track sent to a MIDI output, played through the device layer: the same notes go out,
         // as far apart, on the engine as on Tracktion (notes and their ends 8 ms apart, so
         // several in a block go out spread across it, each when it's due)
