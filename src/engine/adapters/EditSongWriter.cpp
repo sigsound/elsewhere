@@ -1884,6 +1884,26 @@ namespace edits
     {
         // (armed or disarmed while recording, as Tracktion's instances let it be)
         EditSongWriter w (edit);
+
+        // A track's own input armed where the song has it going (kept by its track and kind;
+        // routing one is still Tracktion's, as it switches the track's device on and off)
+        if (device.isTrackDevice())
+        {
+            const auto source = te::EditItemID::fromString (device.getName());
+            const auto kind = device.getDeviceType() == te::InputDevice::trackMidiDevice ? "MIDI" : "audio";
+
+            for (auto v : edit.state.getChildWithName (te::IDs::INPUTDEVICES))
+                if (v.hasType (te::IDs::INPUTDEVICE) && te::EditItemID::fromProperty (v, te::IDs::sourceTrack) == source
+                     && v[te::IDs::type].toString() == kind)
+                    if (auto* n = w.nodeFor (v))
+                    {
+                        song::setInputArmed (w, *n, target.toString().toStdString(), armed);
+                        return juce::Result::ok();
+                    }
+
+            return juce::Result::fail ("the track's input doesn't go anywhere");
+        }
+
         const auto n = inputNodeOf (w, edit, device, false);
 
         if (! n)

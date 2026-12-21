@@ -5128,6 +5128,18 @@ nothing that plays sound depends on Tracktion's objects.
     Tracktion's instance would have timed it now counts those heard with no context apart
     (there's no instance to time them): the held take's twelve.
 
+    15h-6e-11g-10: the last of the app's asking Tracktion's instances of the inputs. A
+    track's own input is armed and disarmed from its device, as the song has it: the node it
+    has in the song (kept by its track and kind) where it goes somewhere; routing one is
+    still Tracktion's, as Tracktion switches the track's device on and off with it. The
+    control surface arms every input that way, a track's own too. The showcase clears its
+    tracks' inputs from the song's routes, and the input check (--input-check) routes and
+    arms its input from the device manager's list. Test: a track's own input routed and
+    armed onto another, the context freed, then disarmed and armed again from its device:
+    the song has it each time. Failing with the track's own input refused: neither. The
+    showcase built (its song saved with no input going anywhere) and the input check run
+    (Input 3 to the track, the track's meter reading it), by hand.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

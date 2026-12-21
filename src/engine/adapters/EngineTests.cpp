@@ -11858,6 +11858,23 @@ namespace
                             freed = edit->getCurrentPlaybackContext() == nullptr;
                         }
 
+                        // Disarmed and armed again from its device, with no context: as the song has it
+                        auto armedNow = [&]
+                        {
+                            for (auto& routes : engine::edits::songInputRoutes (*edit))
+                                if (routes.device == &source)
+                                    for (auto& [t, armed] : routes.targets)
+                                        if (t == tracks[1]->itemID)
+                                            return armed;
+
+                            return false;
+                        };
+
+                        const bool off = engine::edits::setRecordingEnabled (*edit, source, tracks[1]->itemID, false).wasOk() && ! armedNow();
+                        const bool on = engine::edits::setRecordingEnabled (*edit, source, tracks[1]->itemID, true).wasOk() && armedNow();
+                        c.check ("input through the device layer: a track's own input disarmed and armed from its device, with no context, as the song has it",
+                                 freed && off && on, juce::String (off ? "disarmed" : "not disarmed") + ", " + (on ? "armed" : "not armed"));
+
                         const auto heldBefore = engine::LivePlayback::getHeld();
                         engine::LivePlayback::holdSongsAlone (true);
                         Playback second (*edit);

@@ -920,15 +920,10 @@ private:
             return;
         }
 
-        // (a track's own input, still Tracktion's, armed through its instance)
+        // (each armed from its device, a track's own input too, as the song has it)
         auto arm = [ed, id = t->itemID] (te::InputDevice& d, bool armed)
         {
-            if (! d.isTrackDevice())
-                [[maybe_unused]] auto r = edits::setRecordingEnabled (*ed, d, id, armed);
-            else
-                for (auto* in : ed->getAllInputDevices())
-                    if (&in->owner == &d)
-                        edits::setRecordingEnabled (*in, id, armed);
+            [[maybe_unused]] auto r = edits::setRecordingEnabled (*ed, d, id, armed);
         };
 
         if (! active.empty())

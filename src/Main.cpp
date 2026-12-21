@@ -416,14 +416,13 @@ public:
                 engine::setInputMonitor (*wave, engine::inputs::Monitor::automatic);
 
             int mono = 0;
-            for (auto instance : edit->getAllInputDevices())
-                if (auto wave = dynamic_cast<te::WaveInputDevice*> (&instance->getInputDevice()))
-                    if (wave->getChannels().size() == 1 && ++mono == 3)
-                    {
-                        [[maybe_unused]] auto res = engine::edits::setTarget (*instance, track->itemID, true, true, 0);
-                        engine::edits::setRecordingEnabled (*instance, track->itemID, true);
-                        std::cout << "TRACK input=" << wave->getName() << std::endl;
-                    }
+            for (auto wave : engine::AudioDevices::getAudioInputs (*engine))
+                if (wave->getChannels().size() == 1 && ++mono == 3)
+                {
+                    [[maybe_unused]] auto res = engine::edits::setTarget (*edit, *wave, track->itemID, true, true, 0);
+                    [[maybe_unused]] auto armed = engine::edits::setRecordingEnabled (*edit, *wave, track->itemID, true);
+                    std::cout << "TRACK input=" << wave->getName() << std::endl;
+                }
 
             edit->dispatchPendingUpdatesSynchronously();
             wait (500);

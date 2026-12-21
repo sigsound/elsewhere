@@ -151,12 +151,13 @@ namespace Showcase
         return { engine::toTime (edit, (first - 1) * 4), engine::toTime (edit, last * 4) };
     }
 
-    /** No inputs on a track (through Tracktion's, as the showcase builds its songs). */
+    /** No inputs on a track, as the song has them (from each input's device). */
     inline void clearInputsOf (te::AudioTrack& t)
     {
-        for (auto instance : t.edit.getAllInputDevices())
-            if (te::isOnTargetTrack (*instance, t, 0))
-                [[maybe_unused]] auto res = engine::edits::removeTarget (*instance, t.itemID, true);
+        for (auto& routes : engine::edits::songInputRoutes (t.edit))
+            for (auto& [target, armed] : routes.targets)
+                if (target == t.itemID)
+                    [[maybe_unused]] auto res = engine::edits::removeTarget (t.edit, *routes.device, t.itemID, true);
     }
 
     inline te::AudioTrack* newTrack (te::Edit& edit, te::Track* after, const juce::String& name, int colour)
