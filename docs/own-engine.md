@@ -4923,6 +4923,23 @@ nothing that plays sound depends on Tracktion's objects.
     all sent by the engine. Failing with the sender's clock never set (each block's messages
     sent as it's played): gaps 4.3 ms off on average, 70 by more than 3 ms.
 
+    The guest's block bookkeeping for the context (telling it a block was started and played
+    by the engine, and the time heard, for Tracktion's transport) goes with the context: it
+    only tells the context to stand aside, and the engine keeps its own time heard on its
+    play head. It isn't a step of its own.
+
+    15h-6e-11f-4: the MIDI inputs played live hear their inputs themselves. Each live MIDI
+    input's receiver hears its input through the engine's hook on the input
+    (`hostHearsMidi`, now given the message's source, as the engine's recordings hear it),
+    not as a listener of Tracktion's instance. Whether it's recording round a loop is the
+    engine's recordings' say (and the song's loop), and which tracks it's recording onto
+    too; what a recording lets go of, the engine's recording tells it. Tracktion's instance
+    only compared while there is one. Tests: a check in the live cases (312 messages heard,
+    every one Tracktion's instances handed on; 0 of 312 recording reads differ; 1 let go of,
+    as Tracktion's) and one all through the full run. Failing with the inputs not heard:
+    the virtual MIDI input cases' sound differs (3 checks). Failing with the recording state
+    ignored: only that check (no live case overdubs round a loop through it).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

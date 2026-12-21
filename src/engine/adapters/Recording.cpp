@@ -16,6 +16,7 @@
 #include "EditSongWriter.h"
 #include "InputSettings.h"
 #include "LivePlayback.h"
+#include "LiveMidiInputNode.h"
 #include "EditTransport.h"
 #include "../LiveInputs.h"
 #include "OwnEngine.h"
@@ -1755,6 +1756,32 @@ namespace
                     r->heard (message);
         }
 
+        /** Whether the engine's recording of an input for a song is recording (onto a target,
+            or anywhere); the targets it's recording onto. Whichever thread. */
+        static bool recordingNow (const te::Edit& e, const te::MidiInputDevice& d, std::optional<te::EditItemID> target)
+        {
+            const std::shared_lock sl (hearingLock());
+
+            for (auto* r : hearing())
+                if (&r->edit == &e && &r->device == &d && (target.has_value() ? r->find (*target) != nullptr : r->isRecording()))
+                    return true;
+
+            return false;
+        }
+
+        static std::vector<te::EditItemID> targetsNow (const te::Edit& e, const te::MidiInputDevice& d)
+        {
+            const std::shared_lock sl (hearingLock());
+            std::vector<te::EditItemID> ids;
+
+            for (auto* r : hearing())
+                if (&r->edit == &e && &r->device == &d)
+                    for (auto id : r->targetsRecording())
+                        ids.push_back (id);
+
+            return ids;
+        }
+
         static std::shared_mutex& hearingLock()                  { static std::shared_mutex m; return m; }
         static std::vector<EngineMidiRecording*>& hearing()       { static std::vector<EngineMidiRecording*> v; return v; }
 
@@ -2012,6 +2039,17 @@ namespace
             return nullptr;
         }
 
+        std::vector<te::EditItemID> targetsRecording() const
+        {
+            const std::shared_lock sl (lock);
+            std::vector<te::EditItemID> ids;
+
+            for (auto& t : takes)
+                ids.push_back (t->target);
+
+            return ids;
+        }
+
         /** Gives each message the channel the input records on, or else the first channel
             played; returns which. */
         static bool playedWithExpression (const juce::MidiMessageSequence& sequence)
@@ -2080,6 +2118,8 @@ namespace
                 if (discardRecordings)
                     discardRecordings (target);
 
+                discardLiveMidi (edit, device, target);
+
                 return nothing();
             }
 
@@ -2141,6 +2181,8 @@ namespace
 
             if (discardRecordings)
                 discardRecordings (target);
+
+            discardLiveMidi (edit, device, target);
 
             tellFinished (edit, target, clips);
             return clips;
@@ -2423,6 +2465,16 @@ void contextGoing (te::EditPlaybackContext& context)
 
 int getNumRecordingsKept()          { return recordingsKept.load(); }
 
+bool isMidiRecording (const te::Edit& edit, const te::MidiInputDevice& device, std::optional<te::EditItemID> target)
+{
+    return EngineMidiRecording::recordingNow (edit, device, target);
+}
+
+std::vector<te::EditItemID> midiTargetsRecording (const te::Edit& edit, const te::MidiInputDevice& device)
+{
+    return EngineMidiRecording::targetsNow (edit, device);
+}
+
 void install (te::Engine&)
 {
     // (for tests: Tracktion's instances of the inputs left out of recording altogether)
@@ -2657,11 +2709,16 @@ void install (te::Engine&)
     };
 
     // What a MIDI input brings in, heard by the engine's recordings of it
-    te::MidiInputDevice::hostHearsMidi = [] (te::MidiInputDevice& device, const juce::MidiMessage& message, te::EditPlaybackContext* onlyFor)
+    te::MidiInputDevice::hostHearsMidi = [] (te::MidiInputDevice& device, const juce::MidiMessage& message, te::MPESourceID source,
+                                             te::EditPlaybackContext* onlyFor)
     {
         // (only the engine's recordings hear: whichever engine plays songs made from now on,
         // as the tests switch)
         EngineMidiRecording::hear (device, message, onlyFor);
+
+        // ...and the live inputs it plays (none of Tracktion's hosted inputs)
+        if (onlyFor == nullptr)
+            hearLiveMidi (device, message, source);
     };
 
     // A MIDI input recorded by the engine itself

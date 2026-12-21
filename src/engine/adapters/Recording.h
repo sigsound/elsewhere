@@ -33,6 +33,11 @@ namespace elsewhere::engine::Recording
         records from, as recording starts. */
     int getNumRecordingsKept();
 
+    /** Whether the engine's recording of a MIDI input for a song is recording, onto a target
+        or anywhere; and the targets it's recording onto. Whichever thread. */
+    bool isMidiRecording (const te::Edit&, const te::MidiInputDevice&, std::optional<te::EditItemID> target);
+    std::vector<te::EditItemID> midiTargetsRecording (const te::Edit&, const te::MidiInputDevice&);
+
     class TakeFeed;
     std::shared_ptr<TakeFeed> takeFeedFor (te::Edit&);
 

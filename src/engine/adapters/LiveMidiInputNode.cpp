@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "LiveMidiInputNode.h"
+#include "Recording.h"
+#include "SongState.h"
 #include "../../LambdaTimer.h"
 #include "../LiveMidiInput.h"
 #include "../Processor.h"
 
 #include <tracktion_engine/playback/graph/tracktion_MidiInputDeviceNode.h>
+
+#include <shared_mutex>
 
 namespace elsewhere::engine
 {
@@ -182,20 +186,35 @@ struct LiveMidiInputShare
 
 namespace
 {
-    /** The half that hears Tracktion's input (kept by the song's node). */
+    std::atomic<int64_t> heardFromInputs { 0 }, heardFromInstances { 0 }, loopReads { 0 }, loopsDiffering { 0 },
+                         discardsByEngine { 0 }, discardsFromTracktion { 0 };
+
+    class MidiInputReceiver;
+
+    /** The receivers hearing their inputs. */
+    std::shared_mutex& receiversLock()                      { static std::shared_mutex m; return m; }
+    std::vector<MidiInputReceiver*>& receivers()            { static std::vector<MidiInputReceiver*> v; return v; }
+
+    /** The half that hears the input (kept by the song's node): from the input itself, as
+        the engine's recordings do; Tracktion's instance (while there is one) only compared. */
     class MidiInputReceiver final : public LiveMidiInputReceiver,
                                     public te::InputDeviceInstance::Consumer
     {
     public:
         MidiInputReceiver (te::InputDeviceInstance& idi, te::MidiInputDevice& owner, tracktion::graph::PlayHeadState& phs,
                            te::EditItemID target, std::shared_ptr<LiveMidiInputShare> s)
-            : instance (idi), device (owner), sourceID (owner.getMPESourceID()), playHeadState (phs), targetID (target),
+            : instance (idi), edit (idi.edit), device (owner), sourceID (owner.getMPESourceID()), playHeadState (phs), targetID (target),
               share (std::move (s)), input (share->input)
         {
         }
 
         ~MidiInputReceiver() override
         {
+            {
+                const std::unique_lock sl (receiversLock());
+                std::erase (receivers(), this);
+            }
+
             instance.removeConsumer (this);
         }
 
@@ -207,22 +226,38 @@ namespace
 
             // (Tracktion's own sends a program here too, but before its node can take
             // messages, so it never arrives: neither does this)
-            instance.addConsumer (this);
+            {
+                const std::unique_lock sl (receiversLock());
+                receivers().push_back (this);
+            }
+
+            instance.addConsumer (this);    // (only to compare)
             loopOverdubsChecker.startTimerHz (1);
         }
 
-        void handleIncomingMidiMessage (const juce::MidiMessage& message, te::MPESourceID source) override
+        /** A message from the input (whichever thread it comes on). */
+        void heard (const juce::MidiMessage& message, te::MPESourceID source)
         {
             // Only while this receiver's player is the one playing the input
             if (input->activeNode() != share.get())
                 return;
 
+            heardFromInputs.fetch_add (1, std::memory_order_relaxed);
+
             // Recording round a loop: where it goes in the song, quantised as the input says
+            // (recording, as the engine's recordings of the input have it, and looping, as
+            // the song has it)
             LiveMidiInput::Overdub overdub;
             const LiveMidiInput::Overdub* where = nullptr;
             auto& playHead = playHeadState.playHead;
+            const bool recording = Recording::isMidiRecording (edit, device, std::nullopt);
+            const bool looping = loopBraceOf (edit).looping;
+            loopReads.fetch_add (1, std::memory_order_relaxed);
 
-            if (playHead.isPlaying() && instance.isRecording() && input->getCanLoop() && instance.context.transport.looping)
+            if (recording != instance.isRecording() || (recording && looping != instance.context.transport.looping))
+                loopsDiffering.fetch_add (1, std::memory_order_relaxed);
+
+            if (playHead.isPlaying() && recording && input->getCanLoop() && looping)
             {
                 const auto loop = tracktion::timeRangeFromSamples (playHead.getLoopRange(), sampleRate);
                 const auto referencePosition = tracktion::graph::timeToSample (message.getTimeStamp(), sampleRate);
@@ -230,9 +265,9 @@ namespace
                 auto sourceTime = tracktion::TimePosition::fromSamples (timelinePosition, sampleRate);
 
                 if (message.isNoteOff())
-                    sourceTime = device.quantisation.roundUp (sourceTime, instance.edit);
+                    sourceTime = device.quantisation.roundUp (sourceTime, edit);
                 else if (message.isNoteOn())
-                    sourceTime = device.quantisation.roundToNearest (sourceTime, instance.edit);
+                    sourceTime = device.quantisation.roundToNearest (sourceTime, edit);
 
                 overdub.time = sourceTime.inSeconds();
                 overdub.looping = playHead.isLooping();
@@ -246,14 +281,35 @@ namespace
             input->receive (share.get(), message.getRawData(), (size_t) message.getRawDataSize(), message.getTimeStamp(), source, where);
         }
 
+        /** What a recording of the input onto a target made, let go of (by the engine). */
+        void discarded (te::EditItemID target)
+        {
+            if (target == targetID)
+            {
+                discardsByEngine.fetch_add (1, std::memory_order_relaxed);
+                input->discardRecordings();
+            }
+        }
+
+        bool isFor (const te::Edit& e, const te::MidiInputDevice& d) const noexcept     { return &e == &edit && &d == &device; }
+        bool hears (const te::MidiInputDevice& d) const noexcept                        { return &d == &device; }
+
+        // Tracktion's instance: only counted
+        void handleIncomingMidiMessage (const juce::MidiMessage&, te::MPESourceID) override
+        {
+            if (input->activeNode() == share.get())
+                heardFromInstances.fetch_add (1, std::memory_order_relaxed);
+        }
+
         void discardRecordings (te::EditItemID target) override
         {
             if (target == targetID)
-                input->discardRecordings();
+                discardsFromTracktion.fetch_add (1, std::memory_order_relaxed);
         }
 
     private:
         te::InputDeviceInstance& instance;
+        te::Edit& edit;
         te::MidiInputDevice& device;
         const te::MPESourceID sourceID;
         tracktion::graph::PlayHeadState& playHeadState;
@@ -271,13 +327,14 @@ namespace
             input->setSource (sourceID);
         }
 
-        /** Overdubs only while one of the tracks it feeds is recording. */
+        /** Overdubs only while one of the tracks it feeds is recording (the engine's
+            recordings of the input say which). */
         void updateLoopOverdubs()
         {
             bool canLoop = false;
 
-            for (auto id : instance.getTargets())
-                if (instance.isRecording (id) && instance.edit.trackCache.findItem (id) != nullptr)
+            for (auto id : Recording::midiTargetsRecording (edit, device))
+                if (edit.trackCache.findItem (id) != nullptr)
                     canLoop = true;
 
             input->setCanLoop (canLoop);
@@ -362,6 +419,30 @@ std::unique_ptr<tracktion::graph::Node> makeLiveMidiInputNode (te::InputDeviceIn
 bool isTracktionLiveMidiInputNode (tracktion::graph::Node& node)
 {
     return dynamic_cast<te::MidiInputDeviceNode*> (&node) != nullptr;
+}
+
+void hearLiveMidi (te::MidiInputDevice& device, const juce::MidiMessage& message, te::MPESourceID source)
+{
+    const std::shared_lock sl (receiversLock());
+
+    for (auto* r : receivers())
+        if (r->hears (device))
+            r->heard (message, source);
+}
+
+void discardLiveMidi (const te::Edit& edit, const te::MidiInputDevice& device, te::EditItemID target)
+{
+    const std::shared_lock sl (receiversLock());
+
+    for (auto* r : receivers())
+        if (r->isFor (edit, device))
+            r->discarded (target);
+}
+
+LiveMidiHeard getLiveMidiHeard() noexcept
+{
+    return { heardFromInputs.load(), heardFromInstances.load(), loopReads.load(), loopsDiffering.load(),
+             discardsByEngine.load(), discardsFromTracktion.load() };
 }
 
 } // namespace elsewhere::engine

@@ -29,10 +29,10 @@ namespace elsewhere::engine
         next) and what the receiver last read of the input's settings. */
     struct LiveMidiInputShare;
 
-    /** The half of a live MIDI input that takes the messages Tracktion's input hands its
-        listeners (as long as Tracktion's input instances take them, for recording): kept by
-        the song's node, not a node of Tracktion's graph. prepare() starts it hearing them,
-        once the graph it's for is about to play; it stops as it goes. Main thread. */
+    /** The half of a live MIDI input that takes the messages the input brings in (heard from
+        the input itself, hearLiveMidi(), not through Tracktion's instances): kept by the
+        song's node, not a node of Tracktion's graph. prepare() starts it hearing them, once
+        the graph it's for is about to play; it stops as it goes. Main thread. */
     struct LiveMidiInputReceiver
     {
         virtual ~LiveMidiInputReceiver() = default;
@@ -67,4 +67,20 @@ namespace elsewhere::engine
     /** Whether a node made for one of a track's live inputs is Tracktion's for a MIDI input
         that makeLiveMidiInputNode() plays in its place. */
     bool isTracktionLiveMidiInputNode (tracktion::graph::Node&);
+
+    /** What a MIDI input brings in, heard by the live inputs of it the engine plays, from
+        the input itself (not through Tracktion's instances of it). Whichever thread the
+        input's messages come on. */
+    void hearLiveMidi (te::MidiInputDevice&, const juce::MidiMessage&, te::MPESourceID);
+
+    /** What a recording of an input onto a target made, let go of: the live inputs of it into
+        the song stop playing back what they overdubbed round the loop. */
+    void discardLiveMidi (const te::Edit&, const te::MidiInputDevice&, te::EditItemID target);
+
+    /** For tests: the messages the live inputs played heard from their inputs, and how many
+        Tracktion's instances handed them (while there are instances); whether they were
+        recording round a loop as they heard them, by the engine, read and differing from
+        Tracktion's instances; and what they let go of, from the engine and from Tracktion. */
+    struct LiveMidiHeard { int64_t fromInputs = 0, fromInstances = 0, loopReads = 0, loopsDiffering = 0, discards = 0, discardsFromTracktion = 0; };
+    LiveMidiHeard getLiveMidiHeard() noexcept;
 }

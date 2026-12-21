@@ -459,7 +459,7 @@
  void MidiInputDevice::sendMessageToInstances (const juce::MidiMessage& message, MPESourceID sourceID)
  {
 +    if (hostHearsMidi)
-+        hostHearsMidi (*this, message, nullptr);
++        hostHearsMidi (*this, message, sourceID, nullptr);
 +
      bool messageUnused = true;
  
@@ -498,10 +498,10 @@
 +                                                                    std::function<void (EditItemID)> discardRecordings)> hostRecordsMidiInput;
 +
 +    /** If set, hears every message an input brings in (and its instances are handed), as it's
-+        handed them: so the host can record what's played without them. Given the context
-+        it's for, if it's for only one (stamped for it, as a plug-in's host hands them in).
-+        Whichever thread the input's messages come on. */
-+    static inline std::function<void (MidiInputDevice&, const juce::MidiMessage&, EditPlaybackContext*)> hostHearsMidi;
++        handed them: so the host can record and play what's played without them. With the
++        source it's from, and the context it's for, if it's for only one (stamped for it, as
++        a plug-in's host hands them in). Whichever thread the input's messages come on. */
++    static inline std::function<void (MidiInputDevice&, const juce::MidiMessage&, MPESourceID, EditPlaybackContext*)> hostHearsMidi;
 +
 +    /** What an input played lately, kept by the host in place of the device's retrospective buffer. */
 +    struct HostMidiHistory
@@ -531,7 +531,7 @@
                  msg.setTimeStamp (globalStreamTime + blockStreamTime);
 +
 +                if (MidiInputDevice::hostHearsMidi)
-+                    MidiInputDevice::hostHearsMidi (getMidiInput(), msg, &context);
++                    MidiInputDevice::hostHearsMidi (getMidiInput(), msg, mpeSourceID, &context);
 +
                  handleIncomingMidiMessage (std::move (msg), mpeSourceID);
              }

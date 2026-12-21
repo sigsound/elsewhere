@@ -27963,6 +27963,12 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                      partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
                      juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " differ; " + juce::String (partsMade.lastDifference));
 
+            const auto liveMidi = engine::getLiveMidiHeard();
+            c.check ("live inputs: the MIDI inputs played live hear their inputs themselves, every message Tracktion's instances hand on; recording round a loop as the engine's recordings and the song have it, as Tracktion's instances do; and what recordings let go of told by the engine",
+                     liveMidi.fromInputs > 0 && liveMidi.fromInputs == liveMidi.fromInstances && liveMidi.loopsDiffering == 0 && liveMidi.discards == liveMidi.discardsFromTracktion,
+                     juce::String (liveMidi.fromInputs) + " heard, " + juce::String (liveMidi.fromInstances) + " from Tracktion's; "
+                       + juce::String (liveMidi.loopsDiffering) + " of " + juce::String (liveMidi.loopReads) + " recording reads differ; "
+                       + juce::String (liveMidi.discards) + " let go of, " + juce::String (liveMidi.discardsFromTracktion) + " by Tracktion");
             c.check ("live inputs: the engine's recordings of the inputs the song records from made and kept by the engine as recording starts",
                      engine::Recording::getNumRecordingsKept() > 0, juce::String (engine::Recording::getNumRecordingsKept()));
 
@@ -28287,6 +28293,14 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         c.check ("songs' clocks taken up by the engine from where their count had got to, as Tracktion's count had them, all through the tests",
                  partsMade.clockStartsDiffering == 0,
                  juce::String (partsMade.clockStartsDiffering) + " of " + juce::String (partsMade.clockStarts) + " differ");
+        {
+            const auto liveMidi = engine::getLiveMidiHeard();
+            c.check ("all through the tests, the MIDI inputs played live hear their inputs themselves, every message Tracktion's instances hand on; recording round a loop as the engine's recordings and the song have it, as Tracktion's instances do; and what recordings let go of told by the engine",
+                     liveMidi.fromInputs > 0 && liveMidi.fromInputs == liveMidi.fromInstances && liveMidi.loopsDiffering == 0 && liveMidi.discards == liveMidi.discardsFromTracktion,
+                     juce::String (liveMidi.fromInputs) + " heard, " + juce::String (liveMidi.fromInstances) + " from Tracktion's; "
+                       + juce::String (liveMidi.loopsDiffering) + " of " + juce::String (liveMidi.loopReads) + " recording reads differ; "
+                       + juce::String (liveMidi.discards) + " let go of, " + juce::String (liveMidi.discardsFromTracktion) + " by Tracktion");
+        }
         const auto inputLists = engine::LivePlayback::getInputListsRead();
         c.check ("the inputs a song may hear listed by the engine from the device manager's own, as Tracktion's context lists them, all through the tests",
                  inputLists.first > 0 && inputLists.second == 0,
