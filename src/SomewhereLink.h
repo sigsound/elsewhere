@@ -1194,7 +1194,7 @@ private:
         Playback (song).connect();
 
         for (auto& in : SongInputs::all (song))
-            if (in.instance != nullptr && &in.instance->getInputDevice() == &device)
+            if (in.device == &device)
                 SongInputs::giveOnlyTo (song, track, in);
     }
 

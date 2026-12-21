@@ -1405,6 +1405,7 @@ namespace
 
     public:
         /** Whether it's for this context (a context made again for the song has its own). */
+        bool isOf (const te::InputDevice& d) const noexcept             { return &device == &d; }
         bool isFor (const te::EditPlaybackContext* c) const noexcept    { return context == c; }
 
     private:
@@ -2671,6 +2672,21 @@ int getNumRecordingsKept()          { return recordingsKept.load(); }
 bool isMidiRecording (const te::Edit& edit, const te::MidiInputDevice& device, std::optional<te::EditItemID> target)
 {
     return EngineMidiRecording::recordingNow (edit, device, target);
+}
+
+bool isInputRecording (te::Edit& edit, const te::InputDevice& device)
+{
+    if (auto* midi = dynamic_cast<const te::MidiInputDevice*> (&device))
+        return EngineMidiRecording::recordingNow (edit, *midi, std::nullopt);
+
+    const auto feed = takeFeedFor (edit);
+    const std::shared_lock sl (feed->lock);
+
+    for (auto* r : feed->recordings)
+        if (r->isOf (device) && r->isRecording())
+            return true;
+
+    return false;
 }
 
 std::vector<te::EditItemID> midiTargetsRecording (const te::Edit& edit, const te::MidiInputDevice& device)

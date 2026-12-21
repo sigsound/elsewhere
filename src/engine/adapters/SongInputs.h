@@ -6,6 +6,9 @@
 #include "OpenSong.h"
 #include "SongState.h"
 #include "../InputRouting.h"
+#include "EditSongWriter.h"
+#include "LivePlayback.h"
+#include "Recording.h"
 
 namespace elsewhere
 {
@@ -23,32 +26,75 @@ namespace SongInputs
 {
     using engine::Node;
 
-    /** An input on this computer, and its INPUTDEVICE in the song (null until there is one). */
+    /** An input on this computer, its INPUTDEVICE in the song (null until there is one), and
+        Tracktion's instance of it while Tracktion's context plays the song (none where the
+        engine holds the song itself). */
     struct Input
     {
-        te::InputDeviceInstance* instance = nullptr;
+        te::InputDevice* device = nullptr;
         const Node* node = nullptr;
+        te::InputDeviceInstance* instance = nullptr;
 
-        juce::String name() const       { return instance != nullptr ? instance->getInputDevice().getAliasOrName() : juce::String(); }
+        juce::String name() const       { return device != nullptr ? device->getAliasOrName() : juce::String(); }
 
         bool isMidi() const
         {
-            const auto type = instance != nullptr ? instance->getInputDevice().getDeviceType() : te::InputDevice::waveDevice;
+            const auto type = device != nullptr ? device->getDeviceType() : te::InputDevice::waveDevice;
             return type == te::InputDevice::physicalMidiDevice || type == te::InputDevice::virtualMidiDevice;
         }
 
-        bool isAudio() const            { return instance != nullptr && instance->getInputDevice().getDeviceType() == te::InputDevice::waveDevice; }
+        bool isAudio() const            { return device != nullptr && device->getDeviceType() == te::InputDevice::waveDevice; }
     };
 
-    /** Every input this computer has for the song, in the device layer's order. */
+    /** Every input this computer has for the song, in the device layer's order: the device
+        manager's the song can use, audio then MIDI, each followed by the tracks' own, as
+        Tracktion's context lists them (its own instances, while there is one), each with its
+        INPUTDEVICE in the song (made as a context makes them). Where the engine holds the song
+        itself, from the device manager; a song not playing at all has none. */
     inline std::vector<Input> all (engine::OpenSong& song)
     {
         std::vector<Input> inputs;
         auto& edit = song.tracktionEdit();
 
-        for (auto* in : edit.getAllInputDevices())
-            inputs.push_back ({ in, engine::nodeOf (edit, in->state) });
+        if (edit.getCurrentPlaybackContext() != nullptr)
+        {
+            for (auto* in : edit.getAllInputDevices())
+                inputs.push_back ({ &in->getInputDevice(), engine::nodeOf (edit, in->state), in });
 
+            return inputs;
+        }
+
+        // (a song that isn't playing at all has none, as it never has: listing them makes them)
+        if (! engine::LivePlayback::isHeldAlone (edit))
+            return inputs;
+
+        auto& dm = edit.engine.getDeviceManager();
+        std::vector<Input> wave, midi;
+
+        // (each one's INPUTDEVICE made, where it isn't there yet, in the order a context makes
+        // them: the MIDI inputs, the audio, then each track's own)
+        auto add = [&edit] (std::vector<Input>& list, te::InputDevice& d)
+        {
+            list.push_back ({ &d, engine::nodeOf (edit, edit.getEditInputDevices().getInstanceStateForInputDevice (d)), nullptr });
+        };
+
+        for (int i = 0; i < dm.getNumMidiInDevices(); ++i)
+            if (auto mi = dm.getMidiInDevice (i); mi != nullptr && mi->isEnabled() && mi->isAvailableToEdit())
+                add (midi, *mi);
+
+        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+            if (auto* wi = dm.getWaveInDevice (i); wi != nullptr && wi->isEnabled() && wi->isAvailableToEdit())
+                add (wave, *wi);
+
+        for (auto* t : te::getAudioTracks (edit))
+        {
+            if (auto& d = t->getWaveInputDevice(); d.isEnabled())  add (wave, d);
+            if (auto& d = t->getMidiInputDevice(); d.isEnabled())  add (midi, d);
+        }
+
+        // (listed audio first, then MIDI, as Tracktion's context lists them)
+        inputs = std::move (wave);
+        inputs.insert (inputs.end(), midi.begin(), midi.end());
         return inputs;
     }
 
@@ -129,7 +175,13 @@ namespace SongInputs
             return paths;
         }
 
-        inline bool recording (const Input& in)     { return in.instance != nullptr && in.instance->isRecording(); }
+        inline bool recording (engine::OpenSong& song, const Input& in)
+        {
+            if (in.instance != nullptr)
+                return in.instance->isRecording();
+
+            return in.device != nullptr && engine::Recording::isInputRecording (song.tracktionEdit(), *in.device);
+        }
     }
 
     /** Arms (or disarms) a track: each input it records from. */
@@ -155,7 +207,7 @@ namespace SongInputs
         const auto inputs = on (song, track);
 
         for (auto& in : inputs)
-            if (detail::recording (in))
+            if (detail::recording (song, in))
                 return;
 
         const auto trackPath = detail::pathOf (song, track);
@@ -181,10 +233,10 @@ namespace SongInputs
         const auto inputs = on (song, track);
 
         for (auto& in : inputs)
-            if (detail::recording (in))
+            if (detail::recording (song, in))
                 return;
 
-        if (detail::recording (input))
+        if (detail::recording (song, input))
             return;
 
         const auto inputPath = input.node->path();
@@ -206,14 +258,30 @@ namespace SongInputs
         });
     }
 
+    /** Whether an input goes anywhere, as the song has it. */
+    inline bool goesAnywhere (const Input& in)
+    {
+        if (in.node != nullptr)
+            for (size_t i = 0; i < in.node->numChildren(); ++i)
+                if (in.node->child (i).hasType ("INPUTDEVICEDESTINATION"))
+                    return true;
+
+        return false;
+    }
+
     /** Gives a new track the next free mono audio input (one going to nothing yet), as part of
         the step under way. */
     inline void giveFreeMonoInput (engine::OpenSong& song, uint64_t track)
     {
         for (auto& in : all (song))
-            if (in.isAudio() && in.instance->getTargets().isEmpty() && ! in.instance->getInputDevice().getName().containsChar ('/'))
+            if (in.isAudio() && (in.instance != nullptr ? in.instance->getTargets().isEmpty() : ! goesAnywhere (in))
+                 && ! in.device->getName().containsChar ('/'))
             {
-                [[maybe_unused]] auto res = engine::edits::setTarget (*in.instance, te::EditItemID::fromRawID (track), true, true, 0);
+                if (in.instance != nullptr)
+                    [[maybe_unused]] auto res = engine::edits::setTarget (*in.instance, te::EditItemID::fromRawID (track), true, true, 0);
+                else
+                    [[maybe_unused]] auto res = engine::edits::setTarget (song.tracktionEdit(), *in.device, te::EditItemID::fromRawID (track), true, true, 0);
+
                 return;
             }
     }
@@ -235,7 +303,7 @@ namespace SongInputs
             if (! in.isMidi() || in.node == nullptr)
                 continue;
 
-            Plan plan { in.node->path(), {}, detail::recording (in) };
+            Plan plan { in.node->path(), {}, detail::recording (song, in) };
 
             for (size_t i = 0; i < in.node->numChildren(); ++i)
                 if (auto& d = in.node->child (i); d.hasType ("INPUTDEVICEDESTINATION"))
@@ -342,7 +410,7 @@ inline void showInputMenu (engine::OpenSong& song, uint64_t track, juce::Compone
     juce::PopupMenu m;
     auto* s = &song;
     const auto current = SongInputs::on (song, track);
-    auto isCurrent = [&] (const SongInputs::Input& in) { return ! current.empty() && current.front().instance == in.instance; };
+    auto isCurrent = [&] (const SongInputs::Input& in) { return ! current.empty() && current.front().device == in.device; };
 
     m.addItem ("No Input", true, current.empty(), [s, track] { SongInputs::clear (*s, track); });
 
@@ -352,10 +420,10 @@ inline void showInputMenu (engine::OpenSong& song, uint64_t track, juce::Compone
 
         for (auto& in : SongInputs::all (song))
             if (midi ? in.isMidi() : in.isAudio())
-                m.addItem (in.name(), in.node != nullptr, isCurrent (in), [s, track, instance = in.instance]
+                m.addItem (in.name(), in.node != nullptr, isCurrent (in), [s, track, device = in.device]
                 {
                     for (auto& i : SongInputs::all (*s))
-                        if (i.instance == instance)
+                        if (i.device == device)
                             SongInputs::choose (*s, track, i);
                 });
     }

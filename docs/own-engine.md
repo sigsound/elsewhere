@@ -5045,6 +5045,26 @@ nothing that plays sound depends on Tracktion's objects.
     went in, every block of the device's in turn, 1.195 s, as through a context. Failing with
     the takes said to start but not started: none started, no clip.
 
+    15h-6e-11g-5: a track's inputs chosen, armed and listed with no context of Tracktion's.
+    The input menu, arming, the MIDI inputs following the selected track and a new track's
+    free input (SongInputs) all listed the inputs from Tracktion's context's instances of
+    them: where the engine holds the song there are none, so there was nothing to choose.
+    Each input is now the device itself, with its INPUTDEVICE in the song and Tracktion's
+    instance only while there's a context. With none, they're listed from the device
+    manager, audio then MIDI, each followed by the tracks' own, as the context lists them,
+    and their INPUTDEVICEs made where they aren't there yet, in the order a context makes
+    them (MIDI, audio, then the tracks'), so the song is the same either way. Whether an
+    input is recording is the engine's, where there's no instance to ask. Test: the inputs
+    and arming comparison (300 random steps of choosing, clearing, arming, following,
+    freezing, undo and redo, against Tracktion's instances on a copy of the song) run again
+    with the song held by the engine alone: each track shows the same, and the song's the
+    same, node for node. Made in the order listed, the song differed in where the MIDI
+    inputs' nodes were. Failing with no inputs listed where there's no context: none to
+    choose, every track shown differently. A song that isn't playing at all (no context, not
+    held) still has none: listed from the device manager, a header showing a track's input
+    made the song's INPUTDEVICEs as it drew, and five of the views' comparisons with
+    Tracktion's way found the song changed where it hadn't been.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
