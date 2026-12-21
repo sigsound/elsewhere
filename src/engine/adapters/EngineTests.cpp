@@ -27829,6 +27829,9 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                      partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
                      juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " differ; " + juce::String (partsMade.lastDifference));
 
+            c.check ("live inputs: the engine's recordings of the inputs the song records from made and kept by the engine as recording starts",
+                     engine::Recording::getNumRecordingsKept() > 0, juce::String (engine::Recording::getNumRecordingsKept()));
+
             const auto countReads = engine::Recording::getRecordingCountReads();
             c.check ("live inputs: whether any take's recording, for the click, from the engine's count as Tracktion's context counts them",
                      countReads.first > 0 && countReads.second == 0,

@@ -4865,6 +4865,21 @@ nothing that plays sound depends on Tracktion's objects.
     a block, in where it is: the two read a moment apart as it played. It now allows a
     block, while playing.)
 
+    15h-6e-11e: the inputs recorded with no input instances needed. As recording starts, the
+    engine makes (or finds) its recording of each input the song records from (audio and
+    MIDI, enabled, armed in the song and making recordings) and the song's take feed keeps
+    it, for the context it was made for, let go of as the context goes. Whether an input
+    records is the song's say, the input's instance only compared where there is one.
+    Tracktion's instances still hold the same recordings, for what asks them; for tests,
+    `ELSEWHERE_RECORD_WITHOUT_INSTANCES` leaves them out of recording altogether (they hold
+    nothing). With them left out, the record and takes suites pass, and so do the live
+    cases but those recording from the rigs' hosted MIDI input, which the song doesn't have
+    (Tracktion's instance says whether it records: 18 checks; the hosted interface is the
+    test rigs', which keep their contexts). Tests: a check that the engine kept recordings
+    as recording started; the full suites, and the record, takes and live cases with the
+    instances left out. Failing with them left out and the engine not keeping its own:
+    nothing recorded (20 record suite failures).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -3907,6 +3907,8 @@ void LivePlayback::install (te::Engine& engine)
     // it's in the middle of)
     te::EditPlaybackContext::hostLetsGo = [] (te::EditPlaybackContext& context)
     {
+        Recording::contextGoing (context);
+
         auto& playing = guestPlaying();
         const std::unique_lock ul (playing.lock);
         std::erase_if (playing.songs, [&context] (SongParts* p) { return p->context.load() == &context; });
