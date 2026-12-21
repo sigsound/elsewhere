@@ -5081,6 +5081,20 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with no inputs found going to the track: nothing armed, and the record light
     out where Tracktion's lit.
 
+    15h-6e-11g-7: a move reaches the play head of a song the engine holds. Run with every
+    song held (ELSEWHERE_HOLD_SONGS, a switch for finding what's left; 35 of 3249 checks
+    failed, most of them tests reaching for Tracktion's instances or asking for a context
+    themselves, listed in the notes), two were the transport's: moving the play head, and a
+    recording thrown away going back to where playing started. Moving it put the position
+    on Tracktion's transport and a context's play head, but where the engine holds the song
+    there's no context, so the engine's play head stayed where it was, and the transport,
+    keeping where the song's been heard, read the old place back. The move now reaches the
+    engine's play head (hostPutsPlayHead, as a context's is moved). Test: a song held by the
+    engine alone, moved: its play head there, and read back there; recorded from 1.5 s and
+    stopped, thrown away: back at 1.5 s. With every song held, the song transport tests
+    now fail only where they ask for a context. Failing with the play head not moved: the
+    move check fails (the throwing away still passes, its move coming another way).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -12235,6 +12235,45 @@ namespace
                     wait (100);
                 }
 
+                // 15h-6e-11g-7: the same with the song held by the engine alone, no context of
+                // Tracktion's: a move reaches the engine's play head, and a recording thrown away
+                // goes back to where playing started (where the play head kept where it stopped,
+                // the transport read that back)
+                {
+                    auto heldEdit = te::createEmptyEdit (rig.engine, folder.getChildFile ("held-transport.tracktionedit"));
+                    heldEdit->ensureNumberOfAudioTracks (1);
+                    engine::LivePlayback::holdSongsAlone (true);
+                    Playback held (*heldEdit);
+                    held.connect();
+                    engine::LivePlayback::holdSongsAlone (false);
+                    wait (100);
+                    const bool isHeld = engine::LivePlayback::isHeldAlone (*heldEdit) && heldEdit->getCurrentPlaybackContext() == nullptr;
+
+                    held.setPosition (3.25);
+                    wait (100);
+                    const auto head = engine::LivePlayback::playHeadOf (*heldEdit);
+                    const double at = head.has_value() && head->at.has_value() ? *head->at : -1.0;
+                    c.check ("song transport, held by the engine alone: a move put on the song, the engine's play head following it there",
+                             isHeld && std::abs (engine::putPositionOf (*heldEdit) - 3.25) < 1.0e-9 && std::abs (at - 3.25) < 1.0e-4
+                               && std::abs (held.getPosition() - 3.25) < 1.0e-9,
+                             juce::String (isHeld ? "" : "not held; ") + "the song " + juce::String (engine::putPositionOf (*heldEdit), 6)
+                               + ", the engine's play head " + juce::String (at, 6) + ", read back " + juce::String (held.getPosition(), 6));
+
+                    held.setPosition (1.5);
+                    wait (100);
+                    held.record();
+                    wait (400);
+                    const double started = held.getTimeWhenStarted();
+                    heldEdit->getTransport().stop (true, false);
+                    wait (300);
+                    const double back = engine::putPositionOf (*heldEdit);
+                    c.check ("song transport, held by the engine alone: a recording thrown away goes back to where playing started",
+                             isHeld && std::abs (back - started) < 1.0e-9 && std::abs (started - 1.5) < 1.0e-9 && std::abs (held.getPosition() - 1.5) < 1.0e-9,
+                             "back at " + juce::String (back, 6) + ", started at " + juce::String (started, 6) + ", read back " + juce::String (held.getPosition(), 6));
+                    held.stopAndDisconnect();
+                    wait (100);
+                }
+
                 // 15h-6e-7e: every song stopped, and a song let go of the devices, by the engine's
                 // transport (which hears it)
                 {

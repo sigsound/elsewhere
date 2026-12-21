@@ -4256,6 +4256,7 @@ namespace
     };
 
     std::atomic<bool> songsHeldAlone { false };    // (off until play, stop and record go without a context)
+    std::atomic<bool> songsHeldByDefault { false };   // (ELSEWHERE_HOLD_SONGS: every song held so, to see what's left)
     std::atomic<int64_t> songsHeld { 0 }, songsHeldRefused { 0 };
 
     std::map<te::Edit*, std::unique_ptr<HeldSong>>& heldSongs()
@@ -4301,7 +4302,7 @@ namespace
             return false;
         };
 
-        if (! songsHeldAlone.load() || ! isOwn() || edit.isRendering() || edit.getIsPreviewEdit() || ! whyNotLive (edit).isEmpty()
+        if (! (songsHeldAlone.load() || songsHeldByDefault.load()) || ! isOwn() || edit.isRendering() || edit.getIsPreviewEdit() || ! whyNotLive (edit).isEmpty()
              || dm.isHostedAudioDeviceInterfaceInUse() || rate <= 0.0 || blockSize <= 0 || declineEveryBlock.load() || ! wholeBlocksByEngine.load())
             return heldSongs().count (&edit) > 0 ? refuse() : false;
 
@@ -4374,6 +4375,8 @@ bool LivePlayback::isHeldAlone (te::Edit& edit)             { return heldWithout
 
 void LivePlayback::install (te::Engine& engine)
 {
+    songsHeldByDefault = juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_HOLD_SONGS", {}).isNotEmpty();
+
     Recording::install (engine);     // and records what comes in
     Launching::install();            // and keeps launch handles
     MidiIntakeHost::install (engine);    // and takes in what MIDI inputs bring in
@@ -4727,6 +4730,15 @@ void LivePlayback::install (te::Engine& engine)
     };
 
     te::TransportControl::hostHasInputsRecording = [] (te::TransportControl& tc)    { return Recording::recordsAnyInput (tc.edit); };
+
+    te::TransportControl::hostPutsPlayHead = [] (te::TransportControl& tc, te::TimePosition to)
+    {
+        auto i = heldSongs().find (&tc.edit);
+        const double rate = tc.edit.engine.getDeviceManager().getSampleRate();
+
+        if (i != heldSongs().end() && rate > 0.0)
+            i->second->head->setPosition (te::toSamples (to, rate));
+    };
 
     te::TransportControl::hostStartsRecording = [] (te::TransportControl& tc, te::TimePosition start, te::TimePosition punchIn)
     {

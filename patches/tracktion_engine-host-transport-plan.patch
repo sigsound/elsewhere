@@ -9,7 +9,7 @@
  
      /** Ensures an active EditPlaybackContext has been created so this Edit can be played back.
          @param alwaysReallocate If true, this will always create a new playback graph.
-@@ -315,7 +315,80 @@
+@@ -315,7 +315,81 @@
  
      /** Stops all TransportControl[s] in the Engine playing. @see stop. */
      static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
@@ -35,7 +35,7 @@
 +        virtual TimePosition moveTo (TransportControl&, TimePosition requested) = 0;
 +        virtual TimePosition afterRecording (TransportControl&, TimePosition stoppedAt, TimePosition loopedAt, bool discarded) = 0;
 +    };
-+
+ 
 +    static inline std::function<HostMoves* (TransportControl&)> hostMoves;
 +
 +    /** Elsewhere: a host that keeps where the play head's been heard, writing it with
@@ -51,7 +51,7 @@
 +    static inline std::function<bool (TransportControl&)> hostHoldsSong;
 +    static inline std::function<void (TransportControl&)> hostStops;
 +    static inline std::function<void (TransportControl&)> hostLetsGoOfSong;
- 
++
 +    /** Elsewhere: where the host holds the song, what of recording a context would do, done by
 +        the host: its sync point (once the next block's moved it on, if asked), where it is
 +        (unlooped, if asked), whether any input records, its takes started (as from where it
@@ -59,6 +59,7 @@
 +    static inline std::function<std::optional<SyncPoint> (TransportControl&, bool waitForNextBlock)> hostSyncPoint;
 +    static inline std::function<TimePosition (TransportControl&, bool unlooped)> hostPosition;
 +    static inline std::function<bool (TransportControl&)> hostHasInputsRecording;
++    static inline std::function<void (TransportControl&, TimePosition)> hostPutsPlayHead;    // (moved to, as a context's play head is)
 +    static inline std::function<juce::Result (TransportControl&, TimePosition start, TimePosition punchIn)> hostStartsRecording;
 +    static inline std::function<juce::String (TransportControl&, TimePosition unloopedEnd, bool discard, bool letTakesFinish)> hostStopsRecording;
 +
@@ -90,7 +91,7 @@
      /** Restarts all TransportControl[s] in the Edit. @see stop. */
      static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
  
-@@ -402,6 +475,7 @@
+@@ -402,6 +476,7 @@
      struct TransportState;
      std::unique_ptr<TransportState> transportState;
      std::unique_ptr<EditPlaybackContext> playbackContext;
@@ -520,11 +521,10 @@
      if (! playbackContext)
          return std::nullopt;
  
-@@ -1646,7 +1831,49 @@
-     sectionPlayer.reset();
+@@ -1647,6 +1832,48 @@
  
      engine.getUIBehaviour().hideSafeRecordDialog (*this);
-+
+ 
 +    if (playbackContext == nullptr && heldByHost)
 +    {
 +        // Elsewhere: stopped by the host, holding the song itself (its takes too, if any)
@@ -548,7 +548,7 @@
 +                position = host->afterRecording (*this, recEndTime, recEndPos, discard);
 +            else
 +                position = discard ? transportState->startTime.get() : (looping ? recEndPos : recEndTime);
- 
++
 +            if (syncPoint)
 +                listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, discard);
 +        }
@@ -613,3 +613,12 @@
          auto range = getLoopRange();
          newPos = juce::jlimit (range.getStart(), range.getEnd(), newPos);
      }
+@@ -1723,6 +1963,8 @@
+ 
+     if (playbackContext != nullptr)
+         playHeadWrapper->setPosition (newPos);
++    else if (heldByHost && hostPutsPlayHead)
++        hostPutsPlayHead (*this, newPos);    // Elsewhere: the host's play head, holding the song
+ 
+     position = newPos;
+ 
