@@ -1737,6 +1737,9 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     };
 
     std::atomic<int64_t> clickRecordingReads { 0 }, clickRecordingDifferences { 0 }, clickRecordingSteps { 0 };
+    std::atomic<int64_t> rateReads { 0 }, rateDifferences { 0 }, partsMade { 0 };
+    std::atomic<double> lastRateGiven { 0.0 }, lastRateTaken { 0.0 };
+    std::atomic<bool> lastRateFirst { false };
 
     /** Whether any of the song's takes is recording, for the click: the engine's count
         (compared with Tracktion's context's count, while there's a context). Audio thread. */
@@ -2498,10 +2501,17 @@ namespace
     //==============================================================================
     /** The play head a song keeps time with as it plays live, as far as Tracktion's concerned:
         every call goes to the engine's Transport. */
+    class SongParts;
+
     class EnginePlayHead final : public tracktion::graph::PlayHead
     {
     public:
         using Range = juce::Range<int64_t>;
+
+        /** Plays the transport of the song's parts, keeping them while it's there. */
+        EnginePlayHead (std::shared_ptr<SongParts> p, Transport& t) : parts (std::move (p)), transport (t) {}
+
+        SongParts* getParts() const noexcept    { return parts.get(); }
 
         void setPosition (int64_t p) override                       { transport.setPosition (p); }
         void play (Range r, bool looped) override                   { transport.play (to (r), looped); }
@@ -2550,7 +2560,8 @@ namespace
         Transport& getTransport() noexcept      { return transport; }
 
     private:
-        Transport transport;
+        std::shared_ptr<SongParts> parts;
+        Transport& transport;
 
         static SampleRange to (Range r) noexcept        { return { r.getStart(), r.getEnd() }; }
         static Range from (SampleRange r) noexcept      { return { r.start, r.end }; }
@@ -2567,9 +2578,9 @@ namespace
     class EngineTiming final : public te::EditPlaybackContext::HostTiming
     {
     public:
-        EngineTiming (Transport& t, te::EditPlaybackContext& c)
-            : transport (t), context (c), timing (t), feed (Recording::takeFeedFor (c.edit)), playHead (songPlayHeadFor (c.edit)),
-              song (liveSongFor (c.edit))
+        EngineTiming (Transport& t, te::Edit& e)
+            : transport (t), edit (e), timing (t), feed (Recording::takeFeedFor (e)), playHead (songPlayHeadFor (e)),
+              song (liveSongFor (e))
         {
             Recording::setFedByEngine (*feed, true);
             playHead->transport.store (&transport);
@@ -2606,20 +2617,20 @@ namespace
 
             if (transport.isPlaying())
             {
-                const auto streamTime = context.edit.engine.getDeviceManager().getCurrentStreamTime();
-                const auto streamSample = static_cast<int64_t> (streamTime * context.getSampleRate() + 0.5);
+                const auto streamTime = edit.engine.getDeviceManager().getCurrentStreamTime();
+                const auto streamSample = static_cast<int64_t> (streamTime * sampleRate() + 0.5);
                 feedFrom = transport.referenceSamplePositionToTimelinePositionUnlooped (streamSample);
             }
         }
-        void resync (juce::Range<int64_t> r, double rate) override  { timing.resync ({ r.getStart(), r.getEnd() }, rate); }
-        void applyPending (double rate) override                    { timing.applyPending (rate); }
+        void resync (juce::Range<int64_t> r, double rate) override  { compareRate (rate); timing.resync ({ r.getStart(), r.getEnd() }, rate); }
+        void applyPending (double rate) override                    { compareRate (rate); timing.applyPending (rate); }
 
         juce::Range<int64_t> nextBlock (int numSamples, int& numToPlay, double& speedRatio) override
         {
             // The song's takes are fed the block that's come in, from where the song was as it
             // started
             if (feedFrom.has_value())
-                Recording::feedTakes (*feed, (double) *feedFrom / context.getSampleRate(), numSamples);
+                Recording::feedTakes (*feed, (double) *feedFrom / sampleRate(), numSamples);
 
             feedFrom.reset();
 
@@ -2661,7 +2672,7 @@ namespace
         {
             const auto* tempo = song != nullptr && song->isLive() && isOwn() ? song->getTempo() : nullptr;
             const auto hash = song != nullptr ? song->getTempoHash() : 0;
-            const auto rate = context.getSampleRate();
+            const auto rate = sampleRate();
             movedTo.reset();
             keepingBeats = tempo != nullptr && rate > 0.0;
 
@@ -2686,8 +2697,41 @@ namespace
             lastBeat = tempo->toBeats ((double) (split.isSplit ? split.second : split.first).end / rate);
         }
 
+    public:
+        /** What plays the song, which says the rate it plays at (its graph's, made again at a
+            new rate as the device's changes): Tracktion's context, for now. Main thread. */
+        void playedBy (const te::EditPlaybackContext* c) noexcept     { player.store (c, std::memory_order_release); }
+
+    private:
+        /** The rate the song plays at, as what plays it says (the device's, with nothing
+            playing it). */
+        double sampleRate() const
+        {
+            if (const auto* c = player.load (std::memory_order_acquire))
+                return c->getSampleRate();
+
+            return edit.engine.getDeviceManager().getSampleRate();
+        }
+
+        /** The rate a block's played at, compared with what the timing takes it to be. Audio
+            thread. */
+        void compareRate (double given) noexcept
+        {
+            rateReads.fetch_add (1, std::memory_order_relaxed);
+
+            if (given != sampleRate())
+            {
+                rateDifferences.fetch_add (1, std::memory_order_relaxed);
+                lastRateGiven.store (given);
+                lastRateTaken.store (sampleRate());
+                lastRateFirst.store (player.load() == nullptr);
+            }
+        }
+
+        std::atomic<const te::EditPlaybackContext*> player { nullptr };
+
         Transport& transport;
-        te::EditPlaybackContext& context;
+        te::Edit& edit;
         LiveTiming timing;
         std::shared_ptr<Recording::TakeFeed> feed;
         std::shared_ptr<SongPlayHead> playHead;
@@ -2699,12 +2743,65 @@ namespace
         std::optional<int64_t> movedTo;     // where this block's tempo change moved the play head
     };
 
-    /** Each playback context's timing, the engine's, for the context's block player (made
-        just after it). Main thread. */
-    std::map<te::EditPlaybackContext*, std::weak_ptr<EngineTiming>>& timingsByContext()
+    /** What the engine plays a song with, made by the engine for the song each time it's
+        made ready to play: its transport, its clock and its timing from block to block. None
+        of it needs Tracktion's context. Main thread to make, audio thread to play. */
+    class SongParts
     {
-        static std::map<te::EditPlaybackContext*, std::weak_ptr<EngineTiming>> timings;
-        return timings;
+    public:
+        explicit SongParts (te::Edit& e)
+            : edit (e), clock (std::make_shared<EngineClock> (liveSongFor (e))),
+              timing (std::make_shared<EngineTiming> (transport, e))
+        {
+            partsMade.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        te::Edit& edit;
+        Transport transport;
+        std::shared_ptr<EngineClock> clock;
+        std::shared_ptr<EngineTiming> timing;
+    };
+
+    /** The songs the guest plays: each song's parts, the latest made for it. Main thread. */
+    std::map<te::Edit*, std::weak_ptr<SongParts>>& guestSongs()
+    {
+        static std::map<te::Edit*, std::weak_ptr<SongParts>> songs;
+        return songs;
+    }
+
+    /** A song's parts, made by the engine and kept as the guest's for the song (in place of
+        any it had). Main thread. */
+    std::shared_ptr<SongParts> makeSongParts (te::Edit& edit)
+    {
+        auto& songs = guestSongs();
+
+        for (auto i = songs.begin(); i != songs.end();)
+            i = i->second.expired() ? songs.erase (i) : std::next (i);
+
+        auto parts = std::make_shared<SongParts> (edit);
+        songs[&edit] = parts;
+
+        auto& clocks = engineClocks();
+
+        for (auto i = clocks.begin(); i != clocks.end();)
+            i = i->second.expired() ? clocks.erase (i) : std::next (i);
+
+        clocks[&edit] = parts->clock;
+        return parts;
+    }
+
+    /** The parts the guest keeps for a song, the latest made, if any. Main thread. */
+    std::shared_ptr<SongParts> latestPartsFor (te::Edit& edit)
+    {
+        auto i = guestSongs().find (&edit);
+        return i != guestSongs().end() ? i->second.lock() : nullptr;
+    }
+
+    /** The parts of the song a play head plays, if the engine made it. */
+    SongParts* partsOf (tracktion::graph::PlayHead* p)
+    {
+        auto* own = dynamic_cast<EnginePlayHead*> (p);
+        return own != nullptr ? own->getParts() : nullptr;
     }
 
     class EngineBlockPlayer final : public te::EditPlaybackContext::HostBlockPlayer
@@ -3472,6 +3569,28 @@ std::pair<int64_t, int64_t> LivePlayback::getPlayingReads() noexcept
     return { playingReads.load(), playingDifferences.load() };
 }
 
+LivePlayback::SongPartsMade LivePlayback::getSongPartsMade()
+{
+    SongPartsMade made;
+    made.made = partsMade.load();
+    made.rateReads = rateReads.load();
+    made.rateDifferences = rateDifferences.load();
+    made.lastDifference = "last given " + std::to_string (lastRateGiven.load()) + ", taken " + std::to_string (lastRateTaken.load())
+                            + (lastRateFirst.load() ? " (with nothing playing it)" : "");
+
+    for (auto& [edit, weak] : guestSongs())
+        if (auto parts = weak.lock())
+            if (auto* context = edit->getCurrentPlaybackContext())
+            {
+                ++made.kept;
+
+                if (partsOf (context->getNodePlayHead()) == parts.get())
+                    ++made.playedByContext;
+            }
+
+    return made;
+}
+
 std::optional<SyncPoint> LivePlayback::syncPointOf (te::Edit& edit)
 {
     auto& clocks = engineClocks();
@@ -3609,14 +3728,9 @@ void LivePlayback::install (te::Engine& engine)
         if (! isOwn())
             return {};
 
-        auto clock = std::make_shared<EngineClock> (liveSongFor (edit));
-        auto& clocks = engineClocks();
-
-        for (auto i = clocks.begin(); i != clocks.end();)
-            i = i->second.expired() ? clocks.erase (i) : std::next (i);
-
-        clocks[&edit] = clock;
-        return clock;
+        // The song's parts, just made with the context's play head
+        auto parts = latestPartsFor (edit);
+        return parts != nullptr ? parts->clock : nullptr;
     };
 
     // Each song's whole block, played by the engine where it can
@@ -3625,18 +3739,22 @@ void LivePlayback::install (te::Engine& engine)
         if (! isOwn())
             return {};
 
-        auto& timings = timingsByContext();
-        auto found = timings.find (&context);
-        auto timing = found != timings.end() ? found->second.lock() : nullptr;
-        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), std::move (timing));
+        // The song's parts, just made with the context's play head (which the context, being
+        // made, can't give yet)
+        auto parts = latestPartsFor (context.edit);
+        return std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), parts != nullptr ? parts->timing : nullptr);
     };
 
-    te::EditPlaybackContext::makePlayHead = [] (te::Edit&) -> std::unique_ptr<tracktion::graph::PlayHead>
+    // The song's parts made by the engine as Tracktion's context is made: the context's play
+    // head plays their transport, and its clock and timing are theirs
+    te::EditPlaybackContext::makePlayHead = [] (te::Edit& edit) -> std::unique_ptr<tracktion::graph::PlayHead>
     {
         if (! isOwn())
             return {};
 
-        return std::make_unique<EnginePlayHead>();
+        auto parts = makeSongParts (edit);
+        auto& transport = parts->transport;
+        return std::make_unique<EnginePlayHead> (std::move (parts), transport);
     };
 
     // Where playing and recording start, and where the play head moves, decided by the engine
@@ -3807,16 +3925,10 @@ void LivePlayback::install (te::Engine& engine)
         if (! isOwn())
             return {};
 
-        if (auto* own = dynamic_cast<EnginePlayHead*> (&playHead))
+        if (auto* parts = partsOf (&playHead))
         {
-            auto timing = std::make_shared<EngineTiming> (own->getTransport(), context);
-            auto& timings = timingsByContext();
-
-            for (auto i = timings.begin(); i != timings.end();)
-                i = i->second.expired() ? timings.erase (i) : std::next (i);
-
-            timings[&context] = timing;
-            return timing;
+            parts->timing->playedBy (&context);
+            return parts->timing;
         }
 
         return {};

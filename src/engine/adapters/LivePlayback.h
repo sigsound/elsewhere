@@ -83,6 +83,19 @@ namespace elsewhere::engine
             playing and looping, its loop, where it is as if it hadn't looped (in seconds), and
             how late the engine plays it (in samples, the latest of the outputs it plays into);
             nothing while the engine keeps no transport for it. Main thread. */
+        /** For tests: how many sets of parts (transport, clock, timing) the engine has made
+            for songs to play, how many the guest keeps now for songs with a playback context,
+            how many of those are the ones the context plays, and how many times the rate the
+            engine's timing plays at was compared with Tracktion's context's, and differed. */
+        struct SongPartsMade
+        {
+            int64_t made = 0, rateReads = 0, rateDifferences = 0;
+            int kept = 0, playedByContext = 0;
+            std::string lastDifference;
+        };
+
+        SongPartsMade getSongPartsMade();
+
         struct TransportNow
         {
             bool playing = false, looping = false;

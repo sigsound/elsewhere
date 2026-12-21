@@ -11707,6 +11707,15 @@ namespace
                 Playback::Watch watch (*edit, [&] { ++heard; });
                 wait (100);
 
+                // 15h-6e-11c: the song's transport, clock and timing made by the engine as one
+                // set, kept as the guest's for the song, the ones its context plays
+                {
+                    const auto parts = engine::LivePlayback::getSongPartsMade();
+                    c.check ("song transport: the song's transport, clock and timing made by the engine as one set, kept by the guest, the ones the context plays",
+                             parts.kept >= 1 && parts.playedByContext == parts.kept,
+                             juce::String (parts.playedByContext) + " of " + juce::String (parts.kept) + " kept are played by their song's context");
+                }
+
                 // 15h-6e-7b-2: a move put on the song by the engine, Tracktion's transport and the
                 // engine's play head following it there
                 {
@@ -27801,6 +27810,11 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             recordingNamesDoneBetter (c, engine, outDir);
             takeFilesAgainstTracktion (c, engine, outDir);
 
+            const auto partsMade = engine::LivePlayback::getSongPartsMade();
+            c.check ("live inputs: the rate songs' timing plays at, as each block's played",
+                     partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
+                     juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " differ; " + juce::String (partsMade.lastDifference));
+
             const auto countReads = engine::Recording::getRecordingCountReads();
             c.check ("live inputs: whether any take's recording, for the click, from the engine's count as Tracktion's context counts them",
                      countReads.first > 0 && countReads.second == 0,
@@ -28110,6 +28124,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                  engine::Launching::getNumHandlesShared() > 0, juce::String (engine::Launching::getNumHandlesShared()) + " shared");
         c.check ("recording stopped with the engine stopping its audio takes itself, all through the tests",
                  engine::Recording::getNumStopsByEngine() > 0, juce::String (engine::Recording::getNumStopsByEngine()) + " stops");
+        const auto partsMade = engine::LivePlayback::getSongPartsMade();
+        c.check ("songs' transport, clock and timing made by the engine as one set for each song, none needing Tracktion's context: the rate the timing plays at as the context has it, all through the tests",
+                 partsMade.made > 0 && partsMade.rateReads > 0 && partsMade.rateDifferences == 0,
+                 juce::String (partsMade.made) + " sets made; " + juce::String (partsMade.rateDifferences) + " of " + juce::String (partsMade.rateReads) + " rates differ; " + juce::String (partsMade.lastDifference));
         const auto countReads = engine::Recording::getRecordingCountReads();
         c.check ("whether any take's recording, for the click: from the engine's count of the song's takes, all through the tests, as Tracktion's context counts them",
                  countReads.first > 0 && countReads.second == 0,

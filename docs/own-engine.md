@@ -4814,6 +4814,22 @@ nothing that plays sound depends on Tracktion's objects.
     the second half of an or, where nothing's counted; the sabotage passed until the count
     was read on every block.)
 
+    15h-6e-11c: a song's transport, clock and timing are made by the engine as one set (the
+    song's parts), each time the song's made ready to play, and kept as the guest's for the
+    song; none of it needs Tracktion's context to be made. The timing plays at the rate what
+    plays the song says (its graph's, made again at a new rate as the device's changes, the
+    same parts playing on): Tracktion's context, for now, the guest's in 11d; and compared
+    with the rate each block's played at. It reads the stream's time from the device. (The
+    device's own rate differed from the graph's for 254 of 72671 blocks, as it changed before
+    the graph was made again; the rate the last block was played at, for 132 of 31020 in the
+    live cases, and placed a take 991 samples short.) The
+    context's play head plays the parts' transport and keeps them; its clock, timing and
+    block player are the parts' (the latest made for the song, as the context, still being
+    made, can't give its play head yet). Tests: a song transport check that the parts the
+    guest keeps are the ones the context plays; a global check of the rate; the full suites.
+    Failing with the context given a clock of its own, not the parts': the song's beats lost
+    (35 failures in the live cases).
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
