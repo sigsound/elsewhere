@@ -5026,6 +5026,25 @@ nothing that plays sound depends on Tracktion's objects.
     they all still do: the suites as before are the test. It's what lets a song the engine
     holds record, next.
 
+    15h-6e-11g-4: a song the engine holds records, with no context of Tracktion's. Recording
+    went through the context: its sync point, where it is, which inputs record, and starting
+    and stopping their takes. Where the engine holds the song, the transport now asks the
+    engine for each: its sync point from the engine's clock (once a block has moved it on, as
+    the context waits), where it is from the engine's transport, whether any input records
+    from the song, and the takes got ready, started and stopped by the engine itself (the
+    same functions a context's hooks now call, made for the edit). Stopping recording stops
+    playing too, and whichever comes second finds no take recording, so does nothing. A held
+    song's clock is lined up with the device's time as it first plays, as the device manager
+    lines up a context's: without that, its takes were fed the song's time from where the
+    device's clock had got to, and a take opened with as much silence as the device had run.
+    Lined up a block out (as the context's is a block ahead), a take opened with a block of
+    silence. The recordings kept for a held song are let go of with it: left, a later song
+    at the same address fed takes from a device that had gone. Test: the input routed and
+    armed with no instance of Tracktion's, recorded from stopped and stopped: no context
+    made, the takes started and stopped once each by the engine, one clip, and its take what
+    went in, every block of the device's in turn, 1.195 s, as through a context. Failing with
+    the takes said to start but not started: none started, no clip.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

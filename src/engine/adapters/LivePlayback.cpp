@@ -2982,6 +2982,7 @@ namespace
         std::atomic<EngineBlockPlayer*> player { nullptr };             // what plays its blocks, while it's there
         std::atomic<te::EditPlaybackContext*> context { nullptr };      // Tracktion's, for now, told what's played
         std::atomic<double> audible { 0.0 };    // where it's heard, where there's no context to keep it
+        bool inStepWithDevice = false;          // (where there's no context: its clock lined up with the device's, audio thread)
     };
 
     /** The songs the guest plays itself, as the device thread reads them: changed on the main
@@ -3905,6 +3906,21 @@ namespace
             // The block started, and played whole where the engine can; where it can't,
             // Tracktion's graph plays it, as the device manager has the context fill it (where
             // the engine holds the song with no context, there's nothing else to play it)
+            // (where there's no context to line its clock up with the device's, lined up by the
+            // engine as it first plays: as the device manager lines up a context's, from the
+            // device's time for the block)
+            if (context == nullptr && ! parts->inStepWithDevice)
+            {
+                const double rate = parts->edit.engine.getDeviceManager().getSampleRate();
+
+                if (rate > 0.0)
+                {
+                    const auto streamSample = static_cast<int64_t> (parts->edit.engine.getDeviceManager().getCurrentStreamTime() * rate + 0.5);
+                    parts->timing->resync ({ streamSample, streamSample + numSamples }, rate);
+                    parts->inStepWithDevice = true;
+                }
+            }
+
             parts->timing->blockStarted();
 
             if (context != nullptr)
@@ -4264,6 +4280,7 @@ namespace
             std::erase_if (playing.songs, [parts] (SongParts* p) { return p == parts; });
         }
 
+        Recording::heldSongGoing (edit);
         heldSongs().erase (i);
     }
 
@@ -4547,7 +4564,7 @@ void LivePlayback::install (te::Engine& engine)
         auto* context = tc.edit.getCurrentPlaybackContext();
         const auto head = connectedPlayHead (tc.edit);
 
-        if (! isOwn() || context == nullptr || head == nullptr)
+        if (! isOwn() || (context == nullptr && ! heldWithoutContext (tc.edit)) || head == nullptr)
             return std::nullopt;
 
         // From the engine's clock, or Tracktion's context's while the engine isn't keeping it
@@ -4564,7 +4581,7 @@ void LivePlayback::install (te::Engine& engine)
 
         const auto ours = TransportPlan::punchIn (transportSongOf (tc), *now,
                                                   punchInTime ? std::optional<double> (punchInTime->inSeconds()) : std::nullopt,
-                                                  context->getSampleRate());
+                                                  context != nullptr ? context->getSampleRate() : tc.edit.engine.getDeviceManager().getSampleRate());
         head->recording = true;
         head->recordAsked = true;   // (asked for while it plays: no play head set up for it)
         punchesPlanned.fetch_add (1, std::memory_order_relaxed);
@@ -4668,6 +4685,57 @@ void LivePlayback::install (te::Engine& engine)
     {
         if (auto i = heldSongs().find (&tc.edit); i != heldSongs().end())
             i->second->head->stop();
+    };
+
+    // What of recording a context would do, done by the engine where it holds the song
+    te::TransportControl::hostSyncPoint = [] (te::TransportControl& tc, bool waitForNextBlock) -> std::optional<te::SyncPoint>
+    {
+        auto first = LivePlayback::syncPointOf (tc.edit);
+
+        // (once a block's moved it on, as the guest plays every block: as long as the device
+        // plays, which it may not, so only for a while)
+        if (waitForNextBlock && first.has_value())
+            for (const auto start = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - start < std::chrono::milliseconds (500);)
+            {
+                auto now = LivePlayback::syncPointOf (tc.edit);
+
+                if (! now.has_value() || now->referenceSample != first->referenceSample)
+                {
+                    first = now;
+                    break;
+                }
+
+                std::this_thread::sleep_for (std::chrono::milliseconds (1));
+            }
+
+        if (! first.has_value())
+            return std::nullopt;
+
+        return toTracktion (*first);
+    };
+
+    te::TransportControl::hostPosition = [] (te::TransportControl& tc, bool unlooped) -> te::TimePosition
+    {
+        auto i = heldSongs().find (&tc.edit);
+        const double rate = tc.edit.engine.getDeviceManager().getSampleRate();
+
+        if (i == heldSongs().end() || rate <= 0.0)
+            return tc.getPosition();
+
+        auto& transport = i->second->parts->transport;
+        return te::TimePosition::fromSeconds ((double) (unlooped ? transport.getUnloopedPosition() : transport.getPosition()) / rate);
+    };
+
+    te::TransportControl::hostHasInputsRecording = [] (te::TransportControl& tc)    { return Recording::recordsAnyInput (tc.edit); };
+
+    te::TransportControl::hostStartsRecording = [] (te::TransportControl& tc, te::TimePosition start, te::TimePosition punchIn)
+    {
+        return Recording::startTakesAlone (tc.edit, start, punchIn);
+    };
+
+    te::TransportControl::hostStopsRecording = [] (te::TransportControl& tc, te::TimePosition unloopedEnd, bool discard, bool letTakesFinish)
+    {
+        return Recording::stopTakesAlone (tc.edit, unloopedEnd, discard, letTakesFinish);
     };
 
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)

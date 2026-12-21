@@ -9,7 +9,7 @@
  
      /** Ensures an active EditPlaybackContext has been created so this Edit can be played back.
          @param alwaysReallocate If true, this will always create a new playback graph.
-@@ -315,7 +315,70 @@
+@@ -315,7 +315,80 @@
  
      /** Stops all TransportControl[s] in the Engine playing. @see stop. */
      static void stopAllTransports (Engine&, bool discardRecordings, bool clearDevices);
@@ -52,6 +52,16 @@
 +    static inline std::function<void (TransportControl&)> hostStops;
 +    static inline std::function<void (TransportControl&)> hostLetsGoOfSong;
  
++    /** Elsewhere: where the host holds the song, what of recording a context would do, done by
++        the host: its sync point (once the next block's moved it on, if asked), where it is
++        (unlooped, if asked), whether any input records, its takes started (as from where it
++        plays from, punching in where asked) and stopped (with any error said). */
++    static inline std::function<std::optional<SyncPoint> (TransportControl&, bool waitForNextBlock)> hostSyncPoint;
++    static inline std::function<TimePosition (TransportControl&, bool unlooped)> hostPosition;
++    static inline std::function<bool (TransportControl&)> hostHasInputsRecording;
++    static inline std::function<juce::Result (TransportControl&, TimePosition start, TimePosition punchIn)> hostStartsRecording;
++    static inline std::function<juce::String (TransportControl&, TimePosition unloopedEnd, bool discard, bool letTakesFinish)> hostStopsRecording;
++
 +    /** Elsewhere: whether the host holds the song (no context made for it). */
 +    bool isHeldByHost() const noexcept                          { return heldByHost; }
 +
@@ -80,7 +90,7 @@
      /** Restarts all TransportControl[s] in the Edit. @see stop. */
      static std::vector<std::unique_ptr<ScopedContextAllocator>> restartAllTransports (Engine&, bool clearDevices);
  
-@@ -402,6 +465,7 @@
+@@ -402,6 +475,7 @@
      struct TransportState;
      std::unique_ptr<TransportState> transportState;
      std::unique_ptr<EditPlaybackContext> playbackContext;
@@ -119,10 +129,10 @@
 +            heldByHost = true;
 +            transportState->playbackContextAllocation = transportState->playbackContextAllocation + 1;
 +        }
- 
++
 +        return;
 +    }
-+
+ 
      if (playbackContext == nullptr)
      {
 +        if (heldByHost)
@@ -154,7 +164,18 @@
      playbackContext.reset();
      clearPlayingFlags();
      transportState->playbackContextAllocation = std::max (0, transportState->playbackContextAllocation - 1);
-@@ -1041,6 +1081,9 @@
+@@ -1032,6 +1072,10 @@
+ //==============================================================================
+ bool TransportControl::areAnyInputsRecording()
+ {
++    // Elsewhere: the host's to say, holding the song (no context, so no instances)
++    if (playbackContext == nullptr && heldByHost && hostHasInputsRecording)
++        return hostHasInputsRecording (*this);
++
+     for (auto in : edit.getAllInputDevices())
+         if (in->isRecordingActive())
+             return true;
+@@ -1041,6 +1085,9 @@
  
  void TransportControl::clearPlayingFlags()
  {
@@ -164,7 +185,7 @@
      transportState->playing = false;
      transportState->recording = false;
      transportState->safeRecording = false;
-@@ -1052,6 +1095,18 @@
+@@ -1052,6 +1099,18 @@
  {
      CRASH_TRACER
  
@@ -183,7 +204,7 @@
      if (playbackContext == nullptr)
          return;
  
-@@ -1083,6 +1138,8 @@
+@@ -1083,6 +1142,8 @@
      }
  
      // Update the transport state from the playhead if we have one
@@ -192,7 +213,7 @@
      if (isPlayContextActive()
           && (! transportState->userDragging)
           && juce::Time::getMillisecondCounter() - transportState->lastUserDragTime > 200)
-@@ -1099,13 +1156,14 @@
+@@ -1099,12 +1160,13 @@
              // transport position, keep the precisely-set position rather than replacing
              // it with the quantised readback (which would show e.g. 8|4|959 instead of 9|1|000)
              if (toSamples (currentTime, sampleRate) != toSamples (position.get(), sampleRate))
@@ -203,15 +224,14 @@
 +                would = currentTime;
          }
      }
- 
++
 +    // Elsewhere: or the host keeps it
 +    if (! (hostKeepsPosition && hostKeepsPosition (*this, would)) && would)
 +        hostHeardAt (*would);
-+
+ 
      // Periodically update the loop times from the transport state
      if (--loopUpdateCounter == 0)
-     {
-@@ -1360,7 +1418,19 @@
+@@ -1360,7 +1422,19 @@
          if (transportState->justSendMMCIfEnabled && sendMMCStartPlay())
              return;
  
@@ -232,7 +252,7 @@
          {
              const auto cursorPos = position.get();
              const auto loopRange = getLoopRange();
-@@ -1403,14 +1473,23 @@
+@@ -1403,14 +1477,23 @@
  
          ensureContextAllocated();
  
@@ -262,7 +282,38 @@
          }
          else
          {
-@@ -1445,6 +1524,10 @@
+@@ -1439,12 +1522,40 @@
+         if (transportState->allowRecordingIfNoInputsArmed || areAnyInputsRecording())
+         {
+             // If we're already playing, just start the armed inputs recording and enable the click track
+-            if (isPlaying())
++            if (isPlaying() && playbackContext == nullptr && heldByHost)
+             {
++                // Elsewhere: the host holds the song: its takes started by the host as it plays
++                punchInPoint = hostSyncPoint ? hostSyncPoint (*this, false) : std::nullopt;
++
++                if (! punchInPoint)
++                    return std::nullopt;
++
++                if (hostPunchesIn)
++                    if (auto host = hostPunchesIn (*this, *punchInPoint, std::nullopt, *punchInPoint))
++                        punchInPoint = *host;
++
++                if (edit.recordingPunchInOut)
++                    punchRange = getLoopRange();
++
++                const auto currentPos = hostPosition (*this, false);
++                const auto punchInTime = edit.recordingPunchInOut ? getLoopRange().getStart() : currentPos;
++
++                if (auto r = hostStartsRecording (*this, currentPos, punchInTime); r.failed())
++                    engine.getUIBehaviour().showWarningMessage (r.getErrorMessage());
++
++                transportState->safeRecording = engine.getPropertyStorage().getProperty (SettingID::safeRecord, false);
++                sendChangeMessage();
++            }
++            else if (isPlaying())
++            {
+                 assert (playbackContext);
  
                  punchInPoint = playbackContext->getSyncPoint();
  
@@ -273,7 +324,7 @@
                  if (edit.recordingPunchInOut)
                      punchRange = getLoopRange();
  
-@@ -1461,8 +1544,20 @@
+@@ -1461,9 +1572,21 @@
                  const auto loopRange = getLoopRange();
                  transportState->startTime   = position.get();
                  transportState->endTime     = Edit::getMaximumEditEnd();
@@ -281,7 +332,7 @@
  
 -                if (looping)
 +                if (host)
-+                {
+                 {
 +                    if (host->whyNot.isNotEmpty())
 +                    {
 +                        engine.getUIBehaviour().showWarningMessage (host->whyNot);
@@ -292,10 +343,11 @@
 +                    transportState->endTime   = host->end;
 +                }
 +                else if (looping)
-                 {
++                {
                      if (loopRange.getLength() < 2s)
                      {
-@@ -1489,8 +1584,8 @@
+                         engine.getUIBehaviour().showWarningMessage (TRANS("To record in loop mode, the length of loop must be greater than 2 seconds."));
+@@ -1489,8 +1612,8 @@
                          transportState->startTime = 0s;
                  }
  
@@ -306,15 +358,22 @@
                  const auto& ts = edit.tempoSequence;
  
                  if (numCountInBeats > 0)
-@@ -1521,26 +1616,30 @@
+@@ -1519,44 +1642,66 @@
  
-                 if (playbackContext)
-                 {
+                 ensureContextAllocated();
+ 
+-                if (playbackContext)
+-                {
 -                    if (edit.getNumCountInBeats() > 0)
 -                        playHeadWrapper->setLoopTimes (true, { transportState->startTime.get(), Edit::getMaximumEditEnd() });
--
++                // Elsewhere: or the host holds the song itself (no context)
++                const bool held = playbackContext == nullptr && heldByHost;
+ 
 -                    if (looping)
-+                    if (! (hostSetsUpPlayHead && hostSetsUpPlayHead (*this, true, { transportState->startTime.get(), transportState->endTime.get() }, prerollStart)))
++                if (playbackContext || held)
++                {
++                    if (! (hostSetsUpPlayHead && hostSetsUpPlayHead (*this, true, { transportState->startTime.get(), transportState->endTime.get() }, prerollStart))
++                         && playbackContext)
                      {
 -                        // The order of this is critical as the audio thread might jump in and reset the
 -                        // roll-in-to-loop status of the loop-range is not set first
@@ -354,7 +413,40 @@
                      position = prerollStart;
  
                      // Prepare the recordings after the playhead has been setup to avoid synchronisation problems
-@@ -1564,13 +1663,21 @@
+                     {
+-                        playbackContext->blockUntilSyncPointChange();
++                        if (playbackContext)
++                            playbackContext->blockUntilSyncPointChange();
+ 
+                         if (edit.recordingPunchInOut)
+                             punchRange = getLoopRange();
+ 
+-                        const auto currentSyncPoint = playbackContext->getSyncPoint();
++                        const auto currentSyncPoint = playbackContext ? playbackContext->getSyncPoint()
++                                                                      : (hostSyncPoint ? hostSyncPoint (*this, true) : std::nullopt);
++
++                        if (! currentSyncPoint)
++                        {
++                            clearPlayingFlags();
++
++                            if (held && hostStops)
++                                hostStops (*this);
++
++                            return std::nullopt;
++                        }
++
+                         const auto punchInTime = transportState->startTime.get();
+                         const auto punchInBeat = ts.toBeats (punchInTime);
+                         const auto timeNow = currentSyncPoint->time;
+                         const auto beatNow = ts.toBeats (timeNow);
+                         const auto beatsUntilPunchIn = punchInBeat - beatNow;
+-                        const auto samplesUntilPunchIn = toSamples (punchInTime - timeNow, playbackContext->getSampleRate());
++                        const auto samplesUntilPunchIn = toSamples (punchInTime - timeNow, playbackContext ? playbackContext->getSampleRate()
++                                                                                                           : engine.getDeviceManager().getSampleRate());
+                         punchInPoint = SyncPoint { .referenceSamplePosition = currentSyncPoint->referenceSamplePosition + samplesUntilPunchIn,
+                                                    .monotonicBeat = { currentSyncPoint->monotonicBeat.v + beatsUntilPunchIn },
+                                                    .unloopedTime = punchInTime,
+@@ -1564,13 +1709,25 @@
                                                     .beat = ts.toBeats (transportState->startTime.get()) } ;
                          jassert (juce::approximatelyEqual (currentSyncPoint->time.inSeconds(), currentSyncPoint->unloopedTime.inSeconds()));
  
@@ -365,7 +457,12 @@
                          TransportHelpers::resyncLauncherClips (*this, punchInPoint, false);
                      }
  
-                     playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
+-                    playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
++                    if (playbackContext)
++                        playbackContext->prepareForRecording (prerollStart, transportState->startTime.get());
++                    else if (hostStartsRecording)
++                        if (auto r = hostStartsRecording (*this, prerollStart, transportState->startTime.get()); r.failed())
++                            engine.getUIBehaviour().showWarningMessage (r.getErrorMessage());
  
 -                    if (edit.getNumCountInBeats() > 0)
 +                    if (host)
@@ -377,13 +474,13 @@
                          // As the pre-roll will be "num count in beats - 0.5" we have to add that back on before our calculation
                          // We also roll back 0.5 beats the end time to avoid hearing a block that starts directly or just before a beat
                          const auto clickStartBeat = ts.toBeats (prerollStart);
-@@ -1584,8 +1691,12 @@
+@@ -1584,8 +1741,12 @@
                          edit.setClickTrackRange ({});
                      }
  
 -                    playHeadWrapper->setPosition (prerollStart);
 -                    playHeadWrapper->postPlay();
-+                    if (! (hostGoes && hostGoes (*this, prerollStart)))
++                    if (! (hostGoes && hostGoes (*this, prerollStart)) && playbackContext)
 +                    {
 +                        playHeadWrapper->setPosition (prerollStart);
 +                        playHeadWrapper->postPlay();
@@ -392,30 +489,79 @@
                      transportState->playing = true; // N.B. set these after the devices have been rebuilt and the playingFlag has been set
                      screenSaverDefeater = std::make_unique<ScreenSaverDefeater>();
                  }
-@@ -1612,6 +1723,9 @@
+@@ -1612,6 +1773,30 @@
  
  std::optional<SyncPoint> TransportControl::performStopRecording()
  {
 +    if (hostRecordingStops)
 +        hostRecordingStops (*this);
 +
++    // Elsewhere: the host holds the song: its takes stopped by the host
++    if (playbackContext == nullptr && heldByHost)
++    {
++        if (isRecording())
++            return std::nullopt;
++
++        const bool discardRecordings = transportState->discardRecordings;
++        const auto syncPoint = hostSyncPoint ? hostSyncPoint (*this, false) : std::nullopt;
++
++        if (! syncPoint)
++            return std::nullopt;
++
++        if (hostStopsRecording)
++            if (auto err = hostStopsRecording (*this, syncPoint->unloopedTime, discardRecordings, isPlaying()); err.isNotEmpty())
++                engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err);
++
++        sendChangeMessage();
++        listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, discardRecordings);
++        return syncPoint;
++    }
++
      if (! playbackContext)
          return std::nullopt;
  
-@@ -1647,6 +1761,21 @@
+@@ -1646,7 +1831,49 @@
+     sectionPlayer.reset();
  
      engine.getUIBehaviour().hideSafeRecordDialog (*this);
- 
++
 +    if (playbackContext == nullptr && heldByHost)
 +    {
-+        // Elsewhere: stopped by the host, holding the song itself
-+        clearPlayingFlags();
++        // Elsewhere: stopped by the host, holding the song itself (its takes too, if any)
++        if (isRecording() && hostStopsRecording && hostPosition)
++        {
++            const auto recEndTime = hostPosition (*this, true);
++            const auto recEndPos  = hostPosition (*this, false);
++            const bool discard = transportState->discardRecordings;
 +
-+        if (hostStops)
-+            hostStops (*this);
++            clearPlayingFlags();
 +
-+        if (hostKeepsPosition)
-+            hostKeepsPosition (*this, std::nullopt);
++            if (hostStops)
++                hostStops (*this);
++
++            const auto syncPoint = hostSyncPoint ? hostSyncPoint (*this, false) : std::nullopt;
++
++            if (auto err = hostStopsRecording (*this, recEndTime, discard, false); err.isNotEmpty())
++                engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err);
++
++            if (auto* host = hostMoves ? hostMoves (*this) : nullptr)
++                position = host->afterRecording (*this, recEndTime, recEndPos, discard);
++            else
++                position = discard ? transportState->startTime.get() : (looping ? recEndPos : recEndTime);
+ 
++            if (syncPoint)
++                listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, discard);
++        }
++        else
++        {
++            clearPlayingFlags();
++
++            if (hostStops)
++                hostStops (*this);
++
++            if (hostKeepsPosition)
++                hostKeepsPosition (*this, std::nullopt);
++        }
 +
 +        transportState->clearDevicesOnStop = false;
 +        return;
@@ -424,7 +570,7 @@
      if (playbackContext == nullptr)
      {
          jassert (! (isPlaying() || isRecording()));
-@@ -1672,9 +1801,12 @@
+@@ -1672,9 +1899,12 @@
          playbackContext->stopRecording (recEndTime, transportState->discardRecordings)
              .map_error ([this] (auto err) { engine.getUIBehaviour().showWarningAlert (TRANS("Recording"), err); });
  
@@ -440,7 +586,7 @@
  
          listeners.call (&TransportControl::Listener::recordingStopped, *syncPoint, transportState->discardRecordings);
      }
-@@ -1698,6 +1830,12 @@
+@@ -1698,6 +1928,12 @@
          sendMMCCommand (juce::MidiMessage::mmc_stop);
  }
  
@@ -453,7 +599,7 @@
  void TransportControl::performPositionChange()
  {
      CRASH_TRACER
-@@ -1710,8 +1848,12 @@
+@@ -1710,8 +1946,12 @@
  
      auto newPos = TimePosition::fromSeconds (static_cast<double> (state[IDs::position]));
  

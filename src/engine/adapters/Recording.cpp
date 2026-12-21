@@ -143,6 +143,7 @@ namespace
 
     std::atomic<int64_t> targetReads { 0 }, targetsDiffering { 0 };
     std::atomic<int> startsPrepared { 0 };
+    std::atomic<int64_t> takesStartedAlone { 0 }, takesStoppedAlone { 0 };     // (songs the engine holds, no context)
     std::atomic<bool> enginesStartTakes { true }, enginesStopTakes { true };
     std::atomic<int> stopsByEngine { 0 }, recordingsMade { 0 };
 
@@ -2445,6 +2446,125 @@ namespace
             }
     }
 
+    //==============================================================================
+    /** The engine's takes got ready, as recording starts: the recordings of each input the
+        song records from kept (made for the edit, and the context where there is one), then
+        each's takes got ready (its audio inputs, latest first, then its MIDI inputs, as
+        Tracktion's context goes through them). Any error leaves none ready. Message thread. */
+    te::EditPlaybackContext::HostTakes prepareTakes (te::Edit& edit, te::EditPlaybackContext* context, te::TimePosition start, te::TimePosition punchIn)
+    {
+        keepRecordingsFor (edit, context);
+
+        const auto feed = takeFeedFor (edit);
+        te::EditPlaybackContext::HostTakes result;
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
+        }
+
+        std::vector<EngineMidiRecording*> midi (feed->midiRecordings.rbegin(), feed->midiRecordings.rend());
+
+        auto dropAll = [&]
+        {
+            for (auto* r : recordings)  r->dropTakes();
+            for (auto* r : midi)        r->dropTakes();
+        };
+
+        for (auto* r : recordings)
+        {
+            result.error = r->prepareTakes (start, punchIn, result.any);
+
+            if (result.error.isNotEmpty())
+                break;
+        }
+
+        for (auto* r : midi)
+        {
+            if (result.error.isNotEmpty())
+                break;
+
+            result.error = r->prepareTakes (start, punchIn, result.any);
+        }
+
+        if (result.error.isNotEmpty())
+            dropAll();
+
+        startsPrepared.fetch_add (1, std::memory_order_relaxed);
+        return result;
+    }
+
+    /** The takes got ready, started (in the same order). Message thread. */
+    void startTakes (te::Edit& edit)
+    {
+        const auto feed = takeFeedFor (edit);
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
+        }
+
+        for (auto* r : recordings)
+            r->startTakes();
+
+        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings.rbegin(), feed->midiRecordings.rend()))
+            r->startTakes();
+    }
+
+    /** The takes got ready to stop, all before any's stopped (but those that may finish
+        themselves). Message thread. */
+    void prepareToStopTakes (te::Edit& edit, const te::InputDeviceInstance::StopRecordingParameters& params)
+    {
+        if (params.letHostTakesFinish)
+            return;
+
+        const auto feed = takeFeedFor (edit);
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings = feed->recordings;
+        }
+
+        for (auto* r : recordings)
+            r->prepareToStopRecording (params.targetsToStop);
+    }
+
+    /** The takes stopped (its audio inputs, then its MIDI inputs), handing back what they
+        made, or the error. Message thread. */
+    tl::expected<te::Clip::Array, juce::String> stopTakes (te::Edit& edit, const te::InputDeviceInstance::StopRecordingParameters& params)
+    {
+        const auto feed = takeFeedFor (edit);
+        std::vector<EngineInputRecording*> recordings;
+
+        {
+            const std::shared_lock sl (feed->lock);
+            recordings = feed->recordings;
+        }
+
+        te::Clip::Array clips;
+        juce::String error;
+
+        for (auto* r : recordings)
+            r->stopRecording (params)
+                .map ([&] (auto c) { clips.addArray (std::move (c)); })
+                .map_error ([&] (auto e) { error = e; });
+
+        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings))
+            r->stopRecording (params)
+                .map ([&] (auto c) { clips.addArray (std::move (c)); })
+                .map_error ([&] (auto e) { error = e; });
+
+        stopsByEngine.fetch_add (1, std::memory_order_relaxed);
+
+        if (error.isNotEmpty())
+            return tl::unexpected (error);
+
+        return clips;
+    }
+
     /** What Tracktion's instance of an input holds where it's left out of recording (for
         tests: the engine records with its own recordings alone): nothing. */
     class LeftOutRecording final : public te::WaveInputDevice::HostRecording
@@ -2480,10 +2600,70 @@ namespace
     };
 }
 
+juce::Result startTakesAlone (te::Edit& edit, te::TimePosition start, te::TimePosition punchIn)
+{
+    const auto prepared = prepareTakes (edit, nullptr, start, punchIn);
+
+    if (prepared.error.isNotEmpty())
+        return juce::Result::fail (prepared.error);
+
+    if (! prepared.any)
+        return juce::Result::fail (TRANS("Failed to start recording: No input devices"));
+
+    startTakes (edit);
+    takesStartedAlone.fetch_add (1, std::memory_order_relaxed);
+    return juce::Result::ok();
+}
+
+juce::String stopTakesAlone (te::Edit& edit, te::TimePosition unloopedEnd, bool discard, bool letTakesFinish)
+{
+    // (stopping recording stops playing too: whichever comes second finds none recording)
+    if (takeFeedFor (edit)->takesRecording.load (std::memory_order_acquire) == 0)
+        return {};
+
+    auto& transport = edit.getTransport();
+    te::InputDeviceInstance::StopRecordingParameters params;
+    params.unloopedTimeToEndRecording = unloopedEnd;
+    params.isLooping = transport.looping;
+    params.markedRange = transport.getLoopRange();
+    params.discardRecordings = discard;
+    params.letHostTakesFinish = letTakesFinish;
+
+    prepareToStopTakes (edit, params);
+    juce::String error;
+    stopTakes (edit, params).map_error ([&] (auto e) { error = e; });
+    takesStoppedAlone.fetch_add (1, std::memory_order_relaxed);
+    return error;
+}
+
+bool recordsAnyInput (te::Edit& edit)
+{
+    auto& dm = edit.engine.getDeviceManager();
+    auto records = [&edit] (te::InputDevice& d) { return d.isEnabled() && songRecordsFrom (edit, d, std::nullopt).value_or (false); };
+
+    for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+        if (auto* wi = dm.getWaveInDevice (i); wi != nullptr && records (*wi))
+            return true;
+
+    for (int i = 0; i < dm.getNumMidiInDevices(); ++i)
+        if (auto mi = dm.getMidiInDevice (i); mi != nullptr && records (*mi))
+            return true;
+
+    return false;
+}
+
+std::pair<int64_t, int64_t> getTakesAlone() noexcept    { return { takesStartedAlone.load(), takesStoppedAlone.load() }; }
+
 void contextGoing (te::EditPlaybackContext& context)
 {
     const auto feed = takeFeedFor (context.edit);
     std::erase_if (feed->kept, [&context] (const auto& k) { return k.second.context == &context; });
+}
+
+void heldSongGoing (te::Edit& edit)
+{
+    const auto feed = takeFeedFor (edit);
+    std::erase_if (feed->kept, [] (const auto& k) { return k.second.context == nullptr; });
 }
 
 int getNumRecordingsKept()          { return recordingsKept.load(); }
@@ -2515,47 +2695,7 @@ void install (te::Engine&)
         if (! isOwn() || ! enginesStartTakes.load())
             return std::nullopt;
 
-        keepRecordingsFor (context.edit, &context);
-
-        const auto feed = takeFeedFor (context.edit);
-        te::EditPlaybackContext::HostTakes result;
-        std::vector<EngineInputRecording*> recordings;
-
-        {
-            const std::shared_lock sl (feed->lock);
-            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
-        }
-
-        std::vector<EngineMidiRecording*> midi (feed->midiRecordings.rbegin(), feed->midiRecordings.rend());
-
-        auto dropAll = [&]
-        {
-            for (auto* r : recordings)  r->dropTakes();
-            for (auto* r : midi)        r->dropTakes();
-        };
-
-        for (auto* r : recordings)
-        {
-            result.error = r->prepareTakes (start, punchIn, result.any);
-
-            if (result.error.isNotEmpty())
-                break;
-        }
-
-        // (then its MIDI inputs, after the audio, as Tracktion's context goes through them)
-        for (auto* r : midi)
-        {
-            if (result.error.isNotEmpty())
-                break;
-
-            result.error = r->prepareTakes (start, punchIn, result.any);
-        }
-
-        if (result.error.isNotEmpty())
-            dropAll();
-
-        startsPrepared.fetch_add (1, std::memory_order_relaxed);
-        return result;
+        return prepareTakes (context.edit, &context, start, punchIn);
     };
 
     // ... and stopped by the engine, as recording stops (in the order Tracktion's context
@@ -2566,71 +2706,18 @@ void install (te::Engine&)
         if (! isOwn() || ! enginesStopTakes.load())
             return false;
 
-        if (! params.letHostTakesFinish)
-        {
-            const auto feed = takeFeedFor (context.edit);
-            std::vector<EngineInputRecording*> recordings;
-
-            {
-                const std::shared_lock sl (feed->lock);
-                recordings = feed->recordings;
-            }
-
-            for (auto* r : recordings)
-                r->prepareToStopRecording (params.targetsToStop);
-        }
-
+        prepareToStopTakes (context.edit, params);
         return true;
     };
 
     te::EditPlaybackContext::hostStopsTakes = [] (te::EditPlaybackContext& context, const te::InputDeviceInstance::StopRecordingParameters& params)
-        -> tl::expected<te::Clip::Array, juce::String>
     {
-        const auto feed = takeFeedFor (context.edit);
-        std::vector<EngineInputRecording*> recordings;
-
-        {
-            const std::shared_lock sl (feed->lock);
-            recordings = feed->recordings;
-        }
-
-        te::Clip::Array clips;
-        juce::String error;
-
-        for (auto* r : recordings)
-            r->stopRecording (params)
-                .map ([&] (auto c) { clips.addArray (std::move (c)); })
-                .map_error ([&] (auto e) { error = e; });
-
-        // (then its MIDI inputs, after the audio, as Tracktion's context has them)
-        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings))
-            r->stopRecording (params)
-                .map ([&] (auto c) { clips.addArray (std::move (c)); })
-                .map_error ([&] (auto e) { error = e; });
-
-        stopsByEngine.fetch_add (1, std::memory_order_relaxed);
-
-        if (error.isNotEmpty())
-            return tl::unexpected (error);
-
-        return clips;
+        return stopTakes (context.edit, params);
     };
 
     te::EditPlaybackContext::hostStartsTakes = [] (te::EditPlaybackContext& context)
     {
-        const auto feed = takeFeedFor (context.edit);
-        std::vector<EngineInputRecording*> recordings;
-
-        {
-            const std::shared_lock sl (feed->lock);
-            recordings.assign (feed->recordings.rbegin(), feed->recordings.rend());
-        }
-
-        for (auto* r : recordings)
-            r->startTakes();
-
-        for (auto* r : std::vector<EngineMidiRecording*> (feed->midiRecordings.rbegin(), feed->midiRecordings.rend()))
-            r->startTakes();
+        startTakes (context.edit);
     };
 
     // What a recording's file is called: the engine's. Tracktion's choice is handed over to

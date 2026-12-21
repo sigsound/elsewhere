@@ -11779,6 +11779,116 @@ namespace
                          ! gains.empty() && gains[0] > 0.0f && gains[0] == handedGain,
                          juce::String (gains.empty() ? 0.0f : gains[0], 9) + " and " + juce::String (handedGain, 9));
 
+                // Recorded, the song held by the engine alone (no context of Tracktion's): its takes
+                // started and stopped by the engine as the transport records and stops, and the
+                // take what went in, every block of it in order
+                {
+                    const auto takesBefore = engine::Recording::getTakesAlone();
+                    engine::LivePlayback::holdSongsAlone (true);
+                    bool held = false, recording = false;
+                    juce::File keptFile;
+                    double clipSeconds = 0.0;
+                    int clips = 0;
+
+                    {
+                        auto edit = te::createEmptyEdit (rig.engine, folder.getChildFile ("held-record.tracktionedit"));
+                        edit->ensureNumberOfAudioTracks (1);
+                        auto track = te::getAudioTracks (*edit)[0];
+                        Playback playback (*edit);
+                        playback.connect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
+                        auto& dm = rig.engine.getDeviceManager();
+                        te::WaveInputDevice* used = nullptr;
+                        engine::inputs::Settings before;
+
+                        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+                            if (auto* wave = dm.getWaveInDevice (i); wave != nullptr && used == nullptr && wave->isEnabled() && ! wave->isTrackDevice()
+                                                                      && wave->getChannels().getNumChannels() == 1 && (*wave->getChannels().begin()).indexInDevice == 0)
+                            {
+                                used = wave;
+                                before = engine::inputSettingsOf (*wave);
+                                auto set = before;
+                                set.adjustSeconds = 0.0;
+                                set.monitor = engine::inputs::Monitor::off;
+                                engine::setInputSettings (*wave, set);
+                                c.check ("recorded through the device layer, held by the engine alone: the input routed and armed with no instance of Tracktion's",
+                                         engine::edits::setTarget (*edit, *wave, track->itemID, true, false).wasOk()
+                                          && engine::edits::setRecordingEnabled (*edit, *wave, track->itemID, true).wasOk()
+                                          && edit->getAllInputDevices().isEmpty());
+                            }
+
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        playback.record();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (1200);
+                        held = engine::LivePlayback::isHeldAlone (*edit) && edit->getCurrentPlaybackContext() == nullptr;
+                        recording = edit->getTransport().isRecording();
+                        playback.stopAndDisconnect();
+                        juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        clips = track->getClips().size();
+
+                        if (auto* clip = clips == 0 ? nullptr : dynamic_cast<te::WaveAudioClip*> (track->getClips()[0]))
+                        {
+                            keptFile = folder.getChildFile ("Samples/Recorded").getChildFile (clip->getSourceFileReference().getFile().getFileName());
+                            clipSeconds = clip->getPosition().getLength().inSeconds();
+                        }
+
+                        if (used != nullptr)
+                            engine::setInputSettings (*used, before);
+                    }
+
+                    engine::LivePlayback::holdSongsAlone (false);
+                    const auto takesAfter = engine::Recording::getTakesAlone();
+
+                    c.check ("recorded through the device layer, held by the engine alone: no context made, recording, the takes started and stopped by the engine",
+                             held && recording && takesAfter.first - takesBefore.first == 1 && takesAfter.second - takesBefore.second == 1,
+                             juce::String (held ? "held" : "not held") + ", " + (recording ? "recording" : "not recording") + ", "
+                               + juce::String (takesAfter.first - takesBefore.first) + " started, " + juce::String (takesAfter.second - takesBefore.second) + " stopped");
+
+                    // The take: what went in, a level a block, each the next of the seven in turn
+                    std::vector<float> levels;
+                    bool flat = true;
+                    double keptSeconds = 0.0;
+
+                    if (std::unique_ptr<juce::AudioFormatReader> reader { rig.engine.getAudioFileFormatManager().readFormatManager.createReaderFor (keptFile) })
+                    {
+                        keptSeconds = (double) reader->lengthInSamples / reader->sampleRate;
+                        juce::AudioBuffer<float> b (1, (int) reader->lengthInSamples);
+                        reader->read (&b, 0, (int) reader->lengthInSamples, 0, true, false);
+                        const auto* d = b.getReadPointer (0);
+                        float last = -1.0f;
+                        int run = 0;
+
+                        for (int i = 0; i < b.getNumSamples(); ++i)
+                        {
+                            if (d[i] != last)
+                            {
+                                // (a run of a whole block of the device's, but the first and last)
+                                if (levels.size() > 1 && run != block)
+                                    flat = false;
+
+                                levels.push_back (d[i]);
+                                last = d[i];
+                                run = 0;
+                            }
+
+                            ++run;
+                        }
+                    }
+
+                    bool inTurn = levels.size() > 10;
+
+                    for (size_t i = 1; inTurn && i < levels.size(); ++i)
+                    {
+                        const int a = juce::roundToInt (levels[i - 1] / 0.01f), b = juce::roundToInt (levels[i] / 0.01f);
+                        inTurn = a >= 1 && a <= 7 && b == a % 7 + 1;
+                    }
+
+                    c.check ("recorded through the device layer, held by the engine alone: one clip, the take what went in, every block of the device's in turn",
+                             clips == 1 && inTurn && keptSeconds > 0.8 && std::abs (clipSeconds - keptSeconds) < 0.05,
+                             juce::String (clips) + " clips, " + juce::String (keptSeconds, 3) + " s kept, clip " + juce::String (clipSeconds, 3) + " s, "
+                               + juce::String ((int) levels.size()) + " levels" + (inTurn ? ", in turn" : ", not in turn") + (flat ? "" : ", a block cut short"));
+                }
+
                 // Heard, or not, as the song (where it goes, armed or not) and how it's monitored say
                 struct Mode { const char* name; te::InputDevice::MonitorMode mode; bool armed, heard; };
 

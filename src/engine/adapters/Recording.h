@@ -29,6 +29,19 @@ namespace elsewhere::engine::Recording
     /** A playback context going: the engine's recordings kept for it let go of. */
     void contextGoing (te::EditPlaybackContext&);
 
+    /** A song the engine held alone (no context) let go of: the recordings kept for it let go of. */
+    void heldSongGoing (te::Edit&);
+
+    /** Where the engine holds the song (no context of Tracktion's): its takes started, as
+        from where it plays from, punching in where asked (failing, with nothing started, if
+        none can be, or no input records); stopped (any error said); and whether any input
+        records, as the song has it. And how many times takes have been started and stopped
+        so, for tests. Message thread. */
+    juce::Result startTakesAlone (te::Edit&, te::TimePosition start, te::TimePosition punchIn);
+    juce::String stopTakesAlone (te::Edit&, te::TimePosition unloopedEnd, bool discard, bool letTakesFinish);
+    bool recordsAnyInput (te::Edit&);
+    std::pair<int64_t, int64_t> getTakesAlone() noexcept;
+
     /** For tests: how many times the engine has kept its recording of an input the song
         records from, as recording starts. */
     int getNumRecordingsKept();
