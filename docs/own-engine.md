@@ -4984,6 +4984,23 @@ nothing that plays sound depends on Tracktion's objects.
     channels short) is the engine leaving a block of a song it built unplayed, and fails it.
     (A full run found one handed back, which the first count took for a gap.)
 
+    15h-6e-11g-1: a song held by the engine itself, played with no context of Tracktion's.
+    Tracktion's transport asks the engine (a patched hook, hostHoldsSong) as it would make a
+    context; where the engine holds the song, none is made. The engine makes the song's parts
+    (transport, clock, timing) and the play head on them, builds the song as it does for a
+    context (11f-6), and hands it to the guest, which plays every block with nothing of
+    Tracktion's told: where it's heard is kept in the song's parts, not the context's. Play
+    sets up the engine's play head (hostSetsUpPlayHead, at the device's rate), stop stops it
+    (hostStops), the transport's timer has the engine keep where it's heard, an edit's
+    changes rebuild it (hostRebuilds, as for a context), and freeing the context, or the
+    transport going, lets go of it (hostLetsGoOfSong). Where the engine can't hold the song,
+    Tracktion makes a context, as before. Off until recording, inputs and the rest go without
+    a context too; a test turns it on. Tests: a song through the device layer held alone:
+    no context made, no graph built, every block played by the guest, the sound the same to
+    the bit as on the engine through Tracktion's hosted interface. Failing with the engine
+    refusing to hold songs: a context made. Failing with the held song not handed to the
+    guest: nothing comes out.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

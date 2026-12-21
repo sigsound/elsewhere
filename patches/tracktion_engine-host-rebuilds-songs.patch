@@ -1,7 +1,11 @@
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.cpp
-@@ -795,7 +795,9 @@ void TransportControl::editHasChanged()
-     if (playbackContext == nullptr)
+@@ -792,10 +792,12 @@
+ 
+     isDelayedChangePending = false;
+ 
+-    if (playbackContext == nullptr)
++    if (playbackContext == nullptr && ! heldByHost)
          return;
  
 -    ensureContextAllocated (true);
@@ -13,14 +17,14 @@
  
 --- a/modules/tracktion_engine/playback/tracktion_TransportControl.h
 +++ b/modules/tracktion_engine/playback/tracktion_TransportControl.h
-@@ -244,6 +244,10 @@ public:
+@@ -243,6 +243,10 @@
+         Called internally by Edit objects to rebuild the node graph when things change.
      */
      void editHasChanged();
- 
++
 +    /** If set, asked as the Edit changes, before the playback graph's rebuilt: true if the host
 +        has rebuilt what it plays itself, so no graph need be built. */
 +    static inline std::function<bool (TransportControl&)> hostRebuilds;
-+
+ 
      /** Prevents the nodes being regenerated while one of these exists, e.g. while
          dragging clips around, etc.
-     */

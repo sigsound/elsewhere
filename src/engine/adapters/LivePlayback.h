@@ -126,6 +126,18 @@ namespace elsewhere::engine
             build the graph in its place). */
         int64_t getNumStandInsHeard() noexcept;
 
+        /** For tests: songs the engine holds itself, played with no context of Tracktion's
+            (off until play, stop and record all go without one; a test turns it on). */
+        void holdSongsAlone (bool) noexcept;
+        bool isHeldAlone (te::Edit&);
+
+        struct Held
+        {
+            int64_t held = 0, refused = 0, blocksPlayed = 0, blocksDeclined = 0;
+        };
+
+        Held getHeld() noexcept;
+
         /** For tests: the stand-ins asked to play, by why the engine declined the block ("a
             test", "not live": a song no longer one it plays, handed back to Tracktion's graph as
             it should be; or one a song it built shouldn't meet). */

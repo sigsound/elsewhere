@@ -1406,6 +1406,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         return false;
     }
 
+    /** Whether the engine holds the song itself, playing it with no context of Tracktion's.
+        Main thread. */
+    bool heldWithoutContext (te::Edit&);
+
     /** What the engine plays in place of Tracktion's graph for a song, if it can, as the song
         has it: the whole of it as late as the latest of what the song plays into (its main
         output, or another it sends to), and the other outputs it sends to. Main thread. */
@@ -1433,7 +1437,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         auto* device = dm.getDefaultWaveOutDevice();
         auto* context = edit.getCurrentPlaybackContext();
 
-        if (! isOwn() || device == nullptr || ! device->isEnabled() || context == nullptr)
+        if (! isOwn() || device == nullptr || ! device->isEnabled() || (context == nullptr && ! heldWithoutContext (edit)))
             return refuse ("the engine's off, or there's no main output");
 
         if (edit.getIsPreviewEdit())
@@ -1504,7 +1508,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
                 t.sender = MidiSendingHost::senderFor (edit, *port);
                 t.midi.reserve (1024);
             }
-            else if (auto* out = dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)))
+            else if (auto* out = context != nullptr ? dynamic_cast<te::MidiOutputDeviceInstance*> (context->getOutputFor (o.device)) : nullptr)
             {
                 t.midiOut = out;
                 t.midi.reserve (1024);
@@ -2363,7 +2367,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
     {
         auto context = edit.getCurrentPlaybackContext();
 
-        if (context == nullptr)
+        if (context == nullptr && ! heldWithoutContext (edit))
             return true;    // (nothing's playing it: its next graph reads the settings)
 
         auto found = liveSongs().find (&edit);
@@ -2407,7 +2411,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         Tracktion plays. Main thread. */
     bool rebuildSongAlone (te::Edit& edit)
     {
-        if (! songsRebuiltAlone.load() || ! isOwn() || edit.getCurrentPlaybackContext() == nullptr)
+        if (! songsRebuiltAlone.load() || ! isOwn() || (edit.getCurrentPlaybackContext() == nullptr && ! heldWithoutContext (edit)))
             return false;
 
         auto found = liveSongs().find (&edit);
@@ -2977,6 +2981,7 @@ namespace
         std::shared_ptr<EngineTiming> timing;
         std::atomic<EngineBlockPlayer*> player { nullptr };             // what plays its blocks, while it's there
         std::atomic<te::EditPlaybackContext*> context { nullptr };      // Tracktion's, for now, told what's played
+        std::atomic<double> audible { 0.0 };    // where it's heard, where there's no context to keep it
     };
 
     /** The songs the guest plays itself, as the device thread reads them: changed on the main
@@ -2994,6 +2999,7 @@ namespace
     }
 
     std::atomic<int64_t> guestBlocksPlayed { 0 }, guestBlocksDeclined { 0 }, guestBusyPieces { 0 }, guestPieceStartsMissing { 0 };
+    std::atomic<int64_t> heldBlocksPlayed { 0 }, heldBlocksDeclined { 0 };     // songs the engine holds, with no context
 
     /** The songs the guest plays: each song's parts, the latest made for it. Main thread. */
     std::map<te::Edit*, std::weak_ptr<SongParts>>& guestSongs()
@@ -3192,10 +3198,12 @@ namespace
     {
     public:
         /** Plays the song with its parts (its transport, clock and timing), as the engine made them. */
-        EngineBlockPlayer (te::EditPlaybackContext& context, std::shared_ptr<LiveSong> s, std::shared_ptr<SongParts> p)
-            : edit (context.edit), playbackContext (context), song (std::move (s)), master (Meters::masterOf (context.edit)),
-              playHead (songPlayHeadFor (context.edit)), parts (std::move (p)),
-              timing (parts != nullptr ? parts->timing : nullptr), feed (Recording::takeFeedFor (context.edit))
+        /** Plays the song's blocks: told by Tracktion's context, or by the guest alone where the
+            engine holds the song with no context (null). */
+        EngineBlockPlayer (te::Edit& e, te::EditPlaybackContext* context, std::shared_ptr<LiveSong> s, std::shared_ptr<SongParts> p)
+            : edit (e), playbackContext (context), song (std::move (s)), master (Meters::masterOf (e)),
+              playHead (songPlayHeadFor (e)), parts (std::move (p)),
+              timing (parts != nullptr ? parts->timing : nullptr), feed (Recording::takeFeedFor (e))
         {
             if (parts != nullptr)
             {
@@ -3469,7 +3477,7 @@ namespace
         };
 
         te::Edit& edit;
-        te::EditPlaybackContext& playbackContext;
+        te::EditPlaybackContext* playbackContext;   // (none where the engine holds the song)
         std::shared_ptr<LiveSong> song;
         std::shared_ptr<LevelMeter> master;     // the song's output's meter (the engine's)
         std::shared_ptr<SongPlayHead> playHead; // where it is, for the app
@@ -3823,7 +3831,7 @@ namespace
             Click::Settings settings;
             settings.on = edit.clickTrackEnabled.get();
             settings.recordingOnly = edit.clickTrackRecordingOnly.get();
-            const bool takesRecording = anyRecording (*feed, &playbackContext);
+            const bool takesRecording = anyRecording (*feed, playbackContext);
             settings.recording = clickHearsRecording (playHead.get(), edit.getTransport().isRecording()) || takesRecording;
             settings.emphasiseBars = edit.clickTrackEmphasiseBars.get();
             settings.gain = edit.getClickTrackVolume();
@@ -3891,27 +3899,38 @@ namespace
             auto* player = parts->player.load (std::memory_order_acquire);
             auto* context = parts->context.load (std::memory_order_acquire);
 
-            if (player == nullptr || context == nullptr || parts->edit.isRendering())
+            if (player == nullptr || parts->edit.isRendering())
                 continue;
 
             // The block started, and played whole where the engine can; where it can't,
-            // Tracktion's graph plays it, as the device manager has the context fill it
+            // Tracktion's graph plays it, as the device manager has the context fill it (where
+            // the engine holds the song with no context, there's nothing else to play it)
             parts->timing->blockStarted();
-            context->hostStartedBlock();
 
-            if (! player->playWholeAlone (outs, numOuts, numSamples, context->hostAudibleTime()))
+            if (context != nullptr)
+                context->hostStartedBlock();
+
+            if (! player->playWholeAlone (outs, numOuts, numSamples, context != nullptr ? context->hostAudibleTime() : parts->audible))
             {
-                guestBlocksDeclined.fetch_add (1, std::memory_order_relaxed);
+                (context != nullptr ? guestBlocksDeclined : heldBlocksDeclined).fetch_add (1, std::memory_order_relaxed);
                 continue;
             }
 
-            context->hostPlayedBlock();
             const auto start = player->lastPieceStart();
 
             if (! start.has_value())
                 guestPieceStartsMissing.fetch_add (1, std::memory_order_relaxed);
 
-            context->midiDispatcher.dispatchPendingMessagesForDevices (te::TimePosition::fromSeconds (start.value_or (0.0)));
+            if (context != nullptr)
+            {
+                context->hostPlayedBlock();
+                context->midiDispatcher.dispatchPendingMessagesForDevices (te::TimePosition::fromSeconds (start.value_or (0.0)));
+            }
+            else
+            {
+                heldBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
+            }
+
             guestBlocksPlayed.fetch_add (1, std::memory_order_relaxed);
         }
     }
@@ -4208,6 +4227,134 @@ int LivePlayback::getNumMovesPlanned() noexcept
     return movesPlanned.load();
 }
 
+namespace
+{
+    //==============================================================================
+    /** A song the engine holds itself, played by the guest with no context of Tracktion's: its
+        parts (transport, clock, timing), the play head on them, and what plays its blocks. */
+    struct HeldSong
+    {
+        std::shared_ptr<SongParts> parts;
+        std::unique_ptr<EnginePlayHead> head;
+        std::shared_ptr<EngineBlockPlayer> player;
+    };
+
+    std::atomic<bool> songsHeldAlone { false };    // (off until play, stop and record go without a context)
+    std::atomic<int64_t> songsHeld { 0 }, songsHeldRefused { 0 };
+
+    std::map<te::Edit*, std::unique_ptr<HeldSong>>& heldSongs()
+    {
+        static std::map<te::Edit*, std::unique_ptr<HeldSong>> songs;
+        return songs;
+    }
+
+    /** The song let go of: no longer played by the guest (once it's done with any block it's
+        in the middle of), and its parts gone. Main thread. */
+    void letGoOfHeldSong (te::Edit& edit)
+    {
+        auto i = heldSongs().find (&edit);
+
+        if (i == heldSongs().end())
+            return;
+
+        {
+            auto& playing = guestPlaying();
+            const std::unique_lock ul (playing.lock);
+            auto* parts = i->second->parts.get();
+            std::erase_if (playing.songs, [parts] (SongParts* p) { return p == parts; });
+        }
+
+        heldSongs().erase (i);
+    }
+
+    /** The song held by the engine itself, as Tracktion's transport would make a context for
+        it: built (as the engine builds it for a context, its inputs its own) and played by the
+        guest. False, and nothing held, if it can't be (Tracktion then makes a context, as
+        before). Main thread. */
+    bool holdSong (te::Edit& edit)
+    {
+        auto& dm = edit.engine.getDeviceManager();
+        const double rate = dm.getSampleRate();
+        const int blockSize = dm.getBlockSize();
+
+        auto refuse = [&edit]
+        {
+            letGoOfHeldSong (edit);
+            songsHeldRefused.fetch_add (1, std::memory_order_relaxed);
+            return false;
+        };
+
+        if (! songsHeldAlone.load() || ! isOwn() || edit.isRendering() || edit.getIsPreviewEdit() || ! whyNotLive (edit).isEmpty()
+             || dm.isHostedAudioDeviceInterfaceInUse() || rate <= 0.0 || blockSize <= 0 || declineEveryBlock.load() || ! wholeBlocksByEngine.load())
+            return heldSongs().count (&edit) > 0 ? refuse() : false;
+
+        auto& held = heldSongs()[&edit];
+        const bool first = held == nullptr;
+
+        if (first)
+        {
+            held = std::make_unique<HeldSong>();
+            held->parts = makeSongParts (edit);
+            held->head = std::make_unique<EnginePlayHead> (held->parts, held->parts->transport);
+        }
+
+        // Built as for a context (the plan it plays by now kept until the next's ready)
+        auto song = liveSongFor (edit);
+        std::vector<LiveMidiInputParts> made;
+        auto channels = inputsAlone (edit, *song, nullptr, song->getInputs(), made);
+
+        if (! channels.has_value())
+            return refuse();
+
+        song->setInputs (*channels);
+        song->setInputsAllOwn (true);
+        juce::String whyNot;
+
+        if (! song->build (rate, blockSize, whyNot))
+        {
+            failedBuilds().add (whyNot);
+            return refuse();
+        }
+
+        auto plan = planFor (*song, rate, std::max (blockSize, song->getSpec().maxBlockSize), false);
+
+        if (! plan->eligible)
+            return refuse();
+
+        for (auto& m : made)
+            m.receiver->prepare (rate, blockSize);
+
+        midiInputsMadeAlone.fetch_add ((int64_t) made.size(), std::memory_order_relaxed);
+        song->keepReceivers (std::move (made));
+        song->setHostGraph (std::move (plan));
+
+        if (first)
+        {
+            held->player = std::make_shared<EngineBlockPlayer> (edit, nullptr, std::move (song), held->parts);
+            auto& playing = guestPlaying();
+            const std::unique_lock ul (playing.lock);
+            playing.songs.push_back (held->parts.get());
+            songsHeld.fetch_add (1, std::memory_order_relaxed);
+        }
+
+        return true;
+    }
+
+    bool heldWithoutContext (te::Edit& edit)
+    {
+        return heldSongs().count (&edit) > 0;
+    }
+}
+
+void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.store (b); }
+
+LivePlayback::Held LivePlayback::getHeld() noexcept
+{
+    return { songsHeld.load(), songsHeldRefused.load(), heldBlocksPlayed.load(), heldBlocksDeclined.load() };
+}
+
+bool LivePlayback::isHeldAlone (te::Edit& edit)             { return heldWithoutContext (edit); }
+
 void LivePlayback::install (te::Engine& engine)
 {
     Recording::install (engine);     // and records what comes in
@@ -4288,7 +4435,7 @@ void LivePlayback::install (te::Engine& engine)
         // The song's parts, just made with the context's play head (which the context, being
         // made, can't give yet)
         auto parts = latestPartsFor (context.edit);
-        auto player = std::make_shared<EngineBlockPlayer> (context, liveSongFor (context.edit), parts);
+        auto player = std::make_shared<EngineBlockPlayer> (context.edit, &context, liveSongFor (context.edit), parts);
 
         // The song played by the guest itself from now on
         if (parts != nullptr)
@@ -4355,7 +4502,7 @@ void LivePlayback::install (te::Engine& engine)
         auto& heads = songPlayHeads();
         const auto i = heads.find (&tc.edit);
 
-        if (! isOwn() || context == nullptr || i == heads.end())
+        if (! isOwn() || (context == nullptr && ! heldWithoutContext (tc.edit)) || i == heads.end())
             return false;
 
         const auto head = i->second.lock();
@@ -4370,7 +4517,7 @@ void LivePlayback::install (te::Engine& engine)
 
         head->recordAsked = recording;
 
-        const double rate = context->getSampleRate();
+        const double rate = context != nullptr ? context->getSampleRate() : tc.edit.engine.getDeviceManager().getSampleRate();
         const auto song = transportSongOf (tc);
         const auto setUp = recording ? TransportPlan::setUpToRecord (song, range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), rate)
                                      : TransportPlan::setUpToPlay (range.getStart().inSeconds(), range.getEnd().inSeconds(), from.inSeconds(), song.looping, rate);
@@ -4511,6 +4658,16 @@ void LivePlayback::install (te::Engine& engine)
     te::EditPlaybackContext::hostBuildsSong = [] (te::EditPlaybackContext& context, double sampleRate, int blockSize)
     {
         return buildSongAlone (context, sampleRate, blockSize);
+    };
+
+    // The song held by the engine itself, with no context of Tracktion's, where it can
+    te::TransportControl::hostHoldsSong = [] (te::TransportControl& tc)     { return holdSong (tc.edit); };
+    te::TransportControl::hostLetsGoOfSong = [] (te::TransportControl& tc)  { letGoOfHeldSong (tc.edit); };
+
+    te::TransportControl::hostStops = [] (te::TransportControl& tc)
+    {
+        if (auto i = heldSongs().find (&tc.edit); i != heldSongs().end())
+            i->second->head->stop();
     };
 
     te::EditNodeBuilder::nodeForTracksAndMaster = [] (te::Edit& edit, const te::CreateNodeParams& params)

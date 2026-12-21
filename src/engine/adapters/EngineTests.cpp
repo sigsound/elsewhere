@@ -10708,6 +10708,8 @@ namespace
         settings.bufferSize = block;
         io::PretendAudio::enable (settings);
 
+        std::vector<std::vector<float>> engineHostedOut;   // (to compare the song held alone with)
+
         for (const bool onEngine : { true, false })
         {
             const juce::String who = onEngine ? "on the engine" : "on Tracktion";
@@ -10751,6 +10753,9 @@ namespace
                          onEngine ? driven >= guestBlocks && driven > 0 : driven == 0, juce::String (driven) + " pieces");
             }
 
+            if (onEngine)
+                engineHostedOut = hostedOut;
+
             float largest = 0.0f;
             const int length = (int) (0.9 * rate);
             const int first = firstDifferenceFromOnset (hostedOut, deviceOut, length, largest);
@@ -10761,6 +10766,41 @@ namespace
             c.check ("live through the device layer " + who + ": the song came out of the device, the same to the bit as through Tracktion's hosted interface",
                      onset >= 0 && first < 0,
                      onset < 0 ? juce::String ("nothing came out") : "first differs at " + juce::String (first) + " after the onset, by up to " + juce::String (largest, 9));
+        }
+
+        // The song held by the engine itself, with no context of Tracktion's made for it: played
+        // by the guest alone, the same to the bit as on the engine through Tracktion's hosted
+        // interface
+        {
+            DeviceRig rig (rate, block);
+
+            if (c.check ("live through the device layer, held by the engine alone: the pretend device opens", rig.isOpen(), rig.describe()))
+            {
+                const auto before = engine::LivePlayback::getHeld();
+                const auto graphsBefore = engine::LivePlayback::getNumSongGraphsFromTracktion();
+                const auto builtBefore = engine::LivePlayback::getNumSongsBuiltFirstAlone();
+                bool used = false;
+                engine::LivePlayback::holdSongsAlone (true);
+                const auto out = rig.play (make, folder.getChildFile ("device-held.tracktionedit"), 1.8, true, used);
+                engine::LivePlayback::holdSongsAlone (false);
+                const auto after = engine::LivePlayback::getHeld();
+
+                c.check ("live through the device layer, held by the engine alone: no context of Tracktion's made, no graph built, every block played by the guest",
+                         after.held - before.held == 1 && after.refused == before.refused && after.blocksPlayed - before.blocksPlayed > (int64_t) (1.5 * rate / block)
+                           && after.blocksDeclined == before.blocksDeclined && engine::LivePlayback::getNumSongGraphsFromTracktion() == graphsBefore
+                           && engine::LivePlayback::getNumSongsBuiltFirstAlone() == builtBefore,
+                         juce::String (after.held - before.held) + " held, " + juce::String (after.refused - before.refused) + " refused, "
+                           + juce::String (after.blocksPlayed - before.blocksPlayed) + " blocks played, " + juce::String (after.blocksDeclined - before.blocksDeclined)
+                           + " declined; " + juce::String (engine::LivePlayback::getNumSongGraphsFromTracktion() - graphsBefore) + " graphs by Tracktion, "
+                           + juce::String (engine::LivePlayback::getNumSongsBuiltFirstAlone() - builtBefore) + " contexts' songs built; " + rig.details);
+
+                float largest = 0.0f;
+                const int first = firstDifferenceFromOnset (engineHostedOut, out, (int) (0.9 * rate), largest);
+                const int onset = out.empty() ? -1 : onsetOf (out[0]);
+                c.check ("live through the device layer, held by the engine alone: the song came out of the device, the same to the bit as on the engine through Tracktion's hosted interface",
+                         onset >= 0 && first < 0,
+                         onset < 0 ? juce::String ("nothing came out") : "first differs at " + juce::String (first) + " after the onset, by up to " + juce::String (largest, 9));
+            }
         }
 
         // A track sent to a MIDI output, played through the device layer: the same notes go out,
