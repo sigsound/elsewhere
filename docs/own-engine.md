@@ -5111,6 +5111,23 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with the song's inputs not read: held. Where clips go quiet is the same read,
     not yet tested on its own.
 
+    15h-6e-11g-9: recording into a Session slot, with the song held by the engine. A slot's
+    take was found, started and stopped through Tracktion's instance of the track's input:
+    where the engine holds the song there's none, so there was "no input". Where there's no
+    context, the track's input is now found from the song (the first going to the track),
+    and its take started and stopped through the engine's own recording of it (an audio
+    input's or a MIDI input's, kept while the song's held), stopped where the engine has the
+    song. Test: the slot recording tests (audio, and six notes played on a MIDI input) run
+    again with the song held alone all through: each starts, the take's in the slot,
+    looping in whole bars and launched, with what was played (the interface's level, the six
+    notes, timed on the engine's clock), the input still the track's and armed, nothing
+    recorded on the track, and the take counted as one with no context. (Held only as it
+    connected, playing let go of the song and made a context, so the test keeps the switch
+    on until it stops.) Failing with the held take never stopped: a clip of no length, not
+    launched. The check that every MIDI message heard while recording was timed as
+    Tracktion's instance would have timed it now counts those heard with no context apart
+    (there's no instance to time them): the held take's twelve.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -160,7 +160,7 @@ namespace elsewhere::engine::Recording
     std::pair<int64_t, int64_t> getTransportReads();
     std::string getLastTransportDifference();
 
-    struct MidiHeard { int64_t heard = 0, compared = 0, differing = 0, timedByTracktion = 0; };
+    struct MidiHeard { int64_t heard = 0, compared = 0, differing = 0, timedByTracktion = 0, alone = 0; };   ///< (alone: heard for a song with no context, so nothing to compare with)
     MidiHeard getMidiHeard();
 
     /** For tests: how many times the targets an input records onto have been read from the
@@ -178,6 +178,7 @@ namespace elsewhere::engine::Recording
     void stopSlotRecording (te::Edit&);
 
     int getNumSlotTakesStarted();
+    int getNumSlotTakesAlone();     ///< (those where the engine holds the song, with no context)
 
     /** How many times the engine has said whether an input records (anywhere, or onto a
         target) as recording starts, and how many of those Tracktion's say differed, for tests. */

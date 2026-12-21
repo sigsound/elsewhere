@@ -11363,10 +11363,12 @@ namespace
                 dm.rescanMidiDeviceList();
                 juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
 
-                for (const bool midi : { false, true })
+                // (each again with the song held by the engine alone, no context: the input found,
+                // routed and read back from the song, and recorded by the engine's own recording)
+                for (const auto& [midi, held] : std::initializer_list<std::pair<bool, bool>> { { false, false }, { true, false }, { false, true }, { true, true } })
                 {
-                    const juce::String what = midi ? "MIDI" : "audio";
-                    auto folder = outDir.getChildFile (midi ? "slot-recording-midi" : "slot-recording-audio");
+                    const juce::String what = juce::String (midi ? "MIDI" : "audio") + (held ? ", held by the engine alone" : "");
+                    auto folder = outDir.getChildFile (juce::String (midi ? "slot-recording-midi" : "slot-recording-audio") + (held ? "-held" : ""));
                     folder.deleteRecursively();
                     folder.createDirectory();
 
@@ -11378,25 +11380,52 @@ namespace
                     if (midi)
                         track->pluginList.insertPlugin (edit->getPluginCache().createNewPlugin ("elsewherePoly", {}), 0, nullptr);
 
+                    // (held all through: with the switch off, playing would let go of it and make a context)
+                    engine::LivePlayback::holdSongsAlone (held);
                     Playback playback (*edit);
                     playback.connect();
                     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
 
-                    te::InputDeviceInstance* input = nullptr;
+                    if (held && ! c.check ("recording into a slot (" + what + "): held, with no context",
+                                           engine::LivePlayback::isHeldAlone (*edit) && edit->getCurrentPlaybackContext() == nullptr))
+                    {
+                        engine::LivePlayback::holdSongsAlone (false);
+                        continue;
+                    }
+
+                    te::InputDevice* device = nullptr;
                     te::WaveInputDevice* wave = nullptr;
                     te::VirtualMidiInputDevice* keys = nullptr;
                     engine::inputs::Settings before;
+                    std::vector<te::InputDevice*> devices;
 
-                    for (auto* in : edit->getAllInputDevices())
+                    // (Tracktion's instances' devices, or with none, the device manager's)
+                    if (held)
                     {
-                        if (input != nullptr)
+                        for (int i = 0; i < dm.getNumWaveInDevices(); ++i)
+                            if (auto* w = dm.getWaveInDevice (i); w != nullptr && w->isEnabled())
+                                devices.push_back (w);
+
+                        for (int i = 0; i < dm.getNumMidiInDevices(); ++i)
+                            if (auto mi = dm.getMidiInDevice (i); mi != nullptr && mi->isEnabled())
+                                devices.push_back (mi.get());
+                    }
+                    else
+                    {
+                        for (auto* in : edit->getAllInputDevices())
+                            devices.push_back (&in->getInputDevice());
+                    }
+
+                    for (auto* d : devices)
+                    {
+                        if (device != nullptr)
                             break;
 
-                        if (auto* w = dynamic_cast<te::WaveInputDevice*> (&in->getInputDevice()); w != nullptr && ! midi)
+                        if (auto* w = dynamic_cast<te::WaveInputDevice*> (d); w != nullptr && ! midi)
                         {
                             if (! w->isTrackDevice() && w->getChannels().getNumChannels() == 1 && (*w->getChannels().begin()).indexInDevice == 0)
                             {
-                                input = in;
+                                device = w;
                                 wave = w;
                                 before = engine::inputSettingsOf (*w);
                                 auto s2 = before;
@@ -11404,19 +11433,23 @@ namespace
                                 engine::setInputSettings (*w, s2);
                             }
                         }
-                        else if (auto* v = dynamic_cast<te::VirtualMidiInputDevice*> (&in->getInputDevice()); v != nullptr && midi
+                        else if (auto* v = dynamic_cast<te::VirtualMidiInputDevice*> (d); v != nullptr && midi
                                    && v->getName() == "Test Slot Keys")
                         {
-                            input = in;
+                            device = v;
                             keys = v;
                         }
                     }
 
-                    if (! c.check ("recording into a slot (" + what + "): there's an input to record", input != nullptr))
+                    if (! c.check ("recording into a slot (" + what + "): there's an input to record", device != nullptr))
+                    {
+                        engine::LivePlayback::holdSongsAlone (false);
                         continue;
+                    }
 
-                    [[maybe_unused]] auto r = input->setTarget (track->itemID, true, nullptr, 0);
-                    input->setRecordingEnabled (track->itemID, true);
+                    [[maybe_unused]] auto r = engine::edits::setTarget (*edit, *device, track->itemID, true, false, 0);
+                    [[maybe_unused]] auto r2 = engine::edits::setRecordingEnabled (*edit, *device, track->itemID, true);
+                    const int aloneBefore = engine::Recording::getNumSlotTakesAlone();
                     juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
                     playback.play();
                     juce::MessageManager::getInstance()->runDispatchLoopUntil (400);
@@ -11452,7 +11485,10 @@ namespace
                     auto* clip = slot != nullptr ? slot->getClip() : nullptr;
                     c.check ("and the take's in the slot once it stops", clip != nullptr);
                     c.check ("and the slot's no longer recording", ! engine::Recording::slotRecordingOf (*edit));
-                    c.check ("and the take was the engine's", engine::Recording::getNumSlotTakesStarted() == takesBefore + 1);
+                    c.check ("and the take was the engine's", engine::Recording::getNumSlotTakesStarted() == takesBefore + 1
+                                                               && engine::Recording::getNumSlotTakesAlone() == aloneBefore + (held ? 1 : 0),
+                             juce::String (engine::Recording::getNumSlotTakesStarted() - takesBefore) + " started, "
+                               + juce::String (engine::Recording::getNumSlotTakesAlone() - aloneBefore) + " with no context");
 
                     if (clip != nullptr)
                     {
@@ -11484,17 +11520,26 @@ namespace
                     }
 
                     // Its input left as it was: still the track's, armed, and the track not recorded too
-                    bool targetsSlot = false;
+                    // (as the song has it)
+                    bool targetsSlot = false, onTrackArmed = false;
 
-                    for (auto t : input->getTargets())
-                        targetsSlot = targetsSlot || (slot != nullptr && t == slot->itemID);
+                    for (auto& routes : engine::edits::songInputRoutes (*edit))
+                        if (routes.device == device)
+                            for (auto& [t, armed] : routes.targets)
+                            {
+                                targetsSlot = targetsSlot || (slot != nullptr && t == slot->itemID);
+                                onTrackArmed = onTrackArmed || (t == track->itemID && armed);
+                            }
 
-                    c.check ("and the input's still the track's and armed, never the slot's",
-                             input->isRecordingEnabled (track->itemID) && te::isOnTargetTrack (*input, *track, 0) && ! targetsSlot);
+                    c.check ("and the input's still the track's and armed, never the slot's", onTrackArmed && ! targetsSlot);
                     c.check ("and the track didn't record it as well", track->getClips().isEmpty(),
                              juce::String (track->getClips().size()) + " clips");
 
+                    if (held)
+                        c.check ("and held all through, with no context", engine::LivePlayback::isHeldAlone (*edit) && edit->getCurrentPlaybackContext() == nullptr);
+
                     playback.stopAndDisconnect();
+                    engine::LivePlayback::holdSongsAlone (false);
                     juce::MessageManager::getInstance()->runDispatchLoopUntil (200);
 
                     if (wave != nullptr)
@@ -28889,8 +28934,8 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                      + juce::String (engine::Recording::getLastTransportDifference()));
         const auto midiHeard = engine::Recording::getMidiHeard();
         c.check ("what MIDI inputs played while recording: heard and timed in the song by the engine, all through the tests, where Tracktion's inputs would have timed it",
-                 midiHeard.heard > 0 && midiHeard.compared == midiHeard.heard && midiHeard.differing == 0,
-                 juce::String (midiHeard.heard) + " heard, " + juce::String (midiHeard.compared) + " compared, "
+                 midiHeard.heard > 0 && midiHeard.compared + midiHeard.alone == midiHeard.heard && midiHeard.differing == 0,
+                 juce::String (midiHeard.heard) + " heard, " + juce::String (midiHeard.compared) + " compared, " + juce::String (midiHeard.alone) + " with no context to compare with, "
                      + juce::String (midiHeard.differing) + " differ, " + juce::String (midiHeard.timedByTracktion) + " timed by Tracktion's context");
         const auto targets = engine::Recording::getTargetReads();
         c.check ("what each input records onto as recording starts: read from the song, all through the tests, as Tracktion's input has it",

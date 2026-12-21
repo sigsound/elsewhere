@@ -68,7 +68,7 @@ namespace
         return r;
     }
 
-    std::atomic<int> takesStarted { 0 }, slotTakesStarted { 0 };
+    std::atomic<int> takesStarted { 0 }, slotTakesStarted { 0 }, slotTakesAlone { 0 };
 
     /** A take the engine's recording into a clip slot, from an input whose target stays its
         track. Message thread. */
@@ -604,7 +604,7 @@ namespace
 
     //==============================================================================
     std::atomic<int> midiTakesStarted { 0 };
-    std::atomic<int64_t> midiHeard { 0 }, midiCompared { 0 }, midiDiffering { 0 }, midiTimedByTracktion { 0 };   // what the engine's MIDI recordings heard
+    std::atomic<int64_t> midiHeard { 0 }, midiCompared { 0 }, midiDiffering { 0 }, midiTimedByTracktion { 0 }, midiHeardAlone { 0 };   // what the engine's MIDI recordings heard
     std::atomic<int64_t> midiHistoryKept { 0 };
 
     MidiMessage toEngine (const juce::MidiMessage& m)
@@ -1942,6 +1942,11 @@ namespace
             lastLooped.store (when.first);
             lastUnlooped.store (when.second);
             midiHeard.fetch_add (1, std::memory_order_relaxed);
+
+            // (with no context, there's no instance of Tracktion's to time it as well)
+            if (context == nullptr)
+                midiHeardAlone.fetch_add (1, std::memory_order_relaxed);
+
             const juce::MidiMessage looped (message, when.first), unlooped (message, when.second);
 
             for (auto& t : takes)
@@ -2289,6 +2294,98 @@ te::InputDeviceInstance* inputOnTrack (te::AudioTrack& t)
     return nullptr;
 }
 
+namespace
+{
+    /** The engine's own recording of an input for a song with no context (an audio input's or
+        a MIDI input's), kept while the song's held, with what's asked of either. */
+    template <typename Fn>
+    auto withRecordingAlone (te::Edit& edit, te::InputDevice& device, Fn&& fn)
+    {
+        const auto feed = takeFeedFor (edit);
+
+        if (auto* wave = dynamic_cast<te::WaveInputDevice*> (&device))
+        {
+            auto r = recordingFor (edit, nullptr, *wave);
+            feed->kept[wave] = { nullptr, r };
+            return fn (*r);
+        }
+
+        auto r = midiRecordingFor (edit, nullptr, *dynamic_cast<te::MidiInputDevice*> (&device));
+        feed->kept[&device] = { nullptr, r };
+        return fn (*r);
+    }
+
+    template <typename Fail>
+    bool recordIntoSlotAlone (te::AudioTrack& track, te::ClipSlot& slot, Fail&& fail)
+    {
+        auto& edit = track.edit;
+        te::InputDevice* device = nullptr;
+
+        for (auto& in : edits::inputsGoingTo (edit, track.itemID))
+            if (device == nullptr)
+                device = in.device;
+
+        if (device == nullptr)
+            return fail ("the track has no input");
+
+        if (device->isTrackDevice() || (dynamic_cast<te::WaveInputDevice*> (device) == nullptr && dynamic_cast<te::MidiInputDevice*> (device) == nullptr))
+            return fail ("the input isn't recorded by the engine");
+
+        slotTakes()[&edit] = { slot.itemID, track.itemID, device };
+
+        // The song recording, started from the top of the bar if it's stopped (as below)
+        Playback p (edit);
+
+        if (! p.isPlaying())
+        {
+            auto& ts = edit.tempoSequence;
+            const auto bb = ts.toBarsAndBeats (te::TimePosition::fromSeconds (p.getPosition()));
+            p.setPosition (ts.toTime (te::tempo::BarsAndBeats { .bars = bb.bars }).inSeconds());
+            p.waitForSyncPointChange();
+        }
+
+        if (! p.isRecording())
+            p.record();
+
+        te::InputDeviceInstance::RecordingParameters params;
+        params.targets = { slot.itemID };
+        params.punchRange = { te::TimePosition::fromSeconds (p.isRecording() ? p.getRecordStartTime() : p.getPosition()), te::Edit::getMaximumEditEnd() };
+        slotTakes()[&edit].from = params.punchRange.getStart();
+
+        const auto started = withRecordingAlone (edit, *device, [&] (auto& recording)
+        {
+            std::vector<std::unique_ptr<te::InputDeviceInstance::RecordingContext>> ready;
+            juce::String why;
+
+            for (auto& r : recording.prepareToRecord (params))
+            {
+                if (r)
+                    ready.push_back (std::move (*r));
+                else
+                    why = r.error();
+            }
+
+            if (ready.empty())
+                return why.isNotEmpty() ? why : juce::String ("the take couldn't start");
+
+            [[maybe_unused]] auto left = recording.startRecording (std::move (ready));
+            return juce::String();
+        });
+
+        if (started.isNotEmpty())
+        {
+            slotTakes().erase (&edit);
+            return fail (started);
+        }
+
+        ++slotTakesStarted;
+        slotTakesAlone.fetch_add (1, std::memory_order_relaxed);
+        return true;
+    }
+}
+
+int getNumSlotTakesAlone()      { return slotTakesAlone.load(); }
+
 bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* whyNot)
 {
     auto& edit = track.edit;
@@ -2305,6 +2402,11 @@ bool recordIntoSlot (te::AudioTrack& track, te::ClipSlot& slot, juce::String* wh
 
     if (slotTakes().count (&edit) > 0)
         return fail ("a slot's already recording");
+
+    // Where the engine holds the song (no context, so no instances of Tracktion's): the input
+    // going to the track, as the song has it, recorded by the engine's own recording of it
+    if (edit.getCurrentPlaybackContext() == nullptr)
+        return recordIntoSlotAlone (track, slot, fail);
 
     auto* input = inputOnTrack (track);
 
@@ -2375,8 +2477,25 @@ void stopSlotRecording (te::Edit& edit)
     const auto rec = i->second;
     slotTakes().erase (i);
 
-    // The take stopped where the song is, and put in the slot
-    if (auto* epc = edit.getCurrentPlaybackContext())
+    // The take stopped where the song is, and put in the slot (by the engine's recording of
+    // the input, where it holds the song with no context)
+    if (edit.getCurrentPlaybackContext() == nullptr && rec.device != nullptr)
+    {
+        te::InputDeviceInstance::StopRecordingParameters params;
+        params.targetsToStop = { rec.slot };
+        params.unloopedTimeToEndRecording = te::TimePosition::fromSeconds (transportNow (edit, nullptr).unlooped);
+        params.markedRange = { te::TimePosition::fromSeconds (loopBraceOf (edit).start), te::TimePosition::fromSeconds (loopBraceOf (edit).end) };
+
+        withRecordingAlone (edit, *rec.device, [&] (auto& recording)
+        {
+            // (as the slot's take is stopped through Tracktion's instance: stopped straight away)
+            if (recording.isRecording (rec.slot))
+                [[maybe_unused]] auto clips = recording.stopRecording (params);
+
+            return 0;
+        });
+    }
+    else if (auto* epc = edit.getCurrentPlaybackContext())
     {
         for (auto* in : edit.getAllInputDevices())
         {
@@ -2875,7 +2994,7 @@ void startTakesByEngine (bool on)   { enginesStartTakes = on; }
 int getNumStopsByEngine()   { return stopsByEngine.load(); }
 std::pair<int64_t, int64_t> getTransportReads()    { return { nowReads.load(), nowDiffering.load() }; }
 std::string getLastTransportDifference()            { return lastNowDifference; }
-MidiHeard getMidiHeard()    { return { midiHeard.load(), midiCompared.load(), midiDiffering.load(), midiTimedByTracktion.load() }; }
+MidiHeard getMidiHeard()    { return { midiHeard.load(), midiCompared.load(), midiDiffering.load(), midiTimedByTracktion.load(), midiHeardAlone.load() }; }
 void stopTakesByEngine (bool on)    { enginesStopTakes = on; }
 int64_t getNumTakeBlocksFed()   { return blocksFed.load(); }
 int64_t getNumBlocksFedByEngine()   { return blocksFedByEngine.load(); }
