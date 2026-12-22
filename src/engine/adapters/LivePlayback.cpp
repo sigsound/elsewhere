@@ -4317,7 +4317,7 @@ namespace
     };
 
     std::atomic<bool> songsHeldAlone { false };    // (off until play, stop and record go without a context)
-    std::atomic<bool> songsHeldByDefault { false };   // (ELSEWHERE_HOLD_SONGS: every song held so, to see what's left)
+    std::atomic<bool> songsHeldByDefault { true };   // (every song the engine plays held so; ELSEWHERE_HOLD_SONGS=0 plays them through contexts)
     std::atomic<int64_t> songsHeld { 0 }, songsHeldRefused { 0 }, songsKeptHeld { 0 };
 
     std::map<te::Edit*, std::unique_ptr<HeldSong>>& heldSongs()
@@ -4455,7 +4455,7 @@ namespace
         auto plan = planFor (*song, rate, std::max (blockSize, song->getSpec().maxBlockSize), false);
 
         if (! plan->eligible)
-            return refuseFor ("its plan");
+            return refuseFor (juce::String ("its plan: ") + plan->whyNot);
 
         for (auto& m : made)
             m.receiver->prepare (rate, blockSize);
@@ -4519,6 +4519,8 @@ juce::String LivePlayback::whyNotHeld()
 }
 
 void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.store (b); }
+void LivePlayback::holdSongsByDefault (bool b) noexcept     { songsHeldByDefault.store (b); }
+bool LivePlayback::areSongsHeldByDefault() noexcept         { return songsHeldByDefault.load(); }
 
 LivePlayback::Held LivePlayback::getHeld() noexcept
 {
@@ -4529,7 +4531,7 @@ bool LivePlayback::isHeldAlone (te::Edit& edit)             { return heldWithout
 
 void LivePlayback::install (te::Engine& engine)
 {
-    songsHeldByDefault = juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_HOLD_SONGS", {}).isNotEmpty();
+    songsHeldByDefault = juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_HOLD_SONGS", {}) != "0";
 
     Recording::install (engine);     // and records what comes in
     Launching::install();            // and keeps launch handles

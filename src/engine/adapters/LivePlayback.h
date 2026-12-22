@@ -131,6 +131,11 @@ namespace elsewhere::engine
         /** For tests: songs the engine holds itself, played with no context of Tracktion's
             (off until play, stop and record all go without one; a test turns it on). */
         void holdSongsAlone (bool) noexcept;
+
+        /** Whether every song the engine plays is held so (yes, unless ELSEWHERE_HOLD_SONGS=0), and,
+            for tests of Tracktion's context and its instances, turned off a while. */
+        void holdSongsByDefault (bool) noexcept;
+        bool areSongsHeldByDefault() noexcept;
         bool isHeldAlone (te::Edit&);
 
         struct Held

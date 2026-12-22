@@ -5223,6 +5223,17 @@ nothing that plays sound depends on Tracktion's objects.
     The input test now also routes one to a held song that's already playing: every block
     heard, in order. Failing with the song not listening: none heard.
 
+    15h-6e-11g-16: every song the engine plays is held by it alone by default, with no
+    context of Tracktion's made for it (ELSEWHERE_HOLD_SONGS=0 goes back to contexts, for
+    now). Run with every song held, the engine's checks failed only where a test set a song
+    up through Tracktion's context or its instances of the inputs, or checked what the
+    context does: twelve tests, each with a held version of its own. Those now ask for
+    contexts while they run (WithContexts), and every check passes held by default; turning
+    them into held tests is part of the clean-up. A song is still played through a context
+    where it can't be held: with no main output (the app's checks run without an audio
+    device, so most of their songs are), one rendering, a preview, the hosted interface, or
+    a song the engine can't play. Why a song's plan keeps it from being held is now said.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

@@ -4625,8 +4625,19 @@ namespace
         }
     }
 
+    /** For a test of Tracktion's context and its instances of the inputs (or one that sets
+        a song up through them): every song played through a context, not held by the engine
+        alone, even where every song's held by default. Tests of held songs ask for them. */
+    struct WithContexts
+    {
+        WithContexts() noexcept     { engine::LivePlayback::holdSongsByDefault (false); }
+        ~WithContexts()             { engine::LivePlayback::holdSongsByDefault (was); }
+        const bool was = engine::LivePlayback::areSongsHeldByDefault();
+    };
+
     void newTrackById (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         struct Side
         {
             std::unique_ptr<te::Edit> edit;
@@ -11035,6 +11046,7 @@ namespace
         Tracktion; and what else plays through the device beside the song. */
     void liveThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! DeviceLayer::isOwn())
             return;
 
@@ -11484,6 +11496,7 @@ namespace
         and its clip ends where recording stopped. */
     void recordingStoppedPlayingOn (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! DeviceLayer::isOwn())
             return;
 
@@ -11630,6 +11643,7 @@ namespace
         records as it always has. */
     void mpeRecorded (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! DeviceLayer::isOwn())
             return;
 
@@ -11794,6 +11808,7 @@ namespace
         time: an audio input, then a virtual MIDI input, each armed on its track. */
     void recordingIntoSlot (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! DeviceLayer::isOwn())
             return;
 
@@ -12018,6 +12033,7 @@ namespace
 
     void inputThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         {
             // Input settings are the engine's, and saved through Tracktion's input as it records
             DeviceRig settingsRig (48000.0, 512);
@@ -12749,6 +12765,7 @@ namespace
         on its own, the song's transport catches up and says so. */
     void transportThroughDeviceLayer (Checks& c, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! DeviceLayer::isOwn())
             return;
 
@@ -20893,6 +20910,7 @@ namespace
         and redo between. */
     void inputsAndArmingAgainstTracktion (Checks& c, te::Engine&, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         auto folder = outDir.getChildFile ("inputs and arming");
         folder.deleteRecursively();
         folder.createDirectory();
@@ -26614,6 +26632,7 @@ namespace
 
     void deskAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! engine::mackie::isOwn())
         {
             c.check ("Mackie desk: Tracktion's surface is used here (with its engine, or JUCE's devices)", true);
@@ -27101,6 +27120,7 @@ namespace
         dropped, and the graph rebuilt (a new node carrying on from the last). */
     void liveMidiInputAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         auto& dm = engine.getDeviceManager();
         const juce::String name ("Elsewhere Live MIDI Test");
         [[maybe_unused]] auto made = dm.createVirtualMidiDevice (name);
@@ -27339,6 +27359,7 @@ namespace
         times to within a few milliseconds. */
     void midiIntakeAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! engine::isOwn())
         {
             c.check ("MIDI intake: Tracktion's is used here (with its engine)", true);
@@ -27735,6 +27756,7 @@ namespace
         go of; what each output sends is the same, in time to within a few milliseconds. */
     void midiSendingAgainstTracktion (Checks& c, te::Engine& engine, const juce::File& outDir)
     {
+        const WithContexts withContexts;
         if (! engine::isOwn())
         {
             c.check ("MIDI sending: Tracktion's is used here (with its engine)", true);
