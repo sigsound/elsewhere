@@ -578,6 +578,24 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
         using Inputs = std::map<te::EditItemID, std::vector<Input>>;
 
+        /** Whether two sets of live inputs play the same (the same MIDI inputs carried on). */
+        static bool sameInputs (const Inputs& a, const Inputs& b)
+        {
+            auto same = [] (const Input& x, const Input& y)
+            {
+                return x.channels == y.channels && x.fromTrack == y.fromTrack && x.monitored == y.monitored
+                        && x.device == y.device && x.deviceChannels == y.deviceChannels
+                        && x.midi == y.midi && x.midiInputId == y.midiInputId;
+            };
+
+            return a.size() == b.size()
+                    && std::equal (a.begin(), a.end(), b.begin(), [&same] (const auto& x, const auto& y)
+                                   {
+                                       return x.first == y.first && std::equal (x.second.begin(), x.second.end(),
+                                                                                y.second.begin(), y.second.end(), same);
+                                   });
+        }
+
         /** Describes the song and hands its graph over; false, with the reason, if the
             engine can't play it. */
         bool build (double sampleRate, int blockSize, juce::String& whyNot)
@@ -4283,7 +4301,7 @@ namespace
 
     std::atomic<bool> songsHeldAlone { false };    // (off until play, stop and record go without a context)
     std::atomic<bool> songsHeldByDefault { false };   // (ELSEWHERE_HOLD_SONGS: every song held so, to see what's left)
-    std::atomic<int64_t> songsHeld { 0 }, songsHeldRefused { 0 };
+    std::atomic<int64_t> songsHeld { 0 }, songsHeldRefused { 0 }, songsKeptHeld { 0 };
 
     std::map<te::Edit*, std::unique_ptr<HeldSong>>& heldSongs()
     {
@@ -4320,7 +4338,7 @@ namespace
     std::mutex notHeldLock;
     std::map<juce::String, int> notHeldWhy;     // (asked to hold a song, why it wasn't, for test runs)
 
-    bool holdSong (te::Edit& edit)
+    bool holdSong (te::Edit& edit, bool rebuild)
     {
         auto& dm = edit.engine.getDeviceManager();
         const double rate = dm.getSampleRate();
@@ -4360,6 +4378,24 @@ namespace
 
         auto& held = heldSongs()[&edit];
         const bool first = held == nullptr;
+
+        // Already held, built for the device as it is and not asked to be built again: kept
+        // as it is, as a context would be (built again, its plan would be handed over a block
+        // or so into playing, and the song's devices start over part way into it)
+        // (and its inputs as they were: one routed to it since is built in)
+        if (! first && ! rebuild && held->player != nullptr)
+            if (auto song = liveSongFor (edit); song->playsWhole() && song->getSpec().sampleRate == rate
+                                                   && song->getDeviceBlockSize() == blockSize)
+            {
+                std::vector<LiveMidiInputParts> made;
+
+                if (auto now = inputsAlone (edit, *song, nullptr, song->getInputs(), made);
+                    now.has_value() && made.empty() && LiveSong::sameInputs (*now, song->getInputs()))
+                {
+                    songsKeptHeld.fetch_add (1, std::memory_order_relaxed);
+                    return true;
+                }
+            }
 
         if (first)
         {
@@ -4469,7 +4505,7 @@ void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.sto
 
 LivePlayback::Held LivePlayback::getHeld() noexcept
 {
-    return { songsHeld.load(), songsHeldRefused.load(), heldBlocksPlayed.load(), heldBlocksDeclined.load() };
+    return { songsHeld.load(), songsHeldRefused.load(), heldBlocksPlayed.load(), heldBlocksDeclined.load(), songsKeptHeld.load() };
 }
 
 bool LivePlayback::isHeldAlone (te::Edit& edit)             { return heldWithoutContext (edit); }
@@ -4782,7 +4818,7 @@ void LivePlayback::install (te::Engine& engine)
     };
 
     // The song held by the engine itself, with no context of Tracktion's, where it can
-    te::TransportControl::hostHoldsSong = [] (te::TransportControl& tc)     { return holdSong (tc.edit); };
+    te::TransportControl::hostHoldsSong = [] (te::TransportControl& tc, bool rebuild)  { return holdSong (tc.edit, rebuild); };
     te::TransportControl::hostLetsGoOfSong = [] (te::TransportControl& tc)  { letGoOfHeldSong (tc.edit); };
 
     te::TransportControl::hostStops = [] (te::TransportControl& tc)

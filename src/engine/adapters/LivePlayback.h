@@ -136,6 +136,7 @@ namespace elsewhere::engine
         struct Held
         {
             int64_t held = 0, refused = 0, blocksPlayed = 0, blocksDeclined = 0;
+            int64_t kept = 0;   ///< asked for again (as play starts, say) and kept, not built again
         };
 
         Held getHeld() noexcept;

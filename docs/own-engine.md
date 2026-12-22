@@ -5201,6 +5201,20 @@ nothing that plays sound depends on Tracktion's objects.
     by modulators, and audio files at other rates. Failing with the old convolver: an IR
     set immediately comes out up to 44 apart from what it should.
 
+    15h-6e-11g-14: the last held race found, and every case compared. A held song was built
+    again each time play was asked for: once as the play head was set and again as play
+    started, a few milliseconds apart. The second build's plan was handed over at the next
+    block, and in some plays that was a block into playing, so the song's devices started
+    over from the second block on (one sample apart for some songs, the rest of the song for
+    others). A context isn't made again when there is one unless it's asked to be, and now
+    a held song isn't either: one already held, built for the device as it is and with its
+    inputs as they were, is kept as play starts, and built again only when the song, its
+    inputs or the device change. Each play
+    start is now one build, not two. Every live case played held is compared now: from
+    partway in, a hosted effect's controls moved by modulators and audio files at other
+    rates were all this race. Failing with a held song built again each time: no play start
+    keeps it.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

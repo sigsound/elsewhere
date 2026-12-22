@@ -45,10 +45,10 @@
 +    static inline std::function<bool (TransportControl&, std::optional<TimePosition> tracktionWould)> hostKeepsPosition;
 +
 +    /** Elsewhere: a host that holds the song itself, playing it with no playback context: asked
-+        as a context would be made; true if the host holds it (and none's made). The host's
++        as a context would be (rebuild: made anew); true if the host holds it. The host's
 +        play head is then set up with hostSetsUpPlayHead, stopped with hostStops, and let go of
 +        with hostLetsGoOfSong as the context would be freed. */
-+    static inline std::function<bool (TransportControl&)> hostHoldsSong;
++    static inline std::function<bool (TransportControl&, bool rebuild)> hostHoldsSong;
 +    static inline std::function<void (TransportControl&)> hostStops;
 +    static inline std::function<void (TransportControl&)> hostLetsGoOfSong;
 +
@@ -123,7 +123,7 @@
      const auto start = position.get();
 +
 +    // Elsewhere: the song held by the host itself, no context made
-+    if (playbackContext == nullptr && hostHoldsSong && hostHoldsSong (*this))
++    if (playbackContext == nullptr && hostHoldsSong && hostHoldsSong (*this, alwaysReallocate))
 +    {
 +        if (! heldByHost)
 +        {

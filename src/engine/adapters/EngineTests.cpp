@@ -8441,7 +8441,6 @@ namespace
             bool mirrored = false;    // the engine reads the song from its own copy of it, as it does in the app (otherwise MIDI clips come from Tracktion's)
             bool freeRuns = false;    // an LFO runs on its own time, so live it's wherever it had got to by the time play starts: only its renders are compared
             bool ownHostedType = false;   // its hosted plug-ins made as Elsewhere's own type for the engine (Tracktion's still for Tracktion)
-            juce::String heldRace;        // why it isn't compared held on the device layer: a race there, still to be found, so it isn't the same each time
 
             /** For one Tracktion renders wrongly: what it should sound like, made for Tracktion
                 to render in its place (otherwise Tracktion renders the song as it's made). */
@@ -8889,7 +8888,6 @@ namespace
                 c->setLoopRange ({ te::TimePosition::fromSeconds (0.5), te::TimePosition::fromSeconds (1.7) });
             }
         }, 4.5, 0.0, 0.0, 44100.0, 300 });
-        cases.back().heldRace = "audio files at other rates: in some runs apart from the second block";
 
         cases.push_back ({ "audio: clips crossfading into the ones either side of them", [&] (te::Edit& e)
         {
@@ -9761,9 +9759,6 @@ namespace
             own.name = own.name.replace ("a hosted", "an own-type hosted");
             own.ownHostedType = true;
 
-            if (own.name.contains ("moved by modulators"))
-                own.heldRace = "an own-type plug-in's controls moved by modulators";
-
             cases.push_back (own);
         }
 
@@ -10109,7 +10104,7 @@ namespace
         }
 
         // And each played live, through a pretend interface, on Tracktion and on the engine
-        struct { int asked = 0, held = 0, same = 0, nearly = 0; std::map<juce::String, int> notHeld, notCompared; } heldCases;   // (played held on the device layer too)
+        struct { int asked = 0, held = 0, same = 0, nearly = 0; std::map<juce::String, int> notHeld; } heldCases;   // (played held on the device layer too)
 
         for (size_t index = 0; index < cases.size(); ++index)
         {
@@ -10159,17 +10154,7 @@ namespace
             // Held by the engine alone, through the device layer (as the app plays songs): the same
             // to the bit as the engine played it through Tracktion's context, from where its sound
             // starts (cases changed as they play are played so only by the hosted rig)
-            if (k.asItPlays == nullptr && DeviceLayer::isOwn() && k.start > 0.0)
-            {
-                // (played from partway in, a held song isn't the same from one play to the next
-                // yet: a race at the jump, still to be found)
-                ++heldCases.notCompared["from partway in"];
-            }
-            else if (k.asItPlays == nullptr && DeviceLayer::isOwn() && k.heldRace.isNotEmpty())
-            {
-                ++heldCases.notCompared[k.heldRace];
-            }
-            else if (k.asItPlays == nullptr && DeviceLayer::isOwn())
+            if (k.asItPlays == nullptr && DeviceLayer::isOwn())
             {
                 auto held = playHeldOnDevice (makeAs (k.ownHostedType), folder.getChildFile (stem + "-held.tracktionedit"), folder.getChildFile ("audio"),
                                               k.sampleRate, k.blockSize, k.start, seconds);
@@ -10413,16 +10398,11 @@ namespace
             for (auto& [reason, n] : heldCases.notHeld)
                 why.add (reason + " " + juce::String (n));
 
-            juce::StringArray raced;
-
-            for (auto& [reason, n] : heldCases.notCompared)
-                raced.add (reason + " " + juce::String (n));
-
             c.check ("live songs held by the engine alone, through the device layer: each it holds the same as through Tracktion's context, to the bit or within -80 dB",
                      heldCases.held > 0 && heldCases.same == heldCases.held,
                      juce::String (heldCases.same) + " of " + juce::String (heldCases.held) + " held the same (" + juce::String (heldCases.nearly)
                        + " of them within -80 dB, not to the bit), of " + juce::String (heldCases.asked)
-                       + " played live; not held: " + why.joinIntoString (", ") + "; not compared, for a race held: " + raced.joinIntoString (", "));
+                       + " played live; not held: " + why.joinIntoString (", "));
         }
 
         // Tracks sent to another output, played live through a pretend interface with two pairs
@@ -11179,6 +11159,9 @@ namespace
                            + juce::String (after.blocksPlayed - before.blocksPlayed) + " blocks played, " + juce::String (after.blocksDeclined - before.blocksDeclined)
                            + " declined; " + juce::String (engine::LivePlayback::getNumSongGraphsFromTracktion() - graphsBefore) + " graphs by Tracktion, "
                            + juce::String (engine::LivePlayback::getNumSongsBuiltFirstAlone() - builtBefore) + " contexts' songs built; " + rig.details);
+
+                c.check ("live through the device layer, held by the engine alone: kept as play starts, not built again (its plan handed over a block or so into playing)",
+                         after.kept > before.kept, juce::String (after.kept - before.kept) + " times kept");
 
                 float largest = 0.0f;
                 const int first = firstDifferenceFromOnset (engineHostedOut, out, (int) (0.9 * rate), largest);
