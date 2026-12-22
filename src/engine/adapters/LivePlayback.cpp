@@ -1025,6 +1025,17 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             if (live && ! rebuildInputsAlone (edit))
                 edit.restartPlayback();
         } };
+
+        // An input routed to a track, or taken from it, as a song the engine holds alone plays:
+        // its inputs built anew (a context's instances of Tracktion's see to it for a song
+        // played through one)
+        elsewhere::LambdaTimer routingTimer { [this]
+        {
+            routingTimer.stopTimer();
+
+            if (live && edit.getCurrentPlaybackContext() == nullptr && ! rebuildInputsAlone (edit))
+                edit.restartPlayback();
+        } };
         elsewhere::LambdaTimer viewTimer { [this] { followCurves(); } };
 
         // The audio device's work, which the workers join so the system schedules them with
@@ -1231,6 +1242,8 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
             if (id == te::IDs::armed && v.hasType (te::IDs::INPUTDEVICEDESTINATION))
                 armingTimer.startTimer (1);
+            else if (v.hasType (te::IDs::INPUTDEVICEDESTINATION) || v.hasType (te::IDs::INPUTDEVICE))
+                routingTimer.startTimer (1);
 
             // A clip's level, pan or muting, changed as it plays, heard straight away
             if (id == te::IDs::gain || id == te::IDs::pan || id == te::IDs::volDb || id == te::IDs::mute)
@@ -1288,6 +1301,10 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
             if (parent.hasType (te::IDs::MODIFIERASSIGNMENTS) || child.hasType (te::IDs::MODIFIERASSIGNMENTS))
                 triggerAsyncUpdate();
+
+            if (parent.hasType (te::IDs::INPUTDEVICES) || parent.hasType (te::IDs::INPUTDEVICE)
+                 || child.hasType (te::IDs::INPUTDEVICEDESTINATION))
+                routingTimer.startTimer (1);
         }
 
         /** A control's automation as the engine plays it: none while it's held as automation's

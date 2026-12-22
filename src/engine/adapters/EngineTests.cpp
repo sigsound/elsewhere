@@ -12079,8 +12079,9 @@ namespace
                 // (and one played by Tracktion's graph, the engine declining it: the inputs handed
                 // Tracktion's while it plays, and heard)
                 // (and one held by the engine alone, no context of Tracktion's made: the input
-                // routed with no instance of Tracktion's, from the device itself)
-                struct Run { float gainDb; bool skip, declined = false, held = false; };
+                // routed with no instance of Tracktion's, from the device itself; and so again, routed
+                // only once it's playing, built in as it plays)
+                struct Run { float gainDb; bool skip, declined = false, held = false, routedPlaying = false; };
                 float handedGain = 0.0f, heldGain = 0.0f;
                 engine::LivePlayback::Held heldBefore, heldAfter;
 
@@ -12088,12 +12089,12 @@ namespace
                 // can happen with the machine busy, would be one lost)
                 engine::LivePlayback::muteWhenLate (false);
 
-                for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true }, Run { 0.0f, true, false, true } })
+                for (const auto run : { Run { 0.0f, true }, Run { -6.0f, true }, Run { 0.0f, false }, Run { 0.0f, true, true }, Run { 0.0f, true, false, true, true }, Run { 0.0f, true, false, true } })
                 {
                     const auto muted0 = engine::LivePlayback::getNumSongGuestMutedBlocks();
                     const auto gainDb = run.gainDb;
                     const juce::String at = juce::String (gainDb == 0.0f ? "" : " at -6 dB")
-                                             + (run.held ? ", held by the engine alone" : run.declined ? ", played by Tracktion's graph"
+                                             + (run.held ? (run.routedPlaying ? ", held by the engine alone, routed as it plays" : ", held by the engine alone") : run.declined ? ", played by Tracktion's graph"
                                                  : run.skip ? "" : ", Tracktion's inputs handed every block");
                     engine::LivePlayback::holdSongsAlone (run.held);
 
@@ -12121,6 +12122,13 @@ namespace
                             const auto chans = wave.getChannels();
                             return ! wave.isTrackDevice() && chans.getNumChannels() == 1 && (*chans.begin()).indexInDevice == 0;
                         };
+
+                        if (run.routedPlaying)
+                        {
+                            io::PretendAudio::keep (1.5);
+                            playback.play();
+                            juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
+                        }
 
                         if (run.held)
                         {
@@ -12151,8 +12159,13 @@ namespace
                         }
 
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (300);
-                        io::PretendAudio::keep (1.5);
-                        playback.play();
+
+                        if (! run.routedPlaying)
+                        {
+                            io::PretendAudio::keep (1.5);
+                            playback.play();
+                        }
+
                         juce::MessageManager::getInstance()->runDispatchLoopUntil (1000);
                         out = io::PretendAudio::kept();
                         onEngine = run.held ? engine::LivePlayback::isHeldAlone (*edit) : engine::LivePlayback::playsOnEngine (*edit);

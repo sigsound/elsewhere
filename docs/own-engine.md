@@ -5215,6 +5215,14 @@ nothing that plays sound depends on Tracktion's objects.
     rates were all this race. Failing with a held song built again each time: no play start
     keeps it.
 
+    15h-6e-11g-15: an input routed to a track as a song the engine holds alone plays is
+    heard. Through a context, Tracktion's instances of the input see the routing change and
+    the graph's built again; a held song has none of them, so an input routed only once it
+    was playing was never heard until the next play. The song now listens for its inputs'
+    routing itself, as it does for their arming, and builds its inputs anew as it plays.
+    The input test now also routes one to a held song that's already playing: every block
+    heard, in order. Failing with the song not listening: none heard.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
