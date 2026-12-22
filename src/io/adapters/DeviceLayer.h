@@ -42,6 +42,12 @@ namespace elsewhere::DeviceLayer
         to play that callback. Set once, at launch, by the engine. */
     using SongGuestMaker = std::function<engine::LiveCallback::Guest* (juce::AudioIODevice&, juce::AudioIODeviceCallback*)>;
     void setSongGuestMaker (SongGuestMaker);
+    SongGuestMaker getSongGuestMaker();
+
+    /** The song guest put in for a device already playing (opened before the engine set its
+        maker, as the app's device is, as the engine's made): from its next block, the engine
+        plays the song. Main thread. */
+    void useSongGuest (juce::AudioDeviceManager&);
 
     /** How much of each block's time the audio work takes (0 to 1, over 1 when it can't keep
         up), smoothed: everything played through the device, measured by the engine's callback

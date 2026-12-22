@@ -11184,6 +11184,33 @@ namespace
             }
         }
 
+        // The device opened before the engine put in what plays its songs (as the app's is, as
+        // its engine's made): the engine's guest put in for it as it is, so a song it holds alone
+        // plays (with JUCE's device manager alone, nothing plays one held with no context)
+        {
+            const auto maker = DeviceLayer::getSongGuestMaker();
+            DeviceLayer::setSongGuestMaker ({});
+            DeviceRig rig (rate, block);
+            DeviceLayer::setSongGuestMaker (maker);
+
+            if (c.check ("live through the device layer, opened before the engine's guest: the pretend device opens", rig.isOpen(), rig.describe()))
+            {
+                engine::LivePlayback::useSongGuestFor (rig.engine);
+                const auto before = engine::LivePlayback::getHeld();
+                bool used = false;
+                engine::LivePlayback::holdSongsAlone (true);
+                const auto out = rig.play (make, folder.getChildFile ("device-held-late-guest.tracktionedit"), 1.8, true, used);
+                engine::LivePlayback::holdSongsAlone (false);
+                const auto after = engine::LivePlayback::getHeld();
+                const int onset = out.empty() ? -1 : onsetOf (out[0]);
+
+                c.check ("live through the device layer, opened before the engine's guest: the guest put in, the song held alone played and heard",
+                         after.held > before.held && after.blocksPlayed - before.blocksPlayed > (int64_t) (1.5 * rate / block) && onset >= 0,
+                         juce::String (after.held - before.held) + " held, " + juce::String (after.blocksPlayed - before.blocksPlayed) + " blocks played, "
+                           + (onset < 0 ? "nothing heard" : "heard"));
+            }
+        }
+
         // The song held by the engine alone through the device starting again (its buffer size
         // changed as it plays, from 512 to 1024): restarted with the device, as Tracktion's device
         // manager restarts a context's, built again for the device as it is now, and played on in
@@ -27056,6 +27083,7 @@ namespace
                     if (x != y && differ.isEmpty())
                         differ = juce::String (k) + ": " + x + " (Tracktion's) / " + y;
                 }
+
 
                 if (differ.isEmpty())
                 {

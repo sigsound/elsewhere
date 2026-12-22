@@ -267,12 +267,15 @@ namespace
         manager plays it as before. Device thread, apart from starting and stopping. */
     /** The songs the engine plays, each played its piece by the engine itself, Tracktion's
         context told to leave it alone (defined further on). Device thread. */
-    void playGuestSongs (float* const* outs, int numOuts, int numSamples) noexcept;
+    void playGuestSongs (te::Engine&, float* const* outs, int numOuts, int numSamples) noexcept;
 
     class EngineSongGuest final : public LiveCallback::Guest
     {
     public:
         EngineSongGuest (te::Engine& e) : engine (e) {}
+
+        std::atomic<bool> putInLate { false };   // put in for a device already playing
+        std::atomic<int> songsHeld { 0 };        // the engine's songs it holds with no context
 
         void setDevice (juce::AudioIODevice& d, juce::AudioIODeviceCallback* juceCallback)
         {
@@ -294,6 +297,24 @@ namespace
         {
             juce::AudioIODeviceCallbackContext context;
             context.hostTimeNs = ns != 0 ? &ns : nullptr;
+
+            // (a device its engine's device manager no longer plays through, still running, as one
+            // is with the hosted interface taken over: nothing played, as the interface plays the
+            // songs, so none's played on two threads at once)
+            if (engine.getDeviceManager().isHostedAudioDeviceInterfaceInUse()
+                 || engine.getDeviceManager().deviceManager.getCurrentAudioDevice() != device)
+                return;
+
+            // (put in for a device already playing, as the app's is: the engine plays through it
+            // only while it holds a song itself; anything else goes on as it did, through JUCE's
+            // device manager and Tracktion's)
+            if (putInLate.load (std::memory_order_relaxed) && songsHeld.load (std::memory_order_relaxed) == 0)
+            {
+                if (juceManager != nullptr)
+                    juceManager->audioDeviceIOCallbackWithContext (ins, numIns, outs, numOuts, n, context);
+
+                return;
+            }
 
             if (! isOwn() || liveInputs == nullptr)
             {
@@ -337,7 +358,7 @@ namespace
                 // The engine's songs played by the engine itself first; the device manager's turn
                 // leaves them alone
                 if (! dm.isHostSuspended())
-                    playGuestSongs (outPieces.data(), numOuts, num);
+                    playGuestSongs (engine, outPieces.data(), numOuts, num);
 
                 if (dm.hostBlockStarting (inPieces.data(), numIns, num, handInputs))
                 {
@@ -393,11 +414,22 @@ namespace
         }
     };
 
-    /** Each engine's song guest, made the first time a device runs the song. */
-    std::map<te::Engine*, std::unique_ptr<EngineSongGuest>>& songGuests()
+    /** A song guest for each device an engine plays through, made the first time the device
+        runs the song: each its own, so one only ever plays for the device it's in (an
+        engine's songs, played through the device the engine plays through now, alone). */
+    using GuestKey = std::pair<te::Engine*, juce::AudioIODevice*>;
+    std::map<GuestKey, std::unique_ptr<EngineSongGuest>>& songGuests()
     {
-        static std::map<te::Engine*, std::unique_ptr<EngineSongGuest>> guests;
+        static std::map<GuestKey, std::unique_ptr<EngineSongGuest>> guests;
         return guests;
+    }
+
+    /** How many songs an engine holds itself, told to each of its guests. */
+    void countHeldSongs (te::Engine& engine, int change)
+    {
+        for (auto& [key, guest] : songGuests())
+            if (key.first == &engine)
+                guest->songsHeld.fetch_add (change);
     }
 
     LiveInputs& liveInputsForEngine (te::Engine& engine)
@@ -3940,7 +3972,7 @@ namespace
 
 namespace
 {
-    void playGuestSongs (float* const* outs, int numOuts, int numSamples) noexcept
+    void playGuestSongs (te::Engine& engine, float* const* outs, int numOuts, int numSamples) noexcept
     {
         // (where a test keeps Tracktion's process state in step, the contexts play them, with it)
         if (tracktionKeptInStep.load (std::memory_order_relaxed))
@@ -3956,12 +3988,14 @@ namespace
             return;
         }
 
+
         for (auto* parts : playing.songs)
         {
             auto* player = parts->player.load (std::memory_order_acquire);
             auto* context = parts->context.load (std::memory_order_acquire);
 
-            if (player == nullptr || parts->edit.isRendering())
+            // (each engine's songs played through its own device alone)
+            if (player == nullptr || &parts->edit.engine != &engine || parts->edit.isRendering())
                 continue;
 
             // The block started, and played whole where the engine can; where it can't,
@@ -4344,6 +4378,8 @@ namespace
 
         Recording::heldSongGoing (edit);
         heldSongs().erase (i);
+
+        countHeldSongs (edit.engine, -1);
     }
 
     /** The song held by the engine itself, as Tracktion's transport would make a context for
@@ -4422,6 +4458,8 @@ namespace
 
             held = std::make_unique<HeldSong>();
             held->parts = makeSongParts (edit);
+
+            countHeldSongs (edit.engine, 1);
             held->head = std::make_unique<EnginePlayHead> (held->parts, held->parts->transport);
         }
 
@@ -4519,6 +4557,15 @@ juce::String LivePlayback::whyNotHeld()
 }
 
 void LivePlayback::holdSongsAlone (bool b) noexcept         { songsHeldAlone.store (b); }
+void LivePlayback::useSongGuestFor (te::Engine& engine)
+{
+    auto& manager = engine.getDeviceManager().deviceManager;
+    DeviceLayer::useSongGuest (manager);
+
+    if (auto g = songGuests().find ({ &engine, manager.getCurrentAudioDevice() }); g != songGuests().end())
+        g->second->putInLate = true;
+}
+
 void LivePlayback::holdSongsByDefault (bool b) noexcept     { songsHeldByDefault.store (b); }
 bool LivePlayback::areSongsHeldByDefault() noexcept         { return songsHeldByDefault.load(); }
 
@@ -4561,24 +4608,31 @@ void LivePlayback::install (te::Engine& engine)
         auto& guests = songGuests();
 
         for (auto i = guests.begin(); i != guests.end();)
-            i = engines.contains (i->first) ? std::next (i) : guests.erase (i);
+            i = engines.contains (i->first.first) ? std::next (i) : guests.erase (i);
 
         for (auto* e : engines)
         {
             if (e->getDeviceManager().deviceManager.getCurrentAudioDevice() != &device)
                 continue;
 
-            auto& guest = guests[e];
+            auto& guest = guests[{ e, &device }];
 
             if (guest == nullptr)
                 guest = std::make_unique<EngineSongGuest> (*e);
 
             guest->setDevice (device, juceCallback);
+            guest->putInLate = false;
+            guest->songsHeld = (int) std::count_if (heldSongs().begin(), heldSongs().end(), [e] (auto& h) { return &h.first->engine == e; });
             return guest.get();
         }
 
         return nullptr;
     });
+
+    // (and put in for the device the engine's device manager already plays through: opened as
+    // the engine was made, before this, it would otherwise go on playing through JUCE's device
+    // manager alone, which plays songs only through contexts)
+    useSongGuestFor (engine);
 
     // While the engine plays a song, its own workers do the work: Tracktion's graph has only
     // the few things around it left, played on the audio thread

@@ -257,6 +257,17 @@ namespace
             }
         }
 
+        /** The song guest the maker gives now, in place of the one it plays through (main
+            thread): one that's playing goes on, from the next block played by the new one. */
+        void useSongGuest()
+        {
+            if (callback == nullptr || songGuestMaker() == nullptr)
+                return;
+
+            if (auto* engineGuest = songGuestMaker() (*this, callback))
+                live.setMain (engineGuest);
+        }
+
         void stop() override
         {
             if (stream != nullptr)
@@ -1021,6 +1032,17 @@ void removeAudioCallback (juce::AudioDeviceManager& manager, juce::AudioIODevice
 void setSongGuestMaker (SongGuestMaker maker)
 {
     songGuestMaker() = std::move (maker);
+}
+
+DeviceLayer::SongGuestMaker getSongGuestMaker()
+{
+    return songGuestMaker();
+}
+
+void useSongGuest (juce::AudioDeviceManager& manager)
+{
+    if (auto* device = dynamic_cast<OwnAudioIODevice*> (manager.getCurrentAudioDevice()))
+        device->useSongGuest();
 }
 
 double getLoad (juce::AudioDeviceManager& manager)

@@ -5234,6 +5234,29 @@ nothing that plays sound depends on Tracktion's objects.
     device, so most of their songs are), one rendering, a preview, the hosted interface, or
     a song the engine can't play. Why a song's plan keeps it from being held is now said.
 
+    15h-6e-11g-17: songs held by default play in the app. The app's audio device opens as its
+    engine is made, before the engine puts in what plays its songs through the device layer,
+    so the device went on playing through JUCE's device manager alone, which plays a song
+    only through a context: a held song had nothing playing it, and play did nothing. (The
+    checks never saw it, as their devices open after.) The engine's guest is now put in for a
+    device already playing as the engine's set up. With it in on a real device for the first
+    time, more showed in the checks' runs. Three were of a guest playing what isn't its
+    own. Songs are kept in one list for every engine, and each guest played them all, so a
+    song was played on two devices' threads at once: each engine's songs are now played
+    through its own device alone. An engine had one guest for all its devices, each device
+    opened pointing it at itself, so the app's device, still running beside a pretend one,
+    played the song with it too (a take recorded with blocks out of turn): each device now
+    has a guest of its own. And a device its engine no longer plays through (the hosted
+    interface taken over, the device left running) plays nothing. A guest put in late
+    plays through the engine only while its engine holds a song itself; anything else goes
+    on through Tracktion's device manager as it did. The fourth was older, and only seen
+    now a held song plays in the desk's check: a device the engine moved a control of (as
+    it does every control while automation's written) left it where it last moved it once
+    its graph was gone, so a surface reading the engine's control showed a fader's level
+    from before it was changed. A device going now leaves its controls where they're set.
+    Failing with the guest not put in: a song held with the device opened first gets no
+    blocks; with controls left moved, the desk's check differs at its 108th step.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

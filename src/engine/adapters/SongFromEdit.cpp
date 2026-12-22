@@ -428,6 +428,17 @@ namespace
         using Controls = std::vector<ControlPair>;
 
         /** sound: what plays its sound (kept: one this owns, for a hosted plug-in). */
+        /** Its controls left where they're set once it's gone (a graph replaced, a song let go):
+            one it moved, and nothing moves again, would otherwise stay where it last moved it,
+            for whatever reads it (the views, a surface), until it's next played. (A graph
+            playing it still moves it again from its next block.) */
+        ~EngineDevice() override
+        {
+            for (auto& c : controls)
+                if (c.param != nullptr)
+                    c.param->stopAutomating();
+        }
+
         EngineDevice (te::Plugin::Ptr p, Processor& s, const Controls& pairs, const SongChoices& choices, ModulationPlan& plan,
                       std::shared_ptr<Processor> kept = {})
             : plugin (std::move (p)), keptSound (std::move (kept)), sound (s)

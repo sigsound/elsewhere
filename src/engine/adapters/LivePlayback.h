@@ -135,6 +135,12 @@ namespace elsewhere::engine
         /** Whether every song the engine plays is held so (yes, unless ELSEWHERE_HOLD_SONGS=0), and,
             for tests of Tracktion's context and its instances, turned off a while. */
         void holdSongsByDefault (bool) noexcept;
+
+        /** The engine's guest put in for the device its device manager already plays through
+            (opened as the engine was made, before install()): the engine plays through it
+            while it holds a song itself, and the device goes on through Tracktion's device
+            manager otherwise, as it did. Main thread; install() does it. */
+        void useSongGuestFor (te::Engine&);
         bool areSongsHeldByDefault() noexcept;
         bool isHeldAlone (te::Edit&);
 
