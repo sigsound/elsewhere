@@ -1315,6 +1315,25 @@ int run (te::Engine& engine, const juce::File& outDir)
             }
             check (r, maxErr < 1.0e-3, "convolution matches direct convolution (max error " + juce::String (maxErr, 6) + ")");
 
+            // An IR set immediately is what plays, not one handed over before it and not yet
+            // picked up (which would otherwise be faded in over it as audio starts)
+            {
+                Convolver later;
+                std::vector<float> older (1000, 0.0f);
+                older[0] = -1.0f;
+                later.setIr (Convolver::makeIr (older.data(), (int) older.size()));
+                later.setIrNow (Convolver::makeIr (ir.data(), (int) ir.size()));
+                auto again = x;
+                for (int pos = 0; pos < (int) again.size(); pos += 37)
+                    later.process (again.data() + pos, juce::jmin (37, (int) again.size() - pos));
+
+                double apart = 0.0;
+                for (size_t n = 0; n < x.size(); ++n)
+                    apart = juce::jmax (apart, (double) std::abs (again[n] - processed[n]));
+
+                check (r, apart == 0.0, "an IR set immediately plays, not one handed over before it (" + juce::String (apart, 6) + " apart)");
+            }
+
             // Generated cab IRs
             auto energyUpTo = [] (const std::vector<float>& v, int n) { double e = 0; for (int i = 0; i < n && i < (int) v.size(); ++i) e += v[(size_t) i] * v[(size_t) i]; return e; };
             auto band = [] (const std::vector<float>& v, double lo, double hi)

@@ -10930,6 +10930,10 @@ namespace
 
                     make (*edit);
 
+                    // (the restarts making it asked for done before it's held, rather than as a
+                    // rebuild racing its first blocks)
+                    juce::MessageManager::getInstance()->runDispatchLoopUntil (100);
+
                     // (clips' sound made ready first, as the rig does; then left a while longer, for
                     // the playing Tracktion has each new audio clip restart once its sound's ready,
                     // so that's before it's held, not in the middle of what's compared)

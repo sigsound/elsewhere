@@ -5187,6 +5187,20 @@ nothing that plays sound depends on Tracktion's objects.
     plug-ins not known: every hosted effect's case differs, its sound up to four times as
     loud.
 
+    15h-6e-11g-13: two of the held races found. Amp's cabinet is a convolution, and an
+    impulse response set immediately (as the device is prepared) didn't drop one handed
+    over to the audio thread a moment before and not yet picked up, so in some plays the
+    older one was faded in over it as the song started, and stayed. An immediate one now
+    replaces anything waiting. That was a real fault in the device, not the test: a song
+    could start with the cabinet it had a moment before. And the test held a song with the
+    restarts asked for by making it still to come, so one of them rebuilt the song a block
+    or so into playing; they're now done first, as they would be long before play in the
+    app. Still not the same from one held play to the next, so still not compared: a few
+    cases from partway in (a song with tempo and time signature changes, and modulators
+    kept to the song's time, each about one run in three), a hosted effect's controls moved
+    by modulators, and audio files at other rates. Failing with the old convolver: an IR
+    set immediately comes out up to 44 apart from what it should.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 

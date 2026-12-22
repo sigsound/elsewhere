@@ -511,9 +511,12 @@ public:
 
     int getLatencySamples() const   { return partition; }
 
-    /** Sets the IR immediately (not while the audio thread runs this convolver). */
+    /** Sets the IR immediately (not while the audio thread runs this convolver), dropping
+        any handed over before it that the audio thread hasn't picked up yet, so this one is
+        what plays rather than being faded out for an older one. */
     void setIrNow (std::unique_ptr<Ir> ir)
     {
+        delete pending.exchange (nullptr);
         current = std::move (ir);
         reset();
     }
