@@ -2549,16 +2549,11 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
 
     std::optional<float> shownValueOf (const te::AutomatableParameter& p)
     {
-        auto* device = deviceOf<ElsewhereDevice> (p.getPlugin());
-        auto* fader = dynamic_cast<VolumeAndPanPlugin*> (p.getPlugin());
+        // A plug-in Tracktion hosts (behind the fallback), its control moved by the engine:
+        // where the plug-in has it
         auto* hosted = dynamic_cast<te::ExternalPlugin*> (p.getPlugin());
-        auto* ownHosted = dynamic_cast<HostedPlugin*> (p.getPlugin());
 
-        if (device == nullptr && fader == nullptr && hosted == nullptr && ownHosted == nullptr)
-            return {};
-
-        // A hosted plug-in's control the engine moves: where the plug-in has it
-        if (hosted != nullptr && (p.getCurve().getNumPoints() == 0 && p.getAssignments().isEmpty()))
+        if (hosted == nullptr || (p.getCurve().getNumPoints() == 0 && p.getAssignments().isEmpty()))
             return {};
 
         auto existing = liveSongs().find (&p.getEdit());
@@ -2569,37 +2564,12 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         if (auto song = existing->second.lock(); song == nullptr || ! song->isLive())
             return {};
 
-        if (hosted != nullptr)
-        {
-            if (engineMovesControl (p))
-                if (auto* instance = hosted->getAudioPluginInstance())
-                    if (auto* param = instance->getParameters()[hosted->getHostedParameterIndexFor (p)])
-                        return param->getValue();
+        if (engineMovesControl (p))
+            if (auto* instance = hosted->getAudioPluginInstance())
+                if (auto* param = instance->getParameters()[hosted->getHostedParameterIndexFor (p)])
+                    return param->getValue();
 
-            return {};
-        }
-
-        if (fader != nullptr)
-        {
-            auto& control = &p == fader->volParam.get() ? fader->getProcessor().volume : fader->getProcessor().pan;
-
-            if ((&p == fader->volParam.get() || &p == fader->panParam.get()) && control.isAutomated())
-                return control.get();
-
-            return {};
-        }
-
-        auto automatedIn = [&p] (auto& d) -> std::optional<float>
-        {
-            for (size_t i = 0; i < d.getNumControls(); ++i)
-                if (&d.getTracktionControl (i) == &p)
-                    if (auto& control = d.getEngineControl (i); control.isAutomated())
-                        return control.get();
-
-            return {};
-        };
-
-        return ownHosted != nullptr ? automatedIn (*ownHosted) : automatedIn (*device);
+        return {};
     }
 
     std::optional<std::pair<float, float>> shownModulatorOf (const te::Modifier& m)

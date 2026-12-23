@@ -12,6 +12,7 @@
 #include "devices/MonoDevice.h"
 #include "devices/PolyDevice.h"
 #include "drums/DrumTrackTracktionTests.h"
+#include "engine/adapters/DevicePluginTracktionTests.h"
 
 namespace elsewhere::ProjectAudioTests
 {

@@ -4418,6 +4418,15 @@ nothing that plays sound depends on Tracktion's objects.
     joining the last step, and with the place not read), the device chain's 300 steps, the
     full suites.
 
+    15h-6f-7e: no device found from Tracktion's plug-in in the app. Whether the engine moves a
+    control asks whether its plug-in shows an engine's device (`ProcessorPlugin`), and where a
+    control's shown as it plays no longer goes through the live song for the devices and faders
+    the engine keeps: `SongControl` already reads the engine's own control, so those ways went
+    unused; only a plug-in Tracktion hosts, behind the fallback, is asked. `deviceOf` and
+    `findDevice` move to the checks (`DevicePluginTracktionTests.h`). Tests: "device controls",
+    each of the 537 now also shown where the engine plays it with Tracktion's left elsewhere,
+    and moved by the engine (each failing with its part taken out), the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

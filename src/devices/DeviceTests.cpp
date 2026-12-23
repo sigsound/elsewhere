@@ -44,6 +44,7 @@
 #include "../PluginMenu.h"
 #include <tracktion_engine/testing/tracktion_EnginePlayer.h>
 #include "DeviceTests.h"
+#include "../engine/adapters/DevicePluginTracktionTests.h"
 #include <set>
 
 namespace elsewhere::DeviceTests

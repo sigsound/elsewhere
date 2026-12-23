@@ -11,6 +11,7 @@
 #include "MixingTracktionTests.h"
 #include "TrackHeader.h"
 #include "devices/CompressorDevice.h"
+#include "engine/adapters/DevicePluginTracktionTests.h"
 
 namespace elsewhere::RoutingTests
 {

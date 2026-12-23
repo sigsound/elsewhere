@@ -2965,15 +2965,20 @@ private:
         // ELSEWHERE_TEST_ROUTING: the keyed compressor's panel on its own
         if (juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_ROUTING", {}).isNotEmpty() && mainComponent != nullptr)
         {
-            if (auto first = te::getAudioTracks (mainComponent->getProject().getEdit()).getFirst())
-                if (auto comp = findDevice<CompressorDevice> (first->pluginList))
+            auto& song = mainComponent->getViewState().song();
+            const auto tracks = song.tracks();
+            const auto first = std::find_if (tracks.begin(), tracks.end(), [] (auto* t) { return t->hasType ("TRACK"); });
+
+            for (auto* node : first != tracks.end() ? SongDevice::chainOf (song.root(), **first) : std::vector<const engine::Node*>())
+                if (const auto id = engine::Values::getId (*node); SongDevice (song, id).is<CompressorDevice>())
                 {
-                    DevicePanel panel (mainComponent->getViewState().song(), comp->plugin().itemID.getRawID());
+                    DevicePanel panel (song, id);
                     panel.setSize (panel.getIdealWidth(), 230);
                     auto img = panel.createComponentSnapshot (panel.getLocalBounds(), true, 2.0f);
                     juce::FileOutputStream out (dir.getChildFile ("routing_device.png"));
                     out.setPosition (0); out.truncate();
                     juce::PNGImageFormat().writeImageToStream (img, out);
+                    break;
                 }
         }
 

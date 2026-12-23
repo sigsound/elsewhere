@@ -5,6 +5,7 @@
 
 #include "SomewhereRemote.h"
 #include "EngineHelpersTracktionTests.h"
+#include "engine/adapters/DevicePluginTracktionTests.h"
 
 namespace elsewhere::SomewhereRemote::tracktionWay
 {

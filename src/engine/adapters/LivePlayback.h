@@ -47,9 +47,10 @@ namespace elsewhere::engine
         juce::String whyNotHeld();      ///< (each reason a song asked to be held wasn't, with how often: test runs)
         int64_t getHeldSongsRestarted() noexcept;      ///< (held songs restarted as the device started again or its devices were reloaded)
 
-        /** Where a control of one of Elsewhere's devices is now as the engine plays it live
-            (moved by its automation or modulators), for the views; nothing when the engine
-            isn't moving it. Main thread. */
+        /** Where a control of a plug-in Tracktion hosts is now as the engine plays it live (moved
+            by its automation or modulators), for the views; nothing when the engine isn't
+            moving it, or for a device the engine keeps, whose own control says (SongControl).
+            Main thread. */
         std::optional<float> shownValue (const te::AutomatableParameter&);
 
         /** A control has been taken hold of, or let go, while automation's written: held, it

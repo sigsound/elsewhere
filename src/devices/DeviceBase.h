@@ -22,7 +22,7 @@ class DevicePlugin;
     prepare(), process(), reset() and allNotesOff(), with the engine's blocks, MIDI and
     controls. It's made from its settings and a host (DeviceMaking), not from one of Tracktion's
     plug-ins: while Tracktion keeps the song, a DevicePlugin (engine/adapters/DevicePlugin.h)
-    shows it to Tracktion, and finds its own device again with deviceOf().
+    shows it to Tracktion, and the song finds it by its id (SongDevices.h).
 
     Its settings are kept in its state tree and changed through its host (DeviceHost.h). Its
     controls are declared with addParameter(); each is its own engine::Parameter, starting at

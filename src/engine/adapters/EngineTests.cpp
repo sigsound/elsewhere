@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 #include "EngineTests.h"
+#include "DevicePluginTracktionTests.h"
 #include "../../EngineHelpersTracktionTests.h"
 #include "ValueTreeMirror.h"
 #include "../CoreTests.h"
@@ -3510,6 +3511,14 @@ namespace
                 if (std::abs (own.get() - tp.getCurrentValue()) > 1.0e-6f)        wrong.add (entry.type + " " + name + " follows");
                 if (std::abs ((float) d->state.getProperty (juce::Identifier (id), -99999.0f) - tp.getCurrentBaseValue()) > 1.0e-6f)
                     wrong.add (entry.type + " " + name + " kept");
+
+                // Shown where the engine plays it, whatever Tracktion's has
+                const SongControl shown (tp);
+                const auto played = tp.getCurrentValue() != r.end ? r.end : r.start;
+                own.setAutomated (played);
+                if (shown.engineControl() != &own || shown.shownValue() != played)  wrong.add (entry.type + " " + name + " shown");
+                own.stopAutomating();
+                if (! engine::engineMovesControl (tp))                              wrong.add (entry.type + " " + name + " moved by the engine");
                 ++checked;
             }
         }

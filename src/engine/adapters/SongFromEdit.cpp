@@ -2110,10 +2110,8 @@ bool engineMovesControl (const te::AutomatableParameter& p)
 {
     auto* plugin = p.getPlugin();
 
-    if (deviceOf<ElsewhereDevice> (plugin) != nullptr)
-        return true;
-
-    if (dynamic_cast<HostedPlugin*> (plugin) != nullptr)
+    // One that shows the engine's own device: Elsewhere's, or a plug-in its hosts play
+    if (dynamic_cast<ProcessorPlugin*> (plugin) != nullptr)
         return true;
 
     if (auto* fader = dynamic_cast<VolumeAndPanPlugin*> (plugin))

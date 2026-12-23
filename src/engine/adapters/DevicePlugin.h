@@ -18,7 +18,8 @@ namespace elsewhere
     (its kind(), tail, latency and note names), plays it through ProcessorPlugin, and makes
     Tracktion's parameters to match its controls.
 
-    Code holding one of Tracktion's plug-ins finds the device in it with deviceOf().
+    The app finds a device by its id in the song (SongDevice, SongDevices), not from its
+    plug-in; the checks that hold a plug-in use DevicePluginTracktionTests.h.
 */
 class DevicePlugin final : public ProcessorPlugin,
                            public engine::edits::StoredParameters
@@ -145,31 +146,6 @@ private:
 /** The device of a type a DeviceRegistry entry makes. */
 template <typename DeviceType>
 std::unique_ptr<ElsewhereDevice> makeDevice (const DeviceMaking& m)    { return std::make_unique<DeviceType> (m); }
-
-/** One of Elsewhere's devices (of a type, or any) in one of Tracktion's plug-ins; null for
-    another plug-in or another type. */
-template <typename DeviceType = ElsewhereDevice>
-DeviceType* deviceOf (const te::Plugin* plugin)
-{
-    if (auto* d = dynamic_cast<const DevicePlugin*> (plugin))
-        return dynamic_cast<DeviceType*> (&d->device());
-
-    return nullptr;
-}
-
-template <typename DeviceType = ElsewhereDevice>
-DeviceType* deviceOf (const te::Plugin::Ptr& plugin)     { return deviceOf<DeviceType> (plugin.get()); }
-
-/** The first of Elsewhere's devices of a type in a track's list; null if there's none. */
-template <typename DeviceType>
-DeviceType* findDevice (const te::PluginList& list)
-{
-    for (auto* p : list)
-        if (auto* d = deviceOf<DeviceType> (p))
-            return d;
-
-    return nullptr;
-}
 
 //==============================================================================
 inline te::AutomatableParameter& ElsewhereDevice::getTracktionControl (size_t i) const  { return plugin().control (i); }
