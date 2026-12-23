@@ -438,15 +438,7 @@ bool Plugin::setUp (std::string& error)
         controller->setComponentHandler (handler);
 
         // The controller starts from the processor's state
-        auto* stream = new MemoryStream();
-
-        if (component->getState (stream) == kResultOk)
-        {
-            stream->seek (0, IBStream::kIBSeekSet, nullptr);
-            controller->setComponentState (stream);
-        }
-
-        stream->release();
+        syncController();
     }
 
     queryBuses();
@@ -650,6 +642,22 @@ void Plugin::queryMidiMapping()
 
     std::lock_guard<std::mutex> sl (processLock);
     midiMap = std::move (map);
+}
+
+void Plugin::syncController()
+{
+    if (controller == nullptr)
+        return;
+
+    auto* stream = new MemoryStream();
+
+    if (component->getState (stream) == kResultOk)
+    {
+        stream->seek (0, IBStream::kIBSeekSet, nullptr);
+        controller->setComponentState (stream);
+    }
+
+    stream->release();
 }
 
 void Plugin::refreshParamValues (bool notify)
@@ -1357,9 +1365,13 @@ void Plugin::idle()
     if (paramValuesChangedFlag.exchange (false))
         refreshParamValues (true);
 
-    if (refreshAfterLoad && blocksProcessed.load (std::memory_order_acquire) > blocksAtLoad)
+    // A plug-in that's playing may take a state it's loaded only as it plays its next block, and
+    // not say so: the controller's given the processor's state again once it has (and once any
+    // change made since has reached the processor, so it isn't put back)
+    if (refreshAfterLoad && ! anyPending && blocksProcessed.load (std::memory_order_acquire) > blocksAtLoad)
     {
         refreshAfterLoad = false;
+        syncController();
         refreshParamValues (true);
     }
 
@@ -1467,11 +1479,12 @@ bool Plugin::loadState (const void* data, size_t size)
         stream->release();
     }
 
-    // The values the state brought, and nothing older still waiting to go to the processor
+    // The values the state brought, and nothing older still waiting to go to the processor or the controller
     anyPending = false;
+    anyPendingForController = false;
 
     for (size_t i = 0; i < params.size(); ++i)
-        pendingFlags[i] = false;
+        pendingFlags[i] = pendingControllerFlags[i] = false;
 
     refreshParamValues (true);
     blocksAtLoad = blocksProcessed.load (std::memory_order_acquire);

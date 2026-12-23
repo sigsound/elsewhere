@@ -96,6 +96,7 @@ private:
     void queryBuses();
     void queryParams();
     void queryMidiMapping();
+    void syncController();      // gives the controller the processor's state as it is now
     void refreshParamValues (bool notify);
     std::optional<size_t> indexOf (Steinberg::Vst::ParamID) const;
 
