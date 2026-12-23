@@ -109,6 +109,20 @@ static int64_t standInsDeclinedByTests = 0;
 
 namespace
 {
+    /** Whether a test run asked for only some of the checks names this (any of the names it
+        asked for, between |s). */
+    [[maybe_unused]] static bool onlyAsked (const juce::String& name, const char* only)
+    {
+        for (auto& part : juce::StringArray::fromTokens (juce::String (only), "|", {}))
+            if (part.isNotEmpty() && name.contains (part))
+                return true;
+
+        return false;
+    }
+}
+
+namespace
+{
     /** The same sample: the same value (0 and -0 alike, as they are in any file and to the
         ear; which a sum gives depends on whether it was summed into silence or copied), or
         both not numbers. */
@@ -8199,6 +8213,8 @@ namespace
             syncPointsCompared = syncPointsDiffering = 0;
             positionGap = 0.0;
             playingReadsAtStart = engine::LivePlayback::getPlayingReads();
+            // (how the engine played them, said where the play head's far from Tracktion's)
+            const auto playedBefore = engine::LivePlayback::getNumBlocksPlayed();
 
             for (auto* wave : engine::AudioDevices::getAudioInputs (edit->engine))
                 inputMeters.emplace_back (engine::Meters::inputOf (*wave));
@@ -8215,6 +8231,17 @@ namespace
 
                 for (auto& r : inputMeters)
                     inputPeak = std::max (inputPeak, r.takeLevel (0));
+
+                if (b == numBlocks - 1)
+                {
+                    const auto w = engine::LivePlayback::getWholeBlocks();
+                    const auto d = engine::LivePlayback::getNumDeclinedBlocks();
+                    playedDetails = "whole blocks " + juce::String (w.first - wholeBefore.first) + " played, " + juce::String (w.second - wholeBefore.second) + " lost; declined "
+                                      + juce::String (d.notLive - declinedBefore.notLive) + " not live, " + juce::String (d.noGraph - declinedBefore.noGraph) + " no graph, "
+                                      + juce::String (d.other - declinedBefore.other) + " other; " + juce::String (engine::LivePlayback::getNumBlocksPlayed() - playedBefore)
+                                      + " played; not whole: " + engine::LivePlayback::whyNotWhole (*edit) + (edit->getCurrentPlaybackContext() != nullptr ? "; a context" : "; no context")
+                                      + (engine::LivePlayback::isHeldAlone (*edit) ? ", held" : "");
+                }
 
                 // Whether it's playing and where it is, from the engine, as Tracktion's transport has it
                 if (engine::LivePlayback::playHeadOf (*edit, edit->getTransport().isPlaying()).has_value()
@@ -8376,6 +8403,7 @@ namespace
         float inputPeak = -100.0f;          ///< the loudest any input's meter read, as the engine meters them, the last time
         int64_t inputBlocksMetered = 0;
         int syncPointsCompared = 0, syncPointsDiffering = 0;
+        juce::String playedDetails;                         ///< how the engine played the last run's blocks
         double positionGap = 0.0;                           ///< the furthest the play head read from the engine was from Tracktion's position, while playing
         std::pair<int64_t, int64_t> recordingReadsAtStart;  ///< the engine's count of whether-it's-recording reads (and differences) as the case began
         std::pair<int, int> inputChoicesAtStart;            ///< the engine's count of whether inputs record (and differences) as the case began
@@ -9783,7 +9811,7 @@ namespace
             auto& k = cases[index];
             const auto label = "song " + k.name;
 
-            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! ("song: " + k.name).contains (only))
+            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! onlyAsked (("song: " + k.name), only))
                 continue;
             const auto stem = "song-" + juce::String ((int) index + 1);
 
@@ -10126,7 +10154,7 @@ namespace
 
             const auto label = "live " + k.name;
 
-            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! k.name.contains (only))
+            if (auto* only = std::getenv ("ELSEWHERE_ENGINE_TEST_ONLY"); only != nullptr && ! onlyAsked (k.name, only))
                 continue;
             const auto stem = "live-" + juce::String ((int) index + 1);
             ++heldCases.asked;
@@ -11208,6 +11236,48 @@ namespace
                          after.held > before.held && after.blocksPlayed - before.blocksPlayed > (int64_t) (1.5 * rate / block) && onset >= 0,
                          juce::String (after.held - before.held) + " held, " + juce::String (after.blocksPlayed - before.blocksPlayed) + " blocks played, "
                            + (onset < 0 ? "nothing heard" : "heard"));
+            }
+        }
+
+        // Held with no main output (as when the app's device's outputs are still being listed
+        // as it starts, or the main one's turned off): held all the same, played to nowhere,
+        // then heard from when the output's there, built again for it as the devices reload
+        {
+            DeviceRig rig (rate, block);
+
+            if (rig.isOpen())
+            {
+                auto& tdm = rig.engine.getDeviceManager();
+                auto* main = tdm.getDefaultWaveOutDevice();
+                const auto before = engine::LivePlayback::getHeld();
+                bool used = false, offAtStart = false;
+                const double back = 0.9;   // seconds into playing, about, the output's on again
+                engine::LivePlayback::holdSongsAlone (true);
+                const auto out = rig.play ([&] (te::Edit& e)
+                {
+                    make (e);
+
+                    if (main != nullptr)
+                    {
+                        main->setEnabled (false);
+                        tdm.dispatchPendingUpdates();
+                        offAtStart = tdm.getDefaultWaveOutDevice() == nullptr || ! tdm.getDefaultWaveOutDevice()->isEnabled();
+                        juce::Timer::callAfterDelay ((int) (back * 1000.0) + 200, [&tdm]
+                        {
+                            if (auto* d = tdm.getWaveOutDevice (0))
+                                d->setEnabled (true);
+                        });
+                    }
+                }, folder.getChildFile ("device-held-no-main.tracktionedit"), 2.4, true, used);
+                engine::LivePlayback::holdSongsAlone (false);
+                const auto after = engine::LivePlayback::getHeld();
+                const int onset = out.empty() ? -1 : onsetOf (out[0]);
+
+                c.check ("live through the device layer, held with no main output: held, played to nowhere, then heard once the output's on again",
+                         offAtStart && after.held > before.held && after.refused == before.refused && onset > (int) (0.4 * rate),
+                         juce::String (offAtStart ? "off at the start, " : "not off at the start, ") + juce::String (after.held - before.held) + " held, "
+                           + juce::String (after.refused - before.refused) + " refused, "
+                           + (onset < 0 ? juce::String ("nothing heard") : "heard from " + juce::String ((double) onset / rate, 2) + " s") + "; " + rig.details);
             }
         }
 
@@ -14443,7 +14513,7 @@ namespace
                 const auto n = reads.first - rig.playingReadsAtStart.first, differ = reads.second - rig.playingReadsAtStart.second;
                 c.check (label + ": whether it's playing read from the engine's transport, as Tracktion's has it, and where it is from what's heard",
                          n > 0 && differ == 0 && rig.positionGap < 0.25,
-                         juce::String (differ) + " of " + juce::String (n) + " differ; play head at most " + juce::String (rig.positionGap * 1000.0, 1) + " ms from Tracktion's");
+                         juce::String (differ) + " of " + juce::String (n) + " differ; play head at most " + juce::String (rig.positionGap * 1000.0, 1) + " ms from Tracktion's" + (rig.positionGap >= 0.25 ? "; " + rig.playedDetails : juce::String()));
             }
             {
                 const auto reads = engine::LivePlayback::getRecordingReads();
@@ -28886,10 +28956,10 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
         // The songs with hosted plug-ins, each block they play checked for where they're told
         // the song is (as the full run checks every block from its songs on)
         // Any of the songs compared with Tracktion's, alone ("song: " and part of its name)
-        if (juce::String (only).startsWith ("song: ") && ! juce::String ("a hosted effect").contains (only))
+        if (juce::String (only).startsWith ("song: ") && ! onlyAsked (juce::String ("a hosted effect"), only))
             songsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("a hosted effect").contains (only))
+        if (onlyAsked (juce::String ("a hosted effect"), only))
         {
             HostedTransport::setChecking (true);
             songsAgainstTracktion (c, engine, outDir);
@@ -28900,134 +28970,134 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
             HostedTransport::setChecking (false);
         }
 
-        if (juce::String ("hosted saved form").contains (only))
+        if (onlyAsked (juce::String ("hosted saved form"), only))
             hostedSavedFormAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("own-type hosted saved").contains (only))
+        if (onlyAsked (juce::String ("own-type hosted saved"), only))
             hostedTypeAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("plug-in list").contains (only))
+        if (onlyAsked (juce::String ("plug-in list"), only))
             pluginListAgainstJuce (c);
 
-        if (juce::String ("bounce and freeze").contains (only))
+        if (onlyAsked (juce::String ("bounce and freeze"), only))
             bounceAndFreezeAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("render plans").contains (only))
+        if (onlyAsked (juce::String ("render plans"), only))
             renderPlansAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("renders").contains (only))
+        if (onlyAsked (juce::String ("renders"), only))
             rendersAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("audio files").contains (only))
+        if (onlyAsked (juce::String ("audio files"), only))
             audioFilesAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("stretch plans").contains (only))
+        if (onlyAsked (juce::String ("stretch plans"), only))
             stretchPlansAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("stretched clips against Tracktion").contains (only))
+        if (onlyAsked (juce::String ("stretched clips against Tracktion"), only))
             stretchedClipsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("track states").contains (only))
+        if (onlyAsked (juce::String ("track states"), only))
             trackStatesAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("arrangement clips").contains (only))
+        if (onlyAsked (juce::String ("arrangement clips"), only))
             arrangementClipsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("detail views").contains (only))
+        if (onlyAsked (juce::String ("detail views"), only))
             detailViewsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("lanes").contains (only))
+        if (onlyAsked (juce::String ("lanes"), only))
             lanesAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("song files").contains (only))
+        if (onlyAsked (juce::String ("song files"), only))
             songFilesAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("selection").contains (only))
+        if (onlyAsked (juce::String ("selection"), only))
             selectionAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("track list").contains (only))
+        if (onlyAsked (juce::String ("track list"), only))
             trackListAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("headers and mixer").contains (only))
+        if (onlyAsked (juce::String ("headers and mixer"), only))
             headersAndMixerAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("arrangement").contains (only))
+        if (onlyAsked (juce::String ("arrangement"), only))
             arrangementAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("piano roll").contains (only))
+        if (onlyAsked (juce::String ("piano roll"), only))
             pianoRollAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("audio editors").contains (only))
+        if (onlyAsked (juce::String ("audio editors"), only))
             audioEditorsAgainstTracktion (c, engine, outDir);
-        if (juce::String ("audio selection").contains (only))
+        if (onlyAsked (juce::String ("audio selection"), only))
             audioSelectionAgainstTracktion (c, engine, outDir);
-        if (juce::String ("warp markers").contains (only))
+        if (onlyAsked (juce::String ("warp markers"), only))
             warpMarkersAgainstTracktion (c, engine, outDir);
-        if (juce::String ("drum sections").contains (only))
+        if (onlyAsked (juce::String ("drum sections"), only))
             drumSectionsAgainstTracktion (c, engine, outDir);
-        if (juce::String ("session view").contains (only))
+        if (onlyAsked (juce::String ("session view"), only))
             sessionViewAgainstTracktion (c, engine, outDir);
-        if (juce::String ("inputs and arming").contains (only))
+        if (onlyAsked (juce::String ("inputs and arming"), only))
             inputsAndArmingAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("mackie desk").contains (only))
+        if (onlyAsked (juce::String ("mackie desk"), only))
             deskAgainstTracktion (c, engine, outDir);
-        if (juce::String ("a return track made").contains (only))
+        if (onlyAsked (juce::String ("a return track made"), only))
             returnTrackMade (c, engine, outDir);
-        if (juce::String ("track menus").contains (only))
+        if (onlyAsked (juce::String ("track menus"), only))
             trackMenusAgainstTracktion (c, engine, outDir);
-        if (juce::String ("album").contains (only))
+        if (onlyAsked (juce::String ("album"), only))
             albumAgainstTracktion (c, engine, outDir);
-        if (juce::String ("shuffle").contains (only))
+        if (onlyAsked (juce::String ("shuffle"), only))
             shuffleAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("automation and take lanes").contains (only))
+        if (onlyAsked (juce::String ("automation and take lanes"), only))
             automationAndTakeLanesAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("comments").contains (only))
+        if (onlyAsked (juce::String ("comments"), only))
             commentsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("transport and markers").contains (only))
+        if (onlyAsked (juce::String ("transport and markers"), only))
             transportAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("device controls").contains (only))
+        if (onlyAsked (juce::String ("device controls"), only))
             deviceControlsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("parameters").contains (only))
+        if (onlyAsked (juce::String ("parameters"), only))
             parametersAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("device chain").contains (only))
+        if (onlyAsked (juce::String ("device chain"), only))
             deviceChainAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("modulators").contains (only))
+        if (onlyAsked (juce::String ("modulators"), only))
             modulatorsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("mixer").contains (only))
+        if (onlyAsked (juce::String ("mixer"), only))
             mixerAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("song tempo").contains (only))
+        if (onlyAsked (juce::String ("song tempo"), only))
             songTempoAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("markers").contains (only))
+        if (onlyAsked (juce::String ("markers"), only))
             markersAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("clip edits").contains (only))
+        if (onlyAsked (juce::String ("clip edits"), only))
         {
             clipsMadeAgainstTracktion (c, engine, outDir);
             clipsSplitAgainstTracktion (c, engine, outDir);
             clipLevelsAgainstTracktion (c, engine, outDir);
         }
 
-        if (juce::String ("device fingerprints").contains (only))
+        if (onlyAsked (juce::String ("device fingerprints"), only))
             deviceFingerprints (c, engine, outDir, deviceBaseline);
 
-        if (juce::String ("pitch device").contains (only))
+        if (onlyAsked (juce::String ("pitch device"), only))
             pitchDeviceNotes (c, engine, outDir);
 
-        if (juce::String ("device kinds").contains (only))
+        if (onlyAsked (juce::String ("device kinds"), only))
             deviceKinds (c, engine, outDir);
 
-        if (juce::String ("live through the device layer").contains (only))
+        if (onlyAsked (juce::String ("live through the device layer"), only))
         {
             liveThroughDeviceLayer (c, outDir);
 
@@ -29038,46 +29108,46 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                        + juce::String (guest.busy) + " pieces while the list changed, " + juce::String (guest.startsMissing) + " with no start");
         }
 
-        if (juce::String ("midi learn").contains (only))
+        if (onlyAsked (juce::String ("midi learn"), only))
             midiLearnAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("song transport").contains (only))
+        if (onlyAsked (juce::String ("song transport"), only))
             transportThroughDeviceLayer (c, outDir);
 
-        if (juce::String ("input through the device layer").contains (only))
+        if (onlyAsked (juce::String ("input through the device layer"), only))
             inputThroughDeviceLayer (c, outDir);
 
-        if (juce::String ("automation writing").contains (only))
+        if (onlyAsked (juce::String ("automation writing"), only))
             automationWriting (c, engine, outDir);
 
-        if (juce::String ("tracks from the song's tree").contains (only))
+        if (onlyAsked (juce::String ("tracks from the song's tree"), only))
             tracksFromTheTree (c, engine, outDir);
 
-        if (juce::String ("live changes").contains (only))
+        if (onlyAsked (juce::String ("live changes"), only))
             liveChanges (c, outDir);
 
-        if (juce::String ("MIDI clips against Tracktion").contains (only))
+        if (onlyAsked (juce::String ("MIDI clips against Tracktion"), only))
             midiClipsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("live MIDI input against Tracktion").contains (only))
+        if (onlyAsked (juce::String ("live MIDI input against Tracktion"), only))
             liveMidiInputAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("transients in files").contains (only))
+        if (onlyAsked (juce::String ("transients in files"), only))
             transientsAgainstTracktion (c, engine, outDir);
 
-        if (juce::String ("file reading").contains (only))
+        if (onlyAsked (juce::String ("file reading"), only))
             fileReading (c, engine, outDir);
 
-        if (juce::String ("recording stopped playing on").contains (only))
+        if (onlyAsked (juce::String ("recording stopped playing on"), only))
             recordingStoppedPlayingOn (c, outDir);
 
-        if (juce::String ("recording into a slot").contains (only))
+        if (onlyAsked (juce::String ("recording into a slot"), only))
             recordingIntoSlot (c, outDir);
 
-        if (juce::String ("MPE recorded").contains (only))
+        if (onlyAsked (juce::String ("MPE recorded"), only))
             mpeRecorded (c, outDir);
 
-        if (juce::String ("live inputs and click").contains (only))
+        if (onlyAsked (juce::String ("live inputs and click"), only))
         {
             const auto made = engine::Recording::getNumTakePlansMade(), differing = engine::Recording::getNumTakePlansDiffering();
             const auto named = engine::Recording::getNumRecordingsNamed(), namesDiffering = engine::Recording::getNumRecordingNamesDiffering();
@@ -29112,109 +29182,109 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::File& project
                      juce::String (countReads.second) + " of " + juce::String (countReads.first) + " differ");
         }
 
-        if (juce::String ("device lookup").contains (only))
+        if (onlyAsked (juce::String ("device lookup"), only))
             deviceLookup (c, engine, outDir);
 
-        if (juce::String ("device on and off by id").contains (only))
+        if (onlyAsked (juce::String ("device on and off by id"), only))
             deviceOnOffAndGone (c, engine, outDir);
 
-        if (juce::String ("device made by the engine").contains (only))
+        if (onlyAsked (juce::String ("device made by the engine"), only))
             devicesMadeByTheEngine (c, engine, outDir);
 
-        if (juce::String ("hosted plug-in made by the engine").contains (only))
+        if (onlyAsked (juce::String ("hosted plug-in made by the engine"), only))
             hostedMadeByTheEngine (c, engine, outDir);
 
-        if (juce::String ("device windows by id").contains (only))
+        if (onlyAsked (juce::String ("device windows by id"), only))
             deviceWindowsById (c, engine, outDir);
 
-        if (juce::String ("the brace on the ruler").contains (only))
+        if (onlyAsked (juce::String ("the brace on the ruler"), only))
             loopBraceFromSong (c, engine, outDir);
 
-        if (juce::String ("presets by the engine").contains (only))
+        if (onlyAsked (juce::String ("presets by the engine"), only))
             presetsByTheEngine (c, engine, outDir);
 
-        if (juce::String ("mixer by ids").contains (only))
+        if (onlyAsked (juce::String ("mixer by ids"), only))
             mixerByIds (c, engine, outDir);
 
-        if (juce::String ("keys by the engine").contains (only))
+        if (onlyAsked (juce::String ("keys by the engine"), only))
             keysByTheEngine (c, engine, outDir);
 
-        if (juce::String ("group overview from the song").contains (only))
+        if (onlyAsked (juce::String ("group overview from the song"), only))
             groupOverviewFromTheSong (c, engine, outDir);
 
-        if (juce::String ("clip drawn from the song").contains (only))
+        if (onlyAsked (juce::String ("clip drawn from the song"), only))
             clipDrawnFromTheSong (c, engine, outDir);
 
-        if (juce::String ("clip duplicated by the song").contains (only))
+        if (onlyAsked (juce::String ("clip duplicated by the song"), only))
             clipDuplicatedBySong (c, engine, outDir);
 
-        if (juce::String ("clip warped by the song").contains (only))
+        if (onlyAsked (juce::String ("clip warped by the song"), only))
             clipWarpedBySong (c, engine, outDir);
 
-        if (juce::String ("lane by id").contains (only))
+        if (onlyAsked (juce::String ("lane by id"), only))
             laneById (c, engine, outDir);
 
-        if (juce::String ("clip menu by id").contains (only))
+        if (onlyAsked (juce::String ("clip menu by id"), only))
             clipMenuById (c, engine, outDir);
 
-        if (juce::String ("drum map from the song").contains (only))
+        if (onlyAsked (juce::String ("drum map from the song"), only))
             drumMapFromSong (c, engine, outDir);
 
-        if (juce::String ("lfos from the song").contains (only))
+        if (onlyAsked (juce::String ("lfos from the song"), only))
             lfosFromSong (c, engine, outDir);
 
-        if (juce::String ("eq screen by id").contains (only))
+        if (onlyAsked (juce::String ("eq screen by id"), only))
             eqScreenById (c, engine, outDir);
 
-        if (juce::String ("automation menu from the song").contains (only))
+        if (onlyAsked (juce::String ("automation menu from the song"), only))
             automationMenuFromSong (c, engine, outDir);
 
-        if (juce::String ("undo reorder").contains (only))
+        if (onlyAsked (juce::String ("undo reorder"), only))
             reorderStaysWithStep (c, engine, outDir);
 
-        if (juce::String ("shell edits by id").contains (only))
+        if (onlyAsked (juce::String ("shell edits by id"), only))
             shellEditsById (c, engine, outDir);
 
-        if (juce::String ("transients by id").contains (only))
+        if (onlyAsked (juce::String ("transients by id"), only))
             transientsById (c, engine, outDir);
 
-        if (juce::String ("imports by id").contains (only))
+        if (onlyAsked (juce::String ("imports by id"), only))
             importsById (c, engine, outDir);
 
-        if (juce::String ("takes by id").contains (only))
+        if (onlyAsked (juce::String ("takes by id"), only))
             takesById (c, engine, outDir);
 
-        if (juce::String ("phone fader by id").contains (only))
+        if (onlyAsked (juce::String ("phone fader by id"), only))
             phoneFaderById (c, engine, outDir);
 
-        if (juce::String ("buses by id").contains (only))
+        if (onlyAsked (juce::String ("buses by id"), only))
             busesById (c, engine, outDir);
 
-        if (juce::String ("groups by id").contains (only))
+        if (onlyAsked (juce::String ("groups by id"), only))
             groupsById (c, engine, outDir);
 
-        if (juce::String ("return track by id").contains (only))
+        if (onlyAsked (juce::String ("return track by id"), only))
             returnTrackById (c, engine, outDir);
 
-        if (juce::String ("new track by id").contains (only))
+        if (onlyAsked (juce::String ("new track by id"), only))
         {
             DeviceRig rig (48000.0, 512);     // (for its inputs)
             newTrackById (c, rig.engine, outDir);
         }
 
-        if (juce::String ("focus by id").contains (only))
+        if (onlyAsked (juce::String ("focus by id"), only))
             focusById (c, engine, outDir);
 
-        if (juce::String ("launching by id").contains (only))
+        if (onlyAsked (juce::String ("launching by id"), only))
             launchingById (c, engine, outDir);
 
-        if (juce::String ("device controls").contains (only))
+        if (onlyAsked (juce::String ("device controls"), only))
             deviceControls (c, engine, outDir);
 
-        if (juce::String ("device host").contains (only))
+        if (onlyAsked (juce::String ("device host"), only))
             deviceHostChecks (c, engine, outDir);
 
-        if (juce::String ("device settings").contains (only))
+        if (onlyAsked (juce::String ("device settings"), only))
             deviceSettingsAgainstTheOldWay (c, engine, outDir);
 
         songsAgainstTracktion (c, engine, outDir);

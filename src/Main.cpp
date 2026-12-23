@@ -1031,6 +1031,12 @@ public:
         mainComponent = nullptr;
         window = nullptr;
         Settings::current() = nullptr;      // (goes with Tracktion's engine)
+
+        // The audio device stopped while what plays through it is still there: closed with
+        // the engine, its last block could reach a device manager already gone
+        if (engine != nullptr)
+            engine->getDeviceManager().deviceManager.closeAudioDevice();
+
         engine = nullptr;
         appLog = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);

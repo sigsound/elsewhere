@@ -1530,8 +1530,20 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
         auto* device = dm.getDefaultWaveOutDevice();
         auto* context = edit.getCurrentPlaybackContext();
 
-        if (! isOwn() || device == nullptr || ! device->isEnabled() || (context == nullptr && ! heldWithoutContext (edit)))
-            return refuse ("the engine's off, or there's no main output");
+        if (! isOwn())
+            return refuse ("the engine's off");
+
+        // (a song the engine holds itself plays with no main output, as a context's graph
+        // does: to nowhere, till there is one, as when the device's outputs are still being
+        // listed as the app starts; it's built again for it as they're reloaded)
+        const bool held = context == nullptr && heldWithoutContext (edit);
+        const bool noMain = device == nullptr || ! device->isEnabled();
+
+        if (noMain && ! held)
+            return refuse ("no main output");
+
+        if (context == nullptr && ! held)
+            return refuse ("no context, and not held");
 
         if (edit.getIsPreviewEdit())
             return refuse ("a preview");
@@ -1553,15 +1565,18 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             if (auto* d = dm.getOutputDeviceAt (i); d != nullptr && d != device && edit.isClickTrackDevice (*d))
                 return refuse ("the click on another output");
 
-        const auto& channels = device->getChannels();
+        if (! noMain)
+        {
+            const auto& channels = device->getChannels();
 
-        if ((int) channels.size() != 2 || (int) channels.size() > HostGraph::maxChannels)
-            return refuse ("the main output's channels aren't the song's");
+            if ((int) channels.size() != 2 || (int) channels.size() > HostGraph::maxChannels)
+                return refuse ("the main output's channels aren't the song's");
 
-        plan->numDeviceChannels = (int) channels.size();
+            plan->numDeviceChannels = (int) channels.size();
 
-        for (size_t c = 0; c < channels.size(); ++c)
-            plan->deviceIndex[c] = channels[c].indexInDevice;
+            for (size_t c = 0; c < channels.size(); ++c)
+                plan->deviceIndex[c] = channels[c].indexInDevice;
+        }
 
         ProcessSpec spec;
         spec.sampleRate = sampleRate;
@@ -1625,7 +1640,7 @@ std::vector<std::vector<float>> loadClickSound (te::Edit& edit, double sampleRat
             plan->taps.push_back (std::move (t));
         }
 
-        plan->clickHere = edit.isClickTrackDevice (*device);
+        plan->clickHere = ! noMain && edit.isClickTrackDevice (*device);
 
         if (plan->clickHere)
             song.prepareHostClick (sampleRate);
@@ -4413,7 +4428,8 @@ namespace
             else if (edit.getIsPreviewEdit())                           no = "a preview";
             else if (auto why = whyNotLive (edit); why.isNotEmpty())    no = why.upToFirstOccurrenceOf (" (", false, false);
             else if (dm.isHostedAudioDeviceInterfaceInUse())            no = "the hosted interface";
-            else if (rate <= 0.0 || blockSize <= 0)                     no = "no device";
+            else if (rate <= 0.0 || blockSize <= 0
+                      || dm.deviceManager.getCurrentAudioDevice() == nullptr)   no = "no device";   // (none open: nothing would play it)
             else if (declineEveryBlock.load())                          no = "declining every block";
             else if (! wholeBlocksByEngine.load())                      no = "not whole blocks";
 

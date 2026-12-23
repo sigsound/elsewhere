@@ -5257,6 +5257,24 @@ nothing that plays sound depends on Tracktion's objects.
     Failing with the guest not put in: a song held with the device opened first gets no
     blocks; with controls left moved, the desk's check differs at its 108th step.
 
+    15h-6e-11g-18: songs held with no main output. Most songs the app's suites opened weren't
+    held: the song's opened as the app starts, before Tracktion's device manager has listed
+    the device's outputs, and with no main output the engine turned it down, so Tracktion
+    made a context. Now a song the engine holds itself plays with no main output, to nowhere,
+    as a context's graph would; once the outputs are listed (or the main one's turned on
+    again) the devices reload, the engine builds its songs again, and the song's heard. (A
+    song a context plays still needs one: Tracktion's graph plays it otherwise.) Why a plan
+    turns a song down is now said apart: the engine off, no main output, or no context and
+    not held. Every song the app's suites open is held now, but for audio clips whose sound
+    isn't ready yet. Failing as before: the song held with its main output off is turned down,
+    and nothing's heard once the output's on again.
+    And the app's audio device is closed as it quits, before its engine goes: with the
+    engine's guest in it, the device's last block could reach Tracktion's device manager
+    after it was gone. With no audio device open at all (the collaboration checks run with
+    none), a song isn't held: nothing would play it, so it would never start recording, as
+    a context's transport does with no blocks. A check run can now ask for several checks at
+    once, between |s.
+
     The bridge goes last of the app, in one piece, once nothing else reads Tracktion's
     edit; then the tests, then 15h-8. Estimated: 40 to 60 more steps.
 
