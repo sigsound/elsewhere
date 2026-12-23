@@ -4373,6 +4373,15 @@ nothing that plays sound depends on Tracktion's objects.
     engine's is, so the steps after them are compared alike. Tests: the desk's 300 steps
     (failing with the markers' directions swapped, at its 53rd step), the full suites.
 
+    15h-6f-7a: the reference (the song to compare the mix with) found and put on the master by
+    the song. `Mastering::referenceOf` finds it among the song's master devices and asks the
+    song's devices for it by id (`SongDevices::findDevice`), not by looking through
+    Tracktion's master plug-ins for one; `Mastering::addReference` puts it on with the
+    engine's edits (`edits::addMasterDevice`), after the master's other devices and just
+    before its meter, as before, in a step of the song's own. The app 3,209 to 3,208.
+    Tests: "Reference on the master, by the song" (new; failing with the reference put
+    after the meter), the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

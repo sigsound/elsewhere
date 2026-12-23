@@ -1133,11 +1133,7 @@ void MainComponent::showVersionHistory()
 //==============================================================================
 ReferenceDevice* MainComponent::findReference() const
 {
-    for (auto* p : project->getEdit().getMasterPluginList().getPlugins())
-        if (auto* ref = deviceOf<ReferenceDevice> (p))
-            return ref;
-
-    return nullptr;
+    return Mastering::referenceOf (viewState->song());
 }
 
 void MainComponent::chooseReference()
@@ -1153,26 +1149,9 @@ void MainComponent::chooseReference()
         if (file == juce::File())
             return;
 
-        auto& edit = project->getEdit();
-        edit.getUndoManager().beginNewTransaction ("Compare with Reference");
-        auto* ref = findReference();
-
-        // At the end of the master track, after its devices, so the reference skips them (the
-        // meter stays last, so it shows what you hear)
-        if (ref == nullptr)
-        {
-            auto& list = edit.getMasterPluginList();
-            int index = list.size();
-
-            for (int i = 0; i < list.size(); ++i)
-                if (dynamic_cast<te::LevelMeterPlugin*> (list[i]) != nullptr)
-                {
-                    index = i;
-                    break;
-                }
-
-            ref = deviceOf<ReferenceDevice> (engine::edits::addDevice (list, ReferenceDevice::xmlTypeName, index));
-        }
+        auto& song = viewState->song();
+        song.newStep ("Compare with Reference");
+        auto* ref = Mastering::addReference (song);
 
         if (ref != nullptr)
         {

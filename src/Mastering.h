@@ -9,8 +9,10 @@
 #include "Project.h"
 #include "devices/DeviceBase.h"
 #include "devices/MasterDevice.h"
+#include "devices/ReferenceDevice.h"
 #include "engine/adapters/AudioDevices.h"
 #include "engine/adapters/OpenSong.h"
+#include "engine/adapters/SongDevices.h"
 
 namespace elsewhere
 {
@@ -279,6 +281,47 @@ namespace Mastering
 
     inline uint64_t chainOf (const engine::OpenSong& song, uint64_t id)     { return chainIn (song.track (id)); }
     inline uint64_t albumChainOf (const engine::OpenSong& song)             { return chainIn (song.root().firstChild ("MASTERPLUGINS")); }
+
+    /** The song's reference (the song to compare the mix with) on the master's devices, by
+        its id; null if it has none. */
+    inline ReferenceDevice* referenceOf (engine::OpenSong& song)
+    {
+        if (auto* list = song.root().firstChild ("MASTERPLUGINS"))
+            for (auto* d : engine::song::devicesOf (*list))
+                if (d->get ("type") == std::string_view (ReferenceDevice::xmlTypeName))
+                    if (auto device = SongDevices::of (song.tracktionEdit()).findDevice (engine::Values::getId (*d)))
+                        if (auto* ref = dynamic_cast<ReferenceDevice*> (device.get()))
+                            return ref;
+
+        return nullptr;
+    }
+
+    /** The song's reference, put on the master's devices if it has none: after the others,
+        so it skips them, but before the meter, which stays last to show what's heard. */
+    inline ReferenceDevice* addReference (engine::OpenSong& song)
+    {
+        if (auto* ref = referenceOf (song))
+            return ref;
+
+        int index = -1;
+
+        if (auto* list = song.root().firstChild ("MASTERPLUGINS"))
+        {
+            const auto devices = engine::song::devicesOf (*list);
+
+            for (size_t i = 0; i < devices.size(); ++i)
+                if (devices[i]->get ("type") == std::string_view ("level"))
+                {
+                    index = (int) i;
+                    break;
+                }
+        }
+
+        if (engine::edits::addMasterDevice (song, ReferenceDevice::xmlTypeName, index) == 0)
+            return nullptr;
+
+        return referenceOf (song);
+    }
 
     /** The file a song's clip plays (its last render), or none. */
     inline juce::File renderOf (engine::OpenSong& song, uint64_t id)

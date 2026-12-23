@@ -33,6 +33,7 @@
 #include "../ModulatorsTracktionTests.h"
 #include "../drums/DrumSectionEditor.h"
 #include "../Mixing.h"
+#include "../Mastering.h"
 #include "../MixingTracktionTests.h"
 #include "../Normalise.h"
 #include "../SessionView.h"
@@ -4672,6 +4673,51 @@ int run (te::Engine& engine, const juce::File& outDir)
     }
 
     //==============================================================================
+    r.log << "Reference on the master, by the song\n";
+    {
+        engine::EditSelection refSelection (*edit);
+        engine::OpenSong refSong (*edit, refSelection);
+        auto devices = [&]
+        {
+            juce::StringArray types;
+
+            if (auto* list = refSong.root().firstChild ("MASTERPLUGINS"))
+                for (auto* d : engine::song::devicesOf (*list))
+                    types.add (juce::String (std::string (d->get ("type"))));
+
+            return types;
+        };
+
+        // (the master's meter, as the app's songs have, and a device before it)
+        if (! devices().contains ("level"))
+            engine::edits::addMasterDevice (refSong, "level");
+
+        engine::edits::addMasterDevice (refSong, EqDevice::xmlTypeName, 0);
+
+        const bool noneYet = Mastering::referenceOf (refSong) == nullptr;
+        const auto before = devices();
+        auto* added = Mastering::addReference (refSong);
+        const auto after = devices();
+        auto* again = Mastering::addReference (refSong);
+        const auto meter = after.indexOf ("level"), at = after.indexOf (ReferenceDevice::xmlTypeName);
+
+        check (r, noneYet && added != nullptr && Mastering::referenceOf (refSong) == added, "a reference put on the master's devices is found there by its id");
+        check (r, again == added && devices().size() == after.size() && after.size() == before.size() + 1, "asked for again, the same one, not a second");
+        check (r, at > 0 && meter == at + 1 && meter == after.size() - 1,
+               "after the master's other devices and just before its meter (" + after.joinIntoString (", ") + ")");
+
+        // (taken off again, for the checks below, which make their own)
+        if (auto* list = refSong.root().firstChild ("MASTERPLUGINS"))
+            for (auto* d : engine::song::devicesOf (*list))
+                if (d->get ("type") == std::string_view (ReferenceDevice::xmlTypeName))
+                {
+                    refSong.change ("Remove Reference", [&] (engine::song::Writer& w) { engine::song::deleteDevice (w, *d); });
+                    break;
+                }
+
+        check (r, Mastering::referenceOf (refSong) == nullptr, "and gone once it's taken off");
+    }
+
     r.log << "Reference\n";
     {
         // A quiet song (-26 dB sine) and a mix 20 dB louder
