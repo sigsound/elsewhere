@@ -4360,6 +4360,19 @@ nothing that plays sound depends on Tracktion's objects.
     steps against Tracktion's surface (failing with punching left alone, at its 29th step),
     the full suites.
 
+    15h-6g-8: the control surface's marker buttons by the song. The previous and next marker
+    go to the song's marker more than a millisecond before or after the play head
+    (`song::markerBefore` and `markerAfter`), staying put with none, as before. Surfaces 120
+    to 118; the app 3,211 to 3,209. The desk's steps now press the marker buttons too (they
+    weren't among its buttons) and compare where the play head is whenever neither song
+    plays, which turned up two things that aren't the engine's to match: a jog snapped down
+    to the millisecond leaves Tracktion's play head a millisecond short (it rounds 0.95 s
+    down to 0.949, from the double just under 0.95), and Tracktion's surface keeps looping
+    and punching in on together, where the app's buttons, and so the engine's surface since
+    15h-6g-7, turn each other off. The check counts both and puts Tracktion's song where the
+    engine's is, so the steps after them are compared alike. Tests: the desk's 300 steps
+    (failing with the markers' directions swapped, at its 53rd step), the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

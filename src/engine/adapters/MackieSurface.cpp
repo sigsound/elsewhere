@@ -1236,8 +1236,21 @@ private:
             case Command::deleteSelected:       app (a.flag ? &te::AppFunctions::deleteRegion : &te::AppFunctions::deleteSelected); break;
             case Command::zoomToFit:            app (&te::AppFunctions::zoomToFitHorizontally); break;
             case Command::zoomFitToTracks:      app (&te::AppFunctions::zoomToFitVertically); break;
-            case Command::previousMarker:       app (&te::AppFunctions::moveToPrevMarker); break;
-            case Command::nextMarker:           app (&te::AppFunctions::moveToNextMarker); break;
+            // To the song's marker before or after the play head (more than a millisecond away),
+            // staying put with none
+            case Command::previousMarker:
+            case Command::nextMarker:
+                if (ok && edit != nullptr)
+                {
+                    Playback p (*edit);
+                    const auto& root = engine::songOf (*edit);
+                    const auto now = p.getPosition();
+
+                    if (auto* m = a.command == Command::nextMarker ? engine::song::markerAfter (root, now)
+                                                                   : engine::song::markerBefore (root, now))
+                        p.setPosition (engine::song::placeOf (*m).start);
+                }
+                break;
             case Command::insertTempo:          app (&te::AppFunctions::insertTempoChange); break;
             case Command::insertTimeSignature:  app (&te::AppFunctions::insertTimeSigChange); break;
             case Command::insertPitch:          app (&te::AppFunctions::insertPitchChange); break;

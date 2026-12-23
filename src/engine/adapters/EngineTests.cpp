@@ -26919,7 +26919,7 @@ namespace
         ecm.setCurrentEdit (editA.get(), &smA);
 
         juce::String firstWhat, firstKey;
-        int sameSteps = 0, firstDifferent = -1, differentSteps = 0;
+        int sameSteps = 0, firstDifferent = -1, differentSteps = 0, jogsTracktionShort = 0, loopAndPunchKeptApart = 0;
         constexpr int steps = 300;
         size_t compared = 0;
 
@@ -26976,7 +26976,7 @@ namespace
 
             juce::Random random (9393);
             const int buttons[] = { 0x00, 0x02, 0x08, 0x09, 0x0b, 0x0f, 0x10, 0x11, 0x14, 0x17, 0x18, 0x19, 0x1b, 0x1e, 0x20, 0x21, 0x23,
-                                    0x28, 0x29, 0x2a, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x31, 0x32, 0x35, 0x47,
+                                    0x28, 0x29, 0x2a, 0x2a, 0x2b, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x31, 0x32, 0x35, 0x40, 0x41, 0x47,
                                     0x50, 0x51, 0x54, 0x55, 0x56, 0x57, 0x58 };
 
             for (int step = 0; step < steps; ++step)
@@ -26985,7 +26985,8 @@ namespace
                 const int what = random.nextInt (16);
                 const float v = random.nextFloat();
                 const int pick = random.nextInt (100), flag = random.nextInt (2);
-                const int scripted = 8 - (steps - step);     // (the last eight steps: see below)
+                const int scripted = 8 - (steps - step);
+                const double wasA = Playback (*editA).getPosition(), wasB = Playback (*editB).getPosition();     // (the last eight steps: see below)
 
                 if (scripted >= 0)
                 {
@@ -27104,6 +27105,21 @@ namespace
 
                 settle();
 
+                // The app's rule, which Tracktion's surface doesn't keep: looping and punching in
+                // turn each other off (the engine's surface works as the app's buttons do)
+                if (said == "button 54" && editA->getTransport().looping.get() && editA->recordingPunchInOut.get())
+                {
+                    editA->recordingPunchInOut = false;
+                    ++loopAndPunchKeptApart;
+                    settle();
+                }
+                else if (said == "button 55" && editA->recordingPunchInOut.get() && editA->getTransport().looping.get())
+                {
+                    editA->getTransport().looping = false;
+                    ++loopAndPunchKeptApart;
+                    settle();
+                }
+
                 // (arming that reached the held song, from its surface)
                 for (size_t r = 0; r < routedTo.size(); ++r)
                 {
@@ -27154,6 +27170,32 @@ namespace
                         differ = juce::String (k) + ": " + x + " (Tracktion's) / " + y;
                 }
 
+                // Where the play head is (the timecode itself isn't compared), when neither plays.
+                // A jog snapped down to the millisecond can leave Tracktion's a millisecond short
+                // (it rounds 0.95 s down to 0.949, from the double just under 0.95, give or take a
+                // sample where its play head's on one): counted, and
+                // Tracktion's put where the engine's is so the steps after are compared alike
+                {
+                    Playback pa (*editA), pb (*editB);
+
+                    if (! pa.isPlaying() && ! pb.isPlaying())
+                    {
+                        ++compared;
+                        const double gap = pb.getPosition() - pa.getPosition();
+
+                        if (said == "the jog wheel" && editA->getTransport().snapToTimecode && std::abs (gap - 0.001) < 1.0 / 44100.0
+                             && std::abs (pb.getPosition() * 1000.0 - std::round (pb.getPosition() * 1000.0)) < 1.0e-6)
+                        {
+                            ++jogsTracktionShort;
+                            pa.setPosition (pb.getPosition());
+                        }
+                        else if (std::abs (gap) > 0.000001 && differ.isEmpty())
+                        {
+                            differ = "the play head: " + juce::String (pa.getPosition(), 9) + " s (Tracktion's) / "
+                                     + juce::String (pb.getPosition(), 9) + " s, from " + juce::String (wasA, 9) + " / " + juce::String (wasB, 9);
+                        }
+                    }
+                }
 
                 if (differ.isEmpty())
                 {
@@ -27208,7 +27250,9 @@ namespace
         c.check ("Mackie desk: " + juce::String (steps) + " steps (the songs changed, and the surfaces used, alike) leave the engine's surface showing what Tracktion's does ("
                    + juce::String ((int) compared) + " things compared)",
                  sameSteps == steps && compared > (size_t) steps * 100,
-                 firstDifferent < 0 ? juce::String() : "step " + juce::String (firstDifferent) + " (" + firstWhat + "): " + firstKey + ", " + juce::String (differentSteps) + " differ");
+                 (firstDifferent < 0 ? juce::String() : "step " + juce::String (firstDifferent) + " (" + firstWhat + "): " + firstKey + ", " + juce::String (differentSteps) + " differ; ")
+                   + "jogs Tracktion snapped a millisecond short: " + juce::String (jogsTracktionShort)
+                   + ", looping and punching in kept apart: " + juce::String (loopAndPunchKeptApart));
     }
 
     //==============================================================================
