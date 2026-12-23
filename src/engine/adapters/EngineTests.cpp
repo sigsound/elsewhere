@@ -2155,8 +2155,7 @@ namespace
                 for (auto id : chain.getShownDevices())
                 {
                     const SongDevice d (songB, id);
-                    auto* tp = d.tracktion();
-                    const auto pos = tp != nullptr ? PluginWindows::savedPosition (*tp) : std::nullopt;
+                    const auto pos = PluginWindows::savedPosition (songB, id);
                     out.add (juce::String ((juce::int64) id) + " " + d.name() + (d.isOn() ? " on" : " off") + (d.matchesLevel() ? " matched" : "")
                              + " window " + (pos ? juce::String (pos->x) + "," + juce::String (pos->y) : juce::String (",")));
                 }
@@ -3673,7 +3672,51 @@ namespace
 
         PluginWindows::close (song, id);
         const bool closedById = ! PluginWindows::isShowing (song, id) && PluginWindows::numOpen() == 0;
+
+        // A device with no panel of its own: a knob for each of its controls, worked on the
+        // song, each drag a step to undo of its own; opened where the song has it
+        auto* gain = engine::edits::addDevice (track->pluginList, te::VolumeAndPanPlugin::xmlTypeName, 1);
+        const SongDevice device (song, gain != nullptr ? gain->itemID.getRawID() : 0);
+        const auto controls = device.controls();
+        bool knobs = false, dragged = false, placed = false;
+
+        if (! controls.empty())
+        {
+            const auto control = controls[0];
+            control.changeAsStep (0.2f);
+            const auto before = control.value();
+            song.change ({}, [&] (engine::song::Writer& w)
+            {
+                engine::song::setProperty (w, *device.node(), "windowX", "140");
+                engine::song::setProperty (w, *device.node(), "windowY", "150");
+            });
+
+            PluginWindows::show (song, device.getId());
+            auto* gainWindow = PluginWindows::windowFor (*gain);
+            auto* grid = gainWindow != nullptr ? dynamic_cast<GenericParameterEditor*> (gainWindow->getContentComponent()) : nullptr;
+            placed = PluginWindows::savedPosition (song, device.getId()) == juce::Point<int> (140, 150)
+                      && gainWindow != nullptr && gainWindow->getPosition() == juce::Point<int> (140, 150);
+
+            if (grid != nullptr)
+            {
+                knobs = grid->sliders.size() == (int) controls.size() && controls.size() >= 2
+                         && std::abs ((float) grid->sliders[0]->getValue() - before) < 1.0e-6f
+                         && grid->labels[0]->getText() == control.name();
+
+                auto& knob = *grid->sliders[0];
+                knob.onDragStart();
+                knob.setValue (0.5, juce::sendNotificationSync);
+                knob.setValue (0.6, juce::sendNotificationSync);
+                knob.onDragEnd();
+                const auto after = control.value();
+                edit->getUndoManager().undo();
+                dragged = std::abs (after - 0.6f) < 1.0e-4f && std::abs (control.value() - before) < 1.0e-6f && device.exists();
+            }
+        }
+
         PluginWindows::closeAll();
+        c.check ("device windows by id: a device with no panel shows a knob for each control, a drag one step to undo of its own, where the song has the window",
+                 knobs && dragged && placed, juce::String (int (knobs)) + juce::String (int (dragged)) + juce::String (int (placed)));
 
         c.check ("device windows by id: one window for a device, kept by its id, showing Elsewhere's own editor; closed as it goes with undo, open again once it's back, closed by its id",
                  shown && closed && reopened && closedById,

@@ -145,11 +145,13 @@ public:
     bool putPreset (const juce::ValueTree& preset) const    { return presets::put (song->tracktionEdit(), id, preset); }
 
     /** Its controls, as the views work them. */
-    std::vector<SongControl> controls() const
+    std::vector<SongControl> controls() const       { return controlsOf (song->tracktionEdit(), id); }
+
+    static std::vector<SongControl> controlsOf (te::Edit& edit, uint64_t deviceId)
     {
         std::vector<SongControl> out;
 
-        if (auto* p = tracktion())
+        if (auto p = te::findPluginForID (edit, te::EditItemID::fromRawID (deviceId)))
             for (auto* c : p->getAutomatableParameters())
                 out.emplace_back (*c);
 

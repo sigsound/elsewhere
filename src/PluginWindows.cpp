@@ -6,6 +6,7 @@
 #include "PluginWindow.h"
 #include "engine/WindowPlacement.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/SongDevice.h"
 #include "devices/DeviceBase.h"
 
 namespace elsewhere
@@ -51,6 +52,20 @@ namespace
     using DeviceKey = std::pair<const te::Edit*, uint64_t>;
     DeviceKey keyOf (const te::Plugin& p)       { return { &p.edit, p.itemID.getRawID() }; }
 
+    /** Where a device's window was left, as its node in the song has it. */
+    std::optional<w::Point> positionIn (const engine::Node* device)
+    {
+        auto text = [&] (std::string_view name)
+        {
+            return device->has (name) ? std::optional<std::string> (device->get (name)) : std::nullopt;
+        };
+
+        if (device == nullptr)
+            return {};
+
+        return w::savedPosition (text ("windowX"), text ("windowY"));
+    }
+
     /** The open windows, one for each device that has one. */
     std::map<DeviceKey, std::unique_ptr<PluginWindow>>& open()
     {
@@ -71,7 +86,7 @@ std::unique_ptr<PluginWindow> PluginWindow::create (te::Plugin& plugin, std::fun
 
 PluginWindow::PluginWindow (te::Plugin& p, std::function<void (te::Plugin&)> closed)
     : DocumentWindow (p.getName(), juce::Colours::black, DocumentWindow::closeButton, true),
-      plugin (p), onClosed (std::move (closed))
+      plugin (p), deviceId (p.itemID.getRawID()), onClosed (std::move (closed))
 {
     getConstrainer()->setMinimumOnscreenAmounts (0x10000, 50, 30, 50);
     setResizeLimits (100, 50, 4000, 4000);
@@ -80,11 +95,7 @@ PluginWindow::PluginWindow (te::Plugin& p, std::function<void (te::Plugin&)> clo
     recreateEditor();
 
     // Where it was left, else beside the window in front; somewhere it can be grabbed either way
-    std::optional<w::Point> saved;
-
-    if (auto s = PluginWindows::savedPosition (plugin))
-        saved = w::Point { s->x, s->y };
-
+    const auto saved = positionIn (SongDevice::find (engine::EditSongWriter (plugin.edit).root(), deviceId));
     const auto at = w::placeWindow (getWidth(), getHeight(), saved, inFront(), displays());
     setTopLeftPosition (at.x, at.y);
     updateStoredBounds = true;
@@ -142,10 +153,10 @@ void PluginWindow::recreateEditor()
 
     if (hosted::isHosted (plugin))
         setEditor (hosted::createEditor (plugin));
-    else if (auto* d = deviceOf<ElsewhereDevice> (&plugin))
+    else if (auto d = SongDevices::of (plugin.edit).findDevice (deviceId))
         setEditor (std::make_unique<ElsewhereDeviceEditor> (*d));
     else
-        setEditor (std::make_unique<GenericParameterEditor> (plugin));
+        setEditor (std::make_unique<GenericParameterEditor> (SongDevice::controlsOf (plugin.edit, deviceId)));
 }
 
 void PluginWindow::recreateEditorAsync()
@@ -180,7 +191,7 @@ void PluginWindow::savePosition()
     const auto [x, y] = w::toSaved ({ getX(), getY() });
     engine::EditSongWriter writer (plugin.edit);
 
-    if (auto* device = writer.nodeFor (plugin.state))
+    if (auto* device = SongDevice::find (writer.root(), deviceId))
         if (device->get ("windowX") != x || device->get ("windowY") != y)
         {
             engine::song::setProperty (writer, *device, "windowX", x, engine::song::Writer::Undo::no);
@@ -305,24 +316,10 @@ namespace PluginWindows
         windows.clear();
     }
 
-    std::optional<juce::Point<int>> savedPosition (te::Plugin& plugin)
+    std::optional<juce::Point<int>> savedPosition (engine::OpenSong& song, uint64_t device)
     {
-        // Where the song has it
-        engine::EditSongWriter writer (plugin.edit);
-
-        if (auto* device = writer.nodeFor (plugin.state))
-        {
-            auto text = [&] (std::string_view name) -> std::optional<std::string>
-            {
-                if (! device->has (name))
-                    return {};
-
-                return std::string (device->get (name));
-            };
-
-            if (auto p = w::savedPosition (text ("windowX"), text ("windowY")))
-                return juce::Point<int> { p->x, p->y };
-        }
+        if (auto p = positionIn (SongDevice::find (song.root(), device)))
+            return juce::Point<int> { p->x, p->y };
 
         return {};
     }

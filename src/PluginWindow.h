@@ -12,34 +12,33 @@
 namespace elsewhere
 {
 //==============================================================================
-/** Fallback editor for built-in Tracktion plugins: a grid of knobs, one per parameter. */
+/** The window of a device with no panel of its own: a grid of knobs, one for each of its
+    controls, worked on the song. */
 struct GenericParameterEditor : public DeviceEditor
 {
-    GenericParameterEditor (te::Plugin& p) : plugin (p)
+    explicit GenericParameterEditor (std::vector<SongControl> c) : controls (std::move (c))
     {
-        for (auto param : plugin.getAutomatableParameters())
+        for (auto& control : controls)
         {
             auto* s = sliders.add (new juce::Slider (juce::Slider::RotaryHorizontalVerticalDrag, juce::Slider::TextBoxBelow));
-            auto range = param->getValueRange();
+            const auto range = control.valueRange();
             s->setRange (range.getStart(), range.getEnd(), 0.0);
-            s->setValue (param->getCurrentValue(), juce::dontSendNotification);
+            s->setValue (control.shownValue(), juce::dontSendNotification);
             s->setTextBoxStyle (juce::Slider::TextBoxBelow, false, 70, 16);
-            s->textFromValueFunction = [param] (double) { return param->getCurrentValueAsStringWithLabel(); };
-            s->onValueChange = [param, s] { SongControl (*param).set ((float) s->getValue()); };
-            s->onDragStart = [param] { SongControl (*param).begin(); };
-            s->onDragEnd = [param] { SongControl (*param).end(); };
+            s->textFromValueFunction = [control] (double) { return control.currentTextWithLabel(); };
+            s->onValueChange = [control, s] { control.set ((float) s->getValue()); };
+            s->onDragStart = [control] { control.beginStep(); };      // (each drag its own step to undo)
+            s->onDragEnd = [control] { control.end(); };
             addAndMakeVisible (s);
 
-            auto* l = labels.add (new juce::Label ({}, param->getParameterName()));
+            auto* l = labels.add (new juce::Label ({}, control.name()));
             l->setJustificationType (juce::Justification::centred);
             l->setFont (juce::FontOptions (11.0f));
             addAndMakeVisible (l);
-
-            params.add (param);
         }
 
-        const int cols = juce::jmax (1, juce::jmin (6, params.size()));
-        const int rows = (params.size() + cols - 1) / cols;
+        const int cols = juce::jmax (1, juce::jmin (6, sliders.size()));
+        const int rows = (sliders.size() + cols - 1) / cols;
         setSize (cols * cellW, juce::jmax (1, rows) * cellH);
         refreshTimer.startTimerHz (15);
     }
@@ -62,17 +61,16 @@ struct GenericParameterEditor : public DeviceEditor
     }
 
     static constexpr int cellW = 96, cellH = 110;
-    te::Plugin& plugin;
+    const std::vector<SongControl> controls;
     juce::OwnedArray<juce::Slider> sliders;
     juce::OwnedArray<juce::Label> labels;
-    juce::Array<te::AutomatableParameter*> params;
 
     elsewhere::LambdaTimer refreshTimer { [this]
     {
         // Keep knobs in sync with automation / other editors
-        for (int i = 0; i < params.size(); ++i)
+        for (int i = 0; i < sliders.size(); ++i)
             if (! sliders[i]->isMouseButtonDown())
-                sliders[i]->setValue (params[i]->getCurrentValue(), juce::dontSendNotification);
+                sliders[i]->setValue (controls[(size_t) i].shownValue(), juce::dontSendNotification);
     } };
 };
 
@@ -111,6 +109,7 @@ private:
     juce::ValueTree watched;
 
     te::Plugin& plugin;
+    const uint64_t deviceId;        // the same, in the song
     std::function<void (te::Plugin&)> onClosed;
     std::unique_ptr<DeviceEditor> editor;
     bool updateStoredBounds = false, pluginGoing = false;

@@ -36,14 +36,15 @@ namespace PluginWindows
     int numOpen();
     void closeAll();
 
-    /** Where it opens next: where it was left, if it's been anywhere. */
-    std::optional<juce::Point<int>> savedPosition (te::Plugin&);
-
     /** The same for one of the song's devices, by its id (the device playing is Tracktion's
         until 15h). */
     void show (engine::OpenSong&, uint64_t device);
     void close (engine::OpenSong&, uint64_t device);
     bool isShowing (engine::OpenSong&, uint64_t device);
+
+    /** Where a device's window opens next: where it was left, as the song has it, if it's been
+        anywhere. */
+    std::optional<juce::Point<int>> savedPosition (engine::OpenSong&, uint64_t device);
 }
 
 } // namespace elsewhere

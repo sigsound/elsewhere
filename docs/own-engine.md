@@ -4408,6 +4408,16 @@ nothing that plays sound depends on Tracktion's objects.
     controller was given the state before that. It's given it again once the block's played
     (`vst3/Vst3Plugin`, `syncController`).
 
+    15h-6f-7d: devices' windows by the song. A window finds its device, the device's controls
+    and where it was left by the device's id in the song; the grid of knobs shown for a device
+    with no panel works `SongControl`s, not Tracktion's parameters, showing each where the
+    engine plays it. A drag on one is now a step to undo of its own (it joined whatever step
+    was last, and undoing it undid that too). The window still holds Tracktion's plug-in to
+    hear of it going, for a hosted plug-in's editor and for its copy of the window's place.
+    Tests: "a device with no panel shows a knob for each control" (new; failing with a drag
+    joining the last step, and with the place not read), the device chain's 300 steps, the
+    full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback
