@@ -387,10 +387,10 @@ private:
     {
         chooser = std::make_unique<juce::FileChooser> ("Choose a song to compare with", device.getFile(), "*.wav;*.aif;*.aiff;*.flac;*.mp3;*.ogg");
         chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [d = te::Plugin::Ptr (&device.plugin())] (const juce::FileChooser& fc)
+                              [find = device.host().finder()] (const juce::FileChooser& fc)
         {
             if (fc.getResult() != juce::File())
-                if (auto* ref = deviceOf<ReferenceDevice> (d.get()))
+                if (auto ref = std::dynamic_pointer_cast<ReferenceDevice> (find()))
                 {
                     ref->host().beginUndoStep ("Choose Reference");
                     ref->setFile (fc.getResult());

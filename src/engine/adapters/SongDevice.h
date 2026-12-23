@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "DevicePresets.h"
 #include "OpenSong.h"
 #include "SongControl.h"
 #include "../Values.h"
@@ -44,8 +45,12 @@ public:
         return SongDevices::of (song->tracktionEdit()).findDevice (id);
     }
 
+    /** The same as one of its kind (as<EqDevice>()), or null if it's another. */
     template <typename Kind>
-    bool is() const                                 { return dynamic_cast<Kind*> (elsewhereDevice().get()) != nullptr; }
+    std::shared_ptr<Kind> as() const                { return std::dynamic_pointer_cast<Kind> (elsewhereDevice()); }
+
+    template <typename Kind>
+    bool is() const                                 { return as<Kind>() != nullptr; }
 
     /** Its name, as the engine has it (a hosted plug-in's own, or the device's kind). */
     juce::String name() const
@@ -131,6 +136,13 @@ public:
         const auto it = std::find (devices.begin(), devices.end(), n);
         return it != devices.end() ? (int) (it - devices.begin()) : -1;
     }
+
+    /** Its presets, as Library keeps them in files (DevicePresets.h): the folder they're in,
+        one made of it as it is now (null once it's gone), and one put on it as one step to undo
+        (false if it's another kind of device's). */
+    juce::String presetFolder() const               { return presets::folderOf (song->tracktionEdit(), id); }
+    std::unique_ptr<engine::Node> preset() const    { return presets::presetOf (song->tracktionEdit(), id); }
+    bool putPreset (const juce::ValueTree& preset) const    { return presets::put (song->tracktionEdit(), id, preset); }
 
     /** Its controls, as the views work them. */
     std::vector<SongControl> controls() const

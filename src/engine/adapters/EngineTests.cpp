@@ -3741,13 +3741,16 @@ namespace
         }
 
         auto file = outDir.getChildFile ("preset-by-the-engine.elsewherepreset");
-        const bool written = Library::savePresetTo (*amp, file);
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        const SongDevice device (song, amp->itemID.getRawID());
+        const bool written = Library::savePresetTo (device, file);
         const bool sameFile = written && file.loadFileAsString() == oldFile.loadFileAsString();
 
         moveTo (0.6f);
         const auto moved = values();
 
-        const bool loaded = Library::loadPreset (*amp, file);
+        const bool loaded = Library::loadPreset (device, file);
         const bool putBack = values() == saved;
 
         if (! putBack)
@@ -3760,12 +3763,40 @@ namespace
 
         // A preset saved as it's always been is put back the same
         edit->getUndoManager().beginNewTransaction();
-        const bool oldLoaded = Library::loadPreset (*amp, oldFile) && values() == saved;
+        const bool oldLoaded = Library::loadPreset (device, oldFile) && values() == saved;
 
         c.check ("presets by the engine: an Amp's preset written by the engine the same to the byte as it's always been saved, put back on its node as one step to undo",
                  sameFile && loaded && putBack && undone && oldLoaded,
                  juce::String (int (sameFile)) + juce::String (int (loaded)) + juce::String (int (putBack))
                    + juce::String (int (undone)) + juce::String (int (oldLoaded)));
+
+        // The device's own panel, through its host: the same file, put back the same, and kept
+        // in the same folder; another kind of device's preset refused, with nothing changed
+        auto& host = device.elsewhereDevice()->host();
+        auto hostFile = outDir.getChildFile ("preset-by-the-host.elsewherepreset");
+        const bool sameByHost = Library::savePresetTo (host, hostFile) && Library::savePresetTo (device, file)
+                                 && hostFile.loadFileAsString() == file.loadFileAsString()
+                                 && Library::getPresetFolder (host) == Library::getPresetFolder (device)
+                                 && Library::getPresetFolder (device).getFileName() == device.name();
+        moveTo (0.6f);
+        const bool byHost = Library::loadPreset (host, hostFile) && values() == saved;
+
+        auto* eq = engine::edits::addDevice (track->pluginList, EqDevice::xmlTypeName, 1);
+        const SongDevice eqDevice (song, eq != nullptr ? eq->itemID.getRawID() : 0);
+        const auto eqBefore = eq != nullptr ? eq->state.toXmlString() : juce::String();
+        const bool refused = eq != nullptr && ! Library::loadPreset (eqDevice, file) && eq->state.toXmlString() == eqBefore;
+
+        // Found again as a dialog's answered: the device while it's in the song, none once it's gone
+        auto find = eqDevice.elsewhereDevice() != nullptr ? eqDevice.elsewhereDevice()->host().finder()
+                                                          : std::function<std::shared_ptr<ElsewhereDevice>()>();
+        const bool found = find && find() != nullptr && find() == eqDevice.elsewhereDevice();
+        eqDevice.remove ("Delete Device");
+        const bool gone = ! eqDevice.exists() && eqDevice.preset() == nullptr && ! Library::loadPreset (eqDevice, file);
+
+        c.check ("presets by the engine: a device's own panel saves and loads the same through its host, another kind's preset is refused, and a device taken out has none",
+                 sameByHost && byHost && refused && found && gone,
+                 juce::String (int (sameByHost)) + juce::String (int (byHost)) + juce::String (int (refused))
+                   + juce::String (int (found)) + juce::String (int (gone)));
     }
 
     // 15h-6f-6: a track's fader, pan and meter found by the engine from the track's id (the

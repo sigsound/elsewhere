@@ -2174,7 +2174,7 @@ private:
         auto& vocal = *tracks->vocal;
         if (auto* sc = engine::edits::addDevice (vocal.pluginList, SomewhereControlDevice::xmlTypeName, 0))
         {
-            if (auto* d = deviceOf<SomewhereControlDevice> (sc))
+            if (auto d = SongDevice (mc->getViewState().song(), sc->itemID.getRawID()).as<SomewhereControlDevice>())
             {
                 engine::edits::setParameter (d->effect.param(), 1.0f);
                 engine::edits::setParameter (d->x.param(), 0.62f);
@@ -3789,10 +3789,11 @@ private:
             {
                 auto param = reverb->getAutomatableParameters().getFirst();
                 auto original = param->getCurrentValue();
-                report ("preset save", Library::savePreset (*reverb, "Test Preset"));
+                const SongDevice device (vs.song(), reverb->itemID.getRawID());
+                report ("preset save", Library::savePreset (device, "Test Preset"));
                 engine::edits::setParameter (*param, param->getValueRange().getStart());
-                auto presetFile = Library::getPresetFolder (*reverb).getChildFile ("Test Preset.elsewherepreset");
-                report ("preset load", Library::loadPreset (*reverb, presetFile));
+                auto presetFile = Library::getPresetFolder (device).getChildFile ("Test Preset.elsewherepreset");
+                report ("preset load", Library::loadPreset (device, presetFile));
                 report ("preset restores value", std::abs (param->getCurrentValue() - original) < 0.001f);
                 presetFile.deleteFile();
             }

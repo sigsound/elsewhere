@@ -7,6 +7,9 @@
 
 namespace elsewhere
 {
+class ElsewhereDevice;
+namespace engine { class Node; }
+
 //==============================================================================
 /**
     Whether a change to a device's settings can be undone: `Undo::yes`, or `Undo::no` (or
@@ -60,6 +63,17 @@ public:
 
     /** Whether a track keys the device (feeds its key input). */
     virtual bool keyed() const = 0;
+
+    /** The device's presets, as Library keeps them in files (engine/adapters/DevicePresets.h):
+        the folder they're in, one made of it as it is now (null if it's not in the song), and
+        one put on it as one step to undo (false if it's another kind of device's). */
+    virtual juce::String presetFolder() const = 0;
+    virtual std::unique_ptr<engine::Node> preset() const = 0;
+    virtual bool putPreset (const juce::ValueTree&) = 0;
+
+    /** Finds the device again later (once a dialog's answered, say), by its id in the song:
+        null if it's gone by then, or its song has. */
+    virtual std::function<std::shared_ptr<ElsewhereDevice>()> finder() const = 0;
 };
 
 //==============================================================================

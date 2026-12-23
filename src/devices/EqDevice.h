@@ -987,10 +987,10 @@ private:
         }
 
         juce::PopupMenu mine;
-        for (auto f : Library::getPresets (eq.plugin()))
+        for (auto f : Library::getPresets (eq.host()))
             mine.addItem (f.getFileNameWithoutExtension(), [this, f]
             {
-                Library::loadPreset (eq.plugin(), f);
+                Library::loadPreset (eq.host(), f);
                 eq.setSetting (EqDevice::presetNameID, f.getFileNameWithoutExtension(), nullptr);
             });
 
@@ -1006,18 +1006,17 @@ private:
 
     void savePreset()
     {
-        te::Plugin::Ptr p = &eq.plugin();
         auto* aw = Theme::newAlertWindow ("Save Preset", "Name this EQ preset:");
         Theme::addTextField (*aw, "name", eq.getPresetName().isNotEmpty() ? eq.getPresetName() : juce::String ("My EQ"));
         aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
         aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-        aw->enterModalState (true, juce::ModalCallbackFunction::create ([p, aw] (int r)
+        aw->enterModalState (true, juce::ModalCallbackFunction::create ([find = eq.host().finder(), aw] (int r)
         {
             auto name = aw->getTextEditorContents ("name").trim();
 
-            if (r == 1 && name.isNotEmpty() && Library::savePreset (*p, name))
-                if (auto* e = deviceOf<EqDevice> (p))
-                    e->setSetting (EqDevice::presetNameID, name, nullptr);
+            if (r == 1 && name.isNotEmpty())
+                if (auto device = find(); device != nullptr && Library::savePreset (device->host(), name))
+                    device->setSetting (EqDevice::presetNameID, name, nullptr);
         }), true);
     }
 };

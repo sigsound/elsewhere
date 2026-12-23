@@ -33,6 +33,10 @@ public:
     juce::File projectFile() const override;
     bool onDrumTrack() const override;
     bool keyed() const override;
+    juce::String presetFolder() const override;
+    std::unique_ptr<engine::Node> preset() const override;
+    bool putPreset (const juce::ValueTree&) override;
+    std::function<std::shared_ptr<ElsewhereDevice>()> finder() const override;
 
     /** The node of the track a device's node is under (on the track or in one of its clips),
         or an invalid one for a device that's on none (the song's output, a rack). */
@@ -117,6 +121,9 @@ public:
         shows it. */
     void shownNoLonger (const juce::ValueTree& state);
 
+    /** The id a device's node has. */
+    static uint64_t idOf (const juce::ValueTree& state);
+
     size_t size() const noexcept        { return kept.size(); }
 
     /** For tests: how many devices the songs' engines have made. */
@@ -144,7 +151,6 @@ private:
     te::SafeSelectable<te::Edit> edit;
     std::vector<Kept> kept;
 
-    static uint64_t idOf (const juce::ValueTree&);
     std::shared_ptr<engine::Processor> keep (const juce::ValueTree&, const std::function<std::shared_ptr<engine::Processor> (DeviceHost&)>&);
     bool inSong (const juce::ValueTree&) const;
 };

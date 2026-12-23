@@ -11,6 +11,8 @@
 #include "HostedFormat.h"
 #include "PluginMenu.h"
 #include "PluginScanner.h"
+#include "Presets.h"
+#include "engine/adapters/SongDevice.h"
 
 namespace elsewhere::HostTests
 {
@@ -573,6 +575,33 @@ int run (te::Engine& engine, const juce::File& outDir, const juce::String& forma
     log.check (savedState.getSize() > 0 && savedState == reopenedState, "the plug-in's state comes back the same ("
                    + juce::String ((int) savedState.getSize()) + " / " + juce::String ((int) reopenedState.getSize()) + " bytes)");
     reopened.reset();
+
+    // Its preset, kept and put back through the song by its id (DevicePresets.h)
+    if (auto p = findParam (*surge, { paramName.toRawUTF8() }))
+    {
+        engine::EditSelection selection (*edit);
+        engine::OpenSong song (*edit, selection);
+        const SongDevice device (song, surge->itemID.getRawID());
+        auto file = outFile ("hosted.elsewherepreset");
+        auto own = [&] { auto v = hosted::pluginValueOf (*surge, paramName); return v.has_value() ? v->first : -1.0f; };
+
+        const bool written = Library::savePresetTo (device, file);
+        p->setParameter (0.81f, juce::sendNotification);
+        render (*edit, *track, 0.5, outFile ("settle.wav"));
+        pump (100);
+        const auto moved = own();
+        const bool loaded = Library::loadPreset (device, file);
+        render (*edit, *track, 0.5, outFile ("settle.wav"));
+        pump (300);
+        const auto back = own();
+
+        log.check (written && loaded && std::abs (moved - 0.81f) < 0.02f && std::abs (back - setTo) < 0.02f,
+                   "a preset puts the plug-in's settings back (" + paramName + " " + juce::String (setTo, 3) + " -> "
+                       + juce::String (moved, 3) + " -> " + juce::String (back, 3) + ")");
+        log.check (Library::getPresetFolder (device).getFileName()
+                       == juce::File::createLegalFileName ((surgeTypes[0]->manufacturerName + " " + surgeTypes[0]->name).trim()),
+                   "its presets are kept under its maker and name (" + Library::getPresetFolder (device).getFileName() + ")");
+    }
 
     //==============================================================================
     log.text << "Editor\n";

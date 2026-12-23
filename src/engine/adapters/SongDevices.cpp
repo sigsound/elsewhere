@@ -3,6 +3,7 @@
 
 #include "SongDevices.h"
 #include "../../devices/DeviceBase.h"
+#include "DevicePresets.h"
 #include "HostedSound.h"
 #include "SongState.h"
 #include "ValueTreeMirror.h"
@@ -74,6 +75,33 @@ bool SongDeviceHost::onDrumTrack() const
 bool SongDeviceHost::keyed() const
 {
     return te::EditItemID::fromProperty (state, te::IDs::sidechainSourceID).isValid();
+}
+
+juce::String SongDeviceHost::presetFolder() const
+{
+    auto* e = edit.get();
+    return e != nullptr ? presets::folderOf (*e, SongDevices::idOf (state)) : juce::String();
+}
+
+std::unique_ptr<engine::Node> SongDeviceHost::preset() const
+{
+    auto* e = edit.get();
+    return e != nullptr ? presets::presetOf (*e, SongDevices::idOf (state)) : nullptr;
+}
+
+bool SongDeviceHost::putPreset (const juce::ValueTree& preset)
+{
+    auto* e = edit.get();
+    return e != nullptr && presets::put (*e, SongDevices::idOf (state), preset);
+}
+
+std::function<std::shared_ptr<ElsewhereDevice>()> SongDeviceHost::finder() const
+{
+    return [song = edit, id = SongDevices::idOf (state)]
+    {
+        auto* e = song.get();
+        return e != nullptr ? SongDevices::of (*e).findDevice (id) : nullptr;
+    };
 }
 
 //==============================================================================

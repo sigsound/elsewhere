@@ -172,9 +172,9 @@ namespace Showcase
         return t.get();
     }
 
-    inline void addDevice (te::AudioTrack& t, const juce::String& type)
+    inline te::Plugin* addDevice (te::AudioTrack& t, const juce::String& type)
     {
-        engine::edits::addDevice (t.pluginList, type, t.pluginList.size() > 1 ? t.pluginList.size() - 2 : 0);
+        return engine::edits::addDevice (t.pluginList, type, t.pluginList.size() > 1 ? t.pluginList.size() - 2 : 0);
     }
 
     inline void setMix (te::AudioTrack& t, float db, float pan)
@@ -274,9 +274,9 @@ namespace Showcase
         tr.keys = newTrack (edit, tr.guitars != nullptr ? (te::Track*) tr.guitars : tr.lead, "Keys", 5);
         if (tr.keys != nullptr)
         {
-            addDevice (*tr.keys, "elsewherePoly");
-            if (auto poly = deviceOf<PolyDevice> (tr.keys->pluginList[0]))
-                poly->loadPatch (0);   // Prism Pad
+            if (auto* added = addDevice (*tr.keys, "elsewherePoly"))
+                if (auto poly = SongDevice (vs.song(), added->itemID.getRawID()).as<PolyDevice>())
+                    poly->loadPatch (0);   // Prism Pad
             addDevice (*tr.keys, "elsewhereEQ");
             addDevice (*tr.keys, "elsewhereReverb");
             if ((tr.keysClip = engine::edits::insertMIDIClip (*tr.keys, "Keys", bars (edit, 1, 20)).get()) != nullptr)
@@ -286,9 +286,9 @@ namespace Showcase
         tr.bass = newTrack (edit, tr.keys, "Bass", 0);
         if (tr.bass != nullptr)
         {
-            addDevice (*tr.bass, "elsewhereMono");
-            if (auto mono = deviceOf<MonoDevice> (tr.bass->pluginList[0]))
-                mono->loadPatch (0);
+            if (auto* added = addDevice (*tr.bass, "elsewhereMono"))
+                if (auto mono = SongDevice (vs.song(), added->itemID.getRawID()).as<MonoDevice>())
+                    mono->loadPatch (0);
             if (auto c = engine::edits::insertMIDIClip (*tr.bass, "Bass", bars (edit, 5, 20)))
                 addBassline (*c, 16);
         }

@@ -4390,6 +4390,24 @@ nothing that plays sound depends on Tracktion's objects.
     devices, before the fader" by the song (failing with the control put after the fader),
     the full suites.
 
+    15h-6f-7c: a device's presets by its id. Saving, listing and loading them were asked of
+    Tracktion's plug-in; the views now ask the song's device (`SongDevice`), and a device's own
+    panel its host (`DeviceHost::preset`, `putPreset`, `presetFolder`), both made in one place
+    (`engine/adapters/DevicePresets`). Tracktion's plug-in is asked only for what the engine
+    keeps no device for. The EQ's Save as Preset and the reference's file chooser held the
+    plug-in while their dialog was open; they find the device again by its id once it's
+    answered (`DeviceHost::finder`), so nothing's done to one that has gone. The device panel,
+    the demo song and the release pictures find their devices by the song too. The special
+    case for Tracktion's 4OSC and Sampler goes: a project opens with neither (`OldEffects`).
+    Tests: "presets by the engine", asked of the song's device and of the device's own host
+    (the same file, put back the same, another kind's refused, none for a device taken out);
+    "a preset puts the plug-in's settings back", new, for a CLAP, VST3 and Audio Unit plug-in
+    (each failing with its part of the step taken out); the full suites.
+    That check found the VST3 host showing the old values after a preset: a plug-in that's
+    playing can take a loaded state only as its next block plays, and not say so, and its
+    controller was given the state before that. It's given it again once the block's played
+    (`vst3/Vst3Plugin`, `syncController`).
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

@@ -452,6 +452,10 @@ int run (te::Engine& engine, const juce::File& outDir)
             juce::File projectFile() const override                             { return {}; }
             bool onDrumTrack() const override                                   { return false; }
             bool keyed() const override                                         { return false; }
+            juce::String presetFolder() const override                          { return {}; }
+            std::unique_ptr<engine::Node> preset() const override               { return {}; }
+            bool putPreset (const juce::ValueTree&) override                    { return false; }
+            std::function<std::shared_ptr<ElsewhereDevice>()> finder() const override   { return [] { return nullptr; }; }
         };
 
         auto play = [] (ElsewhereDevice& d, juce::AudioBuffer<float>& out)

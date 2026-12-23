@@ -86,10 +86,10 @@ public:
         }
 
         // Elsewhere's own devices bring their full panel into the chain
-        if (auto device = deviceOf<ElsewhereDevice> (&p))
+        if (auto own = device.elsewhereDevice())
         {
-            deviceView = device->createDeviceView();
-            deviceWidth = device->getDeviceViewWidth();
+            deviceView = own->createDeviceView();
+            deviceWidth = own->getDeviceViewWidth();
             addAndMakeVisible (*deviceView);
             return;
         }
@@ -237,7 +237,7 @@ private:
     static constexpr int knobW = 58, titleH = 22;
     bool onTitle = false, dragging = false;
     SongDevice device;
-    te::Plugin::Ptr plugin;     // the device playing, for its panel, presets and key (Tracktion's until 15h)
+    te::Plugin::Ptr plugin;     // kept while the panel works its controls (Tracktion's until 15h)
     juce::String name;
     SmallToggle keyButton { "key", Colours::text };
     SmallToggle matchButton { "match", Colours::text, "Match Level" };
@@ -316,7 +316,6 @@ private:
     void showMenu()
     {
         juce::PopupMenu m;
-        auto p = plugin;
 
         m.addItem ("Open Editor", [d = device] { PluginWindows::show (d.getSong(), d.getId()); });
 
@@ -325,32 +324,32 @@ private:
 
         m.addSeparator();
 
-        m.addItem ("Save Preset...", [p]
+        m.addItem ("Save Preset...", [d = device]
         {
-            auto* aw = Theme::newAlertWindow ("Save Preset", "Name this " + p->getName() + " preset:");
-            Theme::addTextField (*aw, "name", "My " + p->getName());
+            auto* aw = Theme::newAlertWindow ("Save Preset", "Name this " + d.name() + " preset:");
+            Theme::addTextField (*aw, "name", "My " + d.name());
             aw->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
             aw->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
-            aw->enterModalState (true, juce::ModalCallbackFunction::create ([p, aw] (int r)
+            aw->enterModalState (true, juce::ModalCallbackFunction::create ([d, aw] (int r)
             {
                 if (r == 1 && aw->getTextEditorContents ("name").trim().isNotEmpty())
-                    Library::savePreset (*p, aw->getTextEditorContents ("name").trim());
+                    Library::savePreset (d, aw->getTextEditorContents ("name").trim());
             }), true);
         });
 
         juce::PopupMenu presets;
-        for (auto f : Library::getPresets (*p))
-            presets.addItem (f.getFileNameWithoutExtension(), [p, f, this]
+        for (auto f : Library::getPresets (device))
+            presets.addItem (f.getFileNameWithoutExtension(), [d = device, f, this]
             {
-                if (Library::loadPreset (*p, f) && onChanged)
+                if (Library::loadPreset (d, f) && onChanged)
                     onChanged();
             });
         if (presets.getNumItems() == 0)
             presets.addItem ("No presets saved yet", false, false, [] {});
         m.addSubMenu ("Load Preset", presets);
-        m.addItem ("Show Presets in " + fileManagerName(), [p]
+        m.addItem ("Show Presets in " + fileManagerName(), [d = device]
         {
-            auto folder = Library::getPresetFolder (*p);
+            auto folder = Library::getPresetFolder (d);
             folder.createDirectory();
             folder.revealToUser();
         });
