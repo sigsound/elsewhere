@@ -11,6 +11,36 @@ namespace elsewhere::SomewhereRemote::tracktionWay
     /** For the checks: the phone's remote as it read and changed Tracktion's edit, before it
         did so by id (SomewhereRemote.h), to compare the two. */
 
+    /** A track's Somewhere Control, or null (by Tracktion's plug-ins). */
+    inline SomewhereControlDevice* findControlOn (te::Track& t)
+    {
+        for (auto* p : t.pluginList)
+            if (auto* d = deviceOf<SomewhereControlDevice> (p))
+                return d;
+
+        return nullptr;
+    }
+
+    /** A track's Somewhere Control, added at the end of its devices (before the fader and
+        meter) if it has none (by Tracktion's plug-ins). */
+    inline SomewhereControlDevice* findOrAddControlTo (te::AudioTrack& t)
+    {
+        if (auto* d = findControlOn (t))
+            return d;
+
+        auto& list = t.pluginList;
+        int index = list.size();
+
+        for (int i = 0; i < list.size(); ++i)
+            if (EngineHelpers::isMixerDeviceType (list[i]->getPluginType()))
+            {
+                index = i;
+                break;
+            }
+
+        return deviceOf<SomewhereControlDevice> (engine::edits::addDevice (list, SomewhereControlDevice::xmlTypeName, index));
+    }
+
     struct ChaosTargets
     {
         juce::String synth;
@@ -191,7 +221,7 @@ namespace elsewhere::SomewhereRemote::tracktionWay
             o->setProperty ("id", t->itemID.toString());
             o->setProperty ("name", t->getName());
             o->setProperty ("colour", "#" + Theme::ofTrack (*t).toDisplayString (false));
-            o->setProperty ("fx", SomewhereControlDevice::findOn (*t) != nullptr);
+            o->setProperty ("fx", findControlOn (*t) != nullptr);
             list.add (juce::var (o));
         }
 
@@ -263,12 +293,12 @@ namespace elsewhere::SomewhereRemote::tracktionWay
 
         for (auto* t : te::getAudioTracks (edit))
         {
-            if (! (all ? SomewhereControlDevice::findOn (*t) != nullptr : t->itemID == te::EditItemID::fromVar (target)))
+            if (! (all ? findControlOn (*t) != nullptr : t->itemID == te::EditItemID::fromVar (target)))
                 continue;
 
-            auto* d = SomewhereControlDevice::findOn (*t);
+            auto* d = findControlOn (*t);
             if (d == nullptr && add && ! all)
-                d = SomewhereControlDevice::findOrAddTo (*t);
+                d = findOrAddControlTo (*t);
             if (d != nullptr)
                 out.push_back (d->plugin().itemID.getRawID());
         }

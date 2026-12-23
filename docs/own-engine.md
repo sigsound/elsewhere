@@ -4382,6 +4382,14 @@ nothing that plays sound depends on Tracktion's objects.
     Tests: "Reference on the master, by the song" (new; failing with the reference put
     after the meter), the full suites.
 
+    15h-6f-7b: Somewhere Control found and put on a track by the song alone. The app already
+    used `SomewhereControlDevice::findOrAddTo (OpenSong&, track)`; its versions on Tracktion's
+    tracks and plug-ins were left for the checks, so they move to the remote's Tracktion
+    checks (`SomewhereRemoteTracktionTests.h`), and the device checks ask the song's. The app
+    3,208 to 3,206. Tests: "a track gets one Somewhere Control" and "it goes after the track's
+    devices, before the fader" by the song (failing with the control put after the fader),
+    the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

@@ -82,36 +82,8 @@ public:
         latch = addParameter ("latch", "Latch", 0.0f, stepped (0.0f, 1.0f), onOffText);
     }
 
-    /** A track's Somewhere Control, or null. */
-    static SomewhereControlDevice* findOn (te::Track& t)
-    {
-        for (auto* p : t.pluginList)
-            if (auto* d = deviceOf<SomewhereControlDevice> (p))
-                return d;
-        return nullptr;
-    }
-
-    /** A track's Somewhere Control, added at the end of its devices (before the fader and meter) if it has none. */
-    static SomewhereControlDevice* findOrAddTo (te::AudioTrack& t)
-    {
-        if (auto* d = findOn (t))
-            return d;
-
-        auto& list = t.pluginList;
-        int index = list.size();
-
-        for (int i = 0; i < list.size(); ++i)
-            if (EngineHelpers::isMixerDeviceType (list[i]->getPluginType()))
-            {
-                index = i;
-                break;
-            }
-
-        return deviceOf<SomewhereControlDevice> (engine::edits::addDevice (list, xmlTypeName, index));
-    }
-
-    /** The same for one of the song's tracks, by id: its Somewhere Control's id (0 if none could be added),
-        put where the other finds it a place. */
+    /** One of the song's tracks' Somewhere Control's id (0 if none could be added): the one
+        it has, or one added at the end of its devices, before the fader and meter. */
     static uint64_t findOrAddTo (engine::OpenSong& song, uint64_t track)
     {
         auto* n = song.track (track);

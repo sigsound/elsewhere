@@ -4907,13 +4907,18 @@ int run (te::Engine& engine, const juce::File& outDir)
             scEdit->ensureNumberOfAudioTracks (1);
             auto* t = te::getAudioTracks (*scEdit)[0];
             t->pluginList.insertPlugin (DeviceRegistry::create (*scEdit, EqDevice::xmlTypeName), 0, nullptr);
-            auto* added = SomewhereControlDevice::findOrAddTo (*t);
-            auto* again = SomewhereControlDevice::findOrAddTo (*t);
+            engine::EditSelection scSelection (*scEdit);
+            engine::OpenSong scSong (*scEdit, scSelection);
+            const auto added = SomewhereControlDevice::findOrAddTo (scSong, t->itemID.getRawID());
+            const auto again = SomewhereControlDevice::findOrAddTo (scSong, t->itemID.getRawID());
             juce::StringArray order;
-            for (auto p : t->pluginList)
-                order.add (deviceOf<SomewhereControlDevice> (p) ? "control" : deviceOf<EqDevice> (p) ? "eq"
-                           : EngineHelpers::isMixerPlugin (*p) ? "mixer" : "other");
-            check (r, added != nullptr && added == again, "a track gets one Somewhere Control, found again after");
+            for (auto* d : engine::song::devicesOf (*scSong.track (t->itemID.getRawID())))
+            {
+                const auto type = d->get ("type");
+                order.add (type == std::string_view (SomewhereControlDevice::xmlTypeName) ? "control" : type == std::string_view (EqDevice::xmlTypeName) ? "eq"
+                           : type == "volume" || type == "level" || type == "elsewhereLiveTap" ? "mixer" : "other");
+            }
+            check (r, added != 0 && added == again, "a track gets one Somewhere Control, found again after");
             check (r, order.joinIntoString (" ").startsWith ("eq control mixer"), "it goes after the track's devices, before the fader (" + order.joinIntoString (" ") + ")");
         }
 
