@@ -4346,6 +4346,20 @@ nothing that plays sound depends on Tracktion's objects.
     through Tracktion's objects until they're reference tests, so they move to
     `EngineHelpersTracktionTests.h`. App shell 246 to 204. Tests: the full suites.
 
+    15h-6g-7: the control surface's loop and punch by the engine. Setting the loop's in and
+    out points where the play head is, jumping to them, and turning looping and punching in
+    on and off now go through the engine's transport (`Playback`), as the app's own buttons
+    do, not Tracktion's app functions: a loop end set keeps the other, or moves it where it's
+    crossed over, as before; a recording stops before punching's changed. The surface's other
+    commands still go through Tracktion's app functions for now: the views' (zooming,
+    scrolling, the screens), which the app answers, and the song's that still need
+    Tracktion's objects or the app's own command (undo, the click, the clipboard, freezing,
+    markers and tempo changes inserted). Surfaces 126 to 120; the app 3,217 to 3,211 (the
+    two steps before this said the count was unchanged at 3,208; it was 3,213 to 3,217,
+    from the engine's guest put in for a device already playing). Tests: the desk's 300
+    steps against Tracktion's surface (failing with punching left alone, at its 29th step),
+    the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback

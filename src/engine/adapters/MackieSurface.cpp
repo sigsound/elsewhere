@@ -1198,8 +1198,19 @@ private:
                 break;
             }
 
-            case Command::markIn:               if (ok) te::AppFunctions::markIn (true); break;
-            case Command::markOut:              if (ok) te::AppFunctions::markOut (true); break;
+            // The loop's ends set where the play head is, by the engine: the other end kept,
+            // or moved to it where it's crossed over
+            case Command::markIn:
+            case Command::markOut:
+                if (ok && edit != nullptr)
+                {
+                    Playback p (*edit);
+                    const auto at = std::max (0.0, p.getPosition());
+                    const auto r = p.getLoopRange();
+                    p.setLoopRange (a.command == Command::markIn ? engine::TimeRange { at, std::max (r.end, at) }
+                                                                 : engine::TimeRange { std::min (r.start, at), at });
+                }
+                break;
             case Command::nudgeLeft:            app (&te::AppFunctions::nudgeLeft); break;
             case Command::nudgeRight:           app (&te::AppFunctions::nudgeRight); break;
             case Command::markerLeft:           app (&te::AppFunctions::tabBack); break;
@@ -1210,8 +1221,15 @@ private:
             case Command::play:                 if (ok && edit != nullptr) Playback (*edit).togglePlay(); break;
             case Command::armAll:               app (&te::AppFunctions::armOrDisarmAllInputs); break;
             case Command::beatsOrSeconds:       app (&te::AppFunctions::toggleTimecode); break;
-            case Command::jumpToMarkIn:         app (&te::AppFunctions::goToMarkIn); break;
-            case Command::jumpToMarkOut:        app (&te::AppFunctions::goToMarkOut); break;
+            case Command::jumpToMarkIn:
+            case Command::jumpToMarkOut:
+                if (ok && edit != nullptr)
+                {
+                    Playback p (*edit);
+                    const auto r = p.getLoopRange();
+                    p.setPosition (a.command == Command::jumpToMarkIn ? r.start : r.end);
+                }
+                break;
             case Command::cut:                  app (&te::AppFunctions::cut); break;
             case Command::copy:                 app (&te::AppFunctions::copy); break;
             case Command::paste:                app (a.flag ? &te::AppFunctions::insertPaste : &te::AppFunctions::paste); break;
@@ -1228,8 +1246,27 @@ private:
             case Command::undo:                 app (&te::AppFunctions::undo); break;
             case Command::redo:                 app (&te::AppFunctions::redo); break;
             case Command::freeze:               app (&te::AppFunctions::toggleTrackFreeze); break;
-            case Command::loop:                 app (&te::AppFunctions::toggleLoop); break;
-            case Command::punch:                app (&te::AppFunctions::togglePunch); break;
+            // Looping and punching in turned on and off by the engine, as the app's own buttons
+            // do (a recording stopped first, before punching's changed)
+            case Command::loop:
+                if (ok && edit != nullptr)
+                {
+                    Playback p (*edit);
+                    p.setLooping (! p.isLooping());
+                }
+                break;
+
+            case Command::punch:
+                if (ok && edit != nullptr)
+                {
+                    Playback p (*edit);
+
+                    if (p.isRecording())
+                        p.stop();
+
+                    p.setPunching (! p.isPunching());
+                }
+                break;
             case Command::click:                app (&te::AppFunctions::toggleClick); break;
             case Command::snap:                 app (&te::AppFunctions::toggleSnap); break;
             case Command::scroll:               app (&te::AppFunctions::toggleScroll); break;
