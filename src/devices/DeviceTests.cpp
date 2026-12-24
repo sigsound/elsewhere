@@ -6804,6 +6804,16 @@ int run (te::Engine& engine, const juce::File& outDir)
         shifter->deleteFromParent();
     }
 
+    // Left loading as the app quits, which waits for the sound being made (it once went on after
+    // what it's made from had gone, and crashed: this run then ends with a signal)
+    {
+        auto& od = make<OrganicDevice> (*edit, OrganicDevice::xmlTypeName);
+        od.setSourceKey (0, "builtin/bow");
+        od.setSourceKey (1, "builtin/choir");
+        od.reloadSources();
+        check (r, OrganicDevice::numLoading() > 0, "Organic is left loading as the app quits");
+    }
+
     r.log << (r.failures == 0 ? "\nALL DEVICE TESTS PASSED\n" : "\n" + juce::String (r.failures) + " FAILURE(S)\n");
     std::cout << r.log << std::flush;
     outDir.getChildFile ("results.txt").replaceWithText (r.log);

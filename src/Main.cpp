@@ -10,6 +10,7 @@
 #include "ControlSurfaceTests.h"
 #include "Routing.h"
 #include "devices/CompressorDevice.h"
+#include "devices/OrganicDevice.h"
 #include "MidiLanes.h"
 #include "ExportTests.h"
 #include "MasteringTests.h"
@@ -1038,6 +1039,7 @@ public:
             engine->getDeviceManager().deviceManager.closeAudioDevice();
 
         engine = nullptr;
+        OrganicDevice::stopLoading();
         appLog = nullptr;
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
     }

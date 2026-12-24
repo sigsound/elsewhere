@@ -130,6 +130,11 @@ public:
     /** After a pack is installed: load the real sources in place of the stand-ins. */
     void reloadSources()                            { requestLoad (0); requestLoad (1); }
 
+    /** As the app quits: sounds waiting to load are dropped, and the one loading is waited for,
+        while what it's made from is still there (statics can go before the loader does). */
+    static void stopLoading()                       { loaderPool().removeAllJobs (true, -1); }
+    static int numLoading()                         { return loaderPool().getNumJobs(); }
+
     bool isSourceMissing (int layer) const          { return slots[(size_t) layer].missing.load(); }
     bool isLoaded() const                           { return engine.getSource (0) != nullptr && engine.getSource (1) != nullptr; }
 
