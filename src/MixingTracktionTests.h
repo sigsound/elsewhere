@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "engine/adapters/EditSongWriterTracktionTests.h"
 #include "Mixing.h"
 
 namespace elsewhere

@@ -84,6 +84,7 @@
 #include "RenderQueue.h"
 #include "EditHistory.h"
 #include "EditSongWriter.h"
+#include "EditSongWriterTracktionTests.h"
 #include "SongTempo.h"
 #include "SongState.h"
 #include "EditItemIds.h"

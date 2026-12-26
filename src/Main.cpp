@@ -323,9 +323,13 @@ public:
         if (! isTestRun)
             Legacy::moveAppFolders();
 
-        appLog = std::make_unique<AppLog> (isTestRun ? "Elsewhere Test" : "Elsewhere");
+        // (runs side by side each have their own folder: "Elsewhere Test 2" for ELSEWHERE_TEST_FOLDER=2)
+        const auto testFolder = ("Elsewhere Test " + juce::SystemStats::getEnvironmentVariable ("ELSEWHERE_TEST_FOLDER", {}).retainCharacters ("0123456789")).trim();
+        const auto appFolder = isTestRun ? testFolder : juce::String ("Elsewhere");
+
+        appLog = std::make_unique<AppLog> (appFolder);
         ElsewhereUIBehaviour::alertsLogged() = isTestRun;
-        engine = std::make_unique<te::Engine> (isTestRun ? "Elsewhere Test" : "Elsewhere", std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
+        engine = std::make_unique<te::Engine> (appFolder, std::make_unique<ElsewhereUIBehaviour>(), std::make_unique<ElsewhereEngineBehaviour> (! commandLine.contains ("--no-audio")));
         Settings::current() = &engine->getPropertyStorage().getPropertiesFile();    // (Tracktion's file until 15h, see Settings)
         Export::registerMp3Encoder (*engine);
         KnownPlugins::load (*engine);                           // the plug-ins found, as Elsewhere keeps them

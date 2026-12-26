@@ -163,7 +163,6 @@ namespace edits
     void setMuted (te::Track& t, bool on)           { onTrack (t, [on] (auto& w, auto& n) { song::setMuted (w, n, on); }); }
     void setSoloed (te::Track& t, bool on)          { onTrack (t, [on] (auto& w, auto& n) { song::setSoloed (w, n, on); }); }
     void setSoloIsolated (te::Track& t, bool on)    { onTrack (t, [on] (auto& w, auto& n) { song::setSoloIsolated (w, n, on); }); }
-    void clickSolo (te::Track& t, bool justOne)     { onTrack (t, [justOne] (auto& w, auto& n) { song::clickSolo (w, n, justOne); }); }
 
     namespace
     {
@@ -208,25 +207,6 @@ namespace edits
             song::moveTrack (w, *n, f, p);
 
         keepSelectionOnScreen (t.edit);
-    }
-
-    juce::Array<te::Track*> movableTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks)
-    {
-        EditSongWriter w (edit);
-        juce::Array<te::Track*> result;
-
-        for (auto* n : song::movableTracks (w.root(), nodesFor (w, tracks)))
-            if (auto* t = w.trackFor (*n))
-                result.add (t);
-
-        return result;
-    }
-
-    bool canMoveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, song::Drop where)
-    {
-        EditSongWriter w (edit);
-        auto* n = w.nodeFor (target);
-        return n != nullptr && song::canMoveTracks (w.root(), nodesFor (w, tracks), *n, where);
     }
 
     void moveTracks (te::Edit& edit, const juce::Array<te::Track*>& tracks, te::Track& target, song::Drop where,
@@ -275,23 +255,6 @@ namespace edits
             if (auto* n = w.nodeFor (p->state))
                 song::removeDevice (w, *n);
         }
-    }
-
-    void ensureSendsOnAllTracks (te::Edit& edit)
-    {
-        EditSongWriter w (edit);
-        song::ensureSendsOnAllTracks (w);
-    }
-
-    void setPreFader (te::Track& t, te::Plugin& send, bool pre)
-    {
-        te::Plugin::Ptr keep (&send);
-        EditSongWriter w (t.edit);
-        auto* n = w.nodeFor (t);
-        auto* s = w.nodeFor (send.state);
-
-        if (n != nullptr && s != nullptr && s->parent() == n)
-            song::setPreFader (w, *n, *s, pre);
     }
 
     namespace
@@ -625,9 +588,8 @@ namespace edits
         }
 
         // Whether a clip going in is new (it starts as new clips do and the app is told of
-        // it), a copy (it keeps what the clip it's a copy of had), or a copy from a clip slot
-        // (going into one, it's left as a launcher clip already is)
-        enum class Made { asNew, copy, copyFromSlot };
+        // it) or a copy (it keeps what the clip it's a copy of had)
+        enum class Made { asNew, copy };
 
         // Puts a clip's state in (as song::insertClip does), then what Tracktion holds for the
         // new clip follows
@@ -673,7 +635,7 @@ namespace edits
 
             if (how != Made::asNew)
             {
-                if (isSlot (owner) && how == Made::copy)
+                if (isSlot (owner))
                     te::prepareClipForLauncher (*clip);
 
                 return clip;
@@ -769,11 +731,6 @@ namespace edits
         return dynamic_cast<te::MidiClip*> (insertNamed (owner, nullptr, "MIDICLIP", name, { range, {} }, false));
     }
 
-    te::Clip* insertClipCopy (te::ClipOwner& owner, const juce::ValueTree& state, bool fromClipSlot)
-    {
-        return state.isValid() ? insertState (owner, toNode (state), fromClipSlot ? Made::copyFromSlot : Made::copy) : nullptr;
-    }
-
     te::Clip::Ptr duplicateClip (const te::Clip& clip)
     {
         // Onto the clip's track, even from a clip slot (the slot's track)
@@ -833,8 +790,7 @@ namespace edits
             if (n == nullptr)
                 return nullptr;
 
-            second = insertState (*parent, song::splitCopy (*n, [&w] { return w.newItemId(); }),
-                                  clip.getClipSlot() != nullptr ? Made::copyFromSlot : Made::copy);
+            second = insertState (*parent, song::splitCopy (*n, [&w] { return w.newItemId(); }), Made::copy);
         }
 
         if (second == nullptr)
@@ -957,11 +913,6 @@ namespace edits
         {
             song::place (w, n, { position.getStart().inSeconds(), position.getEnd().inSeconds(), position.getOffset().inSeconds() });
         });
-    }
-
-    void setClipGain (te::Clip& clip, float db)
-    {
-        onClip (clip, [db] (EditSongWriter& w, const Node& n) { song::setClipGain (w, n, db); });
     }
 
     void setFadeIn (te::AudioClipBase& clip, te::TimeDuration d)
@@ -1099,109 +1050,6 @@ namespace edits
             parent.removeChild (child, undoable ? &edit.getUndoManager() : nullptr);
     }
 
-    te::MidiNote* addNote (te::MidiClip& clip, const song::NewNote& note)
-    {
-        auto& list = clip.getSequence();
-
-        {
-            EditSongWriter w (clip.edit);
-
-            if (auto* n = w.nodeFor (list.state))
-                song::addNote (w, *n, note);
-            else
-                return nullptr;
-        }
-
-        // The note's the last child of the sequence; Tracktion's list may be in another order
-        for (int i = list.state.getNumChildren(); --i >= 0;)
-            if (auto v = list.state.getChild (i); v.hasType (te::IDs::NOTE))
-            {
-                for (auto n : list.getNotes())
-                    if (n->state == v)
-                        return n;
-
-                break;
-            }
-
-        return nullptr;
-    }
-
-    void setNote (te::MidiClip& clip, te::MidiNote& note, int pitch, double startBeat, double lengthBeats)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* n = w.nodeFor (note.state))
-            song::setNote (w, *n, pitch, startBeat, lengthBeats);
-    }
-
-    void removeNote (te::MidiClip& clip, te::MidiNote& note)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* n = w.nodeFor (note.state))
-            song::removeNote (w, *n);
-    }
-
-    namespace
-    {
-        song::Writer::Undo undoOf (bool undoable)    { return undoable ? song::Writer::Undo::yes : song::Writer::Undo::no; }
-    }
-
-    void setVelocity (te::MidiClip& clip, size_t note, int velocity, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && note < seq->numChildren())
-            song::setVelocity (w, seq->child (note), velocity, undoOf (undoable));
-    }
-
-    void addController (te::MidiClip& clip, double beat, int type, int value, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* seq = w.nodeFor (clip.getSequence().state))
-            song::addController (w, *seq, beat, type, value, undoOf (undoable));
-    }
-
-    void setController (te::MidiClip& clip, size_t change, double beat, int value, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && change < seq->numChildren())
-            song::setController (w, seq->child (change), beat, value, undoOf (undoable));
-    }
-
-    void removeController (te::MidiClip& clip, size_t change, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* seq = w.nodeFor (clip.getSequence().state); seq != nullptr && change < seq->numChildren())
-            song::removeController (w, seq->child (change), undoOf (undoable));
-    }
-
-    void removeControllersBetween (te::MidiClip& clip, int type, double from, double to, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* seq = w.nodeFor (clip.getSequence().state))
-            song::removeControllersBetween (w, *seq, type, from, to, undoOf (undoable));
-    }
-
-    void clearPoints (te::AutomationCurve& curve)
-    {
-        EditSongWriter w (curve.edit);
-
-        if (auto* n = w.nodeFor (curve.state))
-            song::clearPoints (w, *n);
-    }
-
-    void replaceNotes (te::MidiClip& clip, const std::vector<song::NewNote>& notes, bool undoable)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* n = w.nodeFor (clip.getSequence().state))
-            song::replaceNotes (w, *n, notes, undoable ? song::Writer::Undo::yes : song::Writer::Undo::no);
-    }
     //==============================================================================
     bool insertDevice (te::PluginList& list, const te::Plugin::Ptr& device, int index, engine::EditSelection* sm)
     {
@@ -1366,14 +1214,6 @@ namespace edits
         setProperty (clip.edit, clip.state, te::IDs::name, name, true);
     }
 
-    void setClipMuted (te::Clip& clip, bool muted)
-    {
-        EditSongWriter w (clip.edit);
-
-        if (auto* n = w.nodeFor (clip.state))
-            song::setClipMuted (w, *n, muted);
-    }
-
     void setClipName (te::Edit& edit, uint64_t clipId, const juce::String& name)
     {
         EditSongWriter w (edit);
@@ -1394,7 +1234,6 @@ namespace edits
         setProperty (clip.edit, loopInfo, te::IDs::numBeats, numBeats, true);
         setProperty (clip.edit, loopInfo, te::IDs::bpm, bpm, true);
     }
-    void setReversed (te::AudioClipBase& clip, bool on)        { setProperty (clip.edit, clip.state, te::IDs::isReversed, on, true); }
 
     void setPitchChange (te::AudioClipBase& clip, float semitones)
     {
@@ -1481,38 +1320,6 @@ namespace edits
     }
 
     void setBpm (te::TempoSetting& tempo, double bpm)       { setTempo (tempo, bpm, tempo.getCurve()); }
-    void setCurve (te::TempoSetting& tempo, float curve)    { setTempo (tempo, tempo.getBpm(), curve); }
-
-    te::TempoSetting::Ptr insertTempo (te::TempoSequence& sequence, te::BeatPosition beat, double bpm, float curve)
-    {
-        {
-            EditSongWriter w (sequence.edit);
-
-            if (auto* n = w.nodeFor (sequence.getState()))
-                song::insertTempo (w, *n, beat.inBeats(), bpm, (double) curve);
-            else
-                return sequence.insertTempo (beat, bpm, curve);
-        }
-
-        return sequence.getTempoAt (beat);
-    }
-
-    te::TimeSigSetting::Ptr insertTimeSig (te::TempoSequence& sequence, te::BeatPosition beat)
-    {
-        // (through time and back, as Tracktion has always found the beat)
-        const auto onBeat = sequence.toBeats (sequence.toTime (beat));
-
-        {
-            EditSongWriter w (sequence.edit);
-
-            if (auto* n = w.nodeFor (sequence.getState()))
-                song::insertTimeSignature (w, *n, onBeat.inBeats());
-            else
-                return sequence.insertTimeSig (beat);
-        }
-
-        return sequence.getNumTimeSigs() > 0 ? &sequence.getTimeSigAt (te::roundToNearestBeat (onBeat)) : nullptr;
-    }
 
     void setTimeSignature (te::TimeSigSetting& sig, const juce::String& text)
     {
@@ -1577,21 +1384,8 @@ namespace edits
         p.setParameter (value, juce::sendNotification);
     }
 
-    void setNormalisedParameter (te::AutomatableParameter& p, float normalised)
-    {
-        setParameter (p, p.valueRange.convertFrom0to1 (juce::jlimit (0.0f, 1.0f, normalised)));
-    }
-
     void setVolumeDb (te::VolumeAndPanPlugin& v, float db)         { setSliderPos (v, Fader::positionFromDecibels (db)); }
     void setSliderPos (te::VolumeAndPanPlugin& v, float position)  { setParameter (*v.volParam, juce::jlimit (0.0f, 1.0f, position)); }
-
-    void setPan (te::VolumeAndPanPlugin& v, float pan)
-    {
-        if (pan >= -0.005f && pan <= 0.005f)
-            pan = 0.0f;
-
-        setParameter (*v.panParam, juce::jlimit (-1.0f, 1.0f, pan));
-    }
 
     //==============================================================================
     int addPoint (te::AutomationCurve& curve, te::TimePosition time, float value, float curveValue)
@@ -1630,76 +1424,9 @@ namespace edits
             removeChild (edit, curve.state, true);      // out with its last point
     }
 
-    int movePoint (te::AutomationCurve& curve, te::AutomatableParameter& param, int index, te::TimePosition time, float value, bool removeInterveningPoints)
-    {
-        auto& edit = curve.edit;
-        EditSongWriter w (edit);
-        auto* n = w.nodeFor (curve.state);
-
-        if (n == nullptr || curve.timeBase != te::AutomationCurve::TimeBase::time)
-            return curve.movePoint (param, index, time, value, removeInterveningPoints, &edit.getUndoManager());
-
-        return song::movePoint (w, *n, index, time.inSeconds(), param.getValueRange().clipValue (param.snapToState (value)), removeInterveningPoints);
-    }
+    //==============================================================================
 
     //==============================================================================
-    namespace
-    {
-        void setOutput (te::AudioTrack& track, const juce::String& destination)
-        {
-            EditSongWriter w (track.edit);
-
-            if (auto* n = w.nodeFor (track.state))
-                song::setTrackOutput (w, *n, destination.toStdString());
-            else
-                track.getOutput().setOutputToDeviceID (destination);
-        }
-    }
-
-    void setOutputToTrack (te::AudioTrack& track, te::AudioTrack* destination)
-    {
-        EditSongWriter w (track.edit);
-        auto* n = w.nodeFor (track.state);
-        auto* e = w.nodeFor (track.edit.state);
-        auto* d = destination != nullptr ? w.nodeFor (destination->state) : nullptr;
-
-        if (n == nullptr || e == nullptr || (destination != nullptr && d == nullptr))
-            return track.getOutput().setOutputToTrack (destination);
-
-        song::setOutputToTrack (w, *e, *n, d);
-    }
-
-    void setOutputToDeviceID (te::AudioTrack& track, const juce::String& deviceId)     { setOutput (track, deviceId); }
-    void setOutputToNone (te::AudioTrack& track)                                        { setOutput (track, "(none)"); }
-
-    void setOutputToDefaultDevice (te::AudioTrack& track, bool isMidi)
-    {
-        setOutput (track, isMidi ? te::DeviceManager::getDefaultMidiOutDeviceName (false)
-                                 : te::DeviceManager::getDefaultAudioOutDeviceName (false));
-    }
-
-    //==============================================================================
-    void setSidechainSource (te::Plugin& device, te::EditItemID source)
-    {
-        EditSongWriter w (device.edit);
-
-        if (auto* n = w.nodeFor (device.state))
-            song::setSidechainSource (w, *n, juce::String ((juce::int64) source.getRawID()).toStdString());
-        else
-            device.setSidechainSourceID (source);
-    }
-
-    void guessSidechainWires (te::Plugin& device)
-    {
-        juce::StringArray ins;
-        device.getChannelNames (&ins, nullptr);
-        EditSongWriter w (device.edit);
-
-        if (auto* n = w.nodeFor (device.state))
-            song::addSidechainWires (w, *n, ins.size());
-        else
-            device.guessSidechainRouting();
-    }
 
     //==============================================================================
     uint64_t insertModulator (OpenSong& song, uint64_t track, const std::string& type, int index)

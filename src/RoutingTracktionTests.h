@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "engine/adapters/EditSongWriterTracktionTests.h"
 #include "Routing.h"
 #include "MixingTracktionTests.h"
 

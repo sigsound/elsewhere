@@ -8,6 +8,7 @@
 #include "engine/adapters/FileInfo.h"
 #include "engine/adapters/SongState.h"
 #include "engine/adapters/EditSongWriter.h"
+#include "engine/adapters/EditSongWriterTracktionTests.h"
 #include "engine/adapters/EditSelection.h"
 #include "engine/adapters/OpenSong.h"
 #include "Project.h"

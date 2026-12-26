@@ -76,16 +76,9 @@ namespace edits
     void setSoloed (te::Track&, bool);
     void setSoloIsolated (te::Track&, bool);
 
-    /** A click on a track's solo button (see song::clickSolo). */
-    void clickSolo (te::Track&, bool justThisOne);
-
     /** Moves a track into a folder (or the top of the song, given none), just after `preceding`
         (see song::moveTrack). */
     void moveTrack (te::Track&, te::Track* folder, te::Track* preceding);
-
-    /** See song::movableTracks and song::canMoveTracks. */
-    juce::Array<te::Track*> movableTracks (te::Edit&, const juce::Array<te::Track*>&);
-    bool canMoveTracks (te::Edit&, const juce::Array<te::Track*>&, te::Track& target, song::Drop);
 
     /** Moves dragged tracks there, keeping their order, telling `moved` of each (see song::moveTracks). */
     void moveTracks (te::Edit&, const juce::Array<te::Track*>&, te::Track& target, song::Drop,
@@ -93,9 +86,7 @@ namespace edits
 
     /** Sends (see song::ensureSends and the rest). */
     void ensureSends (te::Track&);
-    void ensureSendsOnAllTracks (te::Edit&);
     void removeSends (te::Track&);
-    void setPreFader (te::Track&, te::Plugin& send, bool pre);
 
     /** A new track in a folder (or, with none, the top of the song) just after `preceding` (see
         song::insertTrack), as the edit has always made them: none past the edit's limit, and
@@ -144,11 +135,6 @@ namespace edits
     /** A clip from a state that already has its name, place and id (a copy given ids of its own). */
     te::Clip* insertClipWithState (te::ClipOwner&, const juce::ValueTree& state);
 
-    /** A copy of a clip (its state with ids of its own) put in, keeping what the clip had:
-        given its track's hue if it had the default colour, and, going into a clip slot from
-        the arrangement, made ready to launch. */
-    te::Clip* insertClipCopy (te::ClipOwner&, const juce::ValueTree& state, bool fromClipSlot);
-
     /** A copy of a clip, everything in it with ids of its own, put on its track (a clip
         slot's clip, on the slot's track). */
     te::Clip::Ptr duplicateClip (const te::Clip&);
@@ -169,9 +155,6 @@ namespace edits
 
     /** Puts a clip there, as Clip::setPosition has (see song::place). */
     void setClipPosition (te::Clip&, te::ClipPosition);
-
-    /** A clip's gain (an audio clip's, or a MIDI clip's volume), see song::setClipGain. */
-    void setClipGain (te::Clip&, float db);
 
     /** An audio clip's fades (see song::setFadeIn). */
     void setFadeIn (te::AudioClipBase&, te::TimeDuration);
@@ -196,30 +179,6 @@ namespace edits
     void insertChild (te::Edit&, const juce::ValueTree& parent, const juce::ValueTree& child, int index, bool undoable = true);
     void removeChild (te::Edit&, const juce::ValueTree& child, bool undoable = true);
 
-    /** A note added to a MIDI clip's current take, at its end (see song::addNote); the
-        note as Tracktion has it, or nullptr. */
-    te::MidiNote* addNote (te::MidiClip&, const song::NewNote&);
-
-    /** A note of a MIDI clip moved, resized or another pitch (see song::setNote). */
-    void setNote (te::MidiClip&, te::MidiNote&, int pitch, double startBeat, double lengthBeats);
-
-    /** A note taken out of a MIDI clip (see song::removeNote). */
-    void removeNote (te::MidiClip&, te::MidiNote&);
-
-    /** What the velocity and controller lanes change, in a MIDI clip's current take, each
-        child named by where it is in the take (see song::setVelocity, addController,
-        setController, removeController, removeControllersBetween). Undoable unless asked. */
-    void setVelocity (te::MidiClip&, size_t note, int velocity, bool undoable = true);
-    void addController (te::MidiClip&, double beat, int type, int value, bool undoable = true);
-    void setController (te::MidiClip&, size_t change, double beat, int value, bool undoable = true);
-    void removeController (te::MidiClip&, size_t change, bool undoable = true);
-    void removeControllersBetween (te::MidiClip&, int type, double from, double to, bool undoable = true);
-
-    /** A curve's points all taken out (see song::clearPoints). */
-    void clearPoints (te::AutomationCurve&);
-
-    /** A MIDI clip's notes (its current take's) replaced (see song::replaceNotes). */
-    void replaceNotes (te::MidiClip&, const std::vector<song::NewNote>&, bool undoable = true);
     /** Puts a device on a list as its `index`th (see song::deviceSlot), or moves it there if
         it's already in the edit (song::moveDevice), refusing what Tracktion refuses (and
         saying so, as it does), and selects it if given a selection. Whether it's
@@ -252,9 +211,6 @@ namespace edits
     /** A clip's name (its file keeps its own). */
     void setClipName (te::Clip&, const juce::String&);
 
-    /** Mutes or unmutes a clip (see song::setClipMuted). */
-    void setClipMuted (te::Clip&, bool muted);
-
     /** The same for a clip by its id, as a step that undoes; nothing if there's no such clip. */
     void setClipName (te::Edit&, uint64_t clipId, const juce::String&);
 
@@ -265,7 +221,6 @@ namespace edits
     /** What an audio clip's file is, in beats, when it was recorded against the song: so many
         beats at a tempo, so it follows the tempo and loops in beats. */
     void setRecordedBeats (te::AudioClipBase&, double numBeats, double bpm);
-    void setReversed (te::AudioClipBase&, bool);
     void setPitchChange (te::AudioClipBase&, float semitones);
     void setTimeStretchMode (te::AudioClipBase&, te::TimeStretcher::Mode);
 
@@ -282,14 +237,6 @@ namespace edits
         and automation keep their bars and beats, moved by Tracktion's remapper for now. */
     void setTempo (te::TempoSetting&, double bpm, float curve);
     void setBpm (te::TempoSetting&, double bpm);
-    void setCurve (te::TempoSetting&, float curve);
-
-    /** A new tempo on a beat (see song::insertTempo); returns the tempo in force there. */
-    te::TempoSetting::Ptr insertTempo (te::TempoSequence&, te::BeatPosition, double bpm, float curve);
-
-    /** A new time signature on the nearest beat (see song::insertTimeSignature); returns the
-        one in force there. */
-    te::TimeSigSetting::Ptr insertTimeSig (te::TempoSequence&, te::BeatPosition);
 
     /** A time signature from text such as "3/4"; anything without a "/" is ignored. */
     void setTimeSignature (te::TimeSigSetting&, const juce::String&);
@@ -313,34 +260,17 @@ namespace edits
         with it, or recorded while automation's being written). A parameter that keeps its value
         elsewhere (a hosted plugin's) is set by Tracktion. */
     void setParameter (te::AutomatableParameter&, float value);
-    void setNormalisedParameter (te::AutomatableParameter&, float normalised);
 
-    /** A track's (or the master's) volume, in decibels or as a fader position (0 to 1), and
-        pan (-1 to 1, within half a percent of the middle taken as the middle). */
+    /** A track's (or the master's) volume, in decibels or as a fader position (0 to 1). */
     void setVolumeDb (te::VolumeAndPanPlugin&, float db);
     void setSliderPos (te::VolumeAndPanPlugin&, float position);
-    void setPan (te::VolumeAndPanPlugin&, float pan);
 
-    /** Automation points (see song::addPoint, removePoint and movePoint): a curve with no
-        points isn't in the song, so it goes in with its first point and comes out with its
-        last. movePoint keeps the value within the parameter's range and steps. */
+    /** Automation points (see song::addPoint and removePoint): a curve with no points isn't in
+        the song, so it goes in with its first point and comes out with its last. */
     int addPoint (te::AutomationCurve&, te::TimePosition, float value, float curve);
     void removePoint (te::AutomationCurve&, int index);
-    int movePoint (te::AutomationCurve&, te::AutomatableParameter&, int index, te::TimePosition, float value, bool removeInterveningPoints);
 
     //==============================================================================
-    /** Where a track's sound goes (see song::setTrackOutput): another track that plays clips,
-        a device by its id, or the default audio or MIDI output. */
-    void setOutputToTrack (te::AudioTrack&, te::AudioTrack* destination);
-    void setOutputToDeviceID (te::AudioTrack&, const juce::String& deviceId);
-    void setOutputToDefaultDevice (te::AudioTrack&, bool isMidi);
-    void setOutputToNone (te::AudioTrack&);
-
-    /** The track a device's sidechain comes from (none for an invalid id), and its wires
-        guessed from the device's inputs (see song::addSidechainWires). */
-    void setSidechainSource (te::Plugin&, te::EditItemID);
-    void guessSidechainWires (te::Plugin&);
-
     /** Puts a modulator on a track's list (see song::insertModulator): the very tree, given an id of
         its own first if it has none, taken off any list it's on. Returns it, selected if
         given a selection. */

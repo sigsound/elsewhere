@@ -4427,6 +4427,17 @@ nothing that plays sound depends on Tracktion's objects.
     each of the 537 now also shown where the engine plays it with Tracktion's left elsewhere,
     and moved by the engine (each failing with its part taken out), the full suites.
 
+    15h-6h-1: the song edits only the checks still make on Tracktion's objects leave the app.
+    With the views, menus and imports editing by the song's ids, 30 of the edits
+    `EditSongWriter.h` had for a track, clip, note, curve, tempo or device of Tracktion's had
+    no caller left but the checks (the build itself says so: with each marked, every caller
+    was listed). They move, as they were, to `EditSongWriterTracktionTests.h`, where the
+    checks still compare them with Tracktion's own. One nothing called
+    (`insertClipCopy`) is gone, and with it the case of a copy from a clip slot, which a split
+    already refuses. Test runs can each have their own settings and temporary files
+    (`ELSEWHERE_TEST_FOLDER=2` for "Elsewhere Test 2"), so suites can run side by side. The
+    app's `te::` count: 3,201 to 3,096. Tests: the full suites.
+
     15h-6e, playing and recording with no playback context, planned (18 December 2026). The
     engine already plays each song's blocks, keeps its clock, play head and timing, makes the
     transport's decisions, reads the audio inputs and feeds the takes; Tracktion's playback
